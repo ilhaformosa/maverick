@@ -1,9 +1,26 @@
 # Maverick Roadmap
 
-Date: 2026-11-28
+Date: 2026-12-01
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Dependency maintenance after 1.2.5
+
+Start at `2941506`. The [November 30 dependency check](https://github.com/ilhaformosa/maverick/actions/runs/46347167980)
+found RUSTSEC-2026-0620 in the workspace lockfile. The 1.2.5 macOS and
+Linux release inventories exclude Snow and curve25519-dalek. This stage
+prioritizes the failing security check and updates with testable effects.
+
+| Priority | Deliverable | Offline or loopback acceptance |
+|---|---|---|
+| 1 | Remove the flagged 4.x dependency from Snow tests and the opt-in Noise feature. Preserve Snow 0.10.0 behavior and the existing audit policy. | Verify the upstream source and the version change, resolve curve25519-dalek 5.1.0 or later, pass the unchanged deterministic vector and optional Noise handshake/transport tests, and run the repository advisory, license and source checks. |
+| 2 | Update the h2 and bytes patch releases used by the transport and its active fixtures. | Review the lockfile changes, run H2 relay and duplex tests, validate both release-target dependency inventories and exercise the native package matrix. Keep existing exact pins and historical research fixtures intact. |
+| 3 | Add published 1.2.5 to the native upgrade and recovery baselines. | Check both public archive digests and tagged revision. Verify both mixed directions, two-sided upgrade and restored TCP/UDP transfers on six loopback routes on Apple Silicon and native Linux x86_64. Retain earlier baselines and Beta.4 recovery. |
+
+A field trial and the 72-hour soak still require a separately authorized
+environment. Reassess a binary release against the published dependency
+inventories and any confirmed regression in an installed program.
 
 ## 1.2.5 native package qualification
 

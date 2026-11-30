@@ -17,8 +17,7 @@ if [[ -z "$cargo_bin" ]]; then
 fi
 
 echo "==> formatting"
-# From the virtual workspace root, check every member and preserve vendored source bytes.
-"$cargo_bin" fmt --check
+"$cargo_bin" fmt --all -- --check
 
 echo "==> clippy"
 "$cargo_bin" clippy --workspace --all-targets -- -D warnings

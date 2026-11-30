@@ -20,8 +20,8 @@ prioritizes the failing security check and updates with testable effects.
 
 The [development record](STATUS.md#dependency-maintenance-after-125) gives
 the verification and decision to retain 1.2.5 as the public release.
-When a compatible Snow release is published, replace the temporary
-library copy and rerun the same Noise and package checks. A field trial
+When Snow publishes a built-in resolver compatible with patched Dalek,
+re-evaluate the small X25519 adapter against the same Noise tests. A field trial
 and the 72-hour soak still require a separately authorized environment.
 
 ## 1.2.5 native package qualification

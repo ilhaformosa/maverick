@@ -1,6 +1,7 @@
+use crate::noise_resolver::NoiseResolver;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use snow::params::NoiseParams;
-use snow::resolvers::{CryptoResolver, DefaultResolver};
+use snow::resolvers::CryptoResolver;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
@@ -228,7 +229,7 @@ pub fn decode_noise_message_from(input: &mut BytesMut) -> Result<Option<Bytes>> 
 
 pub fn noise_static_public_key(mut private: [u8; 32]) -> Result<[u8; 32]> {
     let params = noise_params()?;
-    let resolver = DefaultResolver;
+    let resolver = NoiseResolver;
     let mut dh = resolver
         .resolve_dh(&params.dh)
         .ok_or_else(|| Error::Noise("missing Snow 25519 resolver".into()))?;
@@ -243,7 +244,7 @@ pub fn noise_static_public_key(mut private: [u8; 32]) -> Result<[u8; 32]> {
 
 fn build_handshake(config: &NoiseRuntimeConfig, role: NoiseRole) -> Result<snow::HandshakeState> {
     let prologue = config.prologue_context().canonical_prologue();
-    let builder = snow::Builder::new(noise_params()?)
+    let builder = snow::Builder::with_resolver(noise_params()?, Box::new(NoiseResolver))
         .local_private_key(&config.local_static_private)
         .map_err(noise_error)?
         .prologue(&prologue)

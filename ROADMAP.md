@@ -18,9 +18,11 @@ prioritizes the failing security check and updates with testable effects.
 | 2 | Update the h2 and bytes patch releases used by the transport and its active fixtures. | Review the lockfile changes, run H2 relay and duplex tests, validate both release-target dependency inventories and exercise the native package matrix. Keep existing exact pins and historical research fixtures intact. |
 | 3 | Add published 1.2.5 to the native upgrade and recovery baselines. | Check both public archive digests and tagged revision. Verify both mixed directions, two-sided upgrade and restored TCP/UDP transfers on six loopback routes on Apple Silicon and native Linux x86_64. Retain earlier baselines and Beta.4 recovery. |
 
-A field trial and the 72-hour soak still require a separately authorized
-environment. Reassess a binary release against the published dependency
-inventories and any confirmed regression in an installed program.
+The [development record](STATUS.md#dependency-maintenance-after-125) gives
+the verification and decision to retain 1.2.5 as the public release.
+When a compatible Snow release is published, replace the temporary
+library copy and rerun the same Noise and package checks. A field trial
+and the 72-hour soak still require a separately authorized environment.
 
 ## 1.2.5 native package qualification
 

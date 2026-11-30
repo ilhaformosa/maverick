@@ -1,10 +1,38 @@
 # Maverick Status
 
-Date: 2026-11-28
+Date: 2026-12-01
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
+
+## Dependency maintenance after 1.2.5
+
+The [November 30 audit](https://github.com/ilhaformosa/maverick/actions/runs/46347167980)
+found curve25519-dalek 4.1.3 under Snow 0.10.0. Only the workspace lockfile
+contained it. Maverick uses Snow for core tests and opt-in Noise. Both
+published 1.2.5 CLI inventories exclude Snow and Dalek. For 4.1.3 the
+advisory concerns a nightly x86_64 AVX-512 backend. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+
+The development lockfile now resolves Dalek 5.1.0. Until Snow publishes a
+compatible version, the repository uses the verified 0.10.0 library source
+with an updated dependency requirement. The original Noise transcript and
+feature-enabled tests passed (14 tests). Workspace, fixture and fuzz audits,
+dependency policy, and the separate registry check for Snow passed.
+[Source and removal instructions](vendor/snow-0.10.0/PROVENANCE.md).
+
+Development also updates h2 to 0.4.21 and bytes to 1.12.2 across their
+active lockfiles. The upstream fixes include receive-window credit handling
+and buffer ordering. Thirteen focused H2 relay tests passed. Both package
+jobs include published 1.2.5 alongside the five previous Stable releases.
+On Apple Silicon, the archive at `c8fd929` passed 25 configuration tests,
+both corrected restart drills and all 30 TCP/UDP cases with public 1.2.5,
+including byte-checked restoration. [h2 release](https://github.com/hyperium/h2/releases/tag/v0.4.21)
+and [bytes release](https://github.com/tokio-rs/bytes/releases/tag/v1.12.2).
+
+1.2.5 remains the public CLI release. The reported dependency is absent
+from both shipped programs, and the transport maintenance can ship with
+the next planned release. Field operation and the 72-hour soak remain unverified.
 
 ## Maverick 1.2.5
 

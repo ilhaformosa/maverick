@@ -6,6 +6,19 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## Maverick 1.2.6
+
+The Apple Silicon macOS and Linux x86_64 CLI packages carry h2 0.4.21
+and bytes 1.12.2. Both target inventories exclude Snow and
+curve25519-dalek. Each native candidate exchanged TCP and UDP traffic
+with published 1.2.5 in both mixed directions and after upgrading both
+roles. Restoring the saved 1.2.5 programs and private YAML restored
+working transfers on all six routes. Independent source review of the 25
+files changed from public 1.2.5 to `f03d08f` found no release blocker.
+Real-network compatibility and the 72-hour field soak remain unverified.
+[Native qualification](ROADMAP.md#126-native-package-qualification) and
+[release notes](docs/releases/v1.2.6.md).
+
 ## Dependency maintenance after 1.2.5
 
 The [November 30 audit](https://github.com/ilhaformosa/maverick/actions/runs/46347167980)
@@ -30,9 +43,8 @@ jobs include published 1.2.5 alongside the five previous Stable releases.
 [h2 release](https://github.com/hyperium/h2/releases/tag/v0.4.21)
 and [bytes release](https://github.com/tokio-rs/bytes/releases/tag/v1.12.2).
 
-1.2.5 remains the public CLI release. The reported dependency is absent
-from both shipped programs, and the transport maintenance can ship with
-the next planned release. Field operation and the 72-hour soak remain unverified.
+1.2.5 remained the public release during dependency maintenance. The two
+transport updates entered the 1.2.6 release.
 
 ## Maverick 1.2.5
 

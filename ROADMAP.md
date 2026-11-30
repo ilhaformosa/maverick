@@ -5,6 +5,30 @@ Date: 2026-12-01
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## 1.2.6 native package qualification
+
+Candidate `f03d08f` packages the dependency updates from `0a7efe9`.
+Both native jobs ran the executables extracted from their candidate and
+published 1.2.5 archives. The 1.2.5 archives matched the pinned SHA-256
+digests and tagged commit `2941506`. Each candidate inventory matched
+its platform, source revision and runtime dependency graph.
+
+| Native platform | h2 in 1.2.6 | bytes in 1.2.6 | TCP/UDP cases with 1.2.5 | Across 1.2.0–1.2.5 |
+|---|---|---|---|---|
+| [Apple Silicon macOS](https://github.com/ilhaformosa/maverick/actions/runs/46529809610/job/142240543895) | 0.4.21 | 1.12.2 | 30/30 | 180/180 |
+| [Linux x86_64](https://github.com/ilhaformosa/maverick/actions/runs/46529809610/job/142240543910) | 0.4.21 | 1.12.2 | 30/30 | 180/180 |
+
+The public 1.2.5 inventories list h2 0.4.20 and bytes 1.12.1. On six
+loopback routes the jobs checked the original pair, each mixed client/server
+pair, both roles upgraded and both roles restored. They checked the restored
+executables and private YAML against their backups before new bidirectional
+TCP transfers and independent UDP target replies. Both platforms also passed
+25 packaged configuration checks, corrected client and server restarts,
+credential rollover with each version and the separate Beta.4 rollback.
+
+Publication uses the six files qualified on the tagged main commit.
+[Release notes](docs/releases/v1.2.6.md).
+
 ## Dependency maintenance after 1.2.5
 
 Start at `2941506`. The [November 30 dependency check](https://github.com/ilhaformosa/maverick/actions/runs/46347167980)
@@ -19,7 +43,7 @@ prioritizes the failing security check and updates with testable effects.
 | 3 | Add published 1.2.5 to the native upgrade and recovery baselines. | Check both public archive digests and tagged revision. Verify both mixed directions, two-sided upgrade and restored TCP/UDP transfers on six loopback routes on Apple Silicon and native Linux x86_64. Retain earlier baselines and Beta.4 recovery. |
 
 The [development record](STATUS.md#dependency-maintenance-after-125) gives
-the verification and decision to retain 1.2.5 as the public release.
+the verification that preceded 1.2.6 packaging.
 When Snow publishes a built-in resolver compatible with patched Dalek,
 re-evaluate the small X25519 adapter against the same Noise tests. A field trial
 and the 72-hour soak still require a separately authorized environment.

@@ -12,6 +12,11 @@ Maverick runs its own fixed Noise transcript and feature-enabled handshake
 tests. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
 and [upstream dependency update](https://github.com/mcginty/snow/pull/222).
 
+Cargo records Snow as a path dependency. The dependency inventory checks
+`upstream-audit.lock` separately so new advisories against the original
+Snow release are still reported. The real transitive dependencies are
+audited through the workspace lockfile.
+
 Return to a published Snow release when it supports the repaired dependency.
 Check the existing transcript, optional Noise tests and release inventories
-when removing this directory and the workspace path dependency.
+when removing this directory, its separate audit and the workspace path dependency.

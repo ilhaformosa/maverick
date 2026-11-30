@@ -29,6 +29,9 @@ require_cargo_subcommand deny
 
 echo "==> dependency advisories: cargo audit"
 "$cargo_bin" audit
+# RustSec skips path packages. Audit the bundled upstream library by its registry identity.
+echo "==> vendored Snow upstream advisories"
+"$cargo_bin" audit --no-fetch --file vendor/snow-0.10.0/upstream-audit.lock
 
 echo "==> dependency policy: cargo deny check advisories bans licenses sources"
 "$cargo_bin" deny check advisories bans licenses sources

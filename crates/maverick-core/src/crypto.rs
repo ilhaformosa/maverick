@@ -445,8 +445,9 @@ fn default_crypto_suites() -> Vec<CryptoSuiteId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise_resolver::NoiseResolver;
     use snow::params::{CipherChoice, DHChoice, HashChoice, NoiseParams};
-    use snow::resolvers::{CryptoResolver, DefaultResolver};
+    use snow::resolvers::CryptoResolver;
     use snow::types::{Cipher, Dh, Hash, Random};
     use std::path::Path;
 
@@ -956,14 +957,14 @@ mod tests {
 
     struct DeterministicNoiseResolver {
         rng_seed: u64,
-        parent: DefaultResolver,
+        parent: NoiseResolver,
     }
 
     impl DeterministicNoiseResolver {
         fn new(rng_seed: u64) -> Self {
             Self {
                 rng_seed,
-                parent: DefaultResolver,
+                parent: NoiseResolver,
             }
         }
     }

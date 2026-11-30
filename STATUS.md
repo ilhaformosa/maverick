@@ -1,10 +1,38 @@
 # Maverick Status
 
-Date: 2026-11-28
+Date: 2026-12-01
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
+
+## Dependency maintenance after 1.2.5
+
+The [November 30 audit](https://github.com/ilhaformosa/maverick/actions/runs/46347167980)
+found curve25519-dalek 4.1.3 under Snow 0.10.0. Only the workspace lockfile
+contained it. Maverick uses Snow for core tests and opt-in Noise. Both
+published 1.2.5 CLI inventories exclude Snow and Dalek. For 4.1.3 the
+advisory concerns a nightly x86_64 AVX-512 backend. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+
+The development build uses the published Snow 0.10.0 crate and
+curve25519-dalek 5.1.0 from crates.io. For tests and opt-in Noise only,
+a private adapter supplies Snow's X25519 operations from patched Dalek.
+Snow's ring resolver supplies randomness, SHA-256 and ChaCha20-Poly1305.
+All 15 focused Noise tests passed, including the original transcript,
+frame transport and randomness failure. The workspace, fixture and fuzz
+audits and the dependency policy passed. Both crates retain registry
+identities for subsequent advisory checks.
+
+Development also updates h2 to 0.4.21 and bytes to 1.12.2 across their
+active lockfiles. The upstream fixes include receive-window credit handling
+and buffer ordering. Thirteen focused H2 relay tests passed. Both package
+jobs include published 1.2.5 alongside the five previous Stable releases.
+[h2 release](https://github.com/hyperium/h2/releases/tag/v0.4.21)
+and [bytes release](https://github.com/tokio-rs/bytes/releases/tag/v1.12.2).
+
+1.2.5 remains the public CLI release. The reported dependency is absent
+from both shipped programs, and the transport maintenance can ship with
+the next planned release. Field operation and the 72-hour soak remain unverified.
 
 ## Maverick 1.2.5
 

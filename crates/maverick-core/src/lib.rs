@@ -23,6 +23,8 @@ pub mod h2_io;
 pub mod h3_channel;
 #[cfg(feature = "noise-experimental")]
 pub mod noise;
+#[cfg(any(test, feature = "noise-experimental"))]
+mod noise_resolver;
 pub mod padding;
 pub mod replay;
 pub mod tun;

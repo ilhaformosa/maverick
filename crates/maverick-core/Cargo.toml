@@ -12,12 +12,13 @@ h2-io = ["dep:h2", "dep:tokio"]
 browser-tls = []
 ech = []
 hpke-experimental = []
-noise-experimental = ["dep:snow"]
+noise-experimental = ["dep:snow", "dep:curve25519-dalek"]
 ml-kem-hybrid = []
 
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
+curve25519-dalek = { workspace = true, optional = true }
 h2 = { workspace = true, optional = true }
 hkdf.workspace = true
 hmac.workspace = true
@@ -34,6 +35,7 @@ tokio = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [dev-dependencies]
+curve25519-dalek.workspace = true
 criterion.workspace = true
 proptest.workspace = true
 serde_json.workspace = true

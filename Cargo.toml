@@ -9,6 +9,7 @@ members = [
   "crates/maverick-sdk",
   "crates/maverick-tests",
 ]
+exclude = ["vendor/snow-0.10.0"]
 resolver = "2"
 
 [workspace.package]
@@ -58,7 +59,7 @@ smoltcp = { version = "=0.14.0", default-features = false, features = [
   "socket-tcp-reno",
   "socket-udp",
 ] }
-snow = { version = "0.10", default-features = false, features = ["default-resolver", "std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
+snow = { path = "vendor/snow-0.10.0", version = "=0.10.0", default-features = false, features = ["default-resolver", "std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

@@ -10,6 +10,7 @@ on:
       - "Cargo.toml"
       - "crates/**/Cargo.toml"
       - "crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.lock"
+      - "vendor/snow-0.10.0/**"
       - "fuzz/Cargo.toml"
       - "fuzz/Cargo.lock"
       - ".github/workflows/fuzz.yml"

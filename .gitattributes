@@ -1,2 +1,6 @@
 # Archived scripts are retained as historical provenance, not active project code.
 scripts/archive/** linguist-documentation
+
+vendor/snow-0.10.0/** linguist-vendored
+# Preserve the final blank line in the original upstream license.
+vendor/snow-0.10.0/LICENSE-APACHE whitespace=-blank-at-eof

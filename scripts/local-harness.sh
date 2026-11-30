@@ -17,7 +17,8 @@ if [[ -z "$cargo_bin" ]]; then
 fi
 
 echo "==> formatting"
-"$cargo_bin" fmt --all -- --check
+# From the virtual workspace root, check every member and preserve vendored source bytes.
+"$cargo_bin" fmt --check
 
 echo "==> clippy"
 "$cargo_bin" clippy --workspace --all-targets -- -D warnings
@@ -30,6 +31,9 @@ echo "==> B-002-S2 synthetic replay verifier"
 
 echo "==> Rust tests"
 "$cargo_bin" test --workspace
+
+echo "==> optional Noise handshake and published transcript"
+"$cargo_bin" test --locked -p maverick-core --features noise-experimental --lib noise
 
 echo "==> runnable public SDK example"
 "$cargo_bin" run --locked --quiet -p maverick-sdk --example connector_loopback -- h2

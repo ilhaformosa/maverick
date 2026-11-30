@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-core"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "base64",
  "bytes",

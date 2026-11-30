@@ -9,6 +9,17 @@ independently reviewing and testing Stable tooling before field qualification,
 while freezing protocol/SDK scope. This does not move the publication decision
 or authorize a release tag, deployment or GitHub Release.
 
+## Owner decision for dependency patch 1.2.6
+
+The owner authorized release from `0a7efe9` after checking h2 0.4.21 and
+bytes 1.12.2 in the dependency inventories accompanying both native
+archives. On Apple Silicon macOS and native Linux x86_64, exercise mixed
+client/server pairs with published 1.2.5, a two-sided upgrade and fresh
+TCP and UDP transfers after restoring both saved programs and private
+configurations. Publish the six files from the qualified main revision
+after PR merge, exact-commit approval and an annotated tag. Real-network
+testing and the 72-hour soak remain deferred.
+
 ## Owner decision for patch 1.2.5
 
 The owner authorized 1.2.5 from `bdaaf0c` after qualification of the native

@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use bytes::{Bytes, BytesMut};
-use futures::{future::poll_fn, stream::FuturesUnordered, StreamExt};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use http::{HeaderMap, HeaderValue};
 use maverick_core::config::ServerEgressPolicyConfig;
 use maverick_core::frame::{ErrorCode, Frame, FrameType, OpenTcpPayload, UdpPacketPayload};
@@ -9,6 +9,7 @@ use maverick_core::padding::{RuntimeCoverTraffic, RuntimePadding};
 use std::collections::VecDeque;
 use std::error::Error as StdError;
 use std::fmt;
+use std::future::poll_fn;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -1028,7 +1029,7 @@ mod tests {
     };
     use anyhow::Result;
     use bytes::{Bytes, BytesMut};
-    use futures::poll;
+    use futures_util::poll;
     use maverick_core::config::ServerEgressPolicyConfig;
     use maverick_core::frame::{Frame, FrameType, OpenTcpPayload, TargetAddr, UdpPacketPayload};
     use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame};

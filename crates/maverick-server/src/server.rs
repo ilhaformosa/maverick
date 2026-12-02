@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bytes::{Bytes, BytesMut};
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use h2::server::SendResponse;
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use maverick_core::auth::{
@@ -628,7 +628,7 @@ fn serve_h2<T>(
     pre_auth_permit: PreAuthPermit,
     channel_binding: Option<TlsChannelBinding>,
     protected_outer: bool,
-) -> futures::future::BoxFuture<'static, Result<()>>
+) -> futures_util::future::BoxFuture<'static, Result<()>>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -1712,7 +1712,7 @@ async fn ws_send_frame_with_policy<W>(
     policy: &relay::TunnelRelayPolicy,
 ) -> Result<()>
 where
-    W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    W: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
     let mut emission = relay::PaddingEmission::default();
     if let Some(padding_frame) =
@@ -1752,7 +1752,7 @@ async fn relay_ws_target_and_tunnel<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    use futures::future::Either;
+    use futures_util::future::Either;
     let flow_id = flow.id;
     let (mut sink, mut messages) = ws.split();
     let (mut target_read, mut target_write) = target.into_split();

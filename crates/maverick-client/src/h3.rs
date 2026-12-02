@@ -420,7 +420,7 @@ impl NativeUdpAssociation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::poll;
+    use futures_util::poll;
     use maverick_core::auth::{ClientHello, ServerHello};
     use maverick_core::config::{
         ClientAdvancedConfig, ClientServerConfig, LocalConfig, Mode, ShapingConfig, Socks5Config,

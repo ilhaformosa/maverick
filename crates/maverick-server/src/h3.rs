@@ -694,7 +694,7 @@ async fn serve_native_udp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::poll;
+    use futures_util::poll;
     use maverick_core::{frame::TargetAddr, Mode};
     use std::task::Poll;
     use tokio::time::{advance, Instant};

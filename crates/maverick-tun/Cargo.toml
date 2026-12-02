@@ -7,7 +7,7 @@ repository.workspace = true
 
 [dependencies]
 bytes.workspace = true
-futures.workspace = true
+futures-util.workspace = true
 rand.workspace = true
 smoltcp.workspace = true
 thiserror.workspace = true

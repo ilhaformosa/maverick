@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant as StdInstant};
 
 use bytes::Bytes;
-use futures::FutureExt;
+use futures_util::FutureExt;
 use smoltcp::iface::{Config as InterfaceConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::socket::{tcp, udp};
 use smoltcp::time::Instant;
@@ -3406,7 +3406,7 @@ mod tests {
             control,
         } = association;
         let mut cancelled_wait = Box::pin(rx.recv());
-        assert!(futures::poll!(&mut cancelled_wait).is_pending());
+        assert!(futures_util::poll!(&mut cancelled_wait).is_pending());
         drop(cancelled_wait);
 
         harness

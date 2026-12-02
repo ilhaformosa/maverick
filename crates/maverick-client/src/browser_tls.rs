@@ -48,14 +48,16 @@ impl CertificateCompressor for BrotliCertificateDecompressor {
     where
         W: std::io::Write,
     {
-        use brotli::{BrotliDecompressStream, BrotliResult, BrotliState, HeapAlloc};
+        use brotli_decompressor::{
+            BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc,
+        };
 
         // Certificate compression uses RFC 7932 Brotli, not the large-window
         // extension. An output limit alone does not bound the decoder's window.
         let mut state = BrotliState::new_strict(
-            HeapAlloc::default(),
-            HeapAlloc::default(),
-            HeapAlloc::default(),
+            StandardAlloc::default(),
+            StandardAlloc::default(),
+            StandardAlloc::default(),
         );
         let (mut available_in, mut input_offset, mut total_out) = (input.len(), 0, 0);
         let mut buffer = [0; 4096];

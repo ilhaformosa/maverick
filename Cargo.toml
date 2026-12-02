@@ -27,7 +27,7 @@ brotli-decompressor = "6.3.2"
 clap = { version = "4", features = ["derive"] }
 curve25519-dalek = { version = "5.1.0", default-features = false }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
-futures = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await", "sink"] }
 h2 = "0.4.21"
 hkdf = "0.13"
 hmac = "0.13"

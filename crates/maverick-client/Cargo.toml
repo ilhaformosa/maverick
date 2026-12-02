@@ -23,7 +23,7 @@ base64.workspace = true
 boring = { workspace = true, optional = true }
 brotli-decompressor = { workspace = true, optional = true }
 bytes.workspace = true
-futures.workspace = true
+futures-util.workspace = true
 h2.workspace = true
 http.workspace = true
 maverick-core = { path = "../maverick-core", default-features = false, features = ["h2-io"] }

@@ -14,7 +14,7 @@ ech = ["maverick-core/ech"]
 anyhow.workspace = true
 boring = { workspace = true, optional = true }
 bytes.workspace = true
-futures.workspace = true
+futures-util.workspace = true
 h2.workspace = true
 http.workspace = true
 http-body-util.workspace = true

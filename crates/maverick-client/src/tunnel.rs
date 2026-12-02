@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use bytes::{Bytes, BytesMut};
-use futures::{future::poll_fn, SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use http::Request;
 use maverick_core::auth::{
     ClientHello, ClientHelloV2, ClientHelloV2Params, ServerHello, ServerHelloV2, TlsChannelBinding,
@@ -13,6 +13,7 @@ use maverick_core::frame::{Frame, FrameType, DEFAULT_MAX_FRAME_SIZE, MAX_NEGOTIA
 use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame};
 use maverick_core::padding::{RuntimeBatcher, RuntimeCoverTraffic, RuntimePadding};
 use maverick_core::{ClientConfig, SecretString};
+use std::future::poll_fn;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 

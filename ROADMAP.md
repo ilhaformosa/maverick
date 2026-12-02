@@ -19,6 +19,9 @@ and the native recovery jobs cover Stable releases through 1.2.5.
 | 2 | Check newly published advisories daily on main. | Verify the daily UTC schedule, the pull-request and manual triggers, and run the existing dependency workflow on the merged commit. |
 | 3 | Add public 1.2.6 to both native package recovery jobs. | Pin the tagged commit and both public archive digests. On Apple Silicon and Linux x86_64, test six routes with the original pair, both mixed directions, both upgraded and both restored. Compare restored programs and YAML with backups and require fresh TCP and UDP transfers. Retain every previous Stable baseline and the Beta.4 drill. |
 
+The [development results](STATUS.md#dependency-maintenance-after-126)
+record the dependency comparison, local recovery check and release decision.
+
 ## 1.2.6 native package qualification
 
 Candidate `f03d08f` packages the dependency updates from `0a7efe9`.
@@ -58,9 +61,8 @@ prioritizes the failing security check and updates with testable effects.
 
 The [development record](STATUS.md#dependency-maintenance-after-125) gives
 the verification that preceded 1.2.6 packaging.
-When Snow publishes a built-in resolver compatible with patched Dalek,
-re-evaluate the small X25519 adapter against the same Noise tests. A field trial
-and the 72-hour soak still require a separately authorized environment.
+The 1.2.6 maintenance follow-up above records the Snow 0.10.3 provider review.
+A field trial and the 72-hour soak still require a separately authorized environment.
 
 ## 1.2.5 native package qualification
 

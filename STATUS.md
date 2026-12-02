@@ -24,8 +24,19 @@ handshake and transport bytes retain their original Snow 0.10.0 provenance.
 Both public 1.2.6 CLI inventories exclude Snow. Users who build the optional
 Noise feature from source can take the patched dependency from main.
 1.2.6 remains the public CLI release. The native recovery gate now pins
-the 1.2.6 archives alongside all earlier Stable releases.
+the 1.2.6 archives alongside all earlier Stable releases. On Apple Silicon,
+the development package at `6fdc421` passed all 30 loopback cases with
+public 1.2.6, including fresh transfers after restoring both programs and
+private YAML. All 15 focused Noise tests passed. The generated macOS and
+Linux inventories matched all 207 and 209 public components respectively,
+including every dependency edge.
 [Maintenance plan and acceptance](ROADMAP.md#dependency-maintenance-after-126).
+
+Separately, the two historical comparison locks retain their original
+inputs. The quiche P1 lock passed the advisory check. Its unpublished
+fixture manifest lacks a license field when checked against the product
+license policy. The archived smoltcp lock still flags etherparse 0.20.3
+and heapless 0.9.3. Reassess these inputs before reusing the experiments.
 
 ## Maverick 1.2.6
 

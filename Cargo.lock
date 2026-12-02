@@ -1466,6 +1466,7 @@ dependencies = [
  "base64",
  "boring",
  "brotli",
+ "brotli-decompressor",
  "bytes",
  "futures",
  "h2",

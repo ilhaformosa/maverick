@@ -11,7 +11,7 @@ experimental-h3 = ["maverick-core/experimental-h3", "browser-tls", "dep:maverick
 browser-tls = [
   "maverick-core/browser-tls",
   "dep:boring",
-  "dep:brotli",
+  "dep:brotli-decompressor",
   "dep:tokio-boring",
 ]
 ech = ["maverick-core/ech"]
@@ -21,7 +21,7 @@ tun-runtime = ["dep:maverick-tun", "dep:tokio-util"]
 anyhow.workspace = true
 base64.workspace = true
 boring = { workspace = true, optional = true }
-brotli = { workspace = true, optional = true }
+brotli-decompressor = { workspace = true, optional = true }
 bytes.workspace = true
 futures.workspace = true
 h2.workspace = true
@@ -42,6 +42,7 @@ tracing.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+brotli.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

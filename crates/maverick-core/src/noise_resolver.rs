@@ -1,5 +1,5 @@
-//! Snow 0.10's built-in X25519 backend requires Dalek 4.x. Use the same
-//! Montgomery operations from patched Dalek for the optional Noise suite.
+//! The optional Noise suite keeps its X25519 private key in zeroizing
+//! storage and uses ring for randomness, hashing and encryption.
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use snow::params::{CipherChoice, DHChoice, HashChoice};
 use snow::resolvers::{CryptoResolver, RingResolver};

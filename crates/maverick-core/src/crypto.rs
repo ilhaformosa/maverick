@@ -679,11 +679,29 @@ mod tests {
         let actual = snow_noise_xx_h2_case_json();
         let cases = json["cases"].as_array().expect("vector cases");
         assert!(!cases.is_empty(), "Noise vector cases must not be empty");
-        let expected = cases
+        let mut expected = cases
             .iter()
             .find(|case| case["id"] == actual["id"])
-            .expect("checked-in Snow Noise XX vector case");
-        assert_eq!(expected, &actual);
+            .expect("checked-in Snow Noise XX vector case")
+            .as_object()
+            .expect("vector object")
+            .clone();
+        // The stored transcript was generated with Snow 0.10.0.
+        let origin = expected.remove("implementation").expect("vector origin");
+        assert_eq!(origin, json["source"]["implementation"]);
+        assert_eq!(
+            origin,
+            serde_json::json!({
+                "name": "snow",
+                "version": "0.10.0",
+                "crate": "https://crates.io/crates/snow/0.10.0",
+                "docs": "https://docs.rs/snow/",
+                "repository": "https://github.com/mcginty/snow",
+                "license": "Apache-2.0 OR MIT",
+                "formal_human_review": "not_performed"
+            })
+        );
+        assert_eq!(serde_json::Value::Object(expected), actual);
     }
 
     #[test]
@@ -883,15 +901,6 @@ mod tests {
 
         serde_json::json!({
             "id": "snow_xx25519_chachapoly_sha256_h2_empty_payloads_v1",
-            "implementation": {
-                "name": "snow",
-                "version": "0.10.0",
-                "crate": "https://crates.io/crates/snow/0.10.0",
-                "docs": "https://docs.rs/snow/",
-                "repository": "https://github.com/mcginty/snow",
-                "license": "Apache-2.0 OR MIT",
-                "formal_human_review": "not_performed"
-            },
             "noise_name": "Noise_XX_25519_ChaChaPoly_SHA256",
             "transport_context": "h2",
             "deterministic_rng": {

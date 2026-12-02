@@ -59,7 +59,7 @@ smoltcp = { version = "=0.14.0", default-features = false, features = [
   "socket-tcp-reno",
   "socket-udp",
 ] }
-snow = { version = "0.10", default-features = false, features = ["ring-resolver"] }
+snow = { version = "0.10.3", default-features = false, features = ["ring-resolver"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

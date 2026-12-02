@@ -1,10 +1,42 @@
 # Maverick Status
 
-Date: 2026-12-01
+Date: 2026-12-02
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
+
+## Dependency maintenance after 1.2.6
+
+The December 2 advisory check identified Snow 0.10.0 in the workspace
+lock at `78aa299`. Development now requires Snow 0.10.3 for core tests
+and opt-in Noise. This includes the upstream handshake-state fix. The
+workspace, maintained H3 fixture and fuzz dependency checks passed after
+the upgrade. None of the four other tracked lockfiles contains Snow.
+[RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0626.html)
+and [upstream patch notes](https://github.com/mcginty/snow/releases/tag/v0.10.3).
+
+Snow 0.10.3 supports Dalek 5.1. Its built-in X25519 provider stores its
+private key in an ordinary array. Maverick retains its existing provider
+to erase that key on drop and propagate random-source errors. The checked-in
+handshake and transport bytes retain their original Snow 0.10.0 provenance.
+
+Both public 1.2.6 CLI inventories exclude Snow. Users who build the optional
+Noise feature from source can take the patched dependency from main.
+1.2.6 remains the public CLI release. The native recovery gate now pins
+the 1.2.6 archives alongside all earlier Stable releases. On Apple Silicon,
+the development package at `6fdc421` passed all 30 loopback cases with
+public 1.2.6, including fresh transfers after restoring both programs and
+private YAML. All 15 focused Noise tests passed. The generated macOS and
+Linux inventories matched all 207 and 209 public components respectively,
+including every dependency edge.
+[Maintenance plan and acceptance](ROADMAP.md#dependency-maintenance-after-126).
+
+Separately, the two historical comparison locks retain their original
+inputs. The quiche P1 lock passed the advisory check. Its unpublished
+fixture manifest lacks a license field when checked against the product
+license policy. The archived smoltcp lock still flags etherparse 0.20.3
+and heapless 0.9.3. Reassess these inputs before reusing the experiments.
 
 ## Maverick 1.2.6
 

@@ -37,7 +37,6 @@ use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tracing_subscriber::EnvFilter;
-use url::Url;
 
 #[derive(Debug, Parser)]
 #[command(name = "maverick", version, about = "Maverick privacy proxy prototype")]
@@ -251,7 +250,7 @@ enum ConfigUriCommand {
         #[arg(long)]
         qr: bool,
     },
-    /// Parse, validate, or explicitly materialize a profile URI.
+    /// Import a canonical maverick://profile/v1?... link. Re-export older noncanonical links from the original client YAML with Maverick 1.2.6.
     Import {
         #[arg(
             long,
@@ -2047,6 +2046,7 @@ struct ProfileUri {
 
 const INVALID_PROFILE_URI_QUERY: &str = "invalid profile URI query";
 const INVALID_PROFILE_URI: &str = "invalid profile URI";
+const PROFILE_V1_FORMAT_HINT: &str = "expected profile URI version 1 (maverick://profile/v1?...). Re-export the original client YAML with Maverick 1.2.6.";
 const PROFILE_URI_MAX_BYTES: usize = 16 * 1024;
 
 fn export_config_uri(path: &Path, include_secret: bool, qr: bool) -> Result<()> {
@@ -2213,12 +2213,25 @@ fn read_profile_uri_from_stdin() -> Result<String> {
 }
 
 fn profile_uri_contains_secret(uri: &str) -> bool {
-    let raw_detected = uri.contains("secret=") || uri.contains("secret%3D");
-    let decoded_detected = match Url::parse(uri) {
-        Ok(url) => url.password().is_some() || url.query_pairs().any(|(key, _)| key == "secret"),
-        Err(_) => false,
-    };
-    raw_detected || decoded_detected
+    if uri.contains("secret=") || uri.contains("secret%3D") {
+        return true;
+    }
+    let uri = profile_text_for_warning(uri);
+    let before_fragment = uri.split('#').next().unwrap_or_default();
+    let (location, query) = before_fragment
+        .split_once('?')
+        .unwrap_or((before_fragment, ""));
+    let password = location.split_once(':').is_some_and(|(_, rest)| {
+        let authority = rest
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or_default();
+        authority
+            .rsplit_once('@')
+            .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+    });
+    password || form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "secret")
 }
 
 #[cfg(target_os = "macos")]
@@ -2526,42 +2539,35 @@ fn yaml_double_quoted(value: &str) -> String {
 impl ProfileUri {
     fn parse(input: &str) -> Result<Self> {
         let input = normalize_profile_uri_payload(input)?;
-        validate_profile_uri_input(input)?;
-        let url = Url::parse(input).context("parse profile URI")?;
-        anyhow::ensure!(url.scheme() == "maverick", "URI scheme must be maverick");
-        anyhow::ensure!(
-            url.host_str() == Some("profile") && url.path() == "/v1",
-            "unsupported Maverick profile URI version"
-        );
-        validate_profile_uri_v1_envelope(&url)?;
-        validate_profile_uri_v1_query(&url)?;
-        let server = required_profile_query(&url, "server")?;
-        let server_name = required_profile_query(&url, "name")?;
-        let tunnel_path = required_profile_query(&url, "path")?;
+        let query = profile_v1_query(input)?;
+        validate_profile_uri_v1_query(query)?;
+        let server = required_profile_query(query, "server")?;
+        let server_name = required_profile_query(query, "name")?;
+        let tunnel_path = required_profile_query(query, "path")?;
         anyhow::ensure!(
             tunnel_path.starts_with('/'),
             "profile path must start with '/'"
         );
-        let mode = parse_mode(&required_profile_query(&url, "mode")?)?;
-        let experimental_h3 = parse_bool_query(&url, "experimental_h3")?.unwrap_or(false);
+        let mode = parse_mode(&required_profile_query(query, "mode")?)?;
+        let experimental_h3 = parse_bool_query(query, "experimental_h3")?.unwrap_or(false);
         if experimental_h3 {
             return Err(anyhow::Error::new(maverick_core::Error::Config(
                 "advanced.experimental_h3=true is retired for config version 1".into(),
             )));
         }
-        let credential_id = optional_profile_query(&url, "credential_id")?;
+        let credential_id = optional_profile_query(query, "credential_id")?;
         if credential_id.as_deref() == Some("") {
             anyhow::bail!("credential_id must not be empty");
         }
-        let secret = optional_profile_query(&url, "secret")?
+        let secret = optional_profile_query(query, "secret")?
             .map(SecretString::new)
             .transpose()?;
-        let cert_pin = optional_profile_query(&url, "cert_pin")?;
+        let cert_pin = optional_profile_query(query, "cert_pin")?;
         if let Some(pin) = &cert_pin {
             validate_profile_cert_pin(pin)?;
         }
-        let experimental_ech = parse_bool_query(&url, "experimental_ech")?.unwrap_or(false);
-        let experimental_tun = parse_bool_query(&url, "experimental_tun")?.unwrap_or(false);
+        let experimental_ech = parse_bool_query(query, "experimental_ech")?.unwrap_or(false);
+        let experimental_tun = parse_bool_query(query, "experimental_tun")?.unwrap_or(false);
         anyhow::ensure!(
             !experimental_ech,
             "experimental_ech is not supported by this binary"
@@ -2581,33 +2587,30 @@ impl ProfileUri {
     }
 
     fn to_uri(&self) -> String {
-        let mut url = Url::parse("maverick://profile/v1").expect("static URI is valid");
-        {
-            let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("server", &self.server);
-            pairs.append_pair("name", &self.server_name);
-            pairs.append_pair("path", &self.tunnel_path);
-            pairs.append_pair("mode", mode_name(self.mode));
-            if let Some(credential_id) = &self.credential_id {
-                pairs.append_pair("credential_id", credential_id);
-            }
-            if let Some(secret) = &self.secret {
-                pairs.append_pair("secret", secret.expose_secret());
-            }
-            if let Some(cert_pin) = &self.cert_pin {
-                pairs.append_pair("cert_pin", cert_pin);
-            }
-            if self.experimental_h3 {
-                pairs.append_pair("experimental_h3", "true");
-            }
-            if self.experimental_ech {
-                pairs.append_pair("experimental_ech", "true");
-            }
-            if self.experimental_tun {
-                pairs.append_pair("experimental_tun", "true");
-            }
+        let mut pairs = profile_uri_serializer();
+        pairs.append_pair("server", &self.server);
+        pairs.append_pair("name", &self.server_name);
+        pairs.append_pair("path", &self.tunnel_path);
+        pairs.append_pair("mode", mode_name(self.mode));
+        if let Some(credential_id) = &self.credential_id {
+            pairs.append_pair("credential_id", credential_id);
         }
-        url.to_string()
+        if let Some(secret) = &self.secret {
+            pairs.append_pair("secret", secret.expose_secret());
+        }
+        if let Some(cert_pin) = &self.cert_pin {
+            pairs.append_pair("cert_pin", cert_pin);
+        }
+        if self.experimental_h3 {
+            pairs.append_pair("experimental_h3", "true");
+        }
+        if self.experimental_ech {
+            pairs.append_pair("experimental_ech", "true");
+        }
+        if self.experimental_tun {
+            pairs.append_pair("experimental_tun", "true");
+        }
+        pairs.finish()
     }
 
     fn to_client_config(&self) -> Result<ClientConfig> {
@@ -2652,29 +2655,6 @@ impl ProfileUri {
     }
 }
 
-fn validate_profile_uri_input(input: &str) -> Result<()> {
-    anyhow::ensure!(input.len() <= PROFILE_URI_MAX_BYTES, INVALID_PROFILE_URI);
-    anyhow::ensure!(
-        !profile_uri_authority_has_userinfo_or_port_syntax(input),
-        INVALID_PROFILE_URI
-    );
-    let Some((_, query_and_fragment)) = input.split_once('?') else {
-        return Ok(());
-    };
-    let query = query_and_fragment
-        .split_once('#')
-        .map_or(query_and_fragment, |(query, _)| query);
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        anyhow::ensure!(
-            profile_uri_query_component_is_lossless(key)
-                && profile_uri_query_component_is_lossless(value),
-            INVALID_PROFILE_URI
-        );
-    }
-    Ok(())
-}
-
 fn profile_uri_query_component_is_lossless(component: &str) -> bool {
     let encoded = component.as_bytes();
     let mut decoded = Vec::with_capacity(encoded.len());
@@ -2710,30 +2690,55 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-fn validate_profile_uri_v1_envelope(url: &Url) -> Result<()> {
+fn profile_uri_serializer() -> form_urlencoded::Serializer<'static, String> {
+    const PREFIX: &str = "maverick://profile/v1?";
+    form_urlencoded::Serializer::for_suffix(PREFIX.to_owned(), PREFIX.len())
+}
+
+// Inspect even malformed argv input for credentials before reporting an import error.
+fn profile_text_for_warning(input: &str) -> std::borrow::Cow<'_, str> {
+    let input = input.trim_matches(|c: char| c <= ' ');
+    if input.contains(['\t', '\r', '\n']) {
+        input.replace(['\t', '\r', '\n'], "").into()
+    } else {
+        input.into()
+    }
+}
+
+fn profile_v1_query(input: &str) -> Result<&str> {
+    anyhow::ensure!(input.len() <= PROFILE_URI_MAX_BYTES, INVALID_PROFILE_URI);
+    anyhow::ensure!(!input.chars().any(char::is_control), PROFILE_V1_FORMAT_HINT);
+    let (scheme, rest) = input.split_once(':').context("parse profile URI")?;
     anyhow::ensure!(
-        url.username().is_empty()
-            && url.password().is_none()
-            && url.port().is_none()
-            && url.fragment().is_none(),
-        INVALID_PROFILE_URI
+        scheme.eq_ignore_ascii_case("maverick"),
+        "URI scheme must be maverick"
     );
-    Ok(())
+    anyhow::ensure!(!rest.contains('#'), INVALID_PROFILE_URI);
+    let (location, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let location = location
+        .strip_prefix("//")
+        .context(PROFILE_V1_FORMAT_HINT)?;
+    let (authority, path) = location.split_once('/').unwrap_or((location, ""));
+    anyhow::ensure!(!authority.contains(['@', ':']), INVALID_PROFILE_URI);
+    anyhow::ensure!(
+        authority == "profile" && path == "v1",
+        PROFILE_V1_FORMAT_HINT
+    );
+    // Form decoding is lossy on malformed escapes or UTF-8. Reject those first.
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        anyhow::ensure!(
+            profile_uri_query_component_is_lossless(key)
+                && profile_uri_query_component_is_lossless(value),
+            INVALID_PROFILE_URI
+        );
+    }
+    Ok(query)
 }
 
-fn profile_uri_authority_has_userinfo_or_port_syntax(input: &str) -> bool {
-    let Some((_, after_scheme)) = input.split_once("://") else {
-        return false;
-    };
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    after_scheme[..authority_end].contains(['@', ':'])
-}
-
-fn validate_profile_uri_v1_query(url: &Url) -> Result<()> {
+fn validate_profile_uri_v1_query(query: &str) -> Result<()> {
     let mut seen = 0_u16;
-    for (key, _) in url.query_pairs() {
+    for (key, _) in form_urlencoded::parse(query.as_bytes()) {
         let bit = match key.as_ref() {
             "server" => 1 << 0,
             "name" => 1 << 1,
@@ -2765,26 +2770,26 @@ fn normalize_profile_uri_payload(input: &str) -> Result<&str> {
     Ok(uri)
 }
 
-fn required_query(url: &Url, key: &str) -> Result<String> {
-    optional_query(url, key)
+fn required_query(query: &str, key: &str) -> Result<String> {
+    optional_query(query, key)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow::anyhow!("missing required query field: {key}"))
 }
 
-fn required_profile_query(url: &Url, key: &str) -> Result<String> {
-    let value = required_query(url, key)?;
+fn required_profile_query(query: &str, key: &str) -> Result<String> {
+    let value = required_query(query, key)?;
     validate_profile_query_value(key, &value)?;
     Ok(value)
 }
 
-fn optional_query(url: &Url, key: &str) -> Option<String> {
-    url.query_pairs()
+fn optional_query(query: &str, key: &str) -> Option<String> {
+    form_urlencoded::parse(query.as_bytes())
         .find(|(field, _)| field == key)
         .map(|(_, value)| value.into_owned())
 }
 
-fn optional_profile_query(url: &Url, key: &str) -> Result<Option<String>> {
-    let Some(value) = optional_query(url, key) else {
+fn optional_profile_query(query: &str, key: &str) -> Result<Option<String>> {
+    let Some(value) = optional_query(query, key) else {
         return Ok(None);
     };
     validate_profile_query_value(key, &value)?;
@@ -2799,8 +2804,8 @@ fn validate_profile_query_value(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn parse_bool_query(url: &Url, key: &str) -> Result<Option<bool>> {
-    optional_query(url, key)
+fn parse_bool_query(query: &str, key: &str) -> Result<Option<bool>> {
+    optional_query(query, key)
         .map(|value| match value.as_str() {
             "true" => Ok(true),
             "false" => Ok(false),
@@ -3749,6 +3754,8 @@ mod tests {
         assert!(profile_uri_contains_secret(&malformed_raw));
         assert!(profile_uri_contains_secret(&malformed_raw_encoded_equals));
         assert!(profile_uri_contains_secret(&password));
+        assert!(profile_uri_contains_secret("maverick://user:@profile/v1"));
+        assert!(profile_uri_contains_secret("relative?%73ecret=example"));
         assert_eq!(
             ProfileUri::parse(&password).unwrap_err().to_string(),
             INVALID_PROFILE_URI
@@ -4753,6 +4760,38 @@ maverick://profile/v1?server=b.example%3A443&name=b.example&path=%2Fassets%2Fupl
     }
 
     #[test]
+    fn profile_uri_requires_literal_v1_location() {
+        let query = "?server=example.com%3A443&name=example.com&path=%2Fx&mode=auto";
+        let canonical = format!("maverick://profile/v1{query}");
+        let uppercase_scheme = format!("MAVERICK://profile/v1{query}");
+        assert_eq!(
+            ProfileUri::parse(&uppercase_scheme).unwrap().to_uri(),
+            canonical
+        );
+        for prefix in [
+            "maverick://profile/./v1",
+            "maverick://profile/other/../v1",
+            "maverick://profile/%2e/v1",
+            "maverick://profile/other/.%2E/v1",
+            "maverick://pro\tfile/v1",
+            "maverick://pro\rfile/v1",
+            "maverick://PROFILE/v1",
+            "maverick://profile//v1",
+            "maverick://profile/%76%31",
+            "maverick://profile/v1/",
+        ] {
+            let err = ProfileUri::parse(&format!("{prefix}{query}")).unwrap_err();
+            assert_eq!(err.to_string(), PROFILE_V1_FORMAT_HINT);
+        }
+        assert_eq!(
+            ProfileUri::parse(&canonical.replace("example.com", "example.\tcom"))
+                .unwrap_err()
+                .to_string(),
+            PROFILE_V1_FORMAT_HINT
+        );
+    }
+
+    #[test]
     fn profile_uri_v1_rejects_ambiguous_outer_envelopes() {
         let query = "?server=example.com%3A443&name=example.com&path=%2Fassets%2Fupload&mode=auto";
         let cases = [
@@ -4972,20 +5011,17 @@ maverick://profile/v1?server=b.example%3A443&name=b.example&path=%2Fassets%2Fupl
         ];
 
         for (duplicate_key, duplicate_value) in cases {
-            let mut url = Url::parse("maverick://profile/v1").unwrap();
-            {
-                let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("server", "first.example:443");
-                pairs.append_pair("name", "first.example");
-                pairs.append_pair("path", "/first");
-                pairs.append_pair("mode", "auto");
-                if !matches!(duplicate_key, "server" | "name" | "path" | "mode") {
-                    pairs.append_pair(duplicate_key, "first");
-                }
-                pairs.append_pair(duplicate_key, duplicate_value);
+            let mut pairs = profile_uri_serializer();
+            pairs.append_pair("server", "first.example:443");
+            pairs.append_pair("name", "first.example");
+            pairs.append_pair("path", "/first");
+            pairs.append_pair("mode", "auto");
+            if !matches!(duplicate_key, "server" | "name" | "path" | "mode") {
+                pairs.append_pair(duplicate_key, "first");
             }
+            pairs.append_pair(duplicate_key, duplicate_value);
 
-            let err = ProfileUri::parse(url.as_str()).unwrap_err();
+            let err = ProfileUri::parse(&pairs.finish()).unwrap_err();
             assert_eq!(
                 err.to_string(),
                 INVALID_PROFILE_URI_QUERY,
@@ -5025,17 +5061,14 @@ maverick://profile/v1?server=b.example%3A443&name=b.example&path=%2Fassets%2Fupl
         ];
 
         for (unknown_key, unknown_value) in cases {
-            let mut url = Url::parse("maverick://profile/v1").unwrap();
-            {
-                let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("server", "example.com:443");
-                pairs.append_pair("name", "example.com");
-                pairs.append_pair("path", "/assets/upload");
-                pairs.append_pair("mode", "auto");
-                pairs.append_pair(&unknown_key, &unknown_value);
-            }
+            let mut pairs = profile_uri_serializer();
+            pairs.append_pair("server", "example.com:443");
+            pairs.append_pair("name", "example.com");
+            pairs.append_pair("path", "/assets/upload");
+            pairs.append_pair("mode", "auto");
+            pairs.append_pair(&unknown_key, &unknown_value);
 
-            let err = ProfileUri::parse(url.as_str()).unwrap_err().to_string();
+            let err = ProfileUri::parse(&pairs.finish()).unwrap_err().to_string();
             assert_eq!(err, INVALID_PROFILE_URI_QUERY);
             assert!(!err.contains(private_marker));
             assert!(!err.contains('\n'));

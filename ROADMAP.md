@@ -1,9 +1,23 @@
 # Maverick Roadmap
 
-Date: 2026-12-01
+Date: 2026-12-02
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Dependency maintenance after 1.2.6
+
+Starting at `78aa299`, the December 1 Snow advisory flags the workspace
+lockfile used by core tests and opt-in Noise. Both published 1.2.6 CLI
+inventories exclude Snow. The existing scheduled audit runs on Mondays
+and the native recovery jobs cover Stable releases through 1.2.5.
+[RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0626.html).
+
+| Priority | Work | Offline or loopback acceptance |
+|---|---|---|
+| 1 | Upgrade Snow to the upstream 0.10.3 patch and re-evaluate its built-in X25519 provider. | Resolve the patched registry package, pass the existing advisory and policy checks, match the original Noise transcript and exercise opt-in handshakes, frame transfer, rejection and random-source failure. Preserve private-key erasure and compare the CLI dependency graphs with the two public 1.2.6 inventories. |
+| 2 | Check newly published advisories daily on main. | Verify the daily UTC schedule, the pull-request and manual triggers, and run the existing dependency workflow on the merged commit. |
+| 3 | Add public 1.2.6 to both native package recovery jobs. | Pin the tagged commit and both public archive digests. On Apple Silicon and Linux x86_64, test six routes with the original pair, both mixed directions, both upgraded and both restored. Compare restored programs and YAML with backups and require fresh TCP and UDP transfers. Retain every previous Stable baseline and the Beta.4 drill. |
 
 ## 1.2.6 native package qualification
 

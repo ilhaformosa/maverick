@@ -84,6 +84,11 @@ systems and explicit authorization.
 
 ## Dependency Gate
 
+The supply-chain workflow checks the workspace, H3 TLS fixture and fuzz
+harness for dependency advisories daily at 03:17 UTC and on relevant pull
+requests. To assess a new advisory against the public CLI, check the
+platform-specific `.cdx.json` files attached to the latest release.
+
 Before publishing a binary or accepting a security-sensitive change, run:
 
 ```sh

@@ -6,6 +6,37 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## Runtime dependency reduction after 1.2.6
+
+At `3b35606`, the CLI uses the upstream strict Brotli decoder with
+its standard allocator. The client and H3 fixture use the encoder for
+tests. The relay and TUN paths use `futures-util` and the standard
+library's `poll_fn`. Each native candidate inventory omits five packages
+present in public 1.2.6: `brotli`, `futures`, `futures-channel`,
+`futures-executor` and `futures-io`. Both inventories retain
+`brotli-decompressor`, `futures-util` and `url`, with no new package
+versions. The workspace lockfile contains 309 third-party package versions,
+down from 313. [Native verification](ROADMAP.md#runtime-dependency-reduction-after-126).
+
+Public 1.2.6 and the Apple Silicon development archive at `cf1ce41`
+gave identical results for 53 profile link samples and eight command-line
+credential warning probes. The comparison covered preview, file output,
+private file permissions, overwrite refusal and re-export of accepted
+files. Two local parser experiments were assessed separately:
+
+- The compatibility-oriented reader agreed with all 53 accept/reject
+  decisions. One rejected relative input had a different error message.
+- A reader requiring the literal v1 path also rejected seven formerly
+  accepted inputs: four dot-segment paths and three inputs with embedded
+  tabs or carriage returns.
+- Both experiments added warnings for two malformed command-line inputs.
+  All 21 samples that public 1.2.6 could write to private YAML could be
+  re-exported by 1.2.6 and imported by either experiment with identical
+  YAML contents and mode 0600.
+
+Choosing a new profile reader is a future decision. The supported CLI
+continues to use `url` and the public release is 1.2.6.
+
 ## Dependency maintenance after 1.2.6
 
 The December 2 advisory check identified Snow 0.10.0 in the workspace

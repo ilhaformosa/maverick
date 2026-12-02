@@ -5,6 +5,25 @@ Date: 2026-12-02
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## Runtime dependency reduction after 1.2.6
+
+Starting at `956cda7`, remove the Brotli encoder from product builds and
+use only the Futures utilities needed by the relay and TUN code. [PR #150](https://github.com/ilhaformosa/maverick/pull/150)
+contains the code and the updated inventory regression counts. Both native
+package jobs compared actual installation archives against the seven public
+Stable releases on loopback. The counts below exclude Maverick's own crates.
+Archive sizes are observed compressed bytes for public 1.2.6 and the PR candidate.
+
+| Native platform | Third-party package versions | Archive bytes | With public 1.2.6 | Across 1.2.0–1.2.6 |
+|---|---:|---:|---:|---:|
+| [Apple Silicon macOS](https://github.com/ilhaformosa/maverick/actions/runs/46868530520/job/143416551748) | 203 → 198 | 7,230,004 → 7,229,319 | 30/30 | 210/210 |
+| [Native Linux x86_64](https://github.com/ilhaformosa/maverick/actions/runs/46868530520/job/143416551691) | 205 → 200 | 8,096,909 → 8,100,222 | 30/30 | 210/210 |
+
+On six routes, both mixed client/server directions, the two-sided upgrade
+and freshly restored 1.2.6 programs and YAML passed bidirectional TCP and
+independent UDP reply checks. See the [merged revision's native package run](https://github.com/ilhaformosa/maverick/actions/runs/46873404647)
+and [dependency and profile comparison](STATUS.md#runtime-dependency-reduction-after-126).
+
 ## Dependency maintenance after 1.2.6
 
 Starting at `78aa299`, the December 1 Snow advisory flags the workspace

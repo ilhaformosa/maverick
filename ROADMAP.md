@@ -9,8 +9,8 @@ contains the execution order, not a second history of completed pull requests.
 
 Starting at `78aa299`, the December 1 Snow advisory flags the workspace
 lockfile used by core tests and opt-in Noise. Both published 1.2.6 CLI
-inventories exclude Snow. The existing scheduled audit runs on Mondays
-and the native recovery jobs cover Stable releases through 1.2.5.
+inventories exclude Snow. At that revision, the scheduled audit ran on Mondays
+and the native recovery jobs covered Stable releases through 1.2.5.
 [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0626.html).
 
 | Priority | Work | Offline or loopback acceptance |
@@ -19,8 +19,21 @@ and the native recovery jobs cover Stable releases through 1.2.5.
 | 2 | Check newly published advisories daily on main. | Verify the daily UTC schedule, the pull-request and manual triggers, and run the existing dependency workflow on the merged commit. |
 | 3 | Add public 1.2.6 to both native package recovery jobs. | Pin the tagged commit and both public archive digests. On Apple Silicon and Linux x86_64, test six routes with the original pair, both mixed directions, both upgraded and both restored. Compare restored programs and YAML with backups and require fresh TCP and UDP transfers. Retain every previous Stable baseline and the Beta.4 drill. |
 
-The [development results](STATUS.md#dependency-maintenance-after-126)
-record the dependency comparison, local recovery check and release decision.
+All three items landed in [PR #148](https://github.com/ilhaformosa/maverick/pull/148).
+The native jobs below tested the packages built at `3346bd0` and compared
+them with the seven public releases. The configuration and credential
+rollover checks and the separate Beta.4 recovery drill also passed.
+
+| Native package | Runtime components matching public 1.2.6 | TCP/UDP cases with 1.2.6 | Across 1.2.0–1.2.6 |
+|---|---:|---:|---:|
+| [Apple Silicon macOS](https://github.com/ilhaformosa/maverick/actions/runs/46844114951/job/143331970806) | 207 | 30/30 | 210/210 |
+| [Linux x86_64](https://github.com/ilhaformosa/maverick/actions/runs/46844114951/job/143331970821) | 209 | 30/30 | 210/210 |
+
+The dependency workflow passed on the merged commit `dc8472a`, including
+advisories, licenses, sources and target-specific package inventories.
+[Main dependency audit](https://github.com/ilhaformosa/maverick/actions/runs/46847750876),
+[main package qualification](https://github.com/ilhaformosa/maverick/actions/runs/46847724343)
+and [release decision](STATUS.md#dependency-maintenance-after-126).
 
 ## 1.2.6 native package qualification
 

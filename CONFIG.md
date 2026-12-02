@@ -1733,14 +1733,38 @@ rules, the file-permission rule, and the overwrite rule remain unchanged.
 the fixed config-v1 retirement error before credential, secret, certificate, or
 file materialization. Keeping the URI field does not make H3 runnable.
 
-The outer envelope is exactly the existing `maverick://profile/v1?...` shape.
-A v1 URI carrying a username, password, authority port, or fragment is rejected;
-this includes an empty fragment and any user-information or port delimiter whose
-value is empty. Before URL parsing or field reads, every `%` in each raw query
-key or value must have exactly two hexadecimal digits, and the decoded bytes in
-that component must be valid UTF-8. Lowercase and uppercase hex digits are both
-legal. URL form `+` behavior, encoded `&` and `=` characters, valid Unicode,
-and the existing absence of Unicode normalization remain unchanged.
+### Importing links created before the canonical v1 reader
+
+Current development builds accept the literal host and path `profile/v1` in
+`maverick://profile/v1?...`. The scheme is case-insensitive. Paste a single
+link on one line. Surrounding whitespace and blank lines are accepted.
+Dot segments (including percent-encoded dots) and embedded raw control
+characters such as tabs and carriage returns are rejected. Standard exported
+1.2.6 links already use the canonical format.
+
+For an older noncanonical link, use Maverick 1.2.6 to export again from
+the original private client YAML:
+
+```sh
+maverick config-uri export --client client.yaml
+```
+
+The default export omits the secret. For a complete file import, transfer a
+secret-bearing export privately. If only the old secret-bearing link is
+available, import it with 1.2.6 to a new private YAML file first. This example
+assumes the old and new executables are in separate directories and both
+output paths are unused:
+
+```sh
+./old/maverick config-uri import --uri - --output recovered.yaml < private-profile.uri &&
+./old/maverick config-uri export --client recovered.yaml --include-secret |
+  ./new/maverick config-uri import --uri - --output client.yaml
+```
+
+Username, password, port and fragment delimiters are rejected in the outer
+envelope, including empty values. Every query escape must contain two
+hexadecimal digits and every decoded field must be valid UTF-8. Query values
+retain form semantics for `+`, encoded `&` and `=`, and Unicode.
 
 The normalized single URI accepted by the parser is limited to 16 KiB. The
 exact limit is legal; one additional byte is rejected. This is a parser input
@@ -1749,18 +1773,10 @@ clipboard commands may already have read their payload into memory before this
 check. This slice does not add field-specific or credential-specific limits and
 does not rewrite clipboard process handling or stdin as a streaming reader.
 
-These envelope, lossless-decoding, and length failures use the fixed error
-`invalid profile URI`; they do not echo the URI, user information, password,
-fragment, endpoint, query key or value, raw decoded bytes, or a lower-level
-untrusted error. A parseable URL password also triggers the existing fixed argv
-secret warning. Raw and decoded query-secret detection remains in place,
-including the malformed-input raw fallback.
-
-This is also an intentional compatibility tightening. The older reader
-accepted and ignored user information, authority ports, and fragments, and its
-query decoder could accept malformed percent text or replace invalid UTF-8
-lossily. Those ambiguous shapes are now rejected. Legal v1 URIs retain their
-existing meaning and form semantics.
+Envelope errors include a fixed format or re-export hint when applicable.
+Link parsing errors omit untrusted fields and credentials. Passing a link that
+appears to contain credentials on the command line triggers the argv
+warning even for some malformed inputs. Prefer stdin or the clipboard.
 
 Profile URI v2 is still unimplemented and `/v2` remains rejected. A future v2
 codec should be unified in core while remaining a separate compatibility

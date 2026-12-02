@@ -19,6 +19,7 @@ ech = ["maverick-client/ech", "maverick-server/ech"]
 anyhow.workspace = true
 base64.workspace = true
 clap.workspace = true
+form_urlencoded.workspace = true
 maverick-client = { path = "../maverick-client", default-features = false }
 maverick-core = { path = "../maverick-core", default-features = false }
 maverick-server = { path = "../maverick-server" }
@@ -33,4 +34,3 @@ tempfile.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
-url.workspace = true

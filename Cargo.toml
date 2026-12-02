@@ -27,6 +27,7 @@ brotli-decompressor = "6.3.2"
 clap = { version = "4", features = ["derive"] }
 curve25519-dalek = { version = "5.1.0", default-features = false }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+form_urlencoded = "1.2.3"
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await", "sink"] }
 h2 = "0.4.21"
 hkdf = "0.13"
@@ -72,7 +73,6 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 tokio-util = { version = "0.7", features = ["codec"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-url = "2"
 webpki-roots = "1.0.12"
 proptest = "1"
 zeroize = "1"

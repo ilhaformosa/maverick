@@ -1,10 +1,28 @@
 # Maverick Status
 
-Date: 2026-12-02
+Date: 2026-12-03
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
+
+## Canonical v1 profile links
+
+At `78df987`, the development CLI imports the literal `profile/v1`
+location and rejects dot segments and embedded raw control characters.
+Help and fixed diagnostics direct affected users to re-export with 1.2.6.
+Form encoding, Unicode, field limits, secret omission and private file
+creation are covered by the link comparison and package tests.
+
+The 53-input comparison changed seven admission decisions: four dot-segment
+paths and three inputs with embedded controls. Two malformed command-line
+inputs triggered new credential warnings. All 21 samples writable by 1.2.6
+could be re-exported and imported with identical private YAML. Each native
+candidate inventory lost 25 third-party package versions against `bf4a7e7`,
+and 30 against published 1.2.6. The workspace lock now contains 285
+third-party package versions, down from 309. The public CLI remains at
+1.2.6. [Package results](ROADMAP.md#canonical-v1-profile-links) and
+[migration guide](CONFIG.md#importing-links-created-before-the-canonical-v1-reader).
 
 ## Runtime dependency reduction after 1.2.6
 
@@ -34,8 +52,7 @@ files. Two local parser experiments were assessed separately:
   re-exported by 1.2.6 and imported by either experiment with identical
   YAML contents and mode 0600.
 
-Choosing a new profile reader is a future decision. The supported CLI
-continues to use `url` and the public release is 1.2.6.
+This comparison informed the canonical v1 reader described above.
 
 ## Dependency maintenance after 1.2.6
 

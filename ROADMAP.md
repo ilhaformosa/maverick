@@ -1,9 +1,30 @@
 # Maverick Roadmap
 
-Date: 2026-12-02
+Date: 2026-12-03
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Canonical v1 profile links
+
+Starting at `bf4a7e7`, the CLI replaced `url` with a fixed v1 envelope
+and the existing `form_urlencoded` query codec. [PR #152](https://github.com/ilhaformosa/maverick/pull/152)
+qualified the native archives, including the migration from public 1.2.6.
+The table compares third-party package versions and compressed archive
+bytes with the previous qualified development revision `3b35606`.
+
+| Platform | Third-party package versions | Archive bytes | TCP/UDP with 1.2.6 | Across 1.2.0–1.2.6 |
+|---|---:|---:|---:|---:|
+| [Apple Silicon macOS](https://github.com/ilhaformosa/maverick/actions/runs/46985328214/job/143837468409) | 198 → 173 | 7,229,322 → 7,115,543 | 30/30 | 210/210 |
+| [Native Linux x86_64](https://github.com/ilhaformosa/maverick/actions/runs/46985328214/job/143837468418) | 200 → 175 | 8,100,267 → 7,996,891 | 30/30 | 210/210 |
+
+Each native runner extracted the two programs, checked the seven legacy
+spellings, and used the public program to re-export links the candidate
+could import with identical private YAML and mode 0600. All 26 packaged
+configuration tests passed per platform. The six-route matrix covered
+both mixed roles, upgrade and restored TCP and UDP transfers.
+[Merged package qualification](https://github.com/ilhaformosa/maverick/actions/runs/46989783815)
+and [migration guide](CONFIG.md#importing-links-created-before-the-canonical-v1-reader).
 
 ## Runtime dependency reduction after 1.2.6
 

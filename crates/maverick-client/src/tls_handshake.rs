@@ -115,7 +115,11 @@ impl TlsHandshake {
         }
     }
 
-    pub(crate) fn report(self, leg: &'static str) {
+    pub(crate) fn check(
+        self,
+        leg: &'static str,
+        policy: maverick_core::config::TlsKeyExchange,
+    ) -> anyhow::Result<()> {
         let version = match self.version {
             ObservedOuterTlsVersion::Tls13 => "tls13",
             ObservedOuterTlsVersion::Tls12 => "tls12",
@@ -135,19 +139,129 @@ impl TlsHandshake {
             _ => "unknown",
         };
         tracing::debug!(target: "maverick::tls_handshake", "TLS handshake leg={leg} version={version} group={group} kind={kind}");
+        anyhow::ensure!(
+            policy.is_preferred()
+                || (self.version == ObservedOuterTlsVersion::Tls13
+                    && self.group == ObservedOuterTlsGroup::X25519MlKem768),
+            "TLS key exchange on {leg} requires a fresh X25519MLKEM768 handshake"
+        );
+        Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
+mod wire_tests {
     use super::*;
+    use anyhow::{ensure, Result};
+    use maverick_core::config::TlsKeyExchange;
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection};
+    use std::{sync::Arc, time::Instant};
+
+    fn configs(
+        algorithm: &'static rcgen::SignatureAlgorithm,
+        hybrid: bool,
+        tickets: usize,
+    ) -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
+        let key = rcgen::KeyPair::generate_for(algorithm)?;
+        let cert = rcgen::CertificateParams::new(vec!["localhost".into()])?.self_signed(&key)?;
+        let mut roots = RootCertStore::empty();
+        roots.add(cert.der().clone())?;
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        let group = if hybrid {
+            rustls::NamedGroup::X25519MLKEM768
+        } else {
+            rustls::NamedGroup::X25519
+        };
+        provider.kx_groups.retain(|kx| kx.name() == group);
+        let provider = Arc::new(provider);
+        let client = ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut server = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )?;
+        server.send_tls13_tickets = tickets;
+        Ok((Arc::new(client), Arc::new(server)))
+    }
+
+    // Transfer TLS records in memory. Counts include every record up to idle,
+    // and exclude sockets, application data and network scheduling.
+    fn handshake(
+        config: &(Arc<ClientConfig>, Arc<ServerConfig>),
+    ) -> Result<(TlsHandshake, usize, usize)> {
+        let mut client: rustls::Connection =
+            ClientConnection::new(config.0.clone(), "localhost".try_into()?)?.into();
+        let mut server: rustls::Connection = ServerConnection::new(config.1.clone())?.into();
+        fn send(from: &mut rustls::Connection, to: &mut rustls::Connection) -> Result<usize> {
+            let mut wire = Vec::new();
+            while from.wants_write() {
+                from.write_tls(&mut wire)?;
+            }
+            let mut input = &wire[..];
+            while !input.is_empty() {
+                ensure!(to.read_tls(&mut input)? > 0);
+                to.process_new_packets()?;
+            }
+            Ok(wire.len())
+        }
+        let (mut upload, mut download) = (0, 0);
+        while client.wants_write() || server.wants_write() {
+            upload += send(&mut client, &mut server)?;
+            download += send(&mut server, &mut client)?;
+        }
+        ensure!(!client.is_handshaking() && !server.is_handshaking());
+        let rustls::Connection::Client(client) = client else {
+            unreachable!()
+        };
+        Ok((TlsHandshake::rustls(&client), upload, download))
+    }
+
     #[test]
-    fn resumed_session_does_not_report_cached_hybrid_group() {
-        let tls = TlsHandshake::new(
-            ObservedOuterTlsVersion::Tls13,
-            ObservedOuterTlsGroup::X25519MlKem768,
-            Some(rustls::HandshakeKind::Resumed),
-        );
-        assert_eq!(tls.group, ObservedOuterTlsGroup::OtherOrUnknown);
+    fn resumed_tls_session_has_no_fresh_hybrid_claim() -> Result<()> {
+        let pair = configs(&rcgen::PKCS_ECDSA_P256_SHA256, true, 1)?;
+        handshake(&pair)?
+            .0
+            .check("outer_h2", TlsKeyExchange::RequireHybrid)?;
+        let (session, _, _) = handshake(&pair)?;
+        assert_eq!(session.kind, Some(rustls::HandshakeKind::Resumed));
+        assert_eq!(session.group, ObservedOuterTlsGroup::OtherOrUnknown);
+        assert!(session
+            .check("outer_h2", TlsKeyExchange::RequireHybrid)
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tls_handshake_wire_cost() -> Result<()> {
+        for (label, algorithm, hybrid) in [
+            ("ecdsa-x25519", &rcgen::PKCS_ECDSA_P256_SHA256, false),
+            ("ecdsa-hybrid", &rcgen::PKCS_ECDSA_P256_SHA256, true),
+            ("ml-dsa-65-hybrid", &rcgen::PKCS_ML_DSA_65, true),
+        ] {
+            let pair = configs(algorithm, hybrid, 0)?;
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let start = Instant::now();
+                let (session, up, down) = handshake(&pair)?;
+                samples.push((start.elapsed().as_micros(), up, down));
+                assert_eq!(session.kind, Some(rustls::HandshakeKind::Full));
+                let expected = if hybrid {
+                    ObservedOuterTlsGroup::X25519MlKem768
+                } else {
+                    ObservedOuterTlsGroup::X25519
+                };
+                assert_eq!(session.group, expected);
+            }
+            samples.sort_unstable();
+            let (micros, up, down) = samples[5];
+            eprintln!("TLS records {label}: client={up} server={down} bytes, median={micros} us over 11 fresh handshakes");
+        }
+        Ok(())
     }
 }

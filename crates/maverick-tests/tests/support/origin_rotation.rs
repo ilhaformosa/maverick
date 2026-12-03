@@ -19,8 +19,7 @@ struct Leaf {
 }
 
 impl Leaf {
-    fn issue(issuer: &rcgen::Issuer<'_, KeyPair>) -> Result<Self> {
-        let key = KeyPair::generate()?;
+    fn issue(issuer: &rcgen::Issuer<'_, KeyPair>, key: KeyPair) -> Result<Self> {
         let cert = CertificateParams::new(vec!["localhost".into()])?.signed_by(&key, issuer)?;
         Ok(Self {
             pin: format!(
@@ -146,6 +145,15 @@ async fn exercise(
 
 #[tokio::test]
 async fn protected_h2_origin_certificate_rotation_and_rollback() -> Result<()> {
+    rotation(false).await
+}
+
+#[tokio::test]
+async fn private_ml_dsa_origin_migration_and_rollback() -> Result<()> {
+    rotation(true).await
+}
+
+async fn rotation(migrate: bool) -> Result<()> {
     let drill = async {
         let dir = tempfile::tempdir()?;
         let web = dir.path().join("public");
@@ -160,10 +168,27 @@ async fn protected_h2_origin_certificate_rotation_and_rollback() -> Result<()> {
             .push(rcgen::DnType::CommonName, "Maverick rotation test CA");
         ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let ca_key = KeyPair::generate()?;
-        fs::write(ca_file.path(), ca.self_signed(&ca_key)?.pem())?;
+        let original_ca = ca.self_signed(&ca_key)?.pem();
+        fs::write(ca_file.path(), &original_ca)?;
         let issuer = rcgen::Issuer::from_params(&ca, ca_key);
-        let original = Leaf::issue(&issuer)?;
-        let replacement = Leaf::issue(&issuer)?;
+        let original = Leaf::issue(&issuer, KeyPair::generate()?)?;
+        let (replacement, overlap_ca) = if migrate {
+            ca.distinguished_name = rcgen::DistinguishedName::new();
+            ca.distinguished_name
+                .push(rcgen::DnType::CommonName, "Maverick ML-DSA test CA");
+            let authority = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
+            let overlap = format!("{}{}", original_ca, ca.self_signed(&authority)?.pem());
+            let pq_issuer = rcgen::Issuer::from_params(&ca, authority);
+            (
+                Leaf::issue(&pq_issuer, KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?)?,
+                overlap,
+            )
+        } else {
+            (
+                Leaf::issue(&issuer, KeyPair::generate()?)?,
+                original_ca.clone(),
+            )
+        };
         ensure!(
             original.pin != replacement.pin,
             "expected distinct origin certificates"
@@ -184,7 +209,12 @@ async fn protected_h2_origin_certificate_rotation_and_rollback() -> Result<()> {
                 "version: 1\nlocal:\n  socks5:\n    listen: '{loopback}'\nserver:\n  address: '{address}'\n  server_name: localhost\n  tunnel_path: /rotate\n  credential_id: test\n  secret: '{}'\n  ca_cert: {}\nadvanced:\n  udp_policy: allow_reliable\n  end_to_end:\n    server_name: localhost\n    ca_cert: {}\n    cert_pin: '{}'\n",
                 secret.expose_secret(), serde_json::to_string(outer_ca)?, serde_json::to_string(ca_file.path())?, original.pin))
         };
-        let direct = parse_client(&client_yaml(address.to_string(), ca_file.path())?)?;
+        let mut direct = parse_client(&client_yaml(address.to_string(), ca_file.path())?)?;
+        if migrate {
+            direct.advanced.stealth.tls_fingerprint =
+                maverick_core::config::TlsFingerprintMode::RustlsDefault;
+            direct.advanced.tls_key_exchange = maverick_core::config::TlsKeyExchange::RequireHybrid;
+        }
         let relay = Relay::start(direct).await?;
         let original_client = client_yaml(
             relay.config.server.address.clone(),
@@ -195,6 +225,14 @@ async fn protected_h2_origin_certificate_rotation_and_rollback() -> Result<()> {
                 .as_deref()
                 .context("missing relay CA")?,
         )?;
+        let original_client = if migrate {
+            original_client.replace(
+                "advanced:\n",
+                "advanced:\n  tls_key_exchange: require_hybrid\n",
+            )
+        } else {
+            original_client
+        };
         fs::write(client.path(), &original_client)?;
         let (cert_backup, key_backup, client_backup, server_backup) =
             (file()?, file()?, file()?, file()?);
@@ -212,6 +250,7 @@ async fn protected_h2_origin_certificate_rotation_and_rollback() -> Result<()> {
             .await
             .context("original pair")?;
         origin.shutdown().await?;
+        fs::write(ca_file.path(), &overlap_ca)?;
         replacement.install(cert.path(), key.path())?;
         let load_server =
             || -> Result<ServerConfig> { parse_server(&fs::read_to_string(server_file.path())?) };
@@ -240,6 +279,7 @@ async fn protected_h2_origin_certificate_rotation_and_rollback() -> Result<()> {
         exercise(client.path(), cert.path(), &tcp, &udp, false)
             .await
             .context("replacement pin against restored origin")?;
+        fs::write(ca_file.path(), &original_ca)?;
         fs::copy(client_backup.path(), client.path())?;
         ensure!(
             fs::read_to_string(client.path())? == original_client

@@ -227,7 +227,7 @@ async fn expect_explanation(
     } else {
         "H2 only"
     };
-    let expected = format!("configured route: {route}\nUDP: {udp}\ncompiled direct transports: {build}\nremote connection: unverified (offline)\n");
+    let expected = format!("configured route: {route}\nTLS key exchange policy: prefer_hybrid\nUDP: {udp}\ncompiled direct transports: {build}\nremote connection: unverified (offline)\n");
     ensure!(
         output.status.success() && output.stderr.is_empty(),
         "{kind} explanation failed"
@@ -1052,6 +1052,7 @@ async fn profile_export_rejects_unrepresentable_connection_policies() -> Result<
         "rustls_default"
     };
     let mut cases = vec![
+        ("advanced.tls_key_exchange", "advanced:\n  tls_key_exchange: require_hybrid\n".to_owned()),
         ("advanced.end_to_end", "advanced:\n  end_to_end:\n    server_name: origin.invalid\n    cert_pin: sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n".to_owned()),
         ("server.ca_cert", "  ca_cert: /private/synthetic-ca.pem\n".to_owned()),
         ("auth.channel_binding", "auth:\n  channel_binding:\n    enabled: true\n    require: true\n".to_owned()),

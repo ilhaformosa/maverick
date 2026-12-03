@@ -2060,6 +2060,10 @@ fn export_config_uri(path: &Path, include_secret: bool, qr: bool) -> Result<()> 
     // connection's carrier, authentication or trust requirements.
     let rotation = &cfg.auth.rotation;
     for (unsupported, field) in [
+        (
+            !cfg.advanced.tls_key_exchange.is_preferred(),
+            "advanced.tls_key_exchange",
+        ),
         (cfg.advanced.end_to_end.is_some(), "advanced.end_to_end"),
         (cfg.advanced.quiche_h3, "advanced.quiche_h3"),
         (cfg.advanced.auto_h3, "advanced.auto_h3"),

@@ -62,7 +62,18 @@ impl Cli {
         flags: &[&str],
         events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
-        let mut child = Command::new(tested_cli())
+        Self::spawn_binary(&tested_cli(), directory, command, config, flags, events)
+    }
+
+    fn spawn_binary(
+        executable: &std::ffi::OsStr,
+        directory: &Path,
+        command: &str,
+        config: &str,
+        flags: &[&str],
+        events: Option<mpsc::UnboundedSender<String>>,
+    ) -> Result<Self> {
+        let mut child = Command::new(executable)
             .args([command, "-c", config])
             .args(flags)
             .current_dir(directory)
@@ -220,16 +231,24 @@ impl Fixture {
     }
 
     fn for_transport(h3: bool, connections: usize) -> Result<Self> {
+        Self::with_certificate(h3, connections, &rcgen::PKCS_ECDSA_P256_SHA256)
+    }
+
+    fn with_certificate(
+        h3: bool,
+        connections: usize,
+        algorithm: &'static rcgen::SignatureAlgorithm,
+    ) -> Result<Self> {
         let directory = TempDir::new()?;
         let mut ca = CertificateParams::new(Vec::<String>::new())?;
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         ca.distinguished_name
             .push(DnType::CommonName, "Maverick local test CA");
-        let ca_key = KeyPair::generate()?;
+        let ca_key = KeyPair::generate_for(algorithm)?;
         let issuer = rcgen::Issuer::from_params(&ca, &ca_key);
         let ca = ca.self_signed(&ca_key)?;
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(algorithm)?;
         let cert = CertificateParams::new(vec!["localhost".into()])?.signed_by(&key, &issuer)?;
         let wrong_ca = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         private_file(directory.path(), "ca.pem", ca.pem())?;

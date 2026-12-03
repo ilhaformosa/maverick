@@ -120,7 +120,7 @@ async fn connect_end_to_end(config: &ClientConfig, outer: H2Connection) -> Resul
         tls.get_ref().1.alpn_protocol() == Some(b"h2"),
         "inner TLS requires h2 ALPN"
     );
-    TlsHandshake::rustls(tls.get_ref().1).report("origin_h2");
+    TlsHandshake::rustls(tls.get_ref().1).check("origin_h2", config.advanced.tls_key_exchange)?;
     let channel_binding = rustls_client_channel_binding(tls.get_ref().1, true)?;
     let (sender, connection_closed) =
         finish_h2_handshake(tls, H2FingerprintProfile::MaverickDefault).await?;
@@ -150,7 +150,7 @@ async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
         .await
         .context("TLS handshake failed")?;
     let handshake = TlsHandshake::rustls(tls.get_ref().1);
-    handshake.report("outer_h2");
+    handshake.check("outer_h2", config.advanced.tls_key_exchange)?;
     let channel_binding =
         rustls_client_channel_binding(tls.get_ref().1, end_to_end_channel_binding_enabled(config))?;
     let (sender, connection_closed) =
@@ -188,7 +188,7 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
     builder
         .set_alpn_protos(b"\x02h2\x08http/1.1")
         .context("set browser TLS ALPN")?;
-    crate::browser_tls::configure(&mut builder)?;
+    crate::browser_tls::configure(&mut builder, config.advanced.tls_key_exchange)?;
     if let Some(path) = &config.server.ca_cert {
         builder
             .set_ca_file(path)
@@ -219,7 +219,7 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
         }
     }
     let handshake = TlsHandshake::boring(tls.ssl());
-    handshake.report("outer_h2");
+    handshake.check("outer_h2", config.advanced.tls_key_exchange)?;
     let channel_binding =
         boring_client_channel_binding(tls.ssl(), end_to_end_channel_binding_enabled(config))?;
     let (sender, connection_closed) =
@@ -323,15 +323,30 @@ pub(crate) fn rustls_client_config(config: &ClientConfig) -> Result<rustls::Clie
     crate::reject_retired_v1_h3(config)?;
     let roots = rustls_roots(config.server.ca_cert.as_deref())?;
     let builder = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
-    if let Some(pin) = &config.server.cert_pin {
+    let strict = !config.advanced.tls_key_exchange.is_preferred();
+    let builder = if strict {
+        let mut provider = builder.crypto_provider().as_ref().clone();
+        provider
+            .kx_groups
+            .retain(|group| group.name() == rustls::NamedGroup::X25519MLKEM768);
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+    } else {
+        builder
+    };
+    let mut tls = if let Some(pin) = &config.server.cert_pin {
         let verifier = pinned_verifier(roots, pin)?;
-        Ok(builder
+        builder
             .dangerous()
             .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth())
+            .with_no_client_auth()
     } else {
-        Ok(builder.with_root_certificates(roots).with_no_client_auth())
+        builder.with_root_certificates(roots).with_no_client_auth()
+    };
+    if strict {
+        tls.resumption = rustls::client::Resumption::disabled();
     }
+    Ok(tls)
 }
 
 fn rustls_roots(ca_cert: Option<&Path>) -> Result<RootCertStore> {

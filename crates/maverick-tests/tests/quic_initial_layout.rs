@@ -158,6 +158,7 @@ async fn run_case(
         let origin = harness(v2).await?;
         let relay = DatagramRelay::start(origin.server.local_addr, layout, drop_first).await?;
         let mut config = origin.client_config();
+        if drop_first { config.advanced.tls_key_exchange = maverick_core::config::TlsKeyExchange::RequireHybrid; }
         config.server.address = relay.address.to_string();
         config.server.cert_pin = Some(origin.cert_pin());
         let files = tempfile::TempDir::new()?;

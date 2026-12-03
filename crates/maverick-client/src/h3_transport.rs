@@ -80,7 +80,8 @@ async fn connect_with_budget(
                         "H3 server certificate pin mismatch"
                     );
                 }
-                crate::tls_handshake::TlsHandshake::boring(ssl).report("outer_h3");
+                crate::tls_handshake::TlsHandshake::boring(ssl)
+                    .check("outer_h3", config.advanced.tls_key_exchange)?;
                 Ok(())
             },
         )
@@ -109,7 +110,7 @@ fn tls_context(config: &ClientConfig) -> Result<SslContextBuilder> {
     let mut tls = SslContext::builder(SslMethod::tls())?;
     tls.set_min_proto_version(Some(SslVersion::TLS1_3))?;
     tls.set_max_proto_version(Some(SslVersion::TLS1_3))?;
-    crate::browser_tls::configure(&mut tls)?;
+    crate::browser_tls::configure(&mut tls, config.advanced.tls_key_exchange)?;
     if let Some(path) = &config.server.ca_cert {
         tls.set_ca_file(path).context("load H3 trust roots")?;
     } else {

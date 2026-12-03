@@ -1288,6 +1288,8 @@ dependencies = [
  "base64",
  "clap",
  "form_urlencoded",
+ "h2",
+ "http",
  "maverick-client",
  "maverick-core",
  "maverick-server",
@@ -1301,6 +1303,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tracing-subscriber",
 ]
 

@@ -109,6 +109,10 @@ struct Peer {
 
 impl Peer {
     async fn start() -> Result<Self> {
+        Self::with_classical_peer(false).await
+    }
+
+    async fn with_classical_peer(classical: bool) -> Result<Self> {
         let directory = TempDir::new()?;
         let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let ca = directory.path().join("certificate.pem");
@@ -121,6 +125,9 @@ impl Peer {
         tls.set_certificate_chain_file(&ca)?;
         tls.set_private_key_file(&key, SslFiletype::PEM)?;
         tls.check_private_key()?;
+        if classical {
+            tls.set_curves_list("X25519")?;
+        }
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let address = socket.local_addr()?;
         let socket = socket.into_std()?;
@@ -486,5 +493,24 @@ async fn silent_first_address_keeps_the_original_total_budget() -> Result<()> {
     );
     // Cancellation of the timed-out handshake releases its client UDP socket.
     let _rebound = std::net::UdpSocket::bind(client_address)?;
+    peer.shutdown().await
+}
+
+#[tokio::test]
+async fn classical_h3_peer_fails_strict_without_network_fallback() -> Result<()> {
+    let mut peer = Peer::with_classical_peer(true).await?;
+    let mut config = peer.config();
+    config.advanced.tls_key_exchange = maverick_core::config::TlsKeyExchange::RequireHybrid;
+    let error = connect_to(&config, peer.address)
+        .await
+        .err()
+        .context("classical H3 peer accepted")?;
+    assert!(
+        error
+            .downcast_ref::<maverick_quiche::NetworkUnavailable>()
+            .is_none(),
+        "{error:#}"
+    );
+    assert!(peer.accepted.try_recv().is_err());
     peer.shutdown().await
 }

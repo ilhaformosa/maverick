@@ -22,11 +22,25 @@ pub fn rustls_server_config(config: &ServerConfig) -> Result<rustls::ServerConfi
     let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_file(&config.tls.key_path)
         .with_context(|| format!("parse private key {}", config.tls.key_path.display()))?;
 
-    let mut tls_config =
-        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .context("build TLS server config")?;
+    let builder = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
+    let strict = !config.advanced.tls_key_exchange.is_preferred();
+    let builder = if strict {
+        let mut provider = builder.crypto_provider().as_ref().clone();
+        provider
+            .kx_groups
+            .retain(|group| group.name() == rustls::NamedGroup::X25519MLKEM768);
+        rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+    } else {
+        builder
+    };
+    let mut tls_config = builder
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("build TLS server config")?;
+    if strict {
+        tls_config.send_tls13_tickets = 0;
+    }
     tls_config.alpn_protocols = vec![b"h2".to_vec()];
     if config.advanced.cloudflare_ws_enabled() {
         tls_config.alpn_protocols.push(b"http/1.1".to_vec());

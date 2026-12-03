@@ -32,7 +32,7 @@ pub(crate) fn pair(peer: Peer) -> Result<loopback::Pair> {
     let mut client = SslContext::builder(SslMethod::tls())?;
     client.set_min_proto_version(Some(SslVersion::TLS1_3))?;
     client.set_max_proto_version(Some(SslVersion::TLS1_3))?;
-    browser_tls::configure(&mut client)?;
+    browser_tls::configure(&mut client, Default::default())?;
     client.set_ca_file(&trust_path)?;
     if peer == Peer::RejectedByPolicy {
         // The connection must actually honor an installed verification hook.

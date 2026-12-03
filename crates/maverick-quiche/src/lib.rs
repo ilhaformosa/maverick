@@ -165,7 +165,11 @@ pub async fn connect_checked(
         let _ = io.flush(&mut conn).await;
         return Err(error);
     }
-    check_tls(conn.as_mut())?;
+    if let Err(error) = check_tls(conn.as_mut()) {
+        let _ = conn.close(true, 0x100, b""); // H3_NO_ERROR, no request was opened.
+        let _ = io.flush(&mut conn).await;
+        return Err(error);
+    }
     let binding = binding(&mut conn)?;
     let peer_certificate_der = conn.peer_cert().map(<[u8]>::to_vec);
     let mut h3 = h3_connection(&mut conn)?;

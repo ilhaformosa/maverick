@@ -40,6 +40,7 @@ async fn connect_inner(config: &ClientConfig) -> Result<CloudflareWsTunnel> {
         .connect(server_name, tcp)
         .await
         .context("TLS handshake failed")?;
+    crate::tls_handshake::TlsHandshake::rustls(tls.get_ref().1).report("outer_ws");
     let channel_binding = rustls_client_channel_binding(
         tls.get_ref().1,
         crate::h2_transport::end_to_end_channel_binding_enabled(config),

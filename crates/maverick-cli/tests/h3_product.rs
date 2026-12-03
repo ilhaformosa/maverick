@@ -60,7 +60,7 @@ impl Cli {
         command: &str,
         config: &str,
         flags: &[&str],
-        udp_events: Option<mpsc::UnboundedSender<String>>,
+        events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
         let mut child = Command::new(tested_cli())
             .args([command, "-c", config])
@@ -85,7 +85,12 @@ impl Cli {
             // readiness addresses, without credentials, paths or peer details.
             for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
                 if let (Some(events), Some((_, event))) =
-                    (&udp_events, line.split_once("SOCKS UDP session="))
+                    (&events, line.split_once("SOCKS UDP session="))
+                {
+                    let _ = events.send(event.to_owned());
+                }
+                if let (Some(events), Some((_, event))) =
+                    (&events, line.split_once("TLS handshake leg="))
                 {
                     let _ = events.send(event.to_owned());
                 }
@@ -1038,3 +1043,6 @@ async fn compare_h2_h3_loopback() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     }).await.context("local comparison timed out")?
 }
+
+#[path = "support/pq_tls.rs"]
+mod pq_tls;

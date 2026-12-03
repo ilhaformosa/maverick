@@ -26,21 +26,16 @@ use tracing::debug;
 
 use crate::transport::H2TunnelRequestSender;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ObservedOuterTlsVersion {
-    Tls12,
-    Tls13,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ObservedOuterTlsGroup {
-    X25519MlKem768,
-    X25519,
-    Secp256r1,
-    Secp384r1,
-    OtherOrUnknown,
-}
+use crate::tls_handshake::TlsHandshake;
+#[cfg(all(test, feature = "browser-tls"))]
+use crate::tls_handshake::{
+    observed_outer_tls_group_from_boring, observed_outer_tls_version_from_boring,
+};
+#[cfg(test)]
+use crate::tls_handshake::{
+    observed_outer_tls_group_from_rustls, observed_outer_tls_version_from_rustls,
+};
+pub(crate) use crate::tls_handshake::{ObservedOuterTlsGroup, ObservedOuterTlsVersion};
 
 pub(crate) struct H2Connection {
     pub transport: H2TunnelRequestSender,
@@ -125,6 +120,7 @@ async fn connect_end_to_end(config: &ClientConfig, outer: H2Connection) -> Resul
         tls.get_ref().1.alpn_protocol() == Some(b"h2"),
         "inner TLS requires h2 ALPN"
     );
+    TlsHandshake::rustls(tls.get_ref().1).report("origin_h2");
     let channel_binding = rustls_client_channel_binding(tls.get_ref().1, true)?;
     let (sender, connection_closed) =
         finish_h2_handshake(tls, H2FingerprintProfile::MaverickDefault).await?;
@@ -153,10 +149,8 @@ async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
         .connect(server_name, tcp)
         .await
         .context("TLS handshake failed")?;
-    let observed_outer_tls_version =
-        observed_outer_tls_version_from_rustls(tls.get_ref().1.protocol_version());
-    let observed_outer_tls_group =
-        observed_outer_tls_group_from_rustls(tls.get_ref().1.negotiated_key_exchange_group());
+    let handshake = TlsHandshake::rustls(tls.get_ref().1);
+    handshake.report("outer_h2");
     let channel_binding =
         rustls_client_channel_binding(tls.get_ref().1, end_to_end_channel_binding_enabled(config))?;
     let (sender, connection_closed) =
@@ -167,8 +161,8 @@ async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
             channel_binding,
         },
         connection_closed,
-        observed_outer_tls_version,
-        observed_outer_tls_group,
+        observed_outer_tls_version: handshake.version,
+        observed_outer_tls_group: handshake.group,
     })
 }
 
@@ -212,7 +206,6 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
     let tls = tokio_boring::connect(connect_config, &config.server.server_name, tcp)
         .await
         .context("browser TLS handshake failed")?;
-    let observed_outer_tls_version = observed_outer_tls_version_from_boring(tls.ssl().version2());
     if let Some(pin) = &config.server.cert_pin {
         let expected_sha256 = parse_cert_pin(pin)?;
         let cert = tls
@@ -225,7 +218,8 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
             anyhow::bail!("browser TLS server certificate pin mismatch");
         }
     }
-    let observed_outer_tls_group = observed_outer_tls_group_from_boring(tls.ssl().curve());
+    let handshake = TlsHandshake::boring(tls.ssl());
+    handshake.report("outer_h2");
     let channel_binding =
         boring_client_channel_binding(tls.ssl(), end_to_end_channel_binding_enabled(config))?;
     let (sender, connection_closed) =
@@ -236,56 +230,9 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
             channel_binding,
         },
         connection_closed,
-        observed_outer_tls_version,
-        observed_outer_tls_group,
+        observed_outer_tls_version: handshake.version,
+        observed_outer_tls_group: handshake.group,
     })
-}
-
-fn observed_outer_tls_version_from_rustls(
-    version: Option<rustls::ProtocolVersion>,
-) -> ObservedOuterTlsVersion {
-    match version {
-        Some(rustls::ProtocolVersion::TLSv1_2) => ObservedOuterTlsVersion::Tls12,
-        Some(rustls::ProtocolVersion::TLSv1_3) => ObservedOuterTlsVersion::Tls13,
-        Some(_) | None => ObservedOuterTlsVersion::Unknown,
-    }
-}
-
-fn observed_outer_tls_group_from_rustls(
-    group: Option<&'static dyn rustls::crypto::SupportedKxGroup>,
-) -> ObservedOuterTlsGroup {
-    match group.map(rustls::crypto::SupportedKxGroup::name) {
-        Some(rustls::NamedGroup::X25519MLKEM768) => ObservedOuterTlsGroup::X25519MlKem768,
-        Some(rustls::NamedGroup::X25519) => ObservedOuterTlsGroup::X25519,
-        Some(rustls::NamedGroup::secp256r1) => ObservedOuterTlsGroup::Secp256r1,
-        Some(rustls::NamedGroup::secp384r1) => ObservedOuterTlsGroup::Secp384r1,
-        Some(_) | None => ObservedOuterTlsGroup::OtherOrUnknown,
-    }
-}
-
-#[cfg(feature = "browser-tls")]
-fn observed_outer_tls_version_from_boring(version: Option<SslVersion>) -> ObservedOuterTlsVersion {
-    match version {
-        Some(SslVersion::TLS1_2) => ObservedOuterTlsVersion::Tls12,
-        Some(SslVersion::TLS1_3) => ObservedOuterTlsVersion::Tls13,
-        Some(_) | None => ObservedOuterTlsVersion::Unknown,
-    }
-}
-
-#[cfg(feature = "browser-tls")]
-fn observed_outer_tls_group_from_boring(group_id: Option<u16>) -> ObservedOuterTlsGroup {
-    const SECP256R1: u16 = 23;
-    const SECP384R1: u16 = 24;
-    const X25519: u16 = 29;
-    const X25519_MLKEM768: u16 = 0x11ec;
-
-    match group_id {
-        Some(X25519_MLKEM768) => ObservedOuterTlsGroup::X25519MlKem768,
-        Some(X25519) => ObservedOuterTlsGroup::X25519,
-        Some(SECP256R1) => ObservedOuterTlsGroup::Secp256r1,
-        Some(SECP384R1) => ObservedOuterTlsGroup::Secp384r1,
-        Some(_) | None => ObservedOuterTlsGroup::OtherOrUnknown,
-    }
 }
 
 fn enable_outer_tcp_nodelay(tcp: &TcpStream) -> Result<()> {

@@ -56,6 +56,9 @@ enum Commands {
         /// Report allowed and admitted SOCKS UDP carriers and the first observed target reply.
         #[arg(long)]
         diagnose_udp: bool,
+        /// Report the TLS leg, version, negotiated group and handshake type.
+        #[arg(long)]
+        diagnose_tls: bool,
     },
     /// Start the configured TLS proxy server.
     Server {
@@ -282,9 +285,10 @@ async fn main() -> Result<()> {
             config,
             allow_loose_permissions,
             diagnose_udp,
+            diagnose_tls,
         } => {
             let cfg = read_client_config_for_start(&config, allow_loose_permissions)?;
-            init_tracing(&cfg.log.level, diagnose_udp);
+            init_tracing(&cfg.log.level, diagnose_udp, diagnose_tls);
             run_client(cfg).await
         }
         Commands::Server {
@@ -292,7 +296,7 @@ async fn main() -> Result<()> {
             allow_loose_permissions,
         } => {
             let cfg = read_server_config_for_start(&config, allow_loose_permissions)?;
-            init_tracing(&cfg.log.level, false);
+            init_tracing(&cfg.log.level, false, false);
             run_server(cfg).await
         }
         Commands::GenUser { name } => {
@@ -3018,7 +3022,7 @@ fn config_permission_warning(path: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn init_tracing(level: &str, diagnose_udp: bool) {
+fn init_tracing(level: &str, diagnose_udp: bool, diagnose_tls: bool) {
     let filter = EnvFilter::try_from_default_env()
         .or_else(|_| EnvFilter::try_new(level))
         .unwrap_or_else(|_| EnvFilter::new("info"));
@@ -3027,6 +3031,12 @@ fn init_tracing(level: &str, diagnose_udp: bool) {
     } else {
         "maverick::socks_udp=off"
     };
+    let tls_filter = if diagnose_tls {
+        "maverick::tls_handshake=debug"
+    } else {
+        "maverick::tls_handshake=off"
+    };
+    let filter = filter.add_directive(tls_filter.parse().expect("static TLS log directive"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             filter.add_directive(udp_filter.parse().expect("static UDP log directive")),
@@ -3302,7 +3312,7 @@ async fn bench_local(
         !quiche_h3 || cfg!(feature = "experimental-h3"),
         "--quiche-h3 requires a build with --features experimental-h3"
     );
-    init_tracing("warn", false);
+    init_tracing("warn", false, false);
     let echo_addr = start_echo_server().await?;
     let direct = time_echo_roundtrip(echo_addr, bytes).await?;
 

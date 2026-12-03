@@ -124,6 +124,18 @@ pub async fn connect(
     tls: SslContextBuilder,
     limits: Limits,
 ) -> Result<Connected> {
+    connect_checked(peer, server_name, path, tls, limits, |_| Ok(())).await
+}
+
+/// Check the completed TLS handshake before sending the HTTP/3 request.
+pub async fn connect_checked(
+    peer: SocketAddr,
+    server_name: &str,
+    path: &str,
+    tls: SslContextBuilder,
+    limits: Limits,
+    check_tls: impl FnOnce(&SslRef) -> Result<()>,
+) -> Result<Connected> {
     let bind_ip = match (peer.is_ipv4(), peer.ip().is_loopback()) {
         (true, true) => IpAddr::V4(Ipv4Addr::LOCALHOST),
         (false, true) => IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -153,6 +165,7 @@ pub async fn connect(
         let _ = io.flush(&mut conn).await;
         return Err(error);
     }
+    check_tls(conn.as_mut())?;
     let binding = binding(&mut conn)?;
     let peer_certificate_der = conn.peer_cert().map(<[u8]>::to_vec);
     let mut h3 = h3_connection(&mut conn)?;

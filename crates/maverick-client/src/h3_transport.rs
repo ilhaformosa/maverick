@@ -58,7 +58,7 @@ async fn connect_with_budget(
         if remaining.is_zero() {
             break;
         }
-        let connection = match maverick_quiche::connect(
+        let connection = match maverick_quiche::connect_checked(
             peer,
             &config.server.server_name,
             &config.server.tunnel_path,
@@ -67,6 +67,21 @@ async fn connect_with_budget(
                 max_frame_size: MAX_NEGOTIATED_FRAME_SIZE,
                 handshake_timeout: remaining,
                 idle_timeout: Duration::from_secs(config.advanced.idle_timeout_secs),
+            },
+            |ssl| {
+                if let Some(pin) = &config.server.cert_pin {
+                    let expected = crate::h2_transport::parse_cert_pin(pin)?;
+                    let cert = ssl
+                        .peer_certificate()
+                        .context("H3 peer certificate missing")?;
+                    let digest = Sha256::digest(cert.to_der()?);
+                    anyhow::ensure!(
+                        bool::from(digest.as_slice().ct_eq(&expected)),
+                        "H3 server certificate pin mismatch"
+                    );
+                }
+                crate::tls_handshake::TlsHandshake::boring(ssl).report("outer_h3");
+                Ok(())
             },
         )
         .await
@@ -85,18 +100,6 @@ async fn connect_with_budget(
             // that address's network failure as permission to downgrade.
             Err(error) => return Err(error),
         };
-        if let Some(pin) = &config.server.cert_pin {
-            let expected = crate::h2_transport::parse_cert_pin(pin)?;
-            let cert = connection
-                .peer_certificate_der
-                .as_ref()
-                .context("H3 peer certificate missing")?;
-            let digest = Sha256::digest(cert);
-            anyhow::ensure!(
-                bool::from(digest.as_slice().ct_eq(&expected)),
-                "H3 server certificate pin mismatch"
-            );
-        }
         return Ok(connection);
     }
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("H3 endpoint has no usable addresses")))

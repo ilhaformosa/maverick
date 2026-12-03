@@ -5,6 +5,31 @@ Date: 2026-12-03
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## CLI compile-time features and local certificates
+
+Starting at `d7f0a5f`, first disable the unused time and tracing macros.
+Then compare that control with a candidate using Rustls's existing AWS-LC
+provider to generate temporary certificates for `user-smoke` and
+`bench-local`. Keep the provider change if the native archives get smaller
+and both H2 and H3 pass on loopback. [PR #155](https://github.com/ilhaformosa/maverick/pull/155)
+includes both changes.
+
+| Native target | CLI ordinary dependency versions, start → control → final | Compressed archive bytes, control → final | Executable bytes, control → final |
+|---|---:|---:|---:|
+| Apple Silicon macOS | 157 → 155 → 153 | 7,115,920 → 6,888,092 (−3.20%) | 18,702,384 → 18,408,432 |
+| Linux x86_64 | 159 → 157 → 155 | 7,997,294 → 7,737,253 (−3.25%) | 23,426,208 → 23,034,848 |
+
+The counts use `cargo tree --frozen -p maverick-cli --no-default-features
+--features experimental-h3 --target <target> -e normal`, counting each
+external name and version once. The sizes come from the actual CI archives.
+On each platform, both candidates passed H2/H3 self-tests, credential
+rollover and 210 TCP/UDP interoperability cases against published
+1.2.0–1.2.6, including upgrade and restore. Local checks also covered
+credential time windows and opt-in SOCKS UDP diagnostics. The macOS
+packages kept identical help and typo output in a terminal and a pipe.
+[Macro-only control](https://github.com/ilhaformosa/maverick/actions/runs/47006100391)
+and [final candidate](https://github.com/ilhaformosa/maverick/actions/runs/47006286552).
+
 ## Canonical v1 profile links
 
 Starting at `bf4a7e7`, the CLI replaced `url` with a fixed v1 envelope

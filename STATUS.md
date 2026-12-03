@@ -6,6 +6,20 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## Development after 1.2.7
+
+At `ac7efa3`, the workspace and maintained H3 fixture use Rustls 0.23.47.
+The upstream TLS 1.3 correction applies to servers that accept early data.
+Maverick's H2 server uses a zero early-data allowance, now checked through
+its production configuration builder. The public release remains 1.2.7.
+[Upstream release notes](https://github.com/rustls/rustls/releases/tag/v/0.23.47).
+
+Before emitting a profile link or QR code, the development CLI checks that
+the v1 reader accepts the encoded link. A configuration outside the link
+limits produces a fixed instruction to use YAML. Native recovery CI now
+includes the published 1.2.7 archives and keeps the older 1.2.6 reader for
+profile migration. [Qualification results](ROADMAP.md#offline-maintenance-after-127).
+
 ## Maverick 1.2.7
 
 [Stable 1.2.7](https://github.com/ilhaformosa/maverick/releases/tag/v1.2.7)

@@ -371,6 +371,11 @@ pub(super) fn tls_context(config: &ServerConfig) -> Result<boring::ssl::SslConte
     let mut tls = SslContext::builder(SslMethod::tls())?;
     tls.set_min_proto_version(Some(SslVersion::TLS1_3))?;
     tls.set_max_proto_version(Some(SslVersion::TLS1_3))?;
+    if !config.advanced.tls_key_exchange.is_preferred() {
+        tls.set_curves_list("X25519MLKEM768")?;
+        tls.set_session_cache_mode(boring::ssl::SslSessionCacheMode::OFF);
+        tls.set_options(boring::ssl::SslOptions::NO_TICKET);
+    }
     tls.set_certificate_chain_file(&config.tls.cert_path)
         .context("load H3 certificate chain")?;
     tls.set_private_key_file(&config.tls.key_path, SslFiletype::PEM)

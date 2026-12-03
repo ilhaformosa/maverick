@@ -6,7 +6,10 @@ use boring::ssl::{
     CertificateCompressionAlgorithm, CertificateCompressor, SslContextBuilder, SslVerifyMode,
 };
 
-pub(crate) fn configure(builder: &mut SslContextBuilder) -> Result<()> {
+pub(crate) fn configure(
+    builder: &mut SslContextBuilder,
+    policy: maverick_core::config::TlsKeyExchange,
+) -> Result<()> {
     builder
         .set_cipher_list(
             "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:\
@@ -16,9 +19,14 @@ pub(crate) fn configure(builder: &mut SslContextBuilder) -> Result<()> {
              AES256-GCM-SHA384:AES128-SHA:AES256-SHA",
         )
         .context("set browser TLS cipher list")?;
-    builder
-        .set_curves_list("X25519MLKEM768:X25519:P-256:P-384")
-        .context("set browser TLS supported groups")?;
+    if policy.is_preferred() {
+        builder.set_curves_list("X25519MLKEM768:X25519:P-256:P-384")?;
+    } else {
+        builder.set_min_proto_version(Some(boring::ssl::SslVersion::TLS1_3))?;
+        builder.set_curves_list("X25519MLKEM768")?;
+        builder.set_session_cache_mode(boring::ssl::SslSessionCacheMode::OFF);
+        builder.set_options(boring::ssl::SslOptions::NO_TICKET);
+    }
     builder
         .set_sigalgs_list(
             "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\

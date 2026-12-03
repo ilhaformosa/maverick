@@ -32,7 +32,7 @@ pub(super) fn report(
     let rejected = |_| {
         anyhow!("configuration rejected (compiled direct transports: {BUILD_TRANSPORTS}). Run plain check-config locally for details")
     };
-    let (route, udp) = match kind {
+    let ((route, udp), key_exchange) = match kind {
         "client" => {
             let config = ClientConfig::from_yaml_str(&yaml).map_err(rejected)?;
             let policy = client_policy(&config)?;
@@ -57,7 +57,7 @@ pub(super) fn report(
                 })?;
                 maverick_client::h2_transport::check_origin_chain(origin, chain)?;
             }
-            policy
+            (policy, config.advanced.tls_key_exchange)
         }
         "server" => {
             let config = ServerConfig::from_yaml_str(&yaml).map_err(rejected)?;
@@ -73,12 +73,13 @@ pub(super) fn report(
             if check_tls {
                 maverick_server::check_tls_material(&config)?;
             }
-            policy
+            (policy, config.advanced.tls_key_exchange)
         }
         _ => unreachable!("clap validates the configuration kind"),
     };
     if explain {
         println!("configured route: {route}");
+        println!("TLS key exchange policy: {}", key_exchange.as_str());
         println!("UDP: {udp}");
         println!("compiled direct transports: {BUILD_TRANSPORTS}");
         println!("remote connection: unverified (offline)");

@@ -12,19 +12,13 @@ for carrier in h3 auto; do
   done
 done
 cargo clippy --locked -p maverick-sdk --features experimental-h3 --all-targets -- -D warnings
-cargo test --locked -p maverick-client --features experimental-h3 h3::tests
-cargo test --locked -p maverick-client --features experimental-h3 udp::tests
 cargo test --locked -p maverick-tests --features experimental-h3 --test end_to_end \
   public_transport_apis_reject_incompatible_protection_before_connecting
 cargo test --locked -p maverick-tests --features experimental-h3 --test tcp_relay \
   open_tcp_initial_data_on_h3
-cargo test --locked -p maverick-client --features experimental-h3 h3_transport::tests
 cargo test --locked -p maverick-tests --features experimental-h3 --test quic_initial_layout
 cargo clippy --locked -p maverick-tests --features experimental-h3 --test quic_initial_layout -- -D warnings
-cargo test --locked -p maverick-client --features experimental-h3 --lib bind_failure_
-cargo test --locked -p maverick-client --features experimental-h3 tunnel::relay_tests
-cargo test --locked -p maverick-server --features experimental-h3 h3::tests
-cargo test --locked -p maverick-server --features experimental-h3 relay::tests::h2_
+cargo test --locked -p maverick-client -p maverick-server --features experimental-h3 --lib
 cargo test --locked -p maverick-core --no-default-features quiche_h3
 cargo test --locked -p maverick-core --features experimental-h3,browser-tls automatic_h3
 cargo test --locked -p maverick-quiche --lib

@@ -1338,8 +1338,32 @@ pub enum UdpPolicy {
     AllowReliable,
 }
 
+/// TLS 1.3 key exchange for the configured transport. Certificate authentication is separate.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsKeyExchange {
+    #[default]
+    PreferHybrid,
+    RequireHybrid,
+}
+
+impl TlsKeyExchange {
+    pub fn is_preferred(&self) -> bool {
+        *self == Self::PreferHybrid
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PreferHybrid => "prefer_hybrid",
+            Self::RequireHybrid => "require_hybrid",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClientAdvancedConfig {
+    #[serde(default, skip_serializing_if = "TlsKeyExchange::is_preferred")]
+    pub tls_key_exchange: TlsKeyExchange,
     /// None preserves legacy UDP behavior for existing configurations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_policy: Option<UdpPolicy>,
@@ -1382,6 +1406,7 @@ pub struct ClientAdvancedConfig {
 impl Default for ClientAdvancedConfig {
     fn default() -> Self {
         Self {
+            tls_key_exchange: TlsKeyExchange::default(),
             udp_policy: None,
             end_to_end: None,
             connect_timeout_ms: default_connect_timeout_ms(),
@@ -1469,6 +1494,8 @@ impl ClientAdvancedConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServerAdvancedConfig {
+    #[serde(default, skip_serializing_if = "TlsKeyExchange::is_preferred")]
+    pub tls_key_exchange: TlsKeyExchange,
     #[serde(default, skip_serializing_if = "is_false")]
     pub end_to_end: bool,
     #[serde(default = "default_idle_timeout_secs")]
@@ -1526,6 +1553,7 @@ pub struct ServerAdvancedConfig {
 impl Default for ServerAdvancedConfig {
     fn default() -> Self {
         Self {
+            tls_key_exchange: TlsKeyExchange::default(),
             end_to_end: false,
             idle_timeout_secs: default_idle_timeout_secs(),
             tcp_connect_timeout_ms: default_connect_timeout_ms(),

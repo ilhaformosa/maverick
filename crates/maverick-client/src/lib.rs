@@ -17,6 +17,7 @@ pub mod session;
 pub mod socks5;
 #[cfg(feature = "browser-tls")]
 mod tls_distrust;
+mod tls_handshake;
 pub mod transport;
 #[cfg(feature = "tun-runtime")]
 mod tun_runtime;

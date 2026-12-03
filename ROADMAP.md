@@ -5,6 +5,31 @@ Date: 2026-12-03
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## 1.2.8 native package qualification
+
+Starting at `ef16769`, candidate `7ba4d52` packages the Rustls update
+and profile v1 export fix. Each native job ran the executable extracted
+from its own 1.2.8 archive. Compared with the published 1.2.7 inventories,
+the only third-party change was Rustls 0.23.46 → 0.23.47.
+
+| Native runner | Third-party package versions | Packaged configuration checks | TCP/UDP with 1.2.7 | Across 1.2.0–1.2.7 |
+|---|---:|---:|---:|---:|
+| [Apple Silicon macOS](https://github.com/ilhaformosa/maverick/actions/runs/47045841099/job/144045330915) | 173 | 27/27 | 30/30 | 240/240 |
+| [Linux x86_64](https://github.com/ilhaformosa/maverick/actions/runs/47045841099/job/144045330899) | 175 | 27/27 | 30/30 | 240/240 |
+
+An encoded 16,384-byte secret-bearing link went through stdout and stdin
+and produced a usable private client configuration. Adding one byte made
+export fail with empty stdout. Omitting the secret produced a shorter
+link that passed import preview. Both packages rejected an unreadable
+field before producing text or QR output.
+
+The six-route matrix used the pinned public 1.2.7 archives for the original
+pair, each mixed client/server pair, the two-sided upgrade and the restored
+pair. After restoring the saved binaries and YAML, each route passed fresh
+bidirectional TCP and UDP reply checks. Credential rollover, restart, legacy
+link migration with 1.2.6 and the separate Beta.4 rollback drill also passed.
+[Candidate qualification](https://github.com/ilhaformosa/maverick/actions/runs/47045841099).
+
 ## Offline maintenance after 1.2.7
 
 At the start of this stage (`3fbffab`), the dependency audit covered the workspace,

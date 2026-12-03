@@ -3,7 +3,7 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.2.6
+and detailed compatibility contracts follow the runtime reference. The 1.2.7
 packages include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
@@ -299,7 +299,7 @@ their drivers. Active TCP transfers end during shutdown. Close delivery is
 best effort; forced process exit or lost datagrams still relies on peer failure
 or idle detection.
 
-Field validation of H3 was deferred for 1.2.6. Browser equivalence and
+Field validation of H3 was deferred for 1.2.7. Browser equivalence and
 real-network performance remain unverified.
 
 ### Native UDP and automatic new connections
@@ -1735,7 +1735,7 @@ file materialization. Keeping the URI field does not make H3 runnable.
 
 ### Importing links created before the canonical v1 reader
 
-Current development builds accept the literal host and path `profile/v1` in
+Maverick 1.2.7 accepts the literal host and path `profile/v1` in
 `maverick://profile/v1?...`. The scheme is case-insensitive. Paste a single
 link on one line. Surrounding whitespace and blank lines are accepted.
 Dot segments (including percent-encoded dots) and embedded raw control

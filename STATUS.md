@@ -6,6 +6,21 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## CLI compile-time features and local certificates
+
+At `e1a6fbc`, the release CLI's ordinary dependency graph contains 153
+third-party package versions on macOS and 155 on Linux x86_64. Each graph
+dropped `time-macros`, `tracing-attributes`, `ring` and `getrandom 0.2.17`.
+Runtime date parsing and logging remain enabled.
+`user-smoke` and `bench-local` generate fresh certificates with AWS-LC.
+
+The metadata-based SBOMs list 173 and 175 third-party versions, the same
+totals as before this round. They dropped `tracing-attributes` and added
+`untrusted 0.7.1` alongside 0.9.0. The CLI's ordinary graph uses only
+0.9.0. The workspace lockfile contains 285 external versions. The public
+release remains 1.2.6. [Native package comparison](ROADMAP.md#cli-compile-time-features-and-local-certificates)
+and [merged-source qualification](https://github.com/ilhaformosa/maverick/actions/runs/47009594393).
+
 ## Canonical v1 profile links
 
 At `78df987`, the development CLI imports the literal `profile/v1`

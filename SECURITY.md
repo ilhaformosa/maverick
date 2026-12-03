@@ -105,3 +105,37 @@ Former audit packages, release gates, incident playbooks, evidence ledgers, and
 their checkers are retained under `docs/archive/` and `scripts/archive/`.
 They are historical references only and must not be presented as current audit
 or production approval.
+
+## Offline release-signature trial
+
+The trial signs a canonical manifest with pure ML-DSA-65. The manifest binds
+the exact version and tagged commit to SHA-256 digests of both native archives,
+both checksum sidecars and both CycloneDX inventories. Use a local copy of
+the six published files and OpenSSL 3.5 with ML-DSA enabled. Set `OPENSSL`
+to that executable if the system default is older. To reproduce the trial:
+
+```sh
+scripts/test-pq-release-manifest.sh 1.2.8 c0c065964623346588c382e43c33c41499567e4e ./published
+```
+
+The test generates temporary keys in a private directory and removes them
+on exit. To verify a detached trial signature, supply a public key trusted
+independently of the asset directory:
+
+```sh
+scripts/pq-release-manifest.sh verify "$version" "$commit" ./published trusted-public.pem manifest signature
+```
+
+The signing input is the exact stdout of `scripts/pq-release-manifest.sh
+create "$version" "$commit" ./published`. OpenSSL signs it with `pkeyutl
+-sign -rawin`. The verifier rebuilds the manifest from local bytes, checks
+the key algorithm and verifies the signature.
+
+Production signing awaits an owner-held key, protected recovery copy and
+separately authenticated distribution of the public-key fingerprint. For a
+planned rotation, authenticate the replacement with the old key and confirm
+through the independent channel. If the old key is compromised, use the
+independent channel to revoke it and distribute the replacement. The 1.2.8
+release retains its original verification instructions. [NIST signature
+standard](https://csrc.nist.gov/pubs/fips/204/final) and [OpenSSL ML-DSA
+support](https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-DSA/).

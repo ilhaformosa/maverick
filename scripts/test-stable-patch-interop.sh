@@ -21,6 +21,7 @@ baselines=(
   "1.2.4 ff6aed211883942bf53d46993fccf2c4a57323f1 7bb443f0e28f6417b574456240490467110c6731f5e8858336ca69c543de97da c883f73f407f22111ec9e2db27d6984b214343fc44177498b1e6d8336861e6fa"
   "1.2.5 294150675f085b24a5db71a6e15bd341526d2880 c8614bf6fd81759e61544277e1b06e9c585322036cae657780750411affdcac9 b3e4f0977cca1f643afa35a2b355cf0deacd7509222ae1c0ca948a8456a3445c"
   "1.2.6 78aa299b5d7535f78f9cdcdf8027d51be3dec353 c335ee647a17119cf2b7ef0f2f2237378a15806cf94810c198ece79414f1898e 4ba3c39051aa1d223f16f19dbfb5c6e9be4708effd7718390409315a454054d1"
+  "1.2.7 83a09cd8c8e3b3a491bd8e880bbf4e90ea9f3833 7655b3a05349ef30c5a707709f95b11e53bc8107babaf23736d2243640f7146b 6db2d39c9300c644153c6ee69fe420f3b2f962709a1bfd32eda5e0621fd72594"
 )
 latest="${baselines[${#baselines[@]}-1]%% *}"
 if [[ "$1" == --all-published ]]; then
@@ -72,6 +73,12 @@ done
 export MAVERICK_BASELINE_VERSION="$baseline_version"
 export MAVERICK_BASELINE_CLI="$scratch/baseline/maverick-pilot/maverick"
 export MAVERICK_CANDIDATE_CLI="$scratch/candidate/maverick-pilot/maverick"
+if [[ "$baseline_version" == 1.2.6 ]]; then
+  migration=published_1_2_6_reexports_legacy_profile_links
+  cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+    --test config_handoff "$migration" -- --exact --ignored | tee "$scratch/migration"
+  grep -Fxq "test $migration ... ok" "$scratch/migration"
+fi
 # Run the handoff suite once per native candidate, using the same installed
 # executable as the current-stable upgrade drill.
 if [[ "$baseline_version" == "$latest" ]]; then

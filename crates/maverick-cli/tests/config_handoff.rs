@@ -810,17 +810,12 @@ async fn version_identifies_compiled_transport_features() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn canonical_profile_rejects_legacy_aliases_and_imports_reexported_links() -> Result<()> {
-    let directory = TempDir::new()?;
-    let work = directory.path();
-    let secret = SecretString::generate();
+fn legacy_profile_links(secret: &SecretString) -> [String; 7] {
     let query = format!(
         "server=unit.invalid%3A443&name=unit.invalid&path=%2Fdemo&mode=auto&credential_id=u_test&secret={}",
         secret.expose_secret()
     );
-    let import = ["config-uri", "import", "--uri", "-", "--output", "new.yaml"];
-    let legacy = [
+    [
         format!("maverick://profile/./v1?{query}"),
         format!("maverick://profile/other/../v1?{query}"),
         format!("maverick://profile/%2e/v1?{query}"),
@@ -828,44 +823,64 @@ async fn canonical_profile_rejects_legacy_aliases_and_imports_reexported_links()
         format!("maverick://pro\tfile/v1?{query}"),
         format!("maverick://pro\rfile/v1?{query}"),
         format!("maverick://profile/v1?{}", query.replace("demo", "de\tmo")),
-    ];
-    for uri in &legacy {
+    ]
+}
+
+#[tokio::test]
+async fn canonical_profile_rejects_legacy_aliases() -> Result<()> {
+    let directory = TempDir::new()?;
+    let work = directory.path();
+    let secret = SecretString::generate();
+    let import = ["config-uri", "import", "--uri", "-", "--output", "new.yaml"];
+    for uri in legacy_profile_links(&secret) {
         let result = cli(work, &import, Some(uri.as_bytes())).await?;
         ensure!(!result.status.success() && result.stdout.is_empty());
         let error = String::from_utf8(result.stderr)?;
         ensure!(error.contains("Re-export") && !error.contains(secret.expose_secret()));
         ensure!(!work.join("new.yaml").exists());
     }
-    if std::env::var("MAVERICK_BASELINE_VERSION").as_deref() == Ok("1.2.6") {
-        let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline CLI")?;
-        let old_import = ["config-uri", "import", "--uri", "-", "--output", "old.yaml"];
-        let export = [
-            "config-uri",
-            "export",
-            "--client",
-            "old.yaml",
-            "--include-secret",
-        ];
-        for uri in &legacy {
-            ensure!(run_cli(&old, work, &old_import, Some(uri.as_bytes()), None)
-                .await?
-                .status
-                .success());
-            let link = run_cli(&old, work, &export, None, None).await?;
-            ensure!(link.status.success() && link.stdout.starts_with(b"maverick://profile/v1?"));
-            ensure!(cli(work, &import, Some(&link.stdout))
-                .await?
-                .status
-                .success());
-            ensure!(fs::read(work.join("new.yaml"))? == fs::read(work.join("old.yaml"))?);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                ensure!(fs::metadata(work.join("new.yaml"))?.permissions().mode() & 0o777 == 0o600);
-            }
-            fs::remove_file(work.join("old.yaml"))?;
-            fs::remove_file(work.join("new.yaml"))?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the published 1.2.6 CLI and the candidate archive"]
+async fn published_1_2_6_reexports_legacy_profile_links() -> Result<()> {
+    ensure!(
+        std::env::var("MAVERICK_BASELINE_VERSION").as_deref() == Ok("1.2.6"),
+        "requires the published 1.2.6 CLI"
+    );
+    let directory = TempDir::new()?;
+    let work = directory.path();
+    let secret = SecretString::generate();
+    let import = ["config-uri", "import", "--uri", "-", "--output", "new.yaml"];
+    let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline CLI")?;
+    let old_import = ["config-uri", "import", "--uri", "-", "--output", "old.yaml"];
+    let export = [
+        "config-uri",
+        "export",
+        "--client",
+        "old.yaml",
+        "--include-secret",
+    ];
+    for uri in legacy_profile_links(&secret) {
+        ensure!(run_cli(&old, work, &old_import, Some(uri.as_bytes()), None)
+            .await?
+            .status
+            .success());
+        let link = run_cli(&old, work, &export, None, None).await?;
+        ensure!(link.status.success() && link.stdout.starts_with(b"maverick://profile/v1?"));
+        ensure!(cli(work, &import, Some(&link.stdout))
+            .await?
+            .status
+            .success());
+        ensure!(fs::read(work.join("new.yaml"))? == fs::read(work.join("old.yaml"))?);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(fs::metadata(work.join("new.yaml"))?.permissions().mode() & 0o777 == 0o600);
         }
+        fs::remove_file(work.join("old.yaml"))?;
+        fs::remove_file(work.join("new.yaml"))?;
     }
     Ok(())
 }

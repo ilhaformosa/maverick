@@ -948,6 +948,85 @@ async fn profile_uri_preserves_representable_connection_fields() -> Result<()> {
 }
 
 #[tokio::test]
+async fn profile_export_checks_the_encoded_link_before_output() -> Result<()> {
+    let directory = TempDir::new()?;
+    let work = directory.path();
+    let source = work.join("client.yaml");
+    let yaml = client_yaml(&SecretString::generate());
+    private_file(&source, &yaml)?;
+    let export = [
+        "config-uri",
+        "export",
+        "--client",
+        "client.yaml",
+        "--include-secret",
+    ];
+    let seed = cli(work, &export, None).await?;
+    ensure!(seed.status.success());
+    let seed_link = seed
+        .stdout
+        .strip_suffix(b"\n")
+        .context("missing export newline")?;
+    let extra = 16 * 1024 - seed_link.len();
+    // Form encoding uses three bytes for '~' and one for 'a'.
+    let path = format!(
+        "/private-tunnel{}{}",
+        "~".repeat(extra / 3),
+        "a".repeat(extra % 3)
+    );
+    fs::write(&source, yaml.replace("/private-tunnel", &path))?;
+    let boundary = cli(work, &export, None).await?;
+    ensure!(boundary.status.success() && boundary.stdout.len() == 16 * 1024 + 1);
+    let import = [
+        "config-uri",
+        "import",
+        "--uri",
+        "-",
+        "--output",
+        "recovered.yaml",
+    ];
+    ensure!(cli(work, &import, Some(&boundary.stdout))
+        .await?
+        .status
+        .success());
+    let recovered = fs::read_to_string(work.join("recovered.yaml"))?;
+    ensure!(ClientConfig::from_yaml_str(&recovered)?.server.tunnel_path == path);
+
+    fs::write(
+        &source,
+        yaml.replace("/private-tunnel", &format!("{path}a")),
+    )?;
+    let too_long = cli(work, &export, None).await?;
+    ensure!(!too_long.status.success() && too_long.stdout.is_empty());
+    let diagnostic = b"Error: profile URI v1 cannot represent these values in a link of at most 16 KiB. Use the YAML configuration.\n";
+    ensure!(too_long.stderr == diagnostic);
+    // Omitting the secret still leaves a usable shorter link.
+    let public = cli(work, &export[..4], None).await?;
+    ensure!(public.status.success() && public.stdout.len() < 16 * 1024);
+    ensure!(cli(
+        work,
+        &["config-uri", "import", "--uri", "-", "--dry-run"],
+        Some(&public.stdout)
+    )
+    .await?
+    .status
+    .success());
+
+    fs::write(
+        &source,
+        yaml.replace("/private-tunnel", r#""/private\tpath""#),
+    )?;
+    let qr = ["config-uri", "export", "--client", "client.yaml", "--qr"];
+    for args in [export.as_slice(), qr.as_slice()] {
+        let invalid = cli(work, args, None).await?;
+        ensure!(
+            !invalid.status.success() && invalid.stdout.is_empty() && invalid.stderr == diagnostic
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn profile_export_rejects_unrepresentable_connection_policies() -> Result<()> {
     let secret = SecretString::generate();
     let next_secret = SecretString::generate();

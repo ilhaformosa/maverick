@@ -2101,6 +2101,10 @@ fn export_config_uri(path: &Path, include_secret: bool, qr: bool) -> Result<()> 
         experimental_tun: cfg.advanced.experimental_tun,
     };
     let uri = profile.to_uri();
+    anyhow::ensure!(
+        ProfileUri::parse(&uri).is_ok(),
+        "profile URI v1 cannot represent these values in a link of at most 16 KiB. Use the YAML configuration."
+    );
     if qr {
         println!("{}", render_profile_qr(&uri)?);
     } else {

@@ -7,12 +7,12 @@ contains the execution order, not a second history of completed pull requests.
 
 ## Offline maintenance after 1.2.7
 
-Start at `3fbffab`. The current dependency audit covers the workspace,
+At the start of this stage (`3fbffab`), the dependency audit covered the workspace,
 the H3 fixture and the fuzz harness. Upstream's 0.23.47 release notes
 identify a further TLS 1.3 early-data fix after the locked Rustls 0.23.46.
 The published 1.2.7 CLI also exported a valid client YAML as a 17,563-byte
-profile that its own 16 KiB reader rejected. The recovery gate still stops
-at 1.2.6. These three issues can be addressed locally and on native CI.
+profile that its own 16 KiB reader rejected. The recovery gate covered
+Stable releases through 1.2.6.
 [Upstream Rustls notes](https://github.com/rustls/rustls/releases/tag/v/0.23.47).
 
 | Priority | Work | Offline or loopback acceptance |
@@ -21,7 +21,20 @@ at 1.2.6. These three issues can be addressed locally and on native CI.
 | 2 | Make profile v1 export honor the receiving CLI's limits. | A valid link at the 16 KiB boundary imports through stdin. Over-limit or otherwise unreadable fields fail before text or QR output, with a fixed diagnostic that directs the user to YAML and omits private values. |
 | 3 | Pin the published 1.2.7 executables in the native recovery drill and retain the 1.2.6 migration path. | On both platforms, verify published archive hashes, run the installed configuration and rollover checks against the latest baseline, and run the seven legacy-link re-export cases with the 1.2.6 binary. Pass 30 transfer cases per Stable version (240 total), including fresh TCP/UDP transfers after restoring the saved programs and YAML. |
 
-Real-network interoperability and field soak remain deferred.
+All three items landed in [PR #159](https://github.com/ilhaformosa/maverick/pull/159).
+The candidate's [dependency and policy checks](https://github.com/ilhaformosa/maverick/actions/runs/47033131057)
+passed. Compared with the public 1.2.7 inventories, only Rustls changed.
+
+| Native candidate | External package versions | Packaged configuration checks | TCP/UDP with public 1.2.7 | Across 1.2.0–1.2.7 |
+|---|---:|---:|---:|---:|
+| [Apple Silicon macOS](https://github.com/ilhaformosa/maverick/actions/runs/47033129767/job/144002702310) | 173 | 27/27 | 30/30 | 240/240 |
+| [Linux x86_64](https://github.com/ilhaformosa/maverick/actions/runs/47033129767/job/144002702259) | 175 | 27/27 | 30/30 | 240/240 |
+
+Both candidates re-imported the 16 KiB link, rejected the 16,385-byte export,
+and recovered identical private YAML from all seven legacy spellings through
+the published 1.2.6 executable. Both restart checks and all four credential
+rollover phases passed. Real-network interoperability and field soak remain
+deferred. [Merged-source qualification](https://github.com/ilhaformosa/maverick/actions/runs/47036576612).
 
 ## 1.2.7 native package qualification
 

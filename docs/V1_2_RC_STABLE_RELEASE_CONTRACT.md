@@ -9,6 +9,17 @@ independently reviewing and testing Stable tooling before field qualification,
 while freezing protocol/SDK scope. This does not move the publication decision
 or authorize a release tag, deployment or GitHub Release.
 
+## Owner decision for patch 1.2.7
+
+The owner authorized publication from `128cbef` with pin-project-lite
+0.2.19 in the workspace, H3 fixture and both native package inventories.
+Use the 1.2.7 archives for loopback qualification against published 1.2.6,
+including mixed roles, upgrade, and new TCP and UDP transfers after restoring
+the original binaries and private configurations. Verify profile-link
+migration and credential rollover. Release the six verified assets from
+the qualified main commit using the exact-commit approval and annotated
+tag. Field testing remains deferred.
+
 ## Owner decision for dependency patch 1.2.6
 
 The owner authorized release from `0a7efe9` after checking h2 0.4.21 and

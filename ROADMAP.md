@@ -5,6 +5,16 @@ Date: 2026-12-03
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## 1.2.7 native package qualification
+
+Start at `128cbef`. Update pin-project-lite in the workspace and maintained
+H3 fixture locks. Check both native 1.2.7 package inventories for exactly
+0.2.19 and run the existing advisory and policy checks. Exercise profile
+link migration, credential rollover, mixed roles with public 1.2.6,
+upgrade and fresh TCP and UDP transfers after restoring the original
+programs and private YAML. Match each of the six public assets to the
+approved main run after publication.
+
 ## CLI compile-time features and local certificates
 
 Starting at `d7f0a5f`, first disable the unused time and tracing macros.

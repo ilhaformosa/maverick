@@ -22,9 +22,37 @@ contains the execution order, not a second history of completed pull requests.
    Record handshake size and timing evidence and QUIC loss on loopback before
    considering a stricter public default. Internet interoperability remains open.
 
-For routine development, reuse the verified candidate across Stable baselines,
-combine equivalent Cargo invocations and qualify the integrated change in one
-PR. Preserve native build provenance, release checks and historical coverage.
+Local results on Apple Silicon include a hybrid edge with a classical inner
+origin, strict refusal on the inner leg and after automatic H2 fallback,
+and a real resumed Rustls session with no fresh-group claim. The private
+origin drill transferred TCP and UDP before rotation, after updating trust
+and after restoring the original files. Stale pins failed in each direction.
+The offline signing trial verified all six published 1.2.8 files and rejected
+a modification to each one, a different public key, a classical signature,
+an altered manifest or signature, and a different source revision.
+
+One in-memory Rustls measurement used 11 fresh TLS 1.3 handshakes per row,
+one self-signed leaf and zero tickets. Sizes are client/server TLS record
+bytes at the median sample. Times are local processing in a debug build.
+
+| Certificate and key exchange | Client bytes | Server bytes | Median time |
+|---|---:|---:|---:|
+| ECDSA P-256 and X25519 | 312 | 663 | 327 µs |
+| ECDSA P-256 and X25519MLKEM768 | 1,496 | 1,751 | 435 µs |
+| ML-DSA-65 and X25519MLKEM768 | 1,496 | 10,114 | 580 µs |
+
+The strict H3 loopback client also completed a transfer after its first QUIC
+Initial datagram was dropped. Field handshake times, public certificate
+interoperability and lossy Internet paths remain open.
+
+Native CI runs the installed candidate against published 1.2.0–1.2.8.
+The compatibility script verifies and extracts the candidate once per host.
+Each baseline retains its own pinned digest and static check, 30 transfer
+and recovery checks, and a final candidate digest comparison. The latest
+baseline also exercises strict-to-old and old-to-strict H2/H3, per-leg
+diagnostics, and private ML-DSA-65 H2 transfer. The H3 client/server unit
+suites share one Cargo invocation. The next decisions are owner custody of
+the release signing key and field qualification before changing defaults.
 
 ## 1.2.8 native package qualification
 

@@ -789,9 +789,8 @@ The client reads rustls's actual `negotiated_key_exchange_group()` result or
 BoringSSL's actual selected group ID after the TLS handshake and reduces it
 immediately to the fixed class. It does not retain or emit a raw library group
 name or ID. The `x25519_mlkem768` class reports only which group the TLS backend
-said was negotiated. It does not enable that group, define require/prefer
-policy, or establish a post-quantum security claim. Those remain a separate,
-later T015 policy decision.
+said was negotiated. See the configured requirement and per-leg diagnostic in
+[Hybrid TLS key exchange](#hybrid-tls-key-exchange).
 
 The observation is the client-facing outer TLS leg. For direct H2 that leg is
 client to Maverick server. With a TLS-terminating provider front it is client to
@@ -813,6 +812,49 @@ per-version, or per-group timestamp, although the surrounding tracing logger
 may attach one event time to the controlled-shutdown info event. The
 process-lifetime connection and stream counts are still activity-volume
 metadata and should be handled accordingly.
+
+## Hybrid TLS key exchange
+
+Development builds after 1.2.8 accept the same YAML setting on client and
+server. Omitting it selects `prefer_hybrid`, which permits a classical peer.
+For an installation you control, first upgrade the program, retain a backup
+of the original YAML, then enable the following on the endpoints that must
+enforce a fresh hybrid handshake.
+
+```yaml
+advanced:
+  tls_key_exchange: require_hybrid
+```
+
+Strict mode requires TLS 1.3 with X25519MLKEM768 and disables session
+resumption. H3-to-H2 fallback enforces the same policy. A protected H2
+client checks the outer edge and the independent inner origin connection.
+A TLS-terminating edge without inner TLS covers the client-to-edge leg only.
+Certificate authentication, Maverick credentials and the destination's own
+HTTPS are separate. Older binaries need their original YAML. Profile v1
+export directs users with strict settings to distribute the private YAML.
+
+```sh
+maverick check-config --kind client -c client.yaml --explain
+maverick client -c client.yaml --diagnose-tls
+```
+
+The first command reports the configured policy offline. The second reports
+a completed handshake when a connection is used. For example, `leg=origin_h2
+version=tls13 group=x25519_mlkem768 kind=full` identifies the protected
+origin leg. Other legs are `outer_h2`, `outer_h3` and `outer_ws`. A resumed
+connection reports `group=other_or_unknown kind=resumed`. The report uses fixed labels and is off by default.
+
+The private-certificate trial uses Rustls for direct H2 (set
+`advanced.stealth.tls_fingerprint: rustls_default`) or for the protected
+H2 inner connection. Keep the edge certificate compatible with its TLS
+backend. Back up the certificates, private key, CA bundle and private YAML.
+Stage both roots in the CA bundle, install the new origin chain and key,
+and update the client's leaf pin. Check the staged chain with
+`check-config --kind client -c client.yaml --origin-cert replacement-chain.pem`
+for protected H2. Restore the saved files together to roll back. The trial
+covers private trust and loopback. Public certificates and H3 certificate
+authentication require their own qualification. [Hybrid TLS groups](https://www.rfc-editor.org/rfc/rfc10024.html).
 
 ## Certificate Pinning
 

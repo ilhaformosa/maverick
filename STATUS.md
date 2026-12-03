@@ -6,6 +6,17 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## Development after 1.2.8
+
+The development client reports the actual TLS key exchange for each
+transport handshake. Client and server configurations can require a fresh
+hybrid exchange. Classical peers remain usable under the default policy.
+The candidate includes an offline release-signature trial and loopback
+evidence for private ML-DSA-65 origin certificates. The public release is
+1.2.8. Production signing and real-network qualification remain open.
+[Configuration](CONFIG.md#hybrid-tls-key-exchange) and
+[verification scope](ROADMAP.md#post-quantum-migration-after-128).
+
 ## Maverick 1.2.8
 
 The 1.2.8 CLI packages use Rustls 0.23.47 and validate encoded profile

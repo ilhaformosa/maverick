@@ -22,83 +22,95 @@ baselines=(
   "1.2.5 294150675f085b24a5db71a6e15bd341526d2880 c8614bf6fd81759e61544277e1b06e9c585322036cae657780750411affdcac9 b3e4f0977cca1f643afa35a2b355cf0deacd7509222ae1c0ca948a8456a3445c"
   "1.2.6 78aa299b5d7535f78f9cdcdf8027d51be3dec353 c335ee647a17119cf2b7ef0f2f2237378a15806cf94810c198ece79414f1898e 4ba3c39051aa1d223f16f19dbfb5c6e9be4708effd7718390409315a454054d1"
   "1.2.7 83a09cd8c8e3b3a491bd8e880bbf4e90ea9f3833 7655b3a05349ef30c5a707709f95b11e53bc8107babaf23736d2243640f7146b 6db2d39c9300c644153c6ee69fe420f3b2f962709a1bfd32eda5e0621fd72594"
+  "1.2.8 c0c065964623346588c382e43c33c41499567e4e 8935d41d069cd6be4dd6d990ae1397fc6e554d77f56a827e985c44a419e69734 3f3065d01a3b136089ec3488f37e65039ce7048c65088655720c99e9bb1fdbbb"
 )
 latest="${baselines[${#baselines[@]}-1]%% *}"
-if [[ "$1" == --all-published ]]; then
-  downloads="$(mktemp -d)"
-  trap 'rm -rf "$downloads"' EXIT
-  for record in "${baselines[@]}"; do
-    baseline_version="${record%% *}"
-    archive="maverick-${baseline_version}-pilot-${target}.tar.gz"
-    for file in "$archive" "$archive.sha256"; do
-      curl --fail --silent --show-error --location --retry 2 \
-        "https://github.com/ilhaformosa/maverick/releases/download/v${baseline_version}/$file" -o "$downloads/$file"
-    done
-    "$script_dir/test-stable-patch-interop.sh" "$downloads/$archive" "$candidate_archive"
-  done
-  exit 0
+selection="$1"
+if [[ "$selection" != --all-published ]]; then
+  selection="$(cd "$(dirname "$selection")" && pwd)/$(basename "$selection")"
 fi
-
-base_archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-baseline_sha=""
-for record in "${baselines[@]}"; do
-  read -r baseline_version baseline_revision mac_sha linux_sha <<<"$record"
-  if [[ "${base_archive##*/}" == "maverick-${baseline_version}-pilot-${target}.tar.gz" ]]; then
-    baseline_sha="$linux_sha"
-    if [[ "$target" == aarch64-apple-darwin ]]; then baseline_sha="$mac_sha"; fi
-    break
-  fi
-done
-[[ -n "$baseline_sha" ]] || { echo "unsupported baseline archive" >&2; exit 1; }
 cd "$script_dir/.."
 hash_file() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
 }
-[[ "$(hash_file "$base_archive")" == "$baseline_sha" ]]
 revision="$(git rev-parse HEAD)"
 version="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
 candidate_sha="$(hash_file "$candidate_archive")"
-./scripts/verify-pilot-artifact.sh --archive "$base_archive" --expected-version "$baseline_version" \
-  --expected-revision "$baseline_revision" --expected-target "$target" --verification-level static
 ./scripts/verify-pilot-artifact.sh --archive "$candidate_archive" --expected-version "$version" \
   --expected-revision "$revision" --expected-target "$target" --verification-level static
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-for role in baseline candidate; do
-  mkdir "$scratch/$role"
-  archive="$candidate_archive"
-  if [[ "$role" == baseline ]]; then archive="$base_archive"; fi
-  tar -xzf "$archive" -C "$scratch/$role" maverick-pilot/maverick
-done
-export MAVERICK_BASELINE_VERSION="$baseline_version"
-export MAVERICK_BASELINE_CLI="$scratch/baseline/maverick-pilot/maverick"
+mkdir "$scratch/candidate"
+tar -xzf "$candidate_archive" -C "$scratch/candidate" maverick-pilot/maverick
 export MAVERICK_CANDIDATE_CLI="$scratch/candidate/maverick-pilot/maverick"
-if [[ "$baseline_version" == 1.2.6 ]]; then
-  migration=published_1_2_6_reexports_legacy_profile_links
-  cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-    --test config_handoff "$migration" -- --exact --ignored | tee "$scratch/migration"
-  grep -Fxq "test $migration ... ok" "$scratch/migration"
-fi
-# Run the handoff suite once per native candidate, using the same installed
-# executable as the current-stable upgrade drill.
-if [[ "$baseline_version" == "$latest" ]]; then
-  cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff
-  cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-    --test h3_product preflight_and_restart | tee "$scratch/preflight"
-  grep -Fxq 'test local_client_preflight_and_restart ... ok' "$scratch/preflight"
-  grep -Fxq 'test local_server_preflight_and_restart ... ok' "$scratch/preflight"
-  rollover=credential_rollover::packaged_credential_rollover_and_restore
-  for role in baseline candidate; do
-    MAVERICK_CANDIDATE_CLI="$scratch/$role/maverick-pilot/maverick" \
-      cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-        --test h3_product "$rollover" -- --exact --ignored | tee "$scratch/rollover"
-    grep -Fxq "test $rollover ... ok" "$scratch/rollover"
-    echo "Credential rollover: $role passed all four phases"
-  done
-fi
-cargo test --locked -p maverick-tests --test end_to_end \
-  package_interop::stable_patch_package_interop -- --exact --ignored --nocapture | tee "$scratch/result"
-grep -Fxq 'Stable patch package matrix: 30/30 passed' "$scratch/result"
-[[ "$(hash_file "$candidate_archive")" == "$candidate_sha" ]]
-printf 'Verified %s: baseline %s (%s) %s, candidate %s (%s) %s\n' \
-  "$target" "$baseline_version" "$baseline_revision" "$baseline_sha" "$version" "$revision" "$candidate_sha"
+
+test_baseline() {
+  local base_archive="$1" baseline_version="$2" baseline_revision="$3" baseline_sha="$4"
+  local baseline_dir="$scratch/$baseline_version"
+  [[ "$(hash_file "$base_archive")" == "$baseline_sha" ]]
+  ./scripts/verify-pilot-artifact.sh --archive "$base_archive" --expected-version "$baseline_version" \
+    --expected-revision "$baseline_revision" --expected-target "$target" --verification-level static
+  mkdir "$baseline_dir"
+  tar -xzf "$base_archive" -C "$baseline_dir" maverick-pilot/maverick
+  export MAVERICK_BASELINE_VERSION="$baseline_version"
+  export MAVERICK_BASELINE_CLI="$baseline_dir/maverick-pilot/maverick"
+  if [[ "$baseline_version" == 1.2.6 ]]; then
+    migration=published_1_2_6_reexports_legacy_profile_links
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+      --test config_handoff "$migration" -- --exact --ignored | tee "$scratch/migration"
+    grep -Fxq "test $migration ... ok" "$scratch/migration"
+  fi
+  # Run the handoff suite once per native candidate, using the same installed
+  # executable as the current-stable upgrade drill.
+  if [[ "$baseline_version" == "$latest" ]]; then
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+      --test h3_product preflight_and_restart | tee "$scratch/preflight"
+    grep -Fxq 'test local_client_preflight_and_restart ... ok' "$scratch/preflight"
+    grep -Fxq 'test local_server_preflight_and_restart ... ok' "$scratch/preflight"
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+      --test h3_product pq_tls:: | tee "$scratch/pq"
+    grep -Fxq 'test pq_tls::pq_tls_reports_direct_groups_and_auto_fallback ... ok' "$scratch/pq"
+    grep -Fxq 'test pq_tls::pq_tls_distinguishes_hybrid_edge_and_classical_origin ... ok' "$scratch/pq"
+    pairing=pq_tls::strict_with_published_hybrid_peer
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+      --test h3_product "$pairing" -- --exact --ignored | tee "$scratch/pairing"
+    grep -Fxq "test $pairing ... ok" "$scratch/pairing"
+    rollover=credential_rollover::packaged_credential_rollover_and_restore
+    for executable in "$MAVERICK_BASELINE_CLI" "$MAVERICK_CANDIDATE_CLI"; do
+      MAVERICK_CANDIDATE_CLI="$executable" \
+        cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+          --test h3_product "$rollover" -- --exact --ignored | tee "$scratch/rollover"
+      grep -Fxq "test $rollover ... ok" "$scratch/rollover"
+      echo "Credential rollover passed all four phases"
+    done
+  fi
+  cargo test --locked -p maverick-tests --test end_to_end \
+    package_interop::stable_patch_package_interop -- --exact --ignored --nocapture | tee "$scratch/result"
+  grep -Fxq 'Stable patch package matrix: 30/30 passed' "$scratch/result"
+  [[ "$(hash_file "$candidate_archive")" == "$candidate_sha" ]]
+  printf 'Verified %s: baseline %s (%s) %s, candidate %s (%s) %s\n' \
+    "$target" "$baseline_version" "$baseline_revision" "$baseline_sha" "$version" "$revision" "$candidate_sha"
+}
+
+matched=false
+for record in "${baselines[@]}"; do
+  read -r baseline_version baseline_revision mac_sha linux_sha <<<"$record"
+  archive="maverick-${baseline_version}-pilot-${target}.tar.gz"
+  if [[ "$selection" == --all-published ]]; then
+    for file in "$archive" "$archive.sha256"; do
+      curl --fail --silent --show-error --location --retry 2 \
+        "https://github.com/ilhaformosa/maverick/releases/download/v${baseline_version}/$file" -o "$scratch/$file"
+    done
+    base_archive="$scratch/$archive"
+  elif [[ "${selection##*/}" == "$archive" ]]; then
+    base_archive="$selection"
+  else
+    continue
+  fi
+  matched=true
+  baseline_sha="$linux_sha"
+  if [[ "$target" == aarch64-apple-darwin ]]; then baseline_sha="$mac_sha"; fi
+  test_baseline "$base_archive" "$baseline_version" "$baseline_revision" "$baseline_sha"
+done
+[[ "$matched" == true ]] || { echo "unsupported baseline archive" >&2; exit 1; }

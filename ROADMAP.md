@@ -7,13 +7,26 @@ contains the execution order, not a second history of completed pull requests.
 
 ## 1.2.7 native package qualification
 
-Start at `128cbef`. Update pin-project-lite in the workspace and maintained
-H3 fixture locks. Check both native 1.2.7 package inventories for exactly
-0.2.19 and run the existing advisory and policy checks. Exercise profile
-link migration, credential rollover, mixed roles with public 1.2.6,
-upgrade and fresh TCP and UDP transfers after restoring the original
-programs and private YAML. Match each of the six public assets to the
-approved main run after publication.
+Starting at `128cbef`, [PR #157](https://github.com/ilhaformosa/maverick/pull/157)
+updated pin-project-lite to 0.2.19 in the workspace and H3 fixture.
+The tagged main revision `83a09cd` passed the [dependency audit](https://github.com/ilhaformosa/maverick/actions/runs/47025732578).
+Both installation archives and their inventories were checked on native runners.
+
+| Target | pin-project-lite in the SBOM | Archive bytes | TCP/UDP cases with 1.2.6 | Across 1.2.0–1.2.6 |
+|---|---|---:|---:|---:|
+| [Apple Silicon macOS](https://github.com/ilhaformosa/maverick/actions/runs/47025670865/job/143977924273) | 0.2.19 | 6,886,833 | 30/30 | 210/210 |
+| [Linux x86_64](https://github.com/ilhaformosa/maverick/actions/runs/47025670865/job/143977924210) | 0.2.19 | 7,736,995 | 30/30 | 210/210 |
+
+Each platform passed 26 packaged configuration checks, including migration
+of older profile links through the 1.2.6 exporter. Both 1.2.6 and 1.2.7
+passed all four credential rollover phases. The six-route matrix exercised
+both mixed-version directions, two-sided upgrade and fresh TCP transfers
+and UDP replies after restoring the 1.2.6 executables and private YAML.
+The separate Beta.4 rollback drill also passed. After publication, the two
+archives, two checksum files and two SBOMs downloaded from the release
+matched all six files from the tagged main run by SHA-256.
+[Candidate qualification](https://github.com/ilhaformosa/maverick/actions/runs/47022504883)
+and [published assets](https://github.com/ilhaformosa/maverick/releases/tag/v1.2.7).
 
 ## CLI compile-time features and local certificates
 

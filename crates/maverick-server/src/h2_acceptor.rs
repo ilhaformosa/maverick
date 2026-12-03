@@ -107,12 +107,13 @@ mod tests {
     }
 
     #[test]
-    fn rustls_server_config_advertises_h2_by_default() -> Result<()> {
+    fn rustls_server_config_defaults_to_h2_without_early_data() -> Result<()> {
         let tmp = TempDir::new()?;
         let config = test_config(&tmp, false);
 
         let tls_config = rustls_server_config(&config)?;
 
+        assert_eq!(tls_config.max_early_data_size, 0);
         assert_eq!(tls_config.alpn_protocols, vec![b"h2".to_vec()]);
         Ok(())
     }

@@ -1698,7 +1698,10 @@ flow/time limits and shaping are still local settings and are not transferred;
 use YAML when those must be preserved. Import uses the receiving build's defaults,
 so a URI does not promise identical TLS behavior across different build variants.
 Secret omission remains the export default, and secret-bearing QR export remains
-rejected. This change does not introduce URI v2.
+rejected. The development CLI checks the finished link with the v1 reader
+before printing it or rendering a QR code. The 16 KiB limit counts the
+encoded link, including any requested secret. If the values cannot be
+represented, transfer the private YAML instead.
 
 In 1.2.4, inspect a link read from stdin with
 `maverick config-uri import --uri - --dry-run`. A secret-free link is enough

@@ -5,6 +5,24 @@ Date: 2026-12-03
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## Offline maintenance after 1.2.7
+
+Start at `3fbffab`. The current dependency audit covers the workspace,
+the H3 fixture and the fuzz harness. Upstream's 0.23.47 release notes
+identify a further TLS 1.3 early-data fix after the locked Rustls 0.23.46.
+The published 1.2.7 CLI also exported a valid client YAML as a 17,563-byte
+profile that its own 16 KiB reader rejected. The recovery gate still stops
+at 1.2.6. These three issues can be addressed locally and on native CI.
+[Upstream Rustls notes](https://github.com/rustls/rustls/releases/tag/v/0.23.47).
+
+| Priority | Work | Offline or loopback acceptance |
+|---|---|---|
+| 1 | Update Rustls in both affected locks and check the H2 server's early-data setting. | Pass the existing advisory, source and license checks. Verify 0.23.47 in both candidate inventories, compare with public 1.2.7, and exercise TLS 1.3, certificate checks and H2/H3 loopback. |
+| 2 | Make profile v1 export honor the receiving CLI's limits. | A valid link at the 16 KiB boundary imports through stdin. Over-limit or otherwise unreadable fields fail before text or QR output, with a fixed diagnostic that directs the user to YAML and omits private values. |
+| 3 | Pin the published 1.2.7 executables in the native recovery drill and retain the 1.2.6 migration path. | On both platforms, verify published archive hashes, run the installed configuration and rollover checks against the latest baseline, and run the seven legacy-link re-export cases with the 1.2.6 binary. Pass 30 transfer cases per Stable version (240 total), including fresh TCP/UDP transfers after restoring the saved programs and YAML. |
+
+Real-network interoperability and field soak remain deferred.
+
 ## 1.2.7 native package qualification
 
 Starting at `128cbef`, [PR #157](https://github.com/ilhaformosa/maverick/pull/157)

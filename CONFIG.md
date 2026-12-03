@@ -3,7 +3,7 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.2.7
+and detailed compatibility contracts follow the runtime reference. The 1.2.8
 packages include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
@@ -299,7 +299,7 @@ their drivers. Active TCP transfers end during shutdown. Close delivery is
 best effort; forced process exit or lost datagrams still relies on peer failure
 or idle detection.
 
-Field validation of H3 was deferred for 1.2.7. Browser equivalence and
+Field validation of H3 was deferred for 1.2.8. Browser equivalence and
 real-network performance remain unverified.
 
 ### Native UDP and automatic new connections
@@ -1698,7 +1698,7 @@ flow/time limits and shaping are still local settings and are not transferred;
 use YAML when those must be preserved. Import uses the receiving build's defaults,
 so a URI does not promise identical TLS behavior across different build variants.
 Secret omission remains the export default, and secret-bearing QR export remains
-rejected. The development CLI checks the finished link with the v1 reader
+rejected. Starting in 1.2.8, the CLI checks the finished link with the v1 reader
 before printing it or rendering a QR code. The 16 KiB limit counts the
 encoded link, including any requested secret. If the values cannot be
 represented, transfer the private YAML instead.

@@ -9,6 +9,16 @@ independently reviewing and testing Stable tooling before field qualification,
 while freezing protocol/SDK scope. This does not move the publication decision
 or authorize a release tag, deployment or GitHub Release.
 
+## Owner decision for patch 1.2.8
+
+The owner authorized promotion from `ef16769` to 1.2.8 after qualification
+on Apple Silicon macOS and native Linux x86_64. Verify Rustls 0.23.47 in
+both candidate inventories. Exercise the encoded profile export boundary,
+mixed roles with published 1.2.7, two-sided upgrade and fresh TCP and UDP
+transfers after restoring both original executables and private configurations.
+Publish the six verified files from the approved main commit with an annotated
+tag. Real-network testing remains deferred.
+
 ## Owner decision for patch 1.2.7
 
 The owner authorized publication from `128cbef` with pin-project-lite

@@ -6,12 +6,21 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## Maverick 1.2.8
+
+The 1.2.8 CLI packages use Rustls 0.23.47 and validate encoded profile
+links before text or QR output. Both native candidates passed the 16 KiB
+boundary checks and transferred fresh TCP and UDP data after restoring
+the public 1.2.7 programs and private YAML. The field qualification remains
+deferred. [Release notes](docs/releases/v1.2.8.md) and
+[native package results](ROADMAP.md#128-native-package-qualification).
+
 ## Development after 1.2.7
 
 At `ac7efa3`, the workspace and maintained H3 fixture use Rustls 0.23.47.
 The upstream TLS 1.3 correction applies to servers that accept early data.
 Maverick's H2 server uses a zero early-data allowance, now checked through
-its production configuration builder. The public release remains 1.2.7.
+its production configuration builder. The public release at that point was 1.2.7.
 [Upstream release notes](https://github.com/rustls/rustls/releases/tag/v/0.23.47).
 
 Before emitting a profile link or QR code, the development CLI checks that

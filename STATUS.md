@@ -6,6 +6,22 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## Maverick 1.2.7
+
+[Stable 1.2.7](https://github.com/ilhaformosa/maverick/releases/tag/v1.2.7)
+was published from `83a09cd`. The Apple Silicon macOS and Linux x86_64
+inventories each contain pin-project-lite 0.2.19. After publication, all
+six downloads matched the SHA-256 digests of the files from the tagged
+commit's native qualification. The workspace and H3 fixture passed their
+dependency checks. [Native results](ROADMAP.md#127-native-package-qualification)
+and [publication run](https://github.com/ilhaformosa/maverick/actions/runs/47029068118).
+
+Standard links exported by 1.2.6 work with 1.2.7. Users with older
+noncanonical links can re-export them with 1.2.6. The package evidence
+covers loopback transfer and recovery on both platforms. Real-network
+interoperability and the 72-hour field soak remain unverified.
+[Migration instructions](CONFIG.md#importing-links-created-before-the-canonical-v1-reader).
+
 ## CLI compile-time features and local certificates
 
 At `e1a6fbc`, the release CLI's ordinary dependency graph contains 153
@@ -18,7 +34,7 @@ The metadata-based SBOMs list 173 and 175 third-party versions, the same
 totals as before this round. They dropped `tracing-attributes` and added
 `untrusted 0.7.1` alongside 0.9.0. The CLI's ordinary graph uses only
 0.9.0. The workspace lockfile contains 285 external versions. The public
-release remains 1.2.6. [Native package comparison](ROADMAP.md#cli-compile-time-features-and-local-certificates)
+release at that point was 1.2.6. [Native package comparison](ROADMAP.md#cli-compile-time-features-and-local-certificates)
 and [merged-source qualification](https://github.com/ilhaformosa/maverick/actions/runs/47009594393).
 
 ## Canonical v1 profile links
@@ -35,7 +51,7 @@ inputs triggered new credential warnings. All 21 samples writable by 1.2.6
 could be re-exported and imported with identical private YAML. Each native
 candidate inventory lost 25 third-party package versions against `bf4a7e7`,
 and 30 against published 1.2.6. The workspace lock now contains 285
-third-party package versions, down from 309. The public CLI remains at
+third-party package versions, down from 309. The public CLI at that point was
 1.2.6. [Package results](ROADMAP.md#canonical-v1-profile-links) and
 [migration guide](CONFIG.md#importing-links-created-before-the-canonical-v1-reader).
 
@@ -86,7 +102,7 @@ handshake and transport bytes retain their original Snow 0.10.0 provenance.
 
 Both public 1.2.6 CLI inventories exclude Snow. Users who build the optional
 Noise feature from source can take the patched dependency from main.
-1.2.6 remains the public CLI release. The native recovery gate now pins
+1.2.6 was the public CLI release during this maintenance. The native recovery gate pins
 the 1.2.6 archives alongside all earlier Stable releases. On Apple Silicon,
 the development package at `6fdc421` passed all 30 loopback cases with
 public 1.2.6, including fresh transfers after restoring both programs and

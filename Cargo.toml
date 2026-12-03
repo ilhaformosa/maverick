@@ -65,13 +65,13 @@ snow = { version = "0.10.3", default-features = false, features = ["ring-resolve
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-boring = "=5.5.0"
 tokio-rustls = "0.26"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7", features = ["codec"] }
-tracing = "0.1"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 webpki-roots = "1.0.12"
 proptest = "1"

@@ -305,7 +305,7 @@ linux_components="$(jq '.components | length' "$linux_first")"
 mac_components="$(jq '.components | length' "$mac_first")"
 # Counts include the four Maverick library crates. Full verification above also
 # compares every component and dependency edge with locked Cargo metadata.
-[[ "$linux_components" == 179 && "$mac_components" == 177 ]] || fail
+[[ "$linux_components" == 178 && "$mac_components" == 176 ]] || fail
 jq -r '.components[] | "\(.name)@\(.version)"' "$linux_first" | sort -u \
   >"$private_tmp/linux-components"
 jq -r '.components[] | "\(.name)@\(.version)"' "$mac_first" | sort -u \

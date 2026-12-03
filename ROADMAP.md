@@ -5,6 +5,27 @@ Date: 2026-12-03
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## Post-quantum migration after 1.2.8
+
+1. Report the TLS version, handshake type and negotiated key exchange at the
+   client for H2, H3, automatic fallback and the inner and outer protected H2
+   handshakes. Check the installed binaries on loopback. A resumed session must
+   not inherit a fresh-group claim from an earlier connection.
+2. Prefer X25519MLKEM768 by default and offer a strict TLS 1.3 policy for
+   controlled peers. Exercise hybrid and classical peers, both protected legs,
+   fallback and ordinary transfer. Preserve hostname, CA, pin and binding checks.
+3. Pilot an offline ML-DSA-65 signature covering the source revision, version
+   and six release assets. Verify the original files, changed files and wrong
+   public key with a temporary signing identity. Production key custody and
+   distribution are a separate owner decision.
+4. Exercise private-CA ML-DSA-65 origin certificates, rotation and rollback.
+   Record handshake size and timing evidence and QUIC loss on loopback before
+   considering a stricter public default. Internet interoperability remains open.
+
+For routine development, reuse the verified candidate across Stable baselines,
+combine equivalent Cargo invocations and qualify the integrated change in one
+PR. Preserve native build provenance, release checks and historical coverage.
+
 ## 1.2.8 native package qualification
 
 Starting at `ef16769`, candidate `7ba4d52` packages the Rustls update

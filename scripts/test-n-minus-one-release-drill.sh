@@ -530,7 +530,7 @@ if [[ -z "$candidate_version" ]]; then
   candidate_version="$(awk -F'"' '/^version =/ {print $2; exit}' "$repo_root/Cargo.toml")"
 fi
 case "$candidate_version" in
-  1.2.0-rc.[4-7] | 1.2.[012345678]) ;;
+  1.2.0-rc.[4-7] | 1.2.[012345678] | 1.3.0) ;;
   *) fail ;;
 esac
 readonly CANDIDATE_VERSION="$candidate_version"
@@ -787,3 +787,4 @@ private_tmp=""
 [[ ! -e "$completed_tmp" ]] || fail
 echo "cleanup: PASS"
 echo "N-1 release drill OK"
+printf 'Rollback drill %s: %ss\n' "$candidate_version" "$SECONDS"

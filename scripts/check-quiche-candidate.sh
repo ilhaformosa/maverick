@@ -451,7 +451,7 @@ done <"$candidate_fixture_files"
 # upgrade. Fetch the exact locked graph before the existing offline checks.
 env CARGO_TARGET_DIR="$candidate_target" TMPDIR="$candidate_runtime_tmp" \
   cargo fetch --locked --manifest-path "$candidate_fixture/Cargo.toml"
-if env | grep -Eq '^BORING_BSSL'; then
+if compgen -e 'BORING_BSSL' >/dev/null; then
   exit 1
 fi
 

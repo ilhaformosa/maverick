@@ -307,7 +307,7 @@ if [[ "$verification_level" == "full" ]]; then
     fi
   fi
   "$cargo_bin" --version 2>/dev/null |
-    grep -Eq '^cargo 1\.[0-9]+\.[0-9]+ ' || fail cargo-version
+    grep -E '^cargo 1\.[0-9]+\.[0-9]+ ' >/dev/null || fail cargo-version
 
   snapshot_root="$private_tmp/source"
   mkdir -m 0700 "$snapshot_root" >/dev/null 2>&1 || fail source
@@ -321,7 +321,7 @@ if [[ "$verification_level" == "full" ]]; then
 
   metadata_features="maverick-cli/browser-tls"
   root_features='["browser-tls"]'
-  if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] ]]; then
+  if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.0 ]]; then
     metadata_features="maverick-cli/experimental-h3"
     root_features='["browser-tls","experimental-h3"]'
   fi

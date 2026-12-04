@@ -27,15 +27,19 @@ async fn echo_flow(socks: SocketAddr) -> Result<()> {
 
 #[tokio::test]
 async fn pq_tls_reports_direct_groups_and_auto_fallback() -> Result<()> {
-    for (h3, automatic, leg) in [
-        (false, false, "outer_h2"),
-        (true, false, "outer_h3"),
-        (false, true, "outer_h2"),
+    for (h3, automatic, strict, leg) in [
+        (false, false, false, "outer_h2"),
+        (true, false, false, "outer_h3"),
+        (false, false, true, "outer_h2"),
+        (true, false, true, "outer_h3"),
+        (false, true, true, "outer_h2"),
     ] {
         let f = Fixture::for_transport(h3, 4)?;
         let dir = f.directory.path();
         f.server_config(false)?;
-        require_hybrid(&dir.join("server.yaml"))?;
+        if strict {
+            require_hybrid(&dir.join("server.yaml"))?;
+        }
         let mut server = Cli::start(dir, "server", "server.yaml")?;
         let addr = server
             .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
@@ -46,7 +50,9 @@ async fn pq_tls_reports_direct_groups_and_auto_fallback() -> Result<()> {
             let yaml = std::fs::read_to_string(&file)?.replace("quiche_h3: false", "auto_h3: true");
             std::fs::write(file, yaml)?;
         }
-        require_hybrid(&dir.join("client.yaml"))?;
+        if strict {
+            require_hybrid(&dir.join("client.yaml"))?;
+        }
         let (events, mut recv) = mpsc::unbounded_channel();
         let mut client = Cli::spawn(
             dir,

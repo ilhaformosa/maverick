@@ -460,7 +460,7 @@ cmp -s "$expected_source_file" "$payload_root/SOURCE.txt" || fail
 
 features_line="$LEGACY_FEATURES_LINE"
 guide_sha256="$LEGACY_START_HERE_SHA256"
-if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] ]]; then
+if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.0 ]]; then
   features_line+=",udp-sessions,udp-policy,quiche-h3"
   guide_sha256="c0eeaab17a9ce421d86bc1b94b6e3fd97a3320d1ee8b4d36c6857f6397c3586d"
 fi
@@ -474,6 +474,8 @@ elif [[ "$expected_version" == 1.2.4 ]]; then
   guide_sha256="8f5f678a6c52f9d917a18203e5fa5cfe10d0b5334ceec2ae3326558c49f7b77a"
 elif [[ "$expected_version" == 1.2.[5678] ]]; then
   guide_sha256="a693addda5d2aebea5c75d5f68971eea914a0fdadc8d9a6d7fcf068e69a6f525"
+elif [[ "$expected_version" == 1.3.0 ]]; then
+  guide_sha256="053b25dec699829ef18ad8cb55d226c8cf69254235ba9e94b960442ef05afa3d"
 fi
 expected_version_file="$private_tmp/expected-version"
 printf '%s\n' \
@@ -511,19 +513,17 @@ case "$expected_target" in
       exit 1
     fi
     readelf_header="$("$readelf_tool" -h "$binary_file" 2>/dev/null)" || fail
-    printf '%s\n' "$readelf_header" | grep -Eq 'Class:[[:space:]]+ELF64' || fail
-    printf '%s\n' "$readelf_header" | grep -Eq 'Data:[[:space:]]+2.s complement, little endian' || fail
-    printf '%s\n' "$readelf_header" | grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64' || fail
+    grep -Eq 'Class:[[:space:]]+ELF64' <<<"$readelf_header" || fail
+    grep -Eq 'Data:[[:space:]]+2.s complement, little endian' <<<"$readelf_header" || fail
+    grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64' <<<"$readelf_header" || fail
     case "$elf_type" in
       0200)
         [[ "$file_description" == *"executable"* ]] || fail
-        printf '%s\n' "$readelf_header" |
-          grep -Eq 'Type:[[:space:]]+EXEC[[:space:]]' || fail
+        grep -Eq 'Type:[[:space:]]+EXEC[[:space:]]' <<<"$readelf_header" || fail
         ;;
       0300)
         [[ "$file_description" == *"pie executable"* ]] || fail
-        printf '%s\n' "$readelf_header" |
-          grep -Eq 'Type:[[:space:]]+DYN.*Position-Independent Executable' || fail
+        grep -Eq 'Type:[[:space:]]+DYN.*Position-Independent Executable' <<<"$readelf_header" || fail
         ;;
     esac
     ;;
@@ -630,7 +630,7 @@ case "$smoke_failure_status" in
   *) fail ;;
 esac
 
-if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] ]]; then
+if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.0 ]]; then
   for required in 'carrier: h2' 'udp_session_roundtrip: PASS'; do
     [[ "$(grep -Fxc "$required" "$native_smoke_output" 2>/dev/null)" == "1" ]] || fail
   done

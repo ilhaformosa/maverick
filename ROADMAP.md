@@ -1,9 +1,29 @@
 # Maverick Roadmap
 
-Date: 2026-12-03
+Date: 2026-12-04
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## 1.3.0 CLI candidate
+
+Starting at `6d1a6e3`, qualify a versioned CLI candidate for a subsequent
+publication decision. The public baseline is 1.2.8.
+
+1. Compile an independent Rust consumer against the published source and
+   the candidate. Cover both advanced config types, exhaustive literals,
+   defaults and the documented one-field migration.
+2. Use both native archives to check program identity, TLS diagnostics,
+   strict refusal, mixed H2/H3 peers, upgrades and restored TCP/UDP. Compare
+   each CycloneDX inventory with the published 1.2.8 inventory and retain
+   the nine historical interoperability matrices.
+3. Ship the upgrade and rollback procedure in the archive. In the Stable
+   rehearsal record build, verification and rollback times. Share the
+   third-party build cache between the two source trees and verify each
+   executable against its own version and revision.
+
+Production signing and field qualification remain separate decisions.
+[Candidate notes](docs/releases/v1.3.0.md).
 
 ## Post-quantum migration after 1.2.8
 

@@ -6,6 +6,11 @@ export LC_ALL=C
 # A private, tagless packaging fixture, never a releasable source revision.
 # No remote, gh invocation, deployment or publication occurs here.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+phase_start=$SECONDS
+record_time() {
+  printf 'Stable rehearsal %s: %ss\n' "$1" "$((SECONDS - phase_start))"
+  phase_start=$SECONDS
+}
 previous_dir=""
 output=""
 fail() { echo "Stable release rehearsal failed" >&2; exit 1; }
@@ -71,27 +76,33 @@ fixture_revision="$(git -C "$fixture" rev-parse HEAD)"
   echo 'The fixture is not a public source revision or independent release qualification.'
 } >"$output/REHEARSAL.txt"
 
+record_time "source preparation"
 export MAVERICK_PILOT_BUILD_DIR="${MAVERICK_PILOT_BUILD_DIR:-$repo_root/target/pilot-artifact}"
 (
   cd "$fixture"
-  ./scripts/build-pilot.sh
+  MAVERICK_PILOT_COMPANION_SOURCE="$repo_root" ./scripts/build-pilot.sh
 )
+record_time "build and package"
 archive="$fixture/dist/maverick-1.2.0-pilot-${target}.tar.gz"
 sbom="$fixture/dist/maverick-1.2.0-pilot-${target}.cdx.json"
 "$repo_root/scripts/verify-pilot-artifact.sh" --archive "$archive" \
   --expected-version 1.2.0 --expected-revision "$fixture_revision" \
   --expected-target "$target" --verification-level native
+record_time "native archive verification"
 "$fixture/scripts/generate-cyclonedx-sbom.sh" --expected-version 1.2.0 \
   --expected-revision "$fixture_revision" --target "$target" --output "$sbom"
 "$repo_root/scripts/verify-cyclonedx-sbom.sh" --sbom "$sbom" \
   --expected-version 1.2.0 --expected-revision "$fixture_revision" \
   --expected-target "$target" --verification-level full --source-root "$fixture"
+record_time "SBOM generation and verification"
 "$fixture/scripts/test-cyclonedx-sbom.sh"
+record_time "SBOM regression tests"
 "$repo_root/scripts/test-n-minus-one-release-drill.sh" --target "$target" \
   --previous-archive "$previous_dir/maverick-1.2.0-beta.4-pilot-${target}.tar.gz" \
   --previous-checksum "$previous_dir/maverick-1.2.0-beta.4-pilot-${target}.tar.gz.sha256" \
   --candidate-archive "$archive" --candidate-checksum "$archive.sha256" \
   --candidate-version 1.2.0 --candidate-revision "$fixture_revision"
+record_time "fixture rollback"
 [[ "$(git -C "$repo_root" rev-parse HEAD)" == "$source_revision" ]] || fail
 [[ -z "$(git -C "$repo_root" status --porcelain=v1 --untracked-files=normal)" ]] || fail
 echo "Stable format native/SBOM/Beta.4 rollback rehearsal OK: $target; source $source_revision; fixture $fixture_revision"

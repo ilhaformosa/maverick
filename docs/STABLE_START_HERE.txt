@@ -1,4 +1,4 @@
-Maverick v1.2 installation guide
+Maverick 1.3.0 CLI candidate installation guide
 
 Fast client start
 
@@ -31,6 +31,26 @@ switching versions. On macOS, copy the verified executable to a fresh file
 in the installation directory, then rename it over the live path. Use the
 same procedure for the saved executable when rolling back. Restart with the
 matching config and check that TCP and UDP still transfer.
+
+Check the negotiated TLS key exchange
+
+Start the upgraded program with your existing private YAML. To see the configured
+policy offline and the actual handshake when an application opens a connection:
+
+./maverick check-config --kind client -c client.generated.yaml --explain
+./maverick client -c client.generated.yaml --diagnose-tls
+
+Use a loopback test target for qualification. A fresh hybrid handshake reports
+group=x25519_mlkem768. Protected H2 reports the edge (outer_h2) and the origin
+(origin_h2) separately. Once the endpoints you control pass, you can opt into
+strict TLS by adding tls_key_exchange: require_hybrid under the existing
+advanced section in their private YAML. Restart and confirm a new transfer.
+The default prefer_hybrid also permits classical peers. The policy governs key
+exchange. Certificate authentication and destination HTTPS have separate roles.
+
+For rollback, restore the saved 1.2.8 executable and its original YAML together.
+1.2.8 rejects the new field even if the value is prefer_hybrid. Check a fresh
+TCP transfer and a UDP reply after restart.
 
 Generate new local example configs
 

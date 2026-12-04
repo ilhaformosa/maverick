@@ -6,7 +6,8 @@ browser-equivalence claim.
 
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
 for your platform from [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
-Select the entry tagged `v1.2.8` for the stable build.
+Select the entry tagged `v1.2.8` for the stable build. The development
+[1.3.0 CLI candidate](docs/releases/v1.3.0.md) adds optional strict hybrid TLS.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.

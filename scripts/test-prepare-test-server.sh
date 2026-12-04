@@ -934,8 +934,7 @@ fixture="$(make_fixture output 26.04)"
 root="${fixture%%$'\n'*}"
 bin="${fixture#*$'\n'}"
 output="$(invoke "$root" "$bin" preflight 2>&1)"
-if printf '%s\n' "$output" |
-  grep -Eiq '([0-9]{1,3}\.){3}[0-9]{1,3}|hostname|provider|test0'; then
+if grep -Eiq '([0-9]{1,3}\.){3}[0-9]{1,3}|hostname|provider|test0' <<<"$output"; then
   fail_test "output exposed host or network identity"
 fi
 pass_count=$((pass_count + 1))

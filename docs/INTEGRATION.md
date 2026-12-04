@@ -77,6 +77,29 @@ proxy front end needs. Use the configuration and independently verified trust
 delivered by your operator in the real application; keep the example's
 loopback egress allowance out of deployment configuration.
 
+### Rust source compatibility with the 1.3.0 CLI candidate
+
+The CLI version identifies the packaged programs. The SDK is consumed from
+pinned Git source. For the candidate use the full revision in its
+`SOURCE.txt` as the Git dependency's `rev`. The public v1.2.8 tag identifies
+the SDK corresponding to the published 1.2.8 binaries.
+
+An external Rust consumer compiled against v1.2.8 and the candidate using
+`ClientAdvancedConfig::default()`, `ServerAdvancedConfig::default()` and
+struct update syntax such as `ClientAdvancedConfig { idle_timeout_secs: 30,
+..Default::default() }`. An exhaustive struct literal written for 1.2.8
+requires one additional field in **each** of the two types it constructs:
+
+```rust
+tls_key_exchange: Default::default(),
+```
+
+This selects `prefer_hybrid`. For an explicit requirement use
+`maverick_sdk::config::TlsKeyExchange::RequireHybrid`. Compile the consumer
+with its own lockfile when updating its Git pin. This release qualifies CLI
+and configuration interoperability; the public Rust structs have the source
+change described above.
+
 ### Configure and own the connector
 
 Depend on `crates/maverick-sdk` from a reviewed checkout/revision. Default

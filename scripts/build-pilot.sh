@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 output_dir="$repo_root/dist/maverick-pilot"
@@ -76,15 +77,24 @@ if ! source_revision="$(git rev-parse HEAD 2>/dev/null)"; then
 fi
 require_clean_checkout
 
-encoded_rustflags="${CARGO_ENCODED_RUSTFLAGS:-}"
-for flag in \
-  "--remap-path-prefix=$repo_root=<workspace>" \
-  "--remap-path-prefix=${HOME}=<home>"; do
-  if [[ -n "$encoded_rustflags" ]]; then
-    encoded_rustflags+=$'\x1f'
+# Use the same pair of path mappings in the native candidate and synthetic
+# rehearsal. Cargo keys dependency builds on these flags, including CFLAGS.
+source_roots=("$repo_root")
+if [[ -n "${MAVERICK_PILOT_COMPANION_SOURCE:-}" ]]; then
+  if [[ "$repo_root" < "$MAVERICK_PILOT_COMPANION_SOURCE" ]]; then
+    source_roots+=("$MAVERICK_PILOT_COMPANION_SOURCE")
+  else
+    source_roots=("$MAVERICK_PILOT_COMPANION_SOURCE" "$repo_root")
   fi
-  encoded_rustflags+="$flag"
+fi
+encoded_rustflags="${CARGO_ENCODED_RUSTFLAGS:-}"
+c_prefix_map=""
+for source in "${source_roots[@]}"; do
+  encoded_rustflags+="${encoded_rustflags:+$'\x1f'}--remap-path-prefix=$source=<workspace>"
+  c_prefix_map+="${c_prefix_map:+ }-ffile-prefix-map=$source=maverick-src"
 done
+encoded_rustflags+=$'\x1f'"--remap-path-prefix=${HOME}=<home>"
+c_prefix_map+=" -ffile-prefix-map=${HOME}=build-home"
 
 build_args=(build --locked --release -p maverick-cli --no-default-features --features experimental-h3)
 if [[ -n "${MAVERICK_PILOT_TARGET:-}" ]]; then
@@ -92,7 +102,6 @@ if [[ -n "${MAVERICK_PILOT_TARGET:-}" ]]; then
 fi
 build_args+=(--target-dir "$build_dir")
 
-c_prefix_map="-ffile-prefix-map=$repo_root=maverick-src -ffile-prefix-map=${HOME}=build-home"
 cflags="${CFLAGS:-}"
 cxxflags="${CXXFLAGS:-}"
 [[ -z "$cflags" ]] || cflags+=" "
@@ -205,6 +214,8 @@ elif [[ "$version" == 1.2.3 ]]; then
 elif [[ "$version" == 1.2.4 ]]; then
   install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.2.4.txt "$output_dir/START_HERE.txt"
 elif [[ "$version" == 1.2.[5678] ]]; then
+  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.2.5.txt "$output_dir/START_HERE.txt"
+elif [[ "$version" == 1.3.0 ]]; then
   install -m 0644 docs/STABLE_START_HERE.txt "$output_dir/START_HERE.txt"
 fi
 
@@ -235,7 +246,8 @@ chmod 0644 \
   "$output_dir/START_HERE.txt" \
   "$output_dir/VERSION.txt"
 
-if tar --version 2>/dev/null | grep -qi 'bsdtar'; then
+tar_version="$(tar --version 2>/dev/null)"
+if grep -qi 'bsdtar' <<<"$tar_version"; then
   COPYFILE_DISABLE=1 tar \
     --format ustar \
     --uid 0 \
@@ -247,7 +259,7 @@ if tar --version 2>/dev/null | grep -qi 'bsdtar'; then
     -czf "$archive_path" \
     -C "$repo_root/dist" \
     "$(basename "$output_dir")"
-elif tar --version 2>/dev/null | grep -qi 'GNU tar'; then
+elif grep -qi 'GNU tar' <<<"$tar_version"; then
   tar \
     --format=ustar \
     --owner=0 \

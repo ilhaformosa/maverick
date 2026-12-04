@@ -475,7 +475,7 @@ elif [[ "$expected_version" == 1.2.4 ]]; then
 elif [[ "$expected_version" == 1.2.[5678] ]]; then
   guide_sha256="a693addda5d2aebea5c75d5f68971eea914a0fdadc8d9a6d7fcf068e69a6f525"
 elif [[ "$expected_version" == 1.3.0 ]]; then
-  guide_sha256="053b25dec699829ef18ad8cb55d226c8cf69254235ba9e94b960442ef05afa3d"
+  guide_sha256="766743e16d01fb76e98d9a625b16ec5d4a562fddee4f99127a27dafa0322add7"
 fi
 expected_version_file="$private_tmp/expected-version"
 printf '%s\n' \

@@ -6,14 +6,15 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## 1.3.0 CLI candidate
+## Maverick 1.3.0
 
-The development workspace builds version 1.3.0 for native archive
-qualification. The latest published CLI is 1.2.8. Existing private YAML
-selects the compatibility default. SDK consumers that construct every field
-of either advanced configuration struct must add `tls_key_exchange` when
-updating their Git pin. [Candidate notes](docs/releases/v1.3.0.md) and
-[SDK migration](docs/INTEGRATION.md#rust-source-compatibility-with-the-130-cli-candidate).
+The 1.3.0 CLI adds per-connection TLS diagnostics and optional strict
+hybrid key exchange. Existing YAML selects the compatibility default.
+Use the 1.2.8 executable with its saved YAML when rolling back. SDK
+consumers that construct every field of either advanced configuration
+struct must add `tls_key_exchange` when updating their Git pin.
+[Release notes](docs/releases/v1.3.0.md) and
+[SDK migration](docs/INTEGRATION.md#rust-source-compatibility-with-the-130-cli).
 
 ## Development after 1.2.8
 

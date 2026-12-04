@@ -3,7 +3,7 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.2.8
+and detailed compatibility contracts follow the runtime reference. The 1.3.0
 packages include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
@@ -299,7 +299,7 @@ their drivers. Active TCP transfers end during shutdown. Close delivery is
 best effort; forced process exit or lost datagrams still relies on peer failure
 or idle detection.
 
-Field validation of H3 was deferred for 1.2.8. Browser equivalence and
+Field validation of H3 was deferred for 1.3.0. Browser equivalence and
 real-network performance remain unverified.
 
 ### Native UDP and automatic new connections
@@ -815,7 +815,7 @@ metadata and should be handled accordingly.
 
 ## Hybrid TLS key exchange
 
-Development builds after 1.2.8 accept the same YAML setting on client and
+Maverick 1.3.0 accepts the same YAML setting on client and
 server. Omitting it selects `prefer_hybrid`, which permits a classical peer.
 For an installation you control, first upgrade the program, retain a backup
 of the original YAML, then enable the following on the endpoints that must

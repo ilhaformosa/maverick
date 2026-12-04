@@ -9,6 +9,14 @@ independently reviewing and testing Stable tooling before field qualification,
 while freezing protocol/SDK scope. This does not move the publication decision
 or authorize a release tag, deployment or GitHub Release.
 
+## Owner decision for 1.3.0
+
+On December 4 the owner authorized Stable/Latest publication of 1.3.0
+following the qualification of `d2291ce`. Promote the release guide and
+notes, qualify the final main revision on both native platforms and publish
+its six verified files with an annotated tag. Field qualification and
+production post-quantum signing remain deferred.
+
 ## Owner decision for patch 1.2.8
 
 The owner authorized promotion from `ef16769` to 1.2.8 after qualification

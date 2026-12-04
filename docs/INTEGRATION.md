@@ -3,7 +3,7 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.2.8.
+interoperability on real networks remains unverified for 1.3.0.
 
 ## Use the Rust SDK
 
@@ -51,10 +51,10 @@ anyhow = "1"
 ```
 
 Alternatively, pin the Git dependency to the tag for your package. For a
-1.2.8 stable binary, use this dependency:
+1.3.0 stable binary, use this dependency:
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.2.8", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.3.0", features = ["experimental-h3"] }
 ```
 
 When pairing an application with a release binary, check that the resolved
@@ -77,14 +77,13 @@ proxy front end needs. Use the configuration and independently verified trust
 delivered by your operator in the real application; keep the example's
 loopback egress allowance out of deployment configuration.
 
-### Rust source compatibility with the 1.3.0 CLI candidate
+### Rust source compatibility with the 1.3.0 CLI
 
 The CLI version identifies the packaged programs. The SDK is consumed from
-pinned Git source. For the candidate use the full revision in its
-`SOURCE.txt` as the Git dependency's `rev`. The public v1.2.8 tag identifies
-the SDK corresponding to the published 1.2.8 binaries.
+pinned Git source. Use the matching release tag or the full revision in
+the archive's `SOURCE.txt` as the Git dependency's `rev`.
 
-An external Rust consumer compiled against v1.2.8 and the candidate using
+An external Rust consumer compiled against both 1.2.8 and 1.3.0 using
 `ClientAdvancedConfig::default()`, `ServerAdvancedConfig::default()` and
 struct update syntax such as `ClientAdvancedConfig { idle_timeout_secs: 30,
 ..Default::default() }`. An exhaustive struct literal written for 1.2.8
@@ -361,7 +360,7 @@ non-binding transcript; live exporter behavior is covered by local/CI TLS tests.
 ## Integration acceptance
 
 For an authorized field session, the consuming application supplies the private
-route configuration and a controlled remote target to the 1.2.8 SDK. After
+route configuration and a controlled remote target to the 1.3.0 SDK. After
 `connect_tcp` returns, read `TcpSession::carrier()` before calling `relay`.
 After `open_udp` returns, read `UdpSession::carrier()` and `max_payload()`.
 The TCP values for the acceptance routes are `H2` and `H3`. The UDP values

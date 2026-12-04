@@ -5,25 +5,23 @@ Date: 2026-12-04
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## 1.3.0 CLI candidate
+## 1.3.0 CLI qualification
 
-Starting at `6d1a6e3`, qualify a versioned CLI candidate for a subsequent
-publication decision. The public baseline is 1.2.8.
+At `d2291ce`, the macOS and native Linux x86_64 packages each passed
+270/270 transfer and recovery checks across all nine published 1.2.x
+versions, including 30/30 with 1.2.8. Both native jobs verified strict
+mixed-version H2/H3 and the separate Beta.4 rollback. Their inventories
+matched 1.2.8 (173 and 175 third-party package versions respectively).
+An external Rust consumer verified the documented one-field migration.
 
-1. Compile an independent Rust consumer against the published source and
-   the candidate. Cover both advanced config types, exhaustive literals,
-   defaults and the documented one-field migration.
-2. Use both native archives to check program identity, TLS diagnostics,
-   strict refusal, mixed H2/H3 peers, upgrades and restored TCP/UDP. Compare
-   each CycloneDX inventory with the published 1.2.8 inventory and retain
-   the nine historical interoperability matrices.
-3. Ship the upgrade and rollback procedure in the archive. In the Stable
-   rehearsal record build, verification and rollback times. Share the
-   third-party build cache between the two source trees and verify each
-   executable against its own version and revision.
+The rehearsal rebuilt five Maverick crates on both platforms. Compared
+with the previous main run, the macOS rollback and rehearsal step fell
+from 372 to 165 seconds, and Linux from 169 to 70 seconds. The full
+product workflow fell from 29m33s to 23m49s in these two runs.
+[Qualification and native logs](https://github.com/ilhaformosa/maverick/actions/runs/47248801743).
 
-Production signing and field qualification remain separate decisions.
-[Candidate notes](docs/releases/v1.3.0.md).
+The owner approved publication after loopback qualification. Field testing
+and production signing await separate decisions. [1.3.0 release notes](docs/releases/v1.3.0.md).
 
 ## Post-quantum migration after 1.2.8
 

@@ -1,4 +1,4 @@
-Maverick 1.3.0 CLI candidate installation guide
+Maverick 1.3.0 CLI installation guide
 
 Fast client start
 

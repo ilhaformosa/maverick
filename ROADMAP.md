@@ -1,9 +1,27 @@
 # Maverick Roadmap
 
-Date: 2026-12-04
+Date: 2026-12-07
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Offline development after 1.3.0
+
+Starting at `270e1c9`, prioritize TLS dependency maintenance, then make the
+published binary and the two endpoints' configured TLS policies visible in
+routine recovery checks. Public defaults and release signing require separate
+decisions. Field qualification remains deferred.
+
+| Priority | Work | Offline or loopback acceptance |
+|---|---|---|
+| 1 | Update Rustls to 0.23.48 and the Boring, boring-sys and tokio-boring family to 5.6.1. Include the isolated CI fixture's frozen lockfile in advisory scanning. | Audit all four locks with current RustSec data, retain the existing three policy checks, and compare both native inventories with published 1.3.0. Exercise hybrid and classical P-384 negotiation, strict refusal, TCP half-close and UDP replies. |
+| 2 | Show the client and server key-exchange policies in `check-pair`. | Test all four preferred/required combinations and a protected H2 pair. Mixed policies can interoperate. Diagnostics use fixed labels and leave the actual negotiated group unverified offline. |
+| 3 | Pin the published 1.3.0 archives in the native recovery gate. | Each native candidate passes 30 transfer and recovery cases per baseline (300 across ten versions). Check strict mixed-version H2 and H3 with both 1.2.8 and 1.3.0 and the restored TCP and UDP traffic. |
+| 4 | Overlap the two independent, timer-bound SDK and CLI H3 loopback suites on each existing runner. Target Cargo's filtered unit tests explicitly and remove the Linux archive's duplicate static pass. | Preserve the test filters, native archive checks, supported feature combinations and both suite exit statuses. Record the two suite durations, overlap and the H3 gate time against the 1.3.0 main run. |
+
+[1.3.0 main run](https://github.com/ilhaformosa/maverick/actions/runs/47255676215),
+[Rustls release](https://github.com/rustls/rustls/releases/tag/v/0.23.48)
+and [tokio-boring shutdown fix](https://github.com/cloudflare/boring/commit/a7d740f099632b3d83a7331e4ef0144a48fa9686).
 
 ## 1.3.0 CLI qualification
 

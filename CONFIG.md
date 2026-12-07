@@ -984,6 +984,12 @@ descriptions and omits private values and file paths. The check reads only the
 two YAML files. DNS, certificate trust, origin pins, the carrier a live session
 uses and delivery to a target require separate verification.
 
+Development builds after 1.3.0 also print each endpoint's TLS key-exchange
+policy. A preferred/required pair can connect when the TLS peers support
+hybrid exchange. For protected H2, the outer edge and inner origin have
+independent handshakes. Use `client --diagnose-tls` during a transfer to
+see their actual groups.
+
 To rehearse a scheduled rotation, add an RFC3339 time with an explicit offset.
 Use the staging files for the point in the rollout you want to test.
 

@@ -23,6 +23,7 @@ baselines=(
   "1.2.6 78aa299b5d7535f78f9cdcdf8027d51be3dec353 c335ee647a17119cf2b7ef0f2f2237378a15806cf94810c198ece79414f1898e 4ba3c39051aa1d223f16f19dbfb5c6e9be4708effd7718390409315a454054d1"
   "1.2.7 83a09cd8c8e3b3a491bd8e880bbf4e90ea9f3833 7655b3a05349ef30c5a707709f95b11e53bc8107babaf23736d2243640f7146b 6db2d39c9300c644153c6ee69fe420f3b2f962709a1bfd32eda5e0621fd72594"
   "1.2.8 c0c065964623346588c382e43c33c41499567e4e 8935d41d069cd6be4dd6d990ae1397fc6e554d77f56a827e985c44a419e69734 3f3065d01a3b136089ec3488f37e65039ce7048c65088655720c99e9bb1fdbbb"
+  "1.3.0 270e1c95f7126dc92e0f6e980165d5e38ab1f500 a01340c6e204815c427b34c7a6edb81e610d65e5b204075739b4cd2c384f328a a4e53f80f55c41957a08c0848cf50e0f8f81a7afc7b0d519dd9f788eb4088fe2"
 )
 latest="${baselines[${#baselines[@]}-1]%% *}"
 selection="$1"
@@ -47,7 +48,10 @@ export MAVERICK_CANDIDATE_CLI="$scratch/candidate/maverick-pilot/maverick"
 test_baseline() {
   local base_archive="$1" baseline_version="$2" baseline_revision="$3" baseline_sha="$4"
   local baseline_dir="$scratch/$baseline_version"
-  [[ "$(hash_file "$base_archive")" == "$baseline_sha" ]]
+  [[ "$(hash_file "$base_archive")" == "$baseline_sha" ]] || {
+    echo "published baseline digest mismatch: $baseline_version" >&2
+    return 1
+  }
   ./scripts/verify-pilot-artifact.sh --archive "$base_archive" --expected-version "$baseline_version" \
     --expected-revision "$baseline_revision" --expected-target "$target" --verification-level static
   mkdir "$baseline_dir"
@@ -72,10 +76,6 @@ test_baseline() {
       --test h3_product pq_tls:: | tee "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_reports_direct_groups_and_auto_fallback ... ok' "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_distinguishes_hybrid_edge_and_classical_origin ... ok' "$scratch/pq"
-    pairing=pq_tls::strict_with_published_hybrid_peer
-    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test h3_product "$pairing" -- --exact --ignored | tee "$scratch/pairing"
-    grep -Fxq "test $pairing ... ok" "$scratch/pairing"
     rollover=credential_rollover::packaged_credential_rollover_and_restore
     for executable in "$MAVERICK_BASELINE_CLI" "$MAVERICK_CANDIDATE_CLI"; do
       MAVERICK_CANDIDATE_CLI="$executable" \
@@ -85,10 +85,20 @@ test_baseline() {
       echo "Credential rollover passed all four phases"
     done
   fi
+  # 1.2.8 negotiates hybrid TLS but predates the strict YAML setting.
+  if [[ "$baseline_version" == 1.2.8 || "$baseline_version" == "$latest" ]]; then
+    pairing=pq_tls::strict_with_published_hybrid_peer
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+      --test h3_product "$pairing" -- --exact --ignored | tee "$scratch/pairing"
+    grep -Fxq "test $pairing ... ok" "$scratch/pairing"
+  fi
   cargo test --locked -p maverick-tests --test end_to_end \
     package_interop::stable_patch_package_interop -- --exact --ignored --nocapture | tee "$scratch/result"
   grep -Fxq 'Stable patch package matrix: 30/30 passed' "$scratch/result"
-  [[ "$(hash_file "$candidate_archive")" == "$candidate_sha" ]]
+  [[ "$(hash_file "$candidate_archive")" == "$candidate_sha" ]] || {
+    echo "candidate archive changed during interop" >&2
+    return 1
+  }
   printf 'Verified %s: baseline %s (%s) %s, candidate %s (%s) %s\n' \
     "$target" "$baseline_version" "$baseline_revision" "$baseline_sha" "$version" "$revision" "$candidate_sha"
 }

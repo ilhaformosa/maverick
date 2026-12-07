@@ -203,19 +203,7 @@ jobs:
           ./scripts/release-channel.sh "$version" >/dev/null
           printf 'version=%s\n' "$version" >>"$GITHUB_OUTPUT"
           MAVERICK_PILOT_COMPANION_SOURCE="$RUNNER_TEMP/maverick-stable-rehearsal/source" ./scripts/build-pilot.sh
-      - name: Statically verify the GNU/Linux pilot archive
-        env:
-          MAVERICK_PILOT_REVISION: ${{ steps.pilot.outputs.revision }}
-        run: |
-          set -euo pipefail
-          version="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
-          ./scripts/verify-pilot-artifact.sh \
-            --archive "dist/maverick-${version}-pilot-${MAVERICK_PILOT_TARGET}.tar.gz" \
-            --expected-version "$version" \
-            --expected-revision "$MAVERICK_PILOT_REVISION" \
-            --expected-target "$MAVERICK_PILOT_TARGET" \
-            --verification-level static
-      - name: Natively verify the GNU/Linux pilot archive
+      - name: Verify the GNU/Linux archive and exercise its native binary
         env:
           MAVERICK_PILOT_REVISION: ${{ steps.pilot.outputs.revision }}
         run: |

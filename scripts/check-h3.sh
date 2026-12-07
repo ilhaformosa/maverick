@@ -4,7 +4,22 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 manifest=crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.toml
-cargo test --locked -p maverick-sdk --features experimental-h3 --test connector
+# These suites use separate processes, private fixtures and ephemeral ports.
+# Let their real transport deadlines run concurrently on the same native host.
+run_loopback_suite() {
+  local package="$1" suite="$2" started=$SECONDS
+  cargo test --locked -p "$package" --features experimental-h3 --test "$suite" || return $?
+  printf 'H3 suite %s: %ss\n' "$suite" "$((SECONDS - started))"
+}
+started=$SECONDS
+run_loopback_suite maverick-sdk connector &
+sdk_pid=$!
+suite_status=0
+run_loopback_suite maverick-cli h3_product || suite_status=$?
+wait "$sdk_pid" || suite_status=$?
+[[ "$suite_status" -eq 0 ]] || exit "$suite_status"
+printf 'H3 loopback suites together: %ss\n' "$((SECONDS - started))"
+
 for carrier in h3 auto; do
   for policy in allow_reliable native_required; do
     cargo run --locked --quiet -p maverick-sdk --features experimental-h3 \
@@ -19,13 +34,11 @@ cargo test --locked -p maverick-tests --features experimental-h3 --test tcp_rela
 cargo test --locked -p maverick-tests --features experimental-h3 --test quic_initial_layout
 cargo clippy --locked -p maverick-tests --features experimental-h3 --test quic_initial_layout -- -D warnings
 cargo test --locked -p maverick-client -p maverick-server --features experimental-h3 --lib
-cargo test --locked -p maverick-core --no-default-features quiche_h3
-cargo test --locked -p maverick-core --features experimental-h3,browser-tls automatic_h3
+cargo test --locked -p maverick-core --no-default-features --lib quiche_h3
+cargo test --locked -p maverick-core --features experimental-h3,browser-tls --lib automatic_h3
 cargo test --locked -p maverick-quiche --lib
-cargo test --locked -p maverick-cli --features experimental-h3 quiche_h3
-cargo test --locked -p maverick-cli --features experimental-h3 --test h3_product
-cargo test --locked -p maverick-cli --features experimental-h3 --test user_smoke
-cargo test --locked -p maverick-cli --features experimental-h3 --test config_handoff
+cargo test --locked -p maverick-cli --features experimental-h3 --bin maverick quiche_h3
+cargo test --locked -p maverick-cli --features experimental-h3 --test user_smoke --test config_handoff
 cargo test --locked -p maverick-cli -p maverick-sdk \
   --features maverick-cli/experimental-h3 --test server_startup --test gui_readiness
 cargo clippy --locked -p maverick-cli -p maverick-client -p maverick-server \

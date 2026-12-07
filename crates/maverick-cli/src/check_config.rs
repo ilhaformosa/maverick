@@ -278,6 +278,12 @@ pub(super) fn pair(
     println!("tunnel path: {}", verdict(path_ok));
     println!("authentication version/epoch: {}", verdict(auth_ok));
     println!("TLS channel binding policy: {}", verdict(binding_ok));
+    println!(
+        "TLS key exchange policies: client={}, server={}",
+        client.advanced.tls_key_exchange.as_str(),
+        server.advanced.tls_key_exchange.as_str()
+    );
+    println!("negotiated TLS group: unverified (offline)");
     if at.is_some() {
         let slot = match selected.selection {
             ClientCredentialSelection::Active => "active",

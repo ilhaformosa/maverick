@@ -1184,9 +1184,29 @@ async fn offline_pair_checks_shared_policy_and_the_selected_credential() -> Resu
             "shared TCP carriers: H2",
             "shared UDP carriers: H2",
             "selected credential: match",
+            "TLS key exchange policies: client=prefer_hybrid, server=prefer_hybrid",
+            "negotiated TLS group: unverified (offline)",
         ],
     )
     .await?;
+    for (client_policy, server_policy) in [
+        ("prefer_hybrid", "require_hybrid"),
+        ("require_hybrid", "prefer_hybrid"),
+        ("require_hybrid", "require_hybrid"),
+    ] {
+        compare_pair(
+            &format!("{c}advanced:\n  tls_key_exchange: {client_policy}\n"),
+            &format!("{s}advanced:\n  tls_key_exchange: {server_policy}\n"),
+            true,
+            &[
+                &format!(
+                    "TLS key exchange policies: client={client_policy}, server={server_policy}"
+                ),
+                "negotiated TLS group: unverified (offline)",
+            ],
+        )
+        .await?;
+    }
     compare_pair(
         &c,
         &format!("{s}    enabled: false\n"),
@@ -1214,7 +1234,11 @@ async fn offline_pair_checks_shared_policy_and_the_selected_credential() -> Resu
         &protected,
         &protected_server,
         true,
-        &["origin protection: match"],
+        &[
+            "origin protection: match",
+            "TLS key exchange policies: client=prefer_hybrid, server=prefer_hybrid",
+            "negotiated TLS group: unverified (offline)",
+        ],
     )
     .await?;
     compare_pair(&protected, &s, false, &["origin protection: mismatch"]).await?;

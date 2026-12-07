@@ -27,6 +27,7 @@ require_cargo_subcommand() {
 require_cargo_subcommand audit
 require_cargo_subcommand deny
 
+# Refresh once. All subsequent cargo-audit passes use that database snapshot.
 echo "==> dependency advisories: cargo audit"
 "$cargo_bin" audit
 
@@ -35,12 +36,17 @@ echo "==> dependency policy: cargo deny check advisories bans licenses sources"
 
 echo "==> H3 TLS integration fixture dependencies"
 fixture="crates/maverick-tests/fixtures/quiche-tls-auth"
-"$cargo_bin" audit --file "$fixture/Cargo.lock"
+"$cargo_bin" audit --no-fetch --file "$fixture/Cargo.lock"
 "$cargo_bin" deny --manifest-path "$fixture/Cargo.toml" \
   check advisories bans licenses sources
 
+# This fixture's path dependency is assembled by its isolated test job.
+# Advisory checks can read its committed lock without building that source.
+echo "==> isolated QUIC fixture dependency advisories"
+"$cargo_bin" audit --no-fetch --file crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock
+
 echo "==> fuzz harness dependencies"
-"$cargo_bin" audit --file fuzz/Cargo.lock
+"$cargo_bin" audit --no-fetch --file fuzz/Cargo.lock
 "$cargo_bin" deny --manifest-path fuzz/Cargo.toml \
   check advisories bans licenses sources
 

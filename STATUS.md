@@ -6,17 +6,18 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Development after 1.3.0
+## Maverick 1.3.1
 
-The development locks contain Rustls 0.23.48 and Boring, boring-sys and
+The 1.3.1 CLI includes Rustls 0.23.48 and Boring, boring-sys and
 tokio-boring 5.6.1. Rustls prioritizes hybrid exchange with AWS-LC and
 reorders its classical groups. The Boring update fixes async write shutdown
 across polls. The December 7 inventory found no matching RustSec advisory
-in the four checked lockfiles. The public CLI remains 1.3.0.
+in the four checked lockfiles.
 
 `check-pair` now reports both endpoints' configured key-exchange policies.
-The release matrix includes the public 1.3.0 archives. [Acceptance criteria
-and sources](ROADMAP.md#offline-development-after-130).
+Existing 1.3.0 YAML can be used for the upgrade. Restore each saved 1.3.0
+executable and its YAML together for rollback. [Release notes](docs/releases/v1.3.1.md)
+and [acceptance criteria and sources](ROADMAP.md#offline-development-after-130).
 
 ## Maverick 1.3.0
 

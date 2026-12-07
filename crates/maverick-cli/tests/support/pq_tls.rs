@@ -1,4 +1,5 @@
 use super::*;
+use rustls::crypto::aws_lc_rs::kx_group::{SECP384R1, X25519, X25519MLKEM768};
 
 fn require_hybrid(file: &Path) -> Result<()> {
     let yaml = std::fs::read_to_string(file)?;
@@ -75,13 +76,14 @@ async fn pq_tls_reports_direct_groups_and_auto_fallback() -> Result<()> {
     Ok(())
 }
 
-fn peer_tls(f: &Fixture, classical: bool) -> Result<tokio_rustls::TlsAcceptor> {
+fn peer_tls(
+    f: &Fixture,
+    group: &'static dyn rustls::crypto::SupportedKxGroup,
+) -> Result<tokio_rustls::TlsAcceptor> {
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
     let dir = f.directory.path();
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    if classical {
-        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
-    }
+    provider.kx_groups = vec![group];
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
@@ -94,7 +96,7 @@ fn peer_tls(f: &Fixture, classical: bool) -> Result<tokio_rustls::TlsAcceptor> {
 }
 
 // A hybrid edge terminates only the envelope. The independent inner TLS
-// acceptor offers X25519 alone and reports whether a handshake completed.
+// acceptor offers a single classical group and reports whether a handshake completed.
 async fn mixed_peer(
     listener: TcpListener,
     outer: tokio_rustls::TlsAcceptor,
@@ -130,6 +132,14 @@ async fn mixed_peer(
 
 #[tokio::test]
 async fn pq_tls_distinguishes_hybrid_edge_and_classical_origin() -> Result<()> {
+    compare_classical_origin(X25519, "group=x25519 kind=full").await?;
+    compare_classical_origin(SECP384R1, "group=secp384r1 kind=full_retry").await
+}
+
+async fn compare_classical_origin(
+    group: &'static dyn rustls::crypto::SupportedKxGroup,
+    expected: &str,
+) -> Result<()> {
     for strict in [false, true] {
         let edge = Fixture::for_transport(false, 4)?;
         let origin = Fixture::for_transport(false, 4)?;
@@ -144,13 +154,13 @@ async fn pq_tls_distinguishes_hybrid_edge_and_classical_origin() -> Result<()> {
             "prefer_hybrid"
         };
         let settings = format!(
-            "advanced:\n  tls_key_exchange: {policy}\n  end_to_end:\n    server_name: localhost\n    ca_cert: {ca}\n    cert_pin: '{}'\n", origin.pin);
+        "advanced:\n  tls_key_exchange: {policy}\n  end_to_end:\n    server_name: localhost\n    ca_cert: {ca}\n    cert_pin: '{}'\n", origin.pin);
         let yaml = std::fs::read_to_string(&file)?.replace("advanced:\n", &settings);
         std::fs::write(file, yaml)?;
         let peer = tokio::spawn(mixed_peer(
             listener,
-            peer_tls(&edge, false)?,
-            peer_tls(&origin, true)?,
+            peer_tls(&edge, X25519MLKEM768)?,
+            peer_tls(&origin, group)?,
         ));
         let (send, mut events) = mpsc::unbounded_channel();
         let mut client = Cli::spawn(dir, "client", "pair.yaml", &["--diagnose-tls"], Some(send))?;
@@ -183,7 +193,7 @@ async fn pq_tls_distinguishes_hybrid_edge_and_classical_origin() -> Result<()> {
                 .await?
                 .context("missing origin report")?;
             ensure!(
-                inner == "origin_h2 version=tls13 group=x25519 kind=full",
+                inner == format!("origin_h2 version=tls13 {expected}"),
                 "unexpected inner TLS observation"
             );
         }
@@ -268,7 +278,7 @@ async fn pq_tls_auto_fallback_refuses_classical_h2() -> Result<()> {
         &path,
         std::fs::read_to_string(&path)?.replace("quiche_h3: false", "auto_h3: true"),
     )?;
-    let acceptor = peer_tls(&f, true)?;
+    let acceptor = peer_tls(&f, X25519)?;
     let mut client = Cli::start(dir, "client", "client.yaml")?;
     let socks = client.ready(SOCKS_READY).await?;
     client.ready(HTTP_READY).await?;

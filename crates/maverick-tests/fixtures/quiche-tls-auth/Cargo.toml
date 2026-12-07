@@ -13,7 +13,7 @@ proxy = ["dep:bytes", "dep:tokio", "dep:maverick-client", "dep:maverick-server",
 
 [dependencies]
 anyhow = "1"
-boring = "=5.5.0"
+boring = "=5.6.1"
 # src/lib.rs includes the product browser_tls module via #[path].
 brotli-decompressor = "6.3.2"
 log = { version = "=0.4.35", default-features = false, features = ["max_level_debug"] }

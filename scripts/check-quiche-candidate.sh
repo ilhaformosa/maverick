@@ -22,8 +22,8 @@ graph="$(candidate_tree --locked -p maverick-tests \
   --no-default-features --features browser-tls,quiche-candidate \
   --edges normal,build --prefix none)"
 [[ "$(grep -Ecx 'quiche v0\.29\.3' <<<"$graph")" -eq 1 ]] || exit 1
-[[ "$(grep -Ecx 'boring v5\.5\.0' <<<"$graph")" -eq 1 ]] || exit 1
-[[ "$(grep -Ecx 'boring-sys v5\.5\.0' <<<"$graph")" -eq 1 ]] || exit 1
+[[ "$(grep -Ecx 'boring v5\.6\.1' <<<"$graph")" -eq 1 ]] || exit 1
+[[ "$(grep -Ecx 'boring-sys v5\.6\.1' <<<"$graph")" -eq 1 ]] || exit 1
 ! grep -Eq '^boring(-sys)? v4\.' <<<"$graph" || exit 1
 metadata="$(cargo metadata --locked --format-version 1 \
   --no-default-features \

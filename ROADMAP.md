@@ -7,12 +7,13 @@ contains the execution order, not a second history of completed pull requests.
 
 ## 1.3.1 patch release
 
-Starting from `227c024`, deliver the four TLS dependency updates and offline
-`check-pair` diagnostics. Qualify the versioned macOS arm64 and Linux x86_64
+Starting from `227c024`, deliver the JSON security fix, four TLS dependency
+updates and offline `check-pair` diagnostics. Qualify the versioned macOS arm64 and Linux x86_64
 archives against all ten published baselines, including both mixed roles,
 two-sided upgrade and restoration with 1.3.0. Each platform must pass 300
-transfer and recovery cases and report the four expected TLS library updates
-in its dependency inventory. Publish the six files from the qualified main
+transfer and recovery cases. Check all four lockfiles against current RustSec
+advisories and verify `serde_json` 1.0.157 and the four TLS updates in both
+native inventories. Publish the six files from the qualified main
 commit and compare each public download with its qualified counterpart.
 [Upgrade and rollback guide](docs/releases/v1.3.1.md).
 

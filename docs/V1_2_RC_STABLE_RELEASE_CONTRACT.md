@@ -12,9 +12,10 @@ or authorize a release tag, deployment or GitHub Release.
 ## Owner decision for patch 1.3.1
 
 On December 7 the owner authorized publication after successful native
-qualification. From `227c024`, package the TLS maintenance and offline
-policy diagnostics, exercise upgrades and restores with the public 1.3.0
-binaries, and publish the six verified files from the approved main commit.
+qualification. From `227c024`, include the serde_json security update, TLS
+maintenance and offline policy diagnostics. Exercise upgrades and restores
+with the public 1.3.0 binaries and publish the six verified files from the
+approved main commit.
 Real-network qualification and production signing remain deferred.
 
 ## Owner decision for 1.3.0

@@ -8,11 +8,11 @@ historical evidence; a result applies to its tested revision and workload.
 
 ## Maverick 1.3.1
 
-The 1.3.1 CLI includes Rustls 0.23.48 and Boring, boring-sys and
-tokio-boring 5.6.1. Rustls prioritizes hybrid exchange with AWS-LC and
+The 1.3.1 CLI upgrades serde_json to 1.0.157 for RUSTSEC-2026-0649 and
+RUSTSEC-2026-0650. Both 1.3.0 packages included 1.0.154. The TLS updates include
+Rustls 0.23.48 and Boring, boring-sys and tokio-boring 5.6.1. Rustls prioritizes hybrid exchange with AWS-LC and
 reorders its classical groups. The Boring update fixes async write shutdown
-across polls. The December 7 inventory found no matching RustSec advisory
-in the four checked lockfiles.
+across polls.
 
 `check-pair` now reports both endpoints' configured key-exchange policies.
 Existing 1.3.0 YAML can be used for the upgrade. Restore each saved 1.3.0

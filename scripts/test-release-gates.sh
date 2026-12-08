@@ -951,7 +951,7 @@ publication_case() {
         RUNNER_TEMP="$test_root" GITHUB_OUTPUT="$outputs" MOCK_RUNS="$4" MOCK_ARTIFACTS="$5" \
         MOCK_JOBS="${6:-$qualification_jobs}" \
         GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=1 \
-        GIT_CONFIG_KEY_0="url.file://${MOCK_AUDIT_SOURCE:-$audit_fixture}.insteadOf" \
+        GIT_CONFIG_KEY_0="url.${MOCK_AUDIT_SOURCE:-$audit_fixture}.insteadOf" \
         GIT_CONFIG_VALUE_0=https://github.com/RustSec/advisory-db.git \
         CARGO_BIN="$mock_bin/cargo" MOCK_AUDIT_REVISION="$audit_revision" \
         bash -eu -o pipefail "$qualification_runner" || exit 1

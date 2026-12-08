@@ -525,13 +525,12 @@ async fn correct_local_settings(
     let path = dir.join(file);
     let original = fs::read_to_string(&path)?;
     let fixed = format!("listen: '{address}'");
-    let corrected = original.replacen("listen: '127.0.0.1:0'", &fixed, 1);
     let conflicting = original.replace("listen: '127.0.0.1:0'", &fixed);
     let check = ["check-config", "--kind", role, "--check-local", "-c", file];
     let start = [role, "-c", file];
     for (yaml, mode, check_error, start_error) in [
         (&conflicting, 0o600, "overlap on TCP", bind_error),
-        (&corrected, 0o640, "chmod 600", "refusing to start"),
+        (&original, 0o640, "chmod 600", "refusing to start"),
     ] {
         fs::write(&path, yaml)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
@@ -551,6 +550,20 @@ async fn correct_local_settings(
 }
 
 #[cfg(unix)]
+fn pin_live_listener_for_restart(path: &Path, address: SocketAddr) -> Result<()> {
+    // The first healthy process binds port zero. Save its live endpoint for
+    // the second start so another test cannot claim a guessed port during preflight.
+    let yaml = std::fs::read_to_string(path)?;
+    let fixed = yaml.replacen("listen: '127.0.0.1:0'", &format!("listen: '{address}'"), 1);
+    ensure!(
+        fixed != yaml,
+        "missing ephemeral primary listener in fixture"
+    );
+    std::fs::write(path, fixed)?;
+    Ok(())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn local_client_preflight_and_restart() -> Result<()> {
     timeout(Duration::from_secs(30), async {
@@ -566,9 +579,14 @@ async fn local_client_preflight_and_restart() -> Result<()> {
             "bind local.http_connect.listen",
         )
         .await?;
-        for _ in 0..2 {
-            let mut client = Cli::start(dir, "client", "client.yaml")?;
-            ensure!(client.ready(SOCKS_READY).await? == address);
+        let mut client = Cli::start(dir, "client", "client.yaml")?;
+        let address = client.ready(SOCKS_READY).await?;
+        pin_live_listener_for_restart(&dir.join("client.yaml"), address)?;
+        for restart in [false, true] {
+            if restart {
+                client = Cli::start(dir, "client", "client.yaml")?;
+                ensure!(client.ready(SOCKS_READY).await? == address);
+            }
             client.ready(HTTP_READY).await?;
             // A working listener may already own the port when preparing a restart.
             let check = [
@@ -610,9 +628,14 @@ async fn local_server_preflight_and_restart() -> Result<()> {
             "Address already in use",
         )
         .await?;
-        for _ in 0..2 {
-            let mut server = Cli::start(dir, "server", "server.yaml")?;
-            ensure!(server.ready(H2_SERVER_READY).await? == address);
+        let mut server = Cli::start(dir, "server", "server.yaml")?;
+        let address = server.ready(H2_SERVER_READY).await?;
+        pin_live_listener_for_restart(&dir.join("server.yaml"), address)?;
+        for restart in [false, true] {
+            if restart {
+                server = Cli::start(dir, "server", "server.yaml")?;
+                ensure!(server.ready(H2_SERVER_READY).await? == address);
+            }
             let metrics = server.ready(METRICS_READY).await?;
             let report = soak::metrics(metrics).await?;
             ensure!(report["active_connections"].as_u64() == Some(0));

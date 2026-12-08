@@ -29,6 +29,13 @@ install_pinned_tool() {
 
 # Labels are from `cargo <command> --version`, not direct binary invocation.
 # The workflow hashes this script, binding the cache to these exact pins.
+case "$#:${1:-}" in
+  0: | 1:--release) ;;
+  *) echo "usage: $0 [--release]" >&2; exit 2 ;;
+esac
+
 install_pinned_tool audit 0.23.0 cargo-audit-audit
-install_pinned_tool deny 0.20.2 cargo-deny
+if [[ "${1:-}" != --release ]]; then
+  install_pinned_tool deny 0.20.2 cargo-deny
+fi
 install_pinned_tool cyclonedx 0.5.10 cargo-cyclonedx-cyclonedx

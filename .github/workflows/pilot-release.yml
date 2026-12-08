@@ -49,7 +49,8 @@ jobs:
           toolchain: 1.100.0
           components: rustfmt, clippy
       - run: sudo apt-get update && sudo apt-get install -y binutils clang cmake file ripgrep shellcheck
-      - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
+      - name: Install pinned release audit and SBOM tools
+        run: ./scripts/install-security-tools.sh --release
       - name: Fetch both release-target dependency closures
         run: |
           cargo fetch --locked --target x86_64-unknown-linux-gnu
@@ -147,6 +148,7 @@ jobs:
           [[ "$linux_artifact_id" =~ ^[1-9][0-9]*$ ]]
           [[ "$mac_artifact_id" =~ ^[1-9][0-9]*$ ]]
           [[ "$linux_artifact_id" != "$mac_artifact_id" ]]
+          ./scripts/security-dependency-inventory.sh --release-audit
           {
             echo "qualified_run_id=$run_id"
             echo "linux_artifact_id=$linux_artifact_id"

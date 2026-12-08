@@ -18,7 +18,7 @@ readonly TEST_RELEASE_NOTE_VERSION="1.2.0-beta.3"
 readonly TEST_REVISION="1111111111111111111111111111111111111111"
 readonly TEST_MARKER="SYNTH_PRIVATE_MARKER_DO_NOT_ECHO"
 readonly FEATURES_LINE="features: tls13,h2,browser-tls-default,cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke"
-readonly PILOT_RELEASE_WORKFLOW_SHA256="bd0b7880659bd3122ae8022fcd6cc82f0e787fe18c7a4eb726f0a4c51301f66e"
+readonly PILOT_RELEASE_WORKFLOW_SHA256="1d7bc70eeb4d43b08d326c38a3d3623fd40e70242c326fcb8307e8abcd1a8dfb"
 readonly PILOT_RELEASE_PUBLISH_STEP_SHA256="0e45d06ca05f55900189324ecd492ec149ed69b2f206db90d0829291476a0ae5"
 
 cleanup() {
@@ -905,7 +905,25 @@ fi
 [[ "$1 $2" == 'release create' ]]
 printf '%s\n' "$@" >"${MOCK_RELEASE_ARGS:?}"
 MOCK_GH
-chmod 0700 "$mock_bin/gh"
+# Redirect the release's real Git clone to a disposable, local database.
+audit_fixture="$test_root/repos/advisory"
+git init -q -b main "$audit_fixture"
+git -C "$audit_fixture" -c user.name=fixture -c user.email=fixture \
+  -c commit.gpgsign=false commit --allow-empty -qm 'Offline advisory fixture'
+audit_revision="$(git -C "$audit_fixture" rev-parse HEAD)"
+cat >"$mock_bin/cargo" <<'MOCK_CARGO'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "audit --help" ]] && exit 0
+[[ $# -eq 6 && "$1" == audit && "$2" == --db && "$4" == --no-fetch && "$5" == --file ]]
+[[ "$(git -C "$3" rev-parse HEAD)" == "$MOCK_AUDIT_REVISION" ]]
+echo "checked $6"
+case "${MOCK_AUDIT_FAILURE:-}" in
+  "$6") exit 1 ;;
+  tool) exit 2 ;;
+esac
+MOCK_CARGO
+chmod 0700 "$mock_bin/gh" "$mock_bin/cargo"
 publication_case() {
   local version="$1" approved="$2" outcome="$3"
   local args_file="$test_root/publication-args-$version-$outcome"
@@ -919,6 +937,10 @@ publication_case() {
     if [[ -n "${4:-}" ]]; then
       env PATH="$mock_bin:$PATH" GITHUB_REPOSITORY=example/maverick GITHUB_SHA="$TEST_REVISION" \
         RUNNER_TEMP="$test_root" GITHUB_OUTPUT="$outputs" MOCK_RUNS="$4" MOCK_ARTIFACTS="$5" \
+        GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="url.file://${MOCK_AUDIT_SOURCE:-$audit_fixture}.insteadOf" \
+        GIT_CONFIG_VALUE_0=https://github.com/RustSec/advisory-db.git \
+        CARGO_BIN="$mock_bin/cargo" MOCK_AUDIT_REVISION="$audit_revision" \
         bash -eu -o pipefail "$qualification_runner" || exit 1
     fi
     env PATH="$mock_bin:$PATH" version="$version" \
@@ -994,6 +1016,21 @@ publication_case 1.2.0+build "$TEST_REVISION" denied
 
 trace_test qualification-index-lag-and-publication
 publication_case 1.2.1 "$TEST_REVISION" stable "$qualification_runs" "$qualification_artifacts"
+audit_log="$test_root/logs/publication-1.2.1-stable"
+grep -Fxq "Release RustSec database revision: $audit_revision" "$audit_log" || fail_test
+expected_locks=(Cargo.lock crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.lock
+  crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock fuzz/Cargo.lock)
+for lock in "${expected_locks[@]}"; do
+  [[ "$(grep -Fxc "checked $lock" "$audit_log")" == 1 ]] || fail_test
+done
+trace_test release-audit-failures-block-publication
+for failure in "${expected_locks[@]}" tool; do
+  MOCK_AUDIT_FAILURE="$failure" publication_case 1.2.1 "$TEST_REVISION" unqualified \
+    "$qualification_runs" "$qualification_artifacts"
+done
+MOCK_AUDIT_SOURCE="$test_root/missing-database" publication_case 1.2.1 "$TEST_REVISION" \
+  unqualified "$qualification_runs" "$qualification_artifacts"
+
 bad_runs="$test_root/qualification-ineligible.json"
 for invalid in '.status = "in_progress" | .conclusion = null' '.conclusion = "failure"' \
   '.head_sha = "2222222222222222222222222222222222222222"' '.head_branch = "other"' \

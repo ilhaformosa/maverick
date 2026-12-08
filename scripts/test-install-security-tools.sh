@@ -71,6 +71,13 @@ run_installer || fail wrong-version-replacement
 [[ "$(cat "$state/installs")" == 'install cargo-audit --version 0.23.0 --locked --force' ]] ||
   fail wrong-version
 
+new_state release
+env CARGO_BIN="$fixture_root/cargo" MAVERICK_TEST_TOOL_STATE="$state" \
+  "$subject" --release >"$state/output" 2>&1 || fail release-tools
+[[ "$(cat "$state/installs")" == "$(printf '%s\n' \
+  'install cargo-audit --version 0.23.0 --locked --force' \
+  'install cargo-cyclonedx --version 0.5.10 --locked --force')" ]] || fail release-tools
+
 new_state install-failure
 if run_installer MAVERICK_TEST_INSTALL_FAILURE=audit; then
   fail accepted-install-failure

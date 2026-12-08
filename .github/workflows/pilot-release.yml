@@ -47,17 +47,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0
-          components: rustfmt, clippy
       - run: sudo apt-get update && sudo apt-get install -y binutils clang cmake file ripgrep shellcheck
-      - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
+      - name: Install pinned release audit and SBOM tools
+        run: ./scripts/install-security-tools.sh --release
       - name: Fetch both release-target dependency closures
         run: |
           cargo fetch --locked --target x86_64-unknown-linux-gnu
           cargo fetch --locked --target aarch64-apple-darwin
       - name: Verify target-aware CycloneDX SBOM gates
         run: ./scripts/test-cyclonedx-sbom.sh
-      - name: Verify local product gates
-        run: ./scripts/local-harness.sh
       - name: Select the unique exact-sha qualification artifacts
         id: qualified
         env:
@@ -66,6 +64,7 @@ jobs:
           set -euo pipefail
           runs_file="$(mktemp "$RUNNER_TEMP/maverick-runs.XXXXXX")"
           artifacts_file="$(mktemp "$RUNNER_TEMP/maverick-artifacts.XXXXXX")"
+          jobs_file="$(mktemp "$RUNNER_TEMP/maverick-jobs.XXXXXX")"
           select_qualification_run_id() {
             local runs_path="$1"
             local expected_sha="$2"
@@ -121,6 +120,24 @@ jobs:
           }
           [[ "$run_id" =~ ^[1-9][0-9]*$ ]]
           gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/1/jobs" \
+            -F per_page=100 >"$jobs_file"
+          jq -e --arg sha "$GITHUB_SHA" --argjson run "$run_id" '
+            def passed: .status == "completed" and .conclusion == "success";
+            def passed_step($name):
+              [.steps[] | select(.name == $name)] | length == 1 and all(.[]; passed);
+            [.jobs[] | select(.name == "linux-gate" or .name == "macos-sbom-gate")] as $native |
+            .total_count == (.jobs | length) and
+            ($native | map(.name) | sort) == ["linux-gate", "macos-sbom-gate"] and
+            all($native[];
+              .run_id == $run and .run_attempt == 1 and .head_sha == $sha and passed and
+              passed_step("Verify published Stable baselines, credential rollover, upgrade and restore") and
+              (.name != "linux-gate" or passed_step("Run the local product harness")))
+          ' "$jobs_file" >/dev/null || {
+            echo "missing successful native qualification or product tests for the tagged commit" >&2
+            exit 1
+          }
+          gh api --method GET \
             "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
             -F per_page=100 >"$artifacts_file"
           [[ "$(jq -r '.total_count' "$artifacts_file")" -eq 2 ]]
@@ -147,6 +164,7 @@ jobs:
           [[ "$linux_artifact_id" =~ ^[1-9][0-9]*$ ]]
           [[ "$mac_artifact_id" =~ ^[1-9][0-9]*$ ]]
           [[ "$linux_artifact_id" != "$mac_artifact_id" ]]
+          ./scripts/security-dependency-inventory.sh --release-audit
           {
             echo "qualified_run_id=$run_id"
             echo "linux_artifact_id=$linux_artifact_id"

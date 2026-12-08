@@ -1,9 +1,21 @@
 # Maverick Roadmap
 
-Date: 2026-12-07
+Date: 2026-12-08
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Release verification after 1.3.1
+
+Starting from `72caf06`, keep 1.3.1 as the public CLI for workflow-only
+changes. Qualify transfers on loopback. A user-facing defect or a newly
+affected shipped dependency can justify a separate patch release.
+
+| Priority | Work | Offline or loopback acceptance |
+|---|---|---|
+| 1 | Refresh RustSec data before publication and audit the tagged source. | Report the database revision and check the workspace, maintained H3 fixture, isolated QUIC fixture and fuzz lockfiles against that snapshot. Simulate a new advisory, a failed refresh and a tool error. Each must block publication. Retain daily auditing. |
+| 2 | Pin published 1.3.1 in the native upgrade and recovery matrix. | On macOS arm64 and native Linux x86_64, pass 30 cases for each of eleven baselines (330 per platform). Exercise both mixed directions with 1.3.1 and fresh TCP and UDP after restoring the saved binaries and YAML. Reject a wrong archive before transfer. Retain strict H2/H3 with 1.2.8, 1.3.0 and 1.3.1. |
+| 3 | Reuse the completed product tests from the first successful main run for the exact tagged commit. | Require both native jobs to have executed successfully and both candidate artifacts to belong to that run. Offline publication tests must reject skipped, failed, missing or wrong-commit evidence. Reverify the six files, tag and approval before upload. Compare the next real tag run with the [483-second repeated harness in 1.3.1](https://github.com/ilhaformosa/maverick/actions/runs/47806732081). |
 
 ## 1.3.1 patch release
 

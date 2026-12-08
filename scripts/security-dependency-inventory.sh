@@ -24,29 +24,42 @@ require_cargo_subcommand() {
   fi
 }
 
+case "$#:${1:-}" in
+  0:) release_audit=false ;;
+  1:--release-audit) release_audit=true ;;
+  *) echo "usage: $0 [--release-audit]" >&2; exit 2 ;;
+esac
 require_cargo_subcommand audit
-require_cargo_subcommand deny
 
-# Refresh once. All subsequent cargo-audit passes use that database snapshot.
+fixture="crates/maverick-tests/fixtures/quiche-tls-auth"
+locks=(Cargo.lock "$fixture/Cargo.lock"
+  crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock fuzz/Cargo.lock)
+# The daily check refreshes on its first audit. A release must fetch even
+# when a runner already has a usable database from an earlier check.
+if [[ "$release_audit" == true ]]; then
+  audit_tmp="$(mktemp -d)"
+  trap 'rm -rf -- "$audit_tmp"' EXIT
+  db="$audit_tmp/advisory-db"
+  git clone --quiet --depth 1 --branch main https://github.com/RustSec/advisory-db.git "$db"
+  revision="$(git -C "$db" rev-parse --verify 'HEAD^{commit}')"
+  echo "Release RustSec database revision: $revision"
+  for lock in "${locks[@]}"; do
+    "$cargo_bin" audit --db "$db" --no-fetch --file "$lock"
+  done
+  exit 0
+fi
+
+require_cargo_subcommand deny
 echo "==> dependency advisories: cargo audit"
-"$cargo_bin" audit
+"$cargo_bin" audit --file "${locks[0]}"
+for lock in "${locks[@]:1}"; do
+  "$cargo_bin" audit --no-fetch --file "$lock"
+done
 
 echo "==> dependency policy: cargo deny check advisories bans licenses sources"
 "$cargo_bin" deny check advisories bans licenses sources
-
-echo "==> H3 TLS integration fixture dependencies"
-fixture="crates/maverick-tests/fixtures/quiche-tls-auth"
-"$cargo_bin" audit --no-fetch --file "$fixture/Cargo.lock"
 "$cargo_bin" deny --manifest-path "$fixture/Cargo.toml" \
   check advisories bans licenses sources
-
-# This fixture's path dependency is assembled by its isolated test job.
-# Advisory checks can read its committed lock without building that source.
-echo "==> isolated QUIC fixture dependency advisories"
-"$cargo_bin" audit --no-fetch --file crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock
-
-echo "==> fuzz harness dependencies"
-"$cargo_bin" audit --no-fetch --file fuzz/Cargo.lock
 "$cargo_bin" deny --manifest-path fuzz/Cargo.toml \
   check advisories bans licenses sources
 

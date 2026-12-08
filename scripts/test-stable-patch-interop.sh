@@ -24,6 +24,7 @@ baselines=(
   "1.2.7 83a09cd8c8e3b3a491bd8e880bbf4e90ea9f3833 7655b3a05349ef30c5a707709f95b11e53bc8107babaf23736d2243640f7146b 6db2d39c9300c644153c6ee69fe420f3b2f962709a1bfd32eda5e0621fd72594"
   "1.2.8 c0c065964623346588c382e43c33c41499567e4e 8935d41d069cd6be4dd6d990ae1397fc6e554d77f56a827e985c44a419e69734 3f3065d01a3b136089ec3488f37e65039ce7048c65088655720c99e9bb1fdbbb"
   "1.3.0 270e1c95f7126dc92e0f6e980165d5e38ab1f500 a01340c6e204815c427b34c7a6edb81e610d65e5b204075739b4cd2c384f328a a4e53f80f55c41957a08c0848cf50e0f8f81a7afc7b0d519dd9f788eb4088fe2"
+  "1.3.1 72caf06e70b64067d711a393892d5822c31bf3f4 886f5429c87f9f2a79b516a0c5a4e413b6e879bc590e0b042266f547fd832783 db23543dddad9117d51eb7e5d815becbf3b1c3db4f54ece5ef6a18c87535f609"
 )
 latest="${baselines[${#baselines[@]}-1]%% *}"
 selection="$1"
@@ -85,8 +86,8 @@ test_baseline() {
       echo "Credential rollover passed all four phases"
     done
   fi
-  # 1.2.8 negotiates hybrid TLS but predates the strict YAML setting.
-  if [[ "$baseline_version" == 1.2.8 || "$baseline_version" == "$latest" ]]; then
+  # Every baseline from 1.2.8 supports hybrid TLS. Only the candidate needs strict YAML.
+  if [[ "$baseline_version" != 1.2.[0-7] ]]; then
     pairing=pq_tls::strict_with_published_hybrid_peer
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test h3_product "$pairing" -- --exact --ignored | tee "$scratch/pairing"

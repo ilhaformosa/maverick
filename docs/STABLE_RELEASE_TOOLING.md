@@ -86,6 +86,22 @@ Verification derives the required generator version from the selected source
 revision, so historical published SBOMs retain their original tool identity.
 This changes neither publication authorization nor the final upload gate.
 
+## Post-1.3.1 release verification
+
+Both native jobs exercise eleven published baselines, 1.2.0–1.2.8 and
+1.3.0–1.3.1. Each runs 330 loopback transfer and recovery cases. The
+strict hybrid H2/H3 check also runs with every baseline from 1.2.8.
+
+For a release, the read-only verification job looks up the first attempt
+of the successful main push for the tagged commit. It requires both native
+jobs and their recovery steps to have succeeded, including the full Linux
+product harness. This reuses the tested main build. The tag job still
+runs its SBOM regression suite. Immediately before handing the two
+artifact IDs to publication, it clones the RustSec database, logs its
+revision and audits all four locked dependency lists against that snapshot.
+A failed fetch, tool error or advisory blocks the handoff. The publishing
+job independently verifies the six files, tag and exact-commit approval.
+
 ## Validation without publication
 
 The existing release gate suite tests valid/invalid versions, annotation/main

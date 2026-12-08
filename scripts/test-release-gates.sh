@@ -18,7 +18,7 @@ readonly TEST_RELEASE_NOTE_VERSION="1.2.0-beta.3"
 readonly TEST_REVISION="1111111111111111111111111111111111111111"
 readonly TEST_MARKER="SYNTH_PRIVATE_MARKER_DO_NOT_ECHO"
 readonly FEATURES_LINE="features: tls13,h2,browser-tls-default,cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke"
-readonly PILOT_RELEASE_WORKFLOW_SHA256="1d7bc70eeb4d43b08d326c38a3d3623fd40e70242c326fcb8307e8abcd1a8dfb"
+readonly PILOT_RELEASE_WORKFLOW_SHA256="99c3b2de605853034dca54eca99208245e3a7ffad97ca25272a7d99faa0ee2cb"
 readonly PILOT_RELEASE_PUBLISH_STEP_SHA256="0e45d06ca05f55900189324ecd492ec149ed69b2f206db90d0829291476a0ae5"
 
 cleanup() {
@@ -716,6 +716,16 @@ if select_qualification_run_id \
   fail_test
 fi
 
+qualification_jobs="$test_root/qualification-jobs.json"
+jq -n --arg sha "$TEST_REVISION" '
+  def step($name): {name:$name,status:"completed",conclusion:"success"};
+  def native($name): step($name) + {run_id:101,run_attempt:1,head_sha:$sha,
+    steps:[step("Verify published Stable baselines, credential rollover, upgrade and restore")]};
+  {total_count:2,jobs:[
+    (native("linux-gate") | .steps += [step("Run the local product harness")]),
+    native("macos-sbom-gate")]}
+' >"$qualification_jobs"
+
 qualification_artifacts="$test_root/qualification-artifacts.json"
 cat >"$qualification_artifacts" <<JSON
 {"total_count":2,"artifacts":[
@@ -789,7 +799,7 @@ notes_file_line="$(exact_line_in "$release_workflow" "$notes_file_pattern")"
   fail_test
 [[ "$(grep -Fc './scripts/generate-cyclonedx-sbom.sh' "$release_workflow")" -eq 0 ]] ||
   fail_test
-[[ "$(grep -Fc '          gh api --method GET' "$release_workflow")" -eq 2 ]] ||
+[[ "$(grep -Fc '          gh api --method GET' "$release_workflow")" -eq 3 ]] ||
   fail_test
 [[ "$(grep -Fc '          artifact-ids:' "$release_workflow")" -eq 2 ]] ||
   fail_test
@@ -857,7 +867,7 @@ expected_release_command='          if ! release_note_digest_matches "$NOTES_FIL
 # shellcheck disable=SC2016
 grep -Fqx '  MAVERICK_STABLE_APPROVED_SHA: ${{ vars.MAVERICK_STABLE_APPROVED_SHA }}' \
   "$release_workflow" || fail_test
-[[ "$(grep -Ec -- '(^|[[:space:]])gh([[:space:]]|$)' "$release_workflow")" -eq 3 ]] ||
+[[ "$(grep -Ec -- '(^|[[:space:]])gh([[:space:]]|$)' "$release_workflow")" -eq 4 ]] ||
   fail_test
 release_command_block="$test_root/release-command-block"
 printf '%s\n' "$actual_release_command" >"$release_command_block"
@@ -896,6 +906,8 @@ if [[ "$1" == api ]]; then
       printf '%s\n' '{"total_count":0,"workflow_runs":[]}' ;;
     "api --method GET repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs -f head_sha=$GITHUB_SHA -f branch=main -f event=push -F per_page=100")
       cat "$MOCK_RUNS" ;;
+    "api --method GET repos/$GITHUB_REPOSITORY/actions/runs/101/attempts/1/jobs -F per_page=100")
+      cat "$MOCK_JOBS" ;;
     "api --method GET repos/$GITHUB_REPOSITORY/actions/runs/101/artifacts -F per_page=100")
       cat "$MOCK_ARTIFACTS" ;;
     *) exit 1 ;;
@@ -937,6 +949,7 @@ publication_case() {
     if [[ -n "${4:-}" ]]; then
       env PATH="$mock_bin:$PATH" GITHUB_REPOSITORY=example/maverick GITHUB_SHA="$TEST_REVISION" \
         RUNNER_TEMP="$test_root" GITHUB_OUTPUT="$outputs" MOCK_RUNS="$4" MOCK_ARTIFACTS="$5" \
+        MOCK_JOBS="${6:-$qualification_jobs}" \
         GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=1 \
         GIT_CONFIG_KEY_0="url.file://${MOCK_AUDIT_SOURCE:-$audit_fixture}.insteadOf" \
         GIT_CONFIG_VALUE_0=https://github.com/RustSec/advisory-db.git \
@@ -1041,6 +1054,18 @@ done
 jq '.total_count += 1' "$qualification_runs" >"$bad_runs"
 for invalid in "$qualification_duplicate_runs" "$qualification_rerun" "$bad_runs"; do
   publication_case 1.2.1 "$TEST_REVISION" unqualified "$invalid" "$qualification_artifacts"
+done
+trace_test qualification-requires-executed-native-jobs-and-product-harness
+bad_jobs="$test_root/qualification-ineligible-jobs.json"
+for invalid in '.jobs[0].conclusion = "skipped"' '.jobs[1].conclusion = "failure"' \
+  '.jobs[0].status = "in_progress"' '.jobs[1].head_sha = "wrong"' \
+  '.jobs[0].run_id = 102' '.jobs[1].run_attempt = 2' '.total_count += 1' \
+  'del(.jobs[1]) | .total_count = 1' '.jobs[1] = .jobs[0]' \
+  '.jobs[0].steps[1].conclusion = "skipped"' 'del(.jobs[0].steps[1])' \
+  '.jobs[1].steps[0].conclusion = "skipped"'; do
+  jq "$invalid" "$qualification_jobs" >"$bad_jobs"
+  publication_case 1.2.1 "$TEST_REVISION" unqualified "$qualification_runs" \
+    "$qualification_artifacts" "$bad_jobs"
 done
 missing_artifact="$test_root/qualification-missing-artifact.json"
 jq 'del(.artifacts[1]) | .total_count = 1' "$qualification_artifacts" >"$missing_artifact"

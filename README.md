@@ -6,13 +6,13 @@ browser-equivalence claim.
 
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
 for your platform from [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
-Select `v1.3.2` to check a staged protected H2 origin certificate at the
-planned cutover or rollback time. [Release notes](docs/releases/v1.3.2.md).
+Select `v1.3.3` to inspect the outer certificate pin and the protected H2
+origin pin separately. [Release notes](docs/releases/v1.3.3.md).
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.
 
-The maintainer deferred pre-release field testing for 1.3.2. Real-network
+The maintainer deferred pre-release field testing for 1.3.3. Real-network
 interoperability, operational rollback and the planned 72-hour soak remain
 unverified for this version. See the [current release status](STATUS.md).
 

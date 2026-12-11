@@ -1,8 +1,14 @@
 name: supply-chain
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/actions/restore-security-tools/action.yml"
+      - "scripts/install-security-tools.sh"
   pull_request:
     paths:
+      - ".github/actions/restore-security-tools/action.yml"
       - ".cargo/**"
       - ".github/workflows/supply-chain.yml"
       - ".github/workflows/pilot-release.yml"
@@ -55,23 +61,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0
-      - name: Identify security-tool cache compatibility
-        id: tool-environment
-        run: |
-          set -euo pipefail
-          echo "rust=$(rustc -vV | sha256sum | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
-          echo "os=$(sha256sum /etc/os-release | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
       - name: Restore pinned security tools
         id: security-tools-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-audit
-            ~/.cargo/bin/cargo-deny
-            ~/.cargo/bin/cargo-cyclonedx
-          # No prefix fallback: binaries must match OS, architecture, compiler,
-          # and the install script containing the exact tool-version pins.
-          key: security-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tool-environment.outputs.os }}-${{ steps.tool-environment.outputs.rust }}-${{ hashFiles('scripts/install-security-tools.sh') }}
+        uses: ./.github/actions/restore-security-tools
       - name: Install ripgrep if missing
         run: |
           if ! command -v rg >/dev/null 2>&1; then

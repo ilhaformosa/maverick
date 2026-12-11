@@ -9,6 +9,12 @@ independently reviewing and testing Stable tooling before field qualification,
 while freezing protocol/SDK scope. This does not move the publication decision
 or authorize a release tag, deployment or GitHub Release.
 
+## Owner decision for patch 1.3.3
+
+On December 11 the owner authorized a patch release after native offline and
+loopback qualification of pin inventory and recovery against published 1.3.2.
+Use the latest Ubuntu LTS for Linux. Recheck dependency security before upload.
+
 ## Owner decision for patch 1.3.2
 
 On December 11 the owner authorized release after native qualification of

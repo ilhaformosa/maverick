@@ -6,6 +6,12 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
+## Maverick 1.3.3
+
+Client `key-inventory` distinguishes the outer TLS pin and protected H2
+origin pin. The Serde family moves from the withdrawn 1.0.229 to 1.0.230.
+Linux qualification follows the latest Ubuntu LTS. [Usage and rollback](docs/releases/v1.3.3.md).
+
 ## Maverick 1.3.2
 
 The CLI can verify a protected H2 origin's public chain at a planned

@@ -3,12 +3,19 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.3.2
+and detailed compatibility contracts follow the runtime reference. The 1.3.3
 packages include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
 
 ## Client
+
+Run `maverick key-inventory --kind client -c client.yaml` to check which
+certificate pins are configured. `outer_cert_pin` and the existing `cert_pin`
+field both report `server.cert_pin`. A protected H2 client also reports
+`origin_cert_pin: configured` for `advanced.end_to_end.cert_pin`. A direct
+client reports `origin_cert_pin: not applicable`. The inventory reads YAML
+offline. Use `check-config --origin-cert` to verify a staged origin chain.
 
 ```yaml
 version: 1
@@ -299,7 +306,7 @@ their drivers. Active TCP transfers end during shutdown. Close delivery is
 best effort; forced process exit or lost datagrams still relies on peer failure
 or idle detection.
 
-Field validation of H3 was deferred for 1.3.2. Browser equivalence and
+Field validation of H3 was deferred for 1.3.3. Browser equivalence and
 real-network performance remain unverified.
 
 ### Native UDP and automatic new connections

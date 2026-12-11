@@ -1,4 +1,4 @@
-Maverick 1.3.2 CLI installation guide
+Maverick 1.3.3 CLI installation guide
 
 Fast client start
 
@@ -32,6 +32,15 @@ in the installation directory, then rename it over the live path. Use the
 same procedure for the saved executable when rolling back. Restart with the
 matching config and check that TCP and UDP still transfer.
 
+Inspect configured certificate pins offline
+
+./maverick key-inventory --kind client -c client.generated.yaml
+
+outer_cert_pin describes server.cert_pin. The older cert_pin line has the
+same meaning. origin_cert_pin describes the separate protected H2 origin pin.
+On direct connections it reads "not applicable". To check the staged origin
+certificate itself, use check-config --origin-cert with the client config.
+
 Check the negotiated TLS key exchange
 
 Start the upgraded program with your existing private YAML. To see the configured
@@ -48,7 +57,7 @@ advanced section in their private YAML. Restart and confirm a new transfer.
 The default prefer_hybrid also permits classical peers. The policy governs key
 exchange. Certificate authentication and destination HTTPS have separate roles.
 
-To roll back from 1.3.2, restore the 1.3.1 executable and the original YAML
+To roll back from 1.3.3, restore the 1.3.2 executable and the original YAML
 saved for each role. Restart both roles and check a fresh TCP transfer and a
 UDP reply. For a rollback to 1.2.8, its own saved YAML is essential because
 that reader rejects an explicit tls_key_exchange field.

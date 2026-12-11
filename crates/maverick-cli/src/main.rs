@@ -573,17 +573,22 @@ fn key_inventory_report(kind: &str, input: &str) -> Result<Vec<String>> {
     match kind {
         "client" => {
             let cfg = ClientConfig::from_yaml_str(input)?;
+            let outer_pin = if cfg.server.cert_pin.is_some() {
+                "configured"
+            } else {
+                "absent"
+            };
+            let origin_pin = if cfg.advanced.end_to_end.is_some() {
+                "configured"
+            } else {
+                "not applicable"
+            };
             Ok(vec![
                 format!("credential_id: {}", redact_id(&cfg.server.credential_id)),
                 "credential_secret: [REDACTED]".into(),
-                format!(
-                    "cert_pin: {}",
-                    if cfg.server.cert_pin.is_some() {
-                        "configured"
-                    } else {
-                        "absent"
-                    }
-                ),
+                format!("cert_pin: {outer_pin}"),
+                format!("outer_cert_pin: {outer_pin}"),
+                format!("origin_cert_pin: {origin_pin}"),
                 format!(
                     "auth_v2: {}",
                     if cfg.auth.v2.enabled {

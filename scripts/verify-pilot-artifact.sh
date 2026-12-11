@@ -460,7 +460,7 @@ cmp -s "$expected_source_file" "$payload_root/SOURCE.txt" || fail
 
 features_line="$LEGACY_FEATURES_LINE"
 guide_sha256="$LEGACY_START_HERE_SHA256"
-if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.[01] ]]; then
+if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.[012] ]]; then
   features_line+=",udp-sessions,udp-policy,quiche-h3"
   guide_sha256="c0eeaab17a9ce421d86bc1b94b6e3fd97a3320d1ee8b4d36c6857f6397c3586d"
 fi
@@ -478,6 +478,8 @@ elif [[ "$expected_version" == 1.3.0 ]]; then
   guide_sha256="766743e16d01fb76e98d9a625b16ec5d4a562fddee4f99127a27dafa0322add7"
 elif [[ "$expected_version" == 1.3.1 ]]; then
   guide_sha256="8eac959fe228794e8b269ae23dc9987a8e3b81a2f9403a9f49e6a0e77b30b505"
+elif [[ "$expected_version" == 1.3.2 ]]; then
+  guide_sha256="39c83222eb066df2e1eedb589c0bd32d03bf5f916ea07d79c64cd6c5e740a3fd"
 fi
 expected_version_file="$private_tmp/expected-version"
 printf '%s\n' \
@@ -632,7 +634,7 @@ case "$smoke_failure_status" in
   *) fail ;;
 esac
 
-if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.[01] ]]; then
+if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.[012] ]]; then
   for required in 'carrier: h2' 'udp_session_roundtrip: PASS'; do
     [[ "$(grep -Fxc "$required" "$native_smoke_output" 2>/dev/null)" == "1" ]] || fail
   done

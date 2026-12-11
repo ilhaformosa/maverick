@@ -9,6 +9,13 @@ independently reviewing and testing Stable tooling before field qualification,
 while freezing protocol/SDK scope. This does not move the publication decision
 or authorize a release tag, deployment or GitHub Release.
 
+## Owner decision for patch 1.3.2
+
+On December 11 the owner authorized release after native qualification of
+the scheduled protected H2 origin check. Verify the installed macOS arm64
+and Linux x86_64 binaries, certificate rotation and rollback on loopback,
+and the final tagged commit's four dependency locks before publication.
+
 ## Owner decision for patch 1.3.1
 
 On December 7 the owner authorized publication after successful native

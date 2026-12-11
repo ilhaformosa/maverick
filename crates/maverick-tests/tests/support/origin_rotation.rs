@@ -66,6 +66,21 @@ async fn exercise(
         maverick_client::h2_transport::check_origin_chain(inner, origin_chain).is_ok() == matched,
         "staged certificate verdict differed from the expected handshake"
     );
+    // Both fixture identities span the rehearsal date. The live connector still
+    // checks the certificate at the actual handshake time.
+    let planned = rustls::pki_types::UnixTime::since_unix_epoch(
+        std::time::Duration::from_secs(1_903_824_000), // 2030-05-01T00:00:00Z
+    );
+    ensure!(
+        maverick_client::h2_transport::check_staged_origin_chain(
+            inner,
+            origin_chain,
+            Some(planned)
+        )
+        .is_ok()
+            == matched,
+        "scheduled certificate verdict differed from the expected handshake"
+    );
     let connector = ProxyConnector::new(config)?;
     let target = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
     let stream = connector

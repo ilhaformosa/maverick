@@ -1,10 +1,16 @@
 # Maverick Status
 
-Date: 2026-12-07
+Date: 2026-12-11
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
+
+## Maverick 1.3.2
+
+The CLI can verify a protected H2 origin's public chain at a planned
+cutover or rollback time. The live handshake uses the actual clock.
+[Usage and rollback](docs/releases/v1.3.2.md).
 
 ## Maverick 1.3.1
 

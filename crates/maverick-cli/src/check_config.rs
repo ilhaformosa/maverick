@@ -19,6 +19,7 @@ pub(super) fn report(
     check_local: bool,
     check_tls: bool,
     origin_cert: Option<&Path>,
+    at: Option<time::OffsetDateTime>,
 ) -> Result<()> {
     ensure!(
         !check_tls || kind == "server",
@@ -55,7 +56,20 @@ pub(super) fn report(
                 let origin = config.advanced.end_to_end.as_ref().ok_or_else(|| {
                     anyhow!("--origin-cert requires a protected H2 client configuration")
                 })?;
-                maverick_client::h2_transport::check_origin_chain(origin, chain)?;
+                let verification_time = if let Some(t) = at {
+                    let seconds = u64::try_from(t.unix_timestamp())
+                        .map_err(|_| anyhow!("--at must be at or after the Unix epoch"))?;
+                    Some(rustls::pki_types::UnixTime::since_unix_epoch(
+                        std::time::Duration::from_secs(seconds),
+                    ))
+                } else {
+                    None
+                };
+                maverick_client::h2_transport::check_staged_origin_chain(
+                    origin,
+                    chain,
+                    verification_time,
+                )?;
             }
             (policy, config.advanced.tls_key_exchange)
         }
@@ -91,7 +105,11 @@ pub(super) fn report(
         println!("port availability: unverified (offline)");
     }
     if origin_cert.is_some() {
-        println!("staged origin certificate chain, name, validity and leaf pin: OK (offline)");
+        if at.is_some() {
+            println!("staged origin certificate chain, name, validity and leaf pin: OK at supplied time (offline)");
+        } else {
+            println!("staged origin certificate chain, name, validity and leaf pin: OK (offline)");
+        }
     }
     if check_tls {
         println!("server TLS certificate chain and private key: OK (offline)");

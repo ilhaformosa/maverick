@@ -218,6 +218,8 @@ elif [[ "$version" == 1.2.[5678] ]]; then
 elif [[ "$version" == 1.3.0 ]]; then
   install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.0.txt "$output_dir/START_HERE.txt"
 elif [[ "$version" == 1.3.1 ]]; then
+  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.1.txt "$output_dir/START_HERE.txt"
+elif [[ "$version" == 1.3.2 ]]; then
   install -m 0644 docs/STABLE_START_HERE.txt "$output_dir/START_HERE.txt"
 fi
 

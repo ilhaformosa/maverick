@@ -3,7 +3,7 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.3.1
+and detailed compatibility contracts follow the runtime reference. The 1.3.2
 packages include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
@@ -299,7 +299,7 @@ their drivers. Active TCP transfers end during shutdown. Close delivery is
 best effort; forced process exit or lost datagrams still relies on peer failure
 or idle detection.
 
-Field validation of H3 was deferred for 1.3.1. Browser equivalence and
+Field validation of H3 was deferred for 1.3.2. Browser equivalence and
 real-network performance remain unverified.
 
 ### Native UDP and automatic new connections
@@ -815,7 +815,7 @@ metadata and should be handled accordingly.
 
 ## Hybrid TLS key exchange
 
-Maverick 1.3.0 and 1.3.1 accept the same YAML setting on client and
+Maverick 1.3.x accepts the same YAML setting on client and
 server. Omitting it selects `prefer_hybrid`, which permits a classical peer.
 For an installation you control, first upgrade the program, retain a backup
 of the original YAML, then enable the following on the endpoints that must
@@ -1021,6 +1021,20 @@ its configured origin CA file (if present) and the public chain. A mismatch
 returns a nonzero exit code with a fixed diagnostic. The certificate the
 running origin actually serves and its possession of the matching private key
 are established during a fresh connection.
+
+With 1.3.2 or later, use an explicit RFC3339 time zone to rehearse a
+scheduled cutover and the end of your rollback window:
+
+```sh
+maverick check-config --kind client -c staged-client.yaml --origin-cert new-chain.pem --at 2030-05-01T22:00:00+08:00
+maverick check-config --kind client -c saved-client.yaml --origin-cert old-chain.pem --at 2030-05-01T22:30:00+08:00
+```
+
+Each check uses the inner trust roots, origin name and leaf pin from the
+specified client configuration. It evaluates the leaf and intermediates at
+whole Unix seconds, including both ends of their validity periods. Omit
+`--at` to check the current time. Use a fresh connection after switching
+or restoring the files to verify the identity actually served and transfer.
 
 ### Check server certificate files before restarting
 

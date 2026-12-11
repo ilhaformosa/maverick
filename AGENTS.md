@@ -42,6 +42,7 @@ Test the behavior that changed.
 
 - Do not change this Mac's network settings. Local tests use `127.0.0.1`
   and OS-assigned ephemeral ports.
+- Use the latest Ubuntu LTS for Linux builds, CI and test-server preparation.
 - Real-network trials require a named owner-controlled environment and
   explicit user authorization.
 - Keep credentials and private infrastructure details out of git. Preserve

@@ -20,7 +20,7 @@ env:
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
       qualified_run_id: ${{ steps.qualified.outputs.qualified_run_id }}
@@ -48,6 +48,9 @@ jobs:
         with:
           toolchain: 1.100.0
       - run: sudo apt-get update && sudo apt-get install -y binutils clang cmake file ripgrep shellcheck
+      - name: Restore pinned security tools
+        id: security-tools-cache
+        uses: ./.github/actions/restore-security-tools
       - name: Install pinned release audit and SBOM tools
         run: ./scripts/install-security-tools.sh --release
       - name: Fetch both release-target dependency closures
@@ -173,7 +176,7 @@ jobs:
 
   publish:
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       actions: read

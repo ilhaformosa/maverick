@@ -84,6 +84,58 @@ fn client_yaml(secret: &SecretString) -> String {
     )
 }
 
+#[tokio::test]
+async fn inventory_distinguishes_outer_and_origin_pins() -> Result<()> {
+    let secret = SecretString::generate();
+    let outer = "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let origin = "sha256/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+    for (use_outer, use_origin, expected_outer, expected_origin) in [
+        (false, false, "absent", "not applicable"),
+        (true, false, "configured", "not applicable"),
+        (false, true, "absent", "configured"),
+        (true, true, "configured", "configured"),
+    ] {
+        let work = TempDir::new()?;
+        let mut yaml = client_yaml(&secret);
+        if use_outer {
+            yaml.push_str(&format!("  cert_pin: {outer}\n"));
+        }
+        if use_origin {
+            yaml.push_str(&format!("advanced:\n  end_to_end:\n    server_name: origin.invalid\n    cert_pin: {origin}\n"));
+        }
+        private_file(&work.path().join("client.yaml"), &yaml)?;
+        let output = cli(
+            work.path(),
+            &["key-inventory", "--kind", "client", "-c", "client.yaml"],
+            None,
+        )
+        .await?;
+        ensure!(output.status.success() && output.stderr.is_empty());
+        let report = String::from_utf8(output.stdout)?;
+        let pins: Vec<_> = report
+            .lines()
+            .filter(|line| line.contains("cert_pin:"))
+            .collect();
+        ensure!(
+            pins == [
+                format!("cert_pin: {expected_outer}"),
+                format!("outer_cert_pin: {expected_outer}"),
+                format!("origin_cert_pin: {expected_origin}"),
+            ]
+        );
+        for private in [
+            outer,
+            origin,
+            secret.expose_secret(),
+            "private.example.invalid",
+            "origin.invalid",
+        ] {
+            ensure!(!report.contains(private));
+        }
+    }
+    Ok(())
+}
+
 async fn expect_check_error(work: &Path, args: &[&str], message: &str) -> Result<()> {
     let output = cli(work, args, None).await?;
     ensure!(!output.status.success() && output.stdout.is_empty());

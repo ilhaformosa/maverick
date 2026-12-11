@@ -1,0 +1,30 @@
+name: Restore pinned security tools
+description: Restore the exact Linux security-tool cache shared with the main supply-chain audit.
+outputs:
+  cache-hit:
+    description: Whether the exact cache key was found
+    value: ${{ steps.security-tools-cache.outputs.cache-hit }}
+  cache-primary-key:
+    description: Exact key eligible for a verified main-branch save
+    value: ${{ steps.security-tools-cache.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - name: Identify security-tool cache compatibility
+      id: tool-environment
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "rust=$(rustc -vV | sha256sum | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+        echo "os=$(sha256sum /etc/os-release | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+    - name: Restore pinned security tools
+      id: security-tools-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/bin/cargo-audit
+          ~/.cargo/bin/cargo-deny
+          ~/.cargo/bin/cargo-cyclonedx
+        # No prefix fallback: binaries must match OS, architecture, compiler,
+        # and the install script containing the exact tool-version pins.
+        key: security-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tool-environment.outputs.os }}-${{ steps.tool-environment.outputs.rust }}-${{ hashFiles('scripts/install-security-tools.sh') }}

@@ -379,6 +379,15 @@ fn pinned_verifier(roots: RootCertStore, pin: &str) -> Result<Arc<PinnedServerVe
 /// Verify a staged public chain using the same trust roots, name and leaf pin
 /// that the protected H2 client uses for the inner TLS connection.
 pub fn check_origin_chain(origin: &EndToEndClientConfig, path: &Path) -> Result<()> {
+    check_staged_origin_chain(origin, path, None)
+}
+
+/// Offline verification of supplied files, optionally at a scheduled cutover instant.
+pub fn check_staged_origin_chain(
+    origin: &EndToEndClientConfig,
+    path: &Path,
+    at: Option<UnixTime>,
+) -> Result<()> {
     let certs = CertificateDer::pem_file_iter(path)
         .and_then(|iter| iter.collect::<std::result::Result<Vec<_>, _>>())
         .map_err(|_| anyhow::anyhow!("cannot read staged origin certificate chain"))?;
@@ -392,7 +401,13 @@ pub fn check_origin_chain(origin: &EndToEndClientConfig, path: &Path) -> Result<
     let verifier = pinned_verifier(roots, &origin.cert_pin)
         .map_err(|_| anyhow::anyhow!("cannot configure origin certificate verification"))?;
     verifier
-        .verify_server_cert(leaf, intermediates, &name, &[], UnixTime::now())
+        .verify_server_cert(
+            leaf,
+            intermediates,
+            &name,
+            &[],
+            at.unwrap_or_else(UnixTime::now),
+        )
         .map_err(|err| {
             anyhow::anyhow!(match err {
                 RustlsError::InvalidCertificate(
@@ -405,11 +420,21 @@ pub fn check_origin_chain(origin: &EndToEndClientConfig, path: &Path) -> Result<
                     | CertificateError::NotValidForNameContext { .. },
                 ) => "staged origin certificate name mismatch",
                 RustlsError::InvalidCertificate(
-                    CertificateError::Expired
-                    | CertificateError::ExpiredContext { .. }
-                    | CertificateError::NotValidYet
-                    | CertificateError::NotValidYetContext { .. },
-                ) => "staged origin certificate outside its validity period",
+                    CertificateError::Expired | CertificateError::ExpiredContext { .. },
+                ) =>
+                    if at.is_some() {
+                        "staged origin certificate chain expired at supplied time"
+                    } else {
+                        "staged origin certificate outside its validity period"
+                    },
+                RustlsError::InvalidCertificate(
+                    CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. },
+                ) =>
+                    if at.is_some() {
+                        "staged origin certificate chain not yet valid at supplied time"
+                    } else {
+                        "staged origin certificate outside its validity period"
+                    },
                 _ => "staged origin certificate verification failed",
             })
         })?;

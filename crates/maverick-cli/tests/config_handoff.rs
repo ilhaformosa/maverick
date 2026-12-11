@@ -1347,6 +1347,9 @@ async fn check_staged_origin_chain_with_only_inner_trust() -> Result<()> {
     let intermediate = ca_params("test intermediate")?;
     let key = KeyPair::generate()?;
     let issuer_pem = intermediate.signed_by(&key, &ca)?.pem();
+    let mut short_intermediate = intermediate.clone();
+    short_intermediate.not_after = rcgen::date_time_ymd(2030, 5, 2);
+    let short_issuer_pem = short_intermediate.signed_by(&key, &ca)?.pem();
     let issuer = Issuer::from_params(&intermediate, key);
     let name = "private-origin.invalid";
     let leaf_params = CertificateParams::new(vec![name.into()])?;
@@ -1379,6 +1382,61 @@ async fn check_staged_origin_chain_with_only_inner_trust() -> Result<()> {
             && output.stderr.is_empty()
     );
     ensure!(fs::read_to_string(&config_path)? == yaml && fs::read_to_string(&chain_path)? == chain);
+    // A short-lived replacement, distinct from the saved, long-lived certificate.
+    let mut scheduled = leaf_params.clone();
+    scheduled.not_before = rcgen::date_time_ymd(2030, 5, 1);
+    scheduled.not_after = rcgen::date_time_ymd(2030, 5, 3);
+    let replacement = scheduled.signed_by(&key, &issuer)?.pem();
+    let replacement_chain = replacement.clone() + &issuer_pem;
+    fs::write(&chain_path, &replacement_chain)?;
+    let pin_output = cli(work, &["pin-cert", "--cert", "private-chain.pem"], None).await?;
+    ensure!(pin_output.status.success());
+    let new_pin = String::from_utf8(pin_output.stdout)?;
+    let staged_yaml = yaml.replace(pin.trim(), new_pin.trim());
+    let at = |instant| [args.as_slice(), &["--at", instant]].concat();
+    let cutover = "2030-05-01T00:00:00Z";
+    let rollback = "2030-05-03T00:00:01Z";
+    let ok = b"staged origin certificate chain, name, validity and leaf pin: OK at supplied time (offline)\n";
+    expect_check_error(work, &at(cutover), "staged origin leaf pin mismatch").await?;
+    fs::write(&config_path, &staged_yaml)?;
+    let early = "staged origin certificate chain not yet valid at supplied time";
+    let late = "staged origin certificate chain expired at supplied time";
+    expect_check_error(work, &at("2030-04-30T23:59:59Z"), early).await?;
+    for time in [cutover, "2030-05-01T08:00:00+08:00", "2030-05-03T00:00:00Z"] {
+        let out = cli(work, &at(time), None).await?;
+        ensure!(out.status.success() && out.stdout == ok && out.stderr.is_empty());
+    }
+    expect_check_error(work, &at(rollback), late).await?;
+    ensure!(
+        fs::read_to_string(&config_path)? == staged_yaml
+            && fs::read_to_string(&chain_path)? == replacement_chain
+    );
+    fs::write(&chain_path, replacement + &short_issuer_pem)?;
+    expect_check_error(work, &at("2030-05-02T00:00:01Z"), late).await?;
+    // Restore the saved chain and configuration, checking the pin in both directions.
+    fs::write(&chain_path, &chain)?;
+    expect_check_error(work, &at(rollback), "staged origin leaf pin mismatch").await?;
+    fs::write(&config_path, &yaml)?;
+    let restored = cli(work, &at(rollback), None).await?;
+    ensure!(restored.status.success() && restored.stdout == ok && restored.stderr.is_empty());
+    for time in ["2030-05-01T00:00:00", "private-invalid-time"] {
+        expect_check_error(
+            work,
+            &at(time),
+            "--at requires an RFC3339 timestamp with a UTC offset",
+        )
+        .await?;
+    }
+    expect_check_error(
+        work,
+        &at("1969-12-31T23:59:59Z"),
+        "--at must be at or after the Unix epoch",
+    )
+    .await?;
+    let no_chain = cli(work, &[&args[..5], &["--at", cutover]].concat(), None).await?;
+    ensure!(!no_chain.status.success() && no_chain.stdout.is_empty());
+    let error = String::from_utf8(no_chain.stderr)?;
+    ensure!(error.contains("--origin-cert") && !error.contains("private-client.yaml"));
     let other = rcgen::generate_simple_self_signed(vec![name.into()])?;
     private_file(&work.join("private-wrong.pem"), &other.cert.pem())?;
     for (input, error) in [
@@ -1411,6 +1469,7 @@ async fn check_staged_origin_chain_with_only_inner_trust() -> Result<()> {
     ] {
         fs::write(&config_path, &input)?;
         expect_check_error(work, &args, error).await?;
+        expect_check_error(work, &at(cutover), error).await?;
         ensure!(fs::read_to_string(&config_path)? == input);
     }
     fs::write(&config_path, &yaml)?;
@@ -1439,7 +1498,13 @@ async fn check_staged_origin_chain_with_only_inner_trust() -> Result<()> {
     expect_check_error(work, &args, "cannot read staged origin certificate chain").await?;
     let mut server_args = args;
     server_args[2] = "server";
-    expect_check_error(work, &server_args, "--origin-cert requires --kind client").await
+    expect_check_error(work, &server_args, "--origin-cert requires --kind client").await?;
+    expect_check_error(
+        work,
+        &[server_args.as_slice(), &["--at", cutover]].concat(),
+        "--origin-cert requires --kind client",
+    )
+    .await
 }
 
 #[tokio::test]

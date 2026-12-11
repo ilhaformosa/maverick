@@ -121,6 +121,9 @@ enum Commands {
         /// Verify a staged public origin chain against a protected H2 client's inner TLS settings.
         #[arg(long, conflicts_with = "check_tls")]
         origin_cert: Option<PathBuf>,
+        /// Check the staged origin chain at this RFC3339 instant (explicit time zone).
+        #[arg(long, requires = "origin_cert", value_name = "RFC3339")]
+        at: Option<String>,
     },
     /// Compare a client and server YAML pair offline without printing private values.
     CheckPair {
@@ -396,6 +399,7 @@ async fn main() -> Result<()> {
             check_local,
             check_tls,
             origin_cert,
+            at,
         } => {
             if explain || check_local || check_tls || origin_cert.is_some() {
                 return check_config::report(
@@ -405,6 +409,7 @@ async fn main() -> Result<()> {
                     check_local,
                     check_tls,
                     origin_cert.as_deref(),
+                    check_time(at.as_deref())?,
                 );
             }
             match kind.as_str() {
@@ -421,14 +426,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::CheckPair { client, server, at } => {
-            let at = at
-                .as_deref()
-                .map(parse_rotation_timestamp)
-                .transpose()
-                .map_err(|_| {
-                    anyhow::anyhow!("--at requires an RFC3339 timestamp with a UTC offset")
-                })?;
-            check_config::pair(&client, &server, at)
+            check_config::pair(&client, &server, check_time(at.as_deref())?)
         }
         Commands::MigrateConfig { config, kind } => migrate_config(&config, &kind),
         Commands::KeyInventory { config, kind } => key_inventory(&config, &kind),
@@ -2028,6 +2026,12 @@ fn rotation_lint_report(
     }
     report.insert(0, format!("warnings: {warnings}"));
     Ok(report)
+}
+
+fn check_time(at: Option<&str>) -> Result<Option<OffsetDateTime>> {
+    at.map(parse_rotation_timestamp)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("--at requires an RFC3339 timestamp with a UTC offset"))
 }
 
 fn parse_rotation_timestamp(value: &str) -> Result<OffsetDateTime> {

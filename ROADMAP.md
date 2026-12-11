@@ -5,6 +5,21 @@ Date: 2026-12-11
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## Pin inventory and recovery after 1.3.2
+
+Start at `59f2500`. Qualify 1.3.3 on Apple Silicon macOS and native x86_64
+Ubuntu, following the latest Ubuntu LTS for Linux development and releases.
+
+| Priority | Work | Offline or loopback acceptance |
+|---|---|---|
+| P0 | Review dependency security first. The four-lock audit found no matching vulnerability at RustSec `b6bd079`, but reported withdrawn Serde 1.0.229 packages. | Move the three affected locks to the non-yanked replacement, review both package inventories against 1.3.2, and repeat the fresh audit before publication. |
+| P1 | Distinguish the client's outer TLS pin from its protected H2 origin pin in `key-inventory`. | With each installed CLI, check direct and protected configurations with and without an outer pin. Preserve the old outer status and print fixed states without pin values or credentials. |
+| P2 | Add the two published 1.3.2 archives to the existing recovery matrix. | Pin the tagged commit and both digests. Require 360/360 cases per platform across twelve baselines, including both mixed directions, upgrade and fresh TCP and UDP after restoring binaries and YAML. Retain strict H2/H3 checks with hybrid-capable baselines. |
+| P3 | Reuse verified main-branch security tools for release verification. | Require an exact OS, architecture, Rust compiler and installer match, recheck tool versions and fetch fresh advisories on every tag. Retain cold installation on a miss. Record the actual cache result and time against the 199-second installation in 1.3.2. |
+
+Run the installed handoff suite once per platform. Publish the six files from
+the qualified main run and compare each with its public download.
+
 ## Scheduled protected H2 origin certificate checks
 
 Starting from `4f53f56`, deliver the offline origin certificate time check

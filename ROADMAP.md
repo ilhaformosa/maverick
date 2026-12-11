@@ -1,9 +1,20 @@
 # Maverick Roadmap
 
-Date: 2026-12-08
+Date: 2026-12-11
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Scheduled protected H2 origin certificate checks
+
+Starting from `4f53f56`, deliver the offline origin certificate time check
+in a patch release once both native packages qualify.
+
+| Priority | Work | Acceptance |
+|---|---|---|
+| 0 | Review advisory results for the starting commit and recheck the tagged locks before publication. | The December 11 [four-lock audit](https://github.com/ilhaformosa/maverick/actions/runs/48706108856) passed. An affected release dependency takes priority. |
+| 1 | Add an optional RFC3339 `--at` to the protected H2 client's `check-config --origin-cert`. | Verify the configured inner roots, name and leaf pin at the specified instant. Cover inclusive validity boundaries, adjacent seconds, equivalent offsets, an expired intermediate, invalid arguments and redacted failures. Preserve the existing current-time command. |
+| 2 | Qualify scheduled replacement and rollback checks with the installed CLI on macOS arm64 and Linux x86_64. | Exercise the staged and saved materials, stale pins, and fresh TCP/UDP transfers on loopback after replacement and restoration. Extend the existing handoff and rotation tests. Run the installed CLI cases once per native candidate alongside the eleven-baseline recovery matrix. |
 
 ## Release verification after 1.3.1
 

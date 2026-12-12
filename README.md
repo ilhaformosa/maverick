@@ -61,10 +61,13 @@ Before handing off a pair of files, use `maverick check-pair --client client.yam
 Version 1.2.3 also checks the staged server certificate and key, or a protected
 H2 client's public origin chain, before restart. [Offline checks](CONFIG.md#validation).
 
-Use `maverick config-uri import --uri - --dry-run --output client.yaml`
-to check a profile before importing it. The preview leaves the file unwritten
-and preserves clipboard input when you use `--clipboard` in place of `--uri -`.
-[Profile import](CONFIG.md#profile-uri-v1-sharing-and-parser-boundary).
+Development builds write shorter starter templates with the same settings.
+Use [portable handoff](CONFIG.md#portable-client-handoff) for automatic,
+fixed H2/H3 and origin-protected starters. Export a secret-free link or QR
+and a separate, matching private credential file. Keep both private.
+Version 1.3.3 supports [legacy profile links](CONFIG.md#profile-uri-v1-sharing-and-parser-boundary)
+and private YAML. For a preview use `config-uri import --uri - --dry-run`.
+Add `--output client.yaml` to check the intended destination and inputs.
 
 For a running client, use `maverick client --diagnose-udp -c client.yaml` in
 1.2.1 to see which SOCKS UDP carrier was admitted and whether

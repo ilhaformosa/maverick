@@ -959,11 +959,82 @@ both filenames before writing, so an existing server file does not leave a new
 client file with mismatched credentials. Existing files are never overwritten;
 this is not a transaction across filesystem failures or concurrent generators.
 
-The files are templates: set the server endpoint/name and TLS certificate/key
-paths before use, and keep the shared credential private. URI v1 cannot carry
-H3 or a custom CA; use the YAML files for those configurations. Do not copy a
-machine-specific CA path to another machine without supplying the corresponding
-trusted certificate and correct local path.
+The starter files use version 1 YAML. Set the server address, certificate
+name and TLS certificate/key paths before use. Keep the shared credential
+private. The development generator omits settings such as disabled experiments
+and default timers. Explicit per-user limits and the disabled intermediary's
+H2 setting are retained. The local SOCKS listener is the only active client
+listener. HTTP CONNECT and the local DNS relay start disabled.
+
+## Portable client handoff
+
+Use this with **development builds at both ends**. Profile URI v2 is a
+handoff format for the four starter routes. The running configuration and
+wire protocol retain their versions. A 1.3.3 binary needs private YAML for
+these routes. The old [v1 link](#profile-uri-v1-sharing-and-parser-boundary)
+has a separate, unchanged grammar.
+
+In a private directory, first check the client you intend to transfer.
+Use a new filename for each output.
+
+```sh
+maverick check-config --kind client -c client.generated.yaml --explain --privacy --check-local &&
+maverick config-uri export --client client.generated.yaml --portable \
+  --credential-file client.credential --output client.uri
+```
+
+An export without `--credential-file` creates a preview only. For a QR
+instead, replace `--output client.uri` with `--qr`. Use a new
+credential filename. Scan locally and save the single decoded line as
+`client.uri`, or use `--clipboard` in place of `--uri - < client.uri`.
+Do not send the QR to an online decoder. A terminal must display the full
+code without line wrapping. Use a file for large profiles.
+
+- The link and QR contain the endpoint, path, credential ID, TLS settings
+  and any certificate pins. Treat these as private metadata. They never
+  contain the credential secret, local CA paths or local listener settings.
+  The legacy `--include-secret` flag is unavailable with `--portable`.
+- Send the credential file separately over a trusted, confidential channel.
+  It contains a SHA-256 digest of the exact link and the **plaintext secret**.
+  Each export has a fresh identifier. Files from two exports cannot be mixed,
+  even at the same address. This detects mismatches. The file is neither
+  encrypted nor signed. Confirm its source independently.
+- Transfer any required CA files through a trusted channel. Their SHA-256
+  digests cover the exact file bytes. Supply matching local paths with
+  `--ca-cert` for the outer connection and `--origin-ca` for the protected
+  origin. Relative paths refer to the working directory at each invocation.
+  The link cannot select a path on the receiving computer.
+
+On the receiver, preview first. The first command needs only the link.
+Include any required CA options in both credential-bearing commands.
+
+```sh
+maverick config-uri import --uri - --dry-run < client.uri &&
+maverick config-uri import --uri - --credential-file client.credential \
+  --output client.yaml --dry-run < client.uri &&
+maverick config-uri import --uri - --credential-file client.credential \
+  --output client.yaml < client.uri &&
+maverick check-config --kind client -c client.yaml --check-local --explain --privacy
+```
+
+To preview a QR from the clipboard without saving a link, run
+`maverick config-uri import --clipboard --dry-run`. Add the credential file
+and output to validate the intended write. A successful write attempts to
+clear the clipboard. Failed imports and previews leave it intact.
+
+The portable reader requires a single literal `maverick://profile/v2?`
+link of at most 16 KiB. Duplicate, unknown, malformed or conflicting fields
+fail. The receiver verifies the matching credential, selected route, UDP
+policy, TLS fingerprint, key exchange, channel binding, pins, CA files and
+build support before writing. No server is contacted. The resulting file
+uses starter listeners. Export rejects nonrepresentable source settings,
+including custom listeners, rotation schedules, auth v2 and nondefault
+resource limits. Use the original private YAML for those configurations.
+
+On Unix all new files are owner-only. Keep the transferred credential private
+with `chmod 600 client.credential`. Use an empty destination. Separate writes
+can fail independently. If export fails, keep any partial files private and
+repeat the whole export with fresh names. Never reuse an unmatched half.
 
 ## Validation
 

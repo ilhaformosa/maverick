@@ -59,14 +59,13 @@ trap 'rm -rf "$config_tmp"' EXIT
     [[ "$(stat -c '%a' server.generated.yaml)" == "600" ]] || exit 1
   fi
   rg -q 'tls_fingerprint: "browser_mimic"' client.generated.yaml
-  rg -q 'carrier: "h2"' client.generated.yaml
-  rg -q 'carrier: "h2"' server.generated.yaml
-  "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
-    -p maverick-cli -- check-config --kind client \
-    -c client.generated.yaml >/dev/null
-  "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
-    -p maverick-cli -- check-config --kind server \
-    -c server.generated.yaml >/dev/null
+  # Check the effective policy even when the starter omits default fields.
+  for kind in client server; do
+    rg -q 'carrier: "h2"' "$kind.generated.yaml"
+    "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
+      -p maverick-cli -- check-config --kind "$kind" --explain \
+      -c "$kind.generated.yaml" | rg -qx 'configured route: direct H2'
+  done
 )
 
 echo "==> local product smoke"

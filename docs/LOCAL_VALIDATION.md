@@ -231,3 +231,30 @@ carriers. They use private files and only signal child processes they own.
   the correct new issuer but old leaf pin, a fresh connection must fail
   with the TLS category before reaching its target. Verify the matching
   client, restore the original server, and use the original client again.
+
+## Starter compatibility
+
+Use a trusted local build of the previous full CLI. Set
+`MAVERICK_BASELINE_CLI` to its absolute path, then run
+
+```sh
+cargo test --locked -p maverick-cli --features experimental-h3 --test config_handoff \
+  portable_profile::starter_settings_match_full_templates -- --ignored --exact
+```
+
+Both generators create temporary client/server pairs. Check credential
+agreement within each pair and compare all serialized settings with secrets
+redacted. The development generator and unmodified 1.3.3 source build agreed
+for H2, automatic and H3 with both permitted UDP policies, and protected
+H2 with and without a separate CA file. A first comparison caught a
+difference in the disabled intermediary's carrier. Keeping H2 explicit
+restored parity without changing the defaults of older files.
+
+The regular handoff suite checks the seven round trips and rejects changed
+links, swapped credential files, incorrect CA files and existing outputs.
+The CLI process tests use imported profiles, replacing only local client
+listener settings after import. They exercise SOCKS, HTTP CONNECT and UDP
+on all four routes. For this test, protected H2 terminates both TLS layers
+at the local test origin. The separate intermediary tests cover forwarding.
+Each pooled protected H2 connection holds two admission permits until
+client shutdown. All counters must drain after shutdown.

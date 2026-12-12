@@ -11,6 +11,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+#[path = "support/portable_profile.rs"]
+mod portable_profile;
+
 async fn cli(directory: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
     cli_with_path(directory, args, input, None).await
 }
@@ -476,6 +479,9 @@ fn generated_pair(directory: &Path, h3: bool) -> Result<()> {
         directory.join("server.generated.yaml"),
     )?)
     .map_err(|_| anyhow::anyhow!("generated server configuration is invalid"))?;
+    ensure!(client.version == 1 && server.version == 1 && maverick_core::PROTOCOL_VERSION == 1);
+    ensure!(client.local.dns.is_none() && !client.advanced.experimental_tun);
+    ensure!(!server.advanced.egress.allow_loopback && !server.advanced.egress.allow_private);
     ensure!(
         client.advanced.quiche_h3 == h3,
         "generated client selected the wrong carrier"

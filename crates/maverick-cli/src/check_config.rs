@@ -178,7 +178,7 @@ fn tcp_listeners_overlap(a: SocketAddr, b: SocketAddr) -> bool {
         && (a == b || a.ip().is_unspecified() || b.ip().is_unspecified())
 }
 
-fn read_private_yaml(path: &Path, require_private: bool) -> Result<String> {
+pub(super) fn read_private_yaml(path: &Path, require_private: bool) -> Result<String> {
     if super::config_permission_warning(path)
         .map_err(|_| anyhow!("cannot inspect configuration file permissions"))?
         .is_some()

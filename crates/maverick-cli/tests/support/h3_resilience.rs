@@ -132,7 +132,7 @@ fn tcp_options(stream: TcpStream) -> Result<(TcpStream, TcpSocket)> {
     Ok((TcpStream::from_std(stream)?, options))
 }
 
-async fn healthy_pair(socks: SocketAddr, http: SocketAddr) -> Result<()> {
+pub(super) async fn healthy_pair(socks: SocketAddr, http: SocketAddr) -> Result<()> {
     let target = TcpListener::bind("127.0.0.1:0").await?;
     let address = target.local_addr()?;
     let origin = async {

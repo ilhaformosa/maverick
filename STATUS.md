@@ -21,6 +21,14 @@ policies before starting. The CLI can explain privacy boundaries and write
 an optional local report. The SDK exposes admission and reply counts
 separately from startup. [Diagnostics](CONFIG.md#local-connection-report).
 
+Shorter version 1 templates retain the previous settings in seven generated
+cases. [Portable handoff](CONFIG.md#portable-client-handoff) supports automatic,
+fixed H2, fixed H3 and protected H2 starters. It uses a secret-free link
+or QR and a separately transferred matching credential. Local CLI tests
+use imported configurations for TCP and UDP. On this host the four QR
+variants also passed software decoding, import and offline pairing.
+No physical scanner or device transfer was tested.
+
 [Local evidence and limits](docs/LOCAL_VALIDATION.md). This work is
 experimental and unpublished. Hardware sleep, actual network transitions,
 real-network performance and field recovery remain unverified.

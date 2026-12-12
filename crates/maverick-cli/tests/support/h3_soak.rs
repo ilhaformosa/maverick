@@ -45,6 +45,13 @@ pub(super) async fn wait_for_drained(
     address: SocketAddr,
     require_closed_connections: bool,
 ) -> Result<()> {
+    wait_for_idle(address, (!require_closed_connections).then_some(1)).await
+}
+
+pub(super) async fn wait_for_idle(
+    address: SocketAddr,
+    pooled_h2_layers: Option<u64>,
+) -> Result<()> {
     let mut last_observed = None;
     timeout(Duration::from_secs(3), async {
         loop {
@@ -56,12 +63,11 @@ pub(super) async fn wait_for_drained(
                 .as_u64()
                 .context("missing admission gauge")?;
             last_observed = Some((state["active_flows"].clone(), connections, admission));
-            // H2 deliberately holds a connection admission permit for each
-            // pooled TLS connection, in addition to temporary request permits.
-            let admission_released = if require_closed_connections {
-                connections == 0 && admission == 0
-            } else {
-                admission == connections
+            // A protected H2 connection holds an outer and an inner permit
+            // while pooled. Every request permit must still be released.
+            let admission_released = match pooled_h2_layers {
+                None => connections == 0 && admission == 0,
+                Some(layers) => admission == layers * connections,
             };
             if state["active_flows"] == 0 && admission_released {
                 return Ok::<_, anyhow::Error>(());

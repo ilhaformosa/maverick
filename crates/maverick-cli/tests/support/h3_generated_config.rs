@@ -1,26 +1,50 @@
+use super::native_udp::{packet, socks_udp};
 use super::*;
+use tokio::net::UdpSocket;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_generated_h3_configs_relay_and_cleanup() -> Result<()> {
-    generated_pair_relays(false).await
+    generated_pair_relays("--quiche-h3").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_generated_auto_configs_relay_and_cleanup() -> Result<()> {
-    generated_pair_relays(true).await
+    generated_pair_relays("--auto-h3").await
 }
 
-async fn generated_pair_relays(auto: bool) -> Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_and_protected_h2_profiles_relay_after_import() -> Result<()> {
+    generated_pair_relays("--h2").await?;
+    generated_pair_relays("--relay").await
+}
+
+async fn generated_pair_relays(flag: &str) -> Result<()> {
+    let auto = flag == "--auto-h3";
+    let protected = flag == "--relay";
+    let fixed_h3 = flag == "--quiche-h3";
+    let h3 = auto || fixed_h3;
     timeout(Duration::from_secs(90), async {
         let fixture = Fixture::new()?;
-        let output = Command::new(env!("CARGO_BIN_EXE_maverick"))
-            .args(["gen-config", if auto { "--auto-h3" } else { "--quiche-h3" }])
+        let dir = fixture.directory.path();
+        let mut args = vec!["gen-config", flag];
+        if protected {
+            args.extend([
+                "--origin-name",
+                "localhost",
+                "--origin-cert",
+                "cert.pem",
+                "--origin-ca",
+                "ca.pem",
+            ]);
+        }
+        let output = Command::new(tested_cli())
+            .args(args)
             .current_dir(fixture.directory.path())
             .output()
-            .context("run public H3 config generator")?;
+            .context("run public config generator")?;
         ensure!(
             output.status.success(),
-            "H3 config generator failed with status {:?}",
+            "config generator failed with status {:?}",
             output.status.code()
         );
 
@@ -39,8 +63,10 @@ async fn generated_pair_relays(auto: bool) -> Result<()> {
             );
         let parsed_server = maverick_core::ServerConfig::from_yaml_str(&server_config)?;
         ensure!(
-            parsed_server.advanced.quiche_h3 != auto && parsed_server.advanced.dual_h2_h3 == auto,
-            "generator did not enable server H3"
+            parsed_server.advanced.quiche_h3 == fixed_h3
+                && parsed_server.advanced.dual_h2_h3 == auto
+                && parsed_server.advanced.end_to_end == protected,
+            "generator selected the wrong server policy"
         );
         let loopback: SocketAddr = "127.0.0.1:0".parse()?;
         ensure!(
@@ -56,21 +82,16 @@ async fn generated_pair_relays(auto: bool) -> Result<()> {
         let address = server
             .ready(if auto {
                 DUAL_SERVER_READY
-            } else {
+            } else if fixed_h3 {
                 SERVER_READY
+            } else {
+                H2_SERVER_READY
             })
             .await?;
         let metrics = server.ready(METRICS_READY).await?;
 
         let client_path = fixture.directory.path().join("client.generated.yaml");
         let client_config = std::fs::read_to_string(&client_path)?
-            .replacen("127.0.0.1:1080", "127.0.0.1:0", 1)
-            .replacen("127.0.0.1:18080", "127.0.0.1:0", 1)
-            .replacen(
-                "http_connect:\n    enabled: false",
-                "http_connect:\n    enabled: true",
-                1,
-            )
             .replacen("example.com:443", &address.to_string(), 1)
             .replacen(
                 "server_name: \"example.com\"",
@@ -78,10 +99,62 @@ async fn generated_pair_relays(auto: bool) -> Result<()> {
                 1,
             )
             .replacen("ca_cert: null", "ca_cert: \"ca.pem\"", 1);
+        std::fs::write(&client_path, client_config)?;
+        let profile = Command::new(tested_cli())
+            .current_dir(dir)
+            .args([
+                "config-uri",
+                "export",
+                "--portable",
+                "--client",
+                "client.generated.yaml",
+                "--credential-file",
+                "handoff.key",
+                "--output",
+                "handoff.uri",
+            ])
+            .output()?;
+        ensure!(
+            profile.status.success() && profile.stdout.is_empty(),
+            "export failed"
+        );
+        let mut args = vec![
+            "config-uri",
+            "import",
+            "--uri",
+            "-",
+            "--credential-file",
+            "handoff.key",
+            "--ca-cert",
+            "ca.pem",
+            "--output",
+            "imported.yaml",
+        ];
+        if protected {
+            args.extend(["--origin-ca", "ca.pem"]);
+        }
+        let imported = Command::new(tested_cli())
+            .current_dir(dir)
+            .args(args)
+            .stdin(std::fs::File::open(dir.join("handoff.uri"))?)
+            .output()?;
+        ensure!(imported.status.success(), "import failed");
+        // Only listener settings change after the transfer.
+        let client_path = dir.join("imported.yaml");
+        let client_config = std::fs::read_to_string(&client_path)?
+            .replacen("127.0.0.1:1080", "127.0.0.1:0", 1)
+            .replacen("127.0.0.1:18080", "127.0.0.1:0", 1)
+            .replacen(
+                "http_connect:\n    enabled: false",
+                "http_connect:\n    enabled: true",
+                1,
+            );
         let parsed_client = maverick_core::ClientConfig::from_yaml_str(&client_config)?;
         ensure!(
-            parsed_client.advanced.quiche_h3 != auto && parsed_client.advanced.auto_h3 == auto,
-            "generator did not enable client H3"
+            parsed_client.advanced.quiche_h3 == fixed_h3
+                && parsed_client.advanced.auto_h3 == auto
+                && parsed_client.advanced.end_to_end.is_some() == protected,
+            "imported client selected the wrong policy"
         );
         ensure!(
             parsed_client.server.address == address.to_string()
@@ -94,13 +167,51 @@ async fn generated_pair_relays(auto: bool) -> Result<()> {
             "generated client test endpoints must use the loopback fixture"
         );
         std::fs::write(&client_path, client_config)?;
-        let mut client = Cli::start(fixture.directory.path(), "client", "client.generated.yaml")?;
+        let mut client = Cli::spawn(
+            dir,
+            "client",
+            "imported.yaml",
+            &["--report", "stats.json"],
+            None,
+        )?;
         let socks = client.ready(SOCKS_READY).await?;
         let http = client.ready(HTTP_READY).await?;
-        successful_flows(socks, http, metrics)
-            .await
-            .context("public generated H3 config forwarding")
+        if h3 {
+            successful_flows(socks, http, metrics)
+                .await
+                .context("public H3 config forwarding")?;
+        } else {
+            super::resilience::healthy_pair(socks, http).await?;
+        }
+        let (control, app) = socks_udp(socks).await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = target.local_addr()?;
+        app.send(&packet(address, b"one")).await?;
+        let mut data = [0; 128];
+        let (n, peer) = target.recv_from(&mut data).await?;
+        ensure!(&data[..n] == b"one");
+        for reply in [b"first".as_slice(), b"second"] {
+            target.send_to(reply, peer).await?;
+            let n = app.recv(&mut data).await?;
+            ensure!(data[..n] == packet(address, reply));
+        }
+        drop(control);
+        if protected {
+            soak::wait_for_idle(metrics, Some(2)).await?;
+        } else {
+            soak::wait_for_drained(metrics, h3).await?;
+        }
+        client.stop("-TERM").await?;
+        soak::wait_for_drained(metrics, true).await?;
+        let stats: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("stats.json"))?)?;
+        ensure!(stats["tcp"]["last_admitted_carrier"] == if h3 { "h3" } else { "h2" });
+        ensure!(
+            stats["udp"]["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" }
+        );
+        ensure!(stats["udp"]["target_replies"] == 2);
+        Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("generated H3 config test timed out")?
+    .context("generated config test timed out")?
 }

@@ -488,6 +488,7 @@ async fn serve_listener(
         max_connections: config.advanced.max_concurrent_connections as usize,
         max_connections_per_source: config.advanced.max_concurrent_connections_per_source as usize,
         admission: Arc::clone(&server.state.pre_auth_admission),
+        packet_queue_drops: Arc::clone(&server.state.metrics.h3_packet_queue_drops),
     };
     let (accepted, mut connections) = tokio::sync::mpsc::channel(1);
     let (stop_tx, stop_rx) = oneshot::channel();

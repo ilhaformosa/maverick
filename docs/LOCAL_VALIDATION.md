@@ -71,6 +71,9 @@ the relative performance of the two carriers on a real network.
 - A one-byte signal after SOCKS admission starts the transfer. Timing ends
   after **both** endpoints check the byte count, content and EOF. The
   result includes startup of the data phase and uses decimal Mbit/s.
+- After timing, the fixture reads `h3_packet_queue_drops` on the local
+  server. A null value means the binary predates this counter. Zero does
+  not rule out loss in the test relay, socket buffers or network.
 
 ## Window comparison
 
@@ -95,7 +98,8 @@ was unusually slow (12.65 Mbit/s). Three further samples ranged from
 Use the 1 MiB stream and 2 MiB connection caps for development. The QUIC
 library grows credit with consumption. More outstanding data can increase
 memory use on busy connections. The initial allowance, the one-request
-model, channel limits, native UDP limits and transport selection are unchanged.
+model, application channel limits, native UDP limits and transport selection
+are unchanged.
 This tests flow control, not the merits of a new automatic selection policy.
 
 For a separate paced comparison, each build ran three 30 s H2 cycles and
@@ -106,6 +110,29 @@ after each drain stayed at 12 per process on H2 and 11 on H3. Maximum
 sampled H3 client/server RSS was 25,712 / 24,176 KiB for the original
 build and 24,832 / 23,664 KiB for the 1 MiB cap. These are samples on a
 low-delay host. They do not bound worst-case memory on delayed links.
+
+## Server receive bursts
+
+With the 1 MiB stream cap in packaged revision `241f6f3`, three 8 MiB
+uploads at 100 ms took very different amounts of time. Rates were 8.48,
+7.59 and 32.21 Mbit/s. Downloads were 30.08, 31.45 and 30.08 Mbit/s.
+No intentional loss was applied. A test build of that revision marked
+the first full server receive queue in each process. Six runs per size
+alternated ascending and descending order, with a fresh process per
+direction. Every driver kept its 64-packet limit per receive turn.
+
+| Queue capacity | Uploads with overflow | Upload min / median / max in Mbit/s | Downloads with overflow | Download median in Mbit/s |
+|---:|---:|---:|---:|---:|
+| 64 | 6/6 | 10.03 / 21.34 / 29.27 | 6/6 | 27.84 |
+| 128 | 0/6 | 29.26 / 30.23 / 31.04 | 2/6 | 28.81 |
+| 256 | 0/6 | 29.19 / 29.89 / 30.86 | 0/6 | 28.68 |
+
+The development server allows 256 packets, the smallest tested capacity
+without observed overflow in either direction. At the 1,350-byte packet
+limit, a full queue can hold 337.5 KiB of payload per connection, up by
+253.125 KiB, excluding metadata. It allocates payloads on arrival. The
+shared listener still drops packets when full. The delay fixture can
+release bursts together, so these counts describe this workload only.
 
 ## Optional client shaping
 

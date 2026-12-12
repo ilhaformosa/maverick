@@ -127,6 +127,7 @@ async fn snapshot(
         "elapsed_seconds": started.elapsed().as_secs_f64(),
         "active_connections": state["active_connections"], "active_flows": state["active_flows"],
         "active_pre_auth": state["active_pre_auth"], "tcp_flows": state["tcp_flows"],
+        "h3_packet_queue_drops": state["h3_packet_queue_drops"],
     });
     if resources {
         let server_pid = server.child.id();

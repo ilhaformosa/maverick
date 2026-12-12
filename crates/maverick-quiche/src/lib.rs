@@ -14,6 +14,7 @@ use rand::{rngs::SysRng, TryRng};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
@@ -22,7 +23,10 @@ use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_UDP: usize = 1_350;
 const CONNECTION_ID_LEN: usize = 16;
-const PACKET_QUEUE: usize = 64;
+// Delayed traffic can arrive in bursts larger than one receive turn.
+// Bound queued payload to 256 * 1350 bytes per server connection.
+const SERVER_PACKET_QUEUE: usize = 256;
+const RECEIVE_BATCH: usize = 64;
 const SERVER_RECEIVE_BUFFER: usize = 2 * 1024 * 1024;
 
 /// No peer response was received before a network failure/deadline. Only this
@@ -85,6 +89,7 @@ pub struct ServeOptions {
     pub max_connections: usize,
     pub max_connections_per_source: usize,
     pub admission: Arc<Semaphore>,
+    pub packet_queue_drops: Arc<AtomicU64>,
 }
 
 /// Existing established-connection fixtures use the same byte/framing driver
@@ -221,6 +226,19 @@ struct Route {
     primary: bool,
 }
 
+impl Route {
+    fn enqueue(&self, packet: &[u8], drops: &AtomicU64) {
+        // A busy connection must never block the shared UDP listener.
+        match self.packets.try_reserve() {
+            Ok(slot) => slot.send(packet.to_vec()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                drops.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+}
+
 /// Serve one UDP listener. Each connection owns one request/session and one
 /// bounded packet queue. Normal stop notifies and joins its drivers; dropping
 /// this task aborts them.
@@ -287,8 +305,7 @@ where
                 let destination = header.dcid.to_vec();
                 if let Some(route) = routes.get(&destination) {
                     if route.peer == peer {
-                        // A full queue drops a datagram; QUIC handles packet loss.
-                        let _ = route.packets.try_send(packet[..len].to_vec());
+                        route.enqueue(&packet[..len], &options.packet_queue_drops);
                     }
                     continue;
                 }
@@ -318,7 +335,7 @@ where
                 if conn.recv(&mut packet[..len], quiche::RecvInfo { from: peer, to: local }).is_err() {
                     continue;
                 }
-                let (send, incoming) = mpsc::channel(PACKET_QUEUE);
+                let (send, incoming) = mpsc::channel(SERVER_PACKET_QUEUE);
                 routes.insert(destination.clone(), Route { peer, packets: send.clone(), primary: false });
                 routes.insert(source.clone(), Route { peer, packets: send, primary: true });
                 let mut io = PacketIo {
@@ -492,7 +509,7 @@ impl PacketIo {
         // Consume packets already available before flushing ACKs. Keep the
         // existing per-turn bound and never wait for more packets to arrive.
         let mut packet = [0; MAX_UDP + 1];
-        for _ in 1..PACKET_QUEUE {
+        for _ in 1..RECEIVE_BATCH {
             if let Some(incoming) = &mut self.incoming {
                 let Ok(mut queued) = incoming.try_recv() else {
                     break;
@@ -830,6 +847,27 @@ fn http_datagram_payload(packet: &[u8]) -> Option<&[u8]> {
 #[cfg(test)]
 mod datagram_tests {
     use super::*;
+
+    #[test]
+    fn queue_drops_count_overflow_but_exclude_closed_routes() {
+        let (packets, mut incoming) = mpsc::channel(1);
+        let route = Route {
+            peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            packets,
+            primary: true,
+        };
+        let drops = AtomicU64::new(0);
+        route.enqueue(b"first", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        route.enqueue(b"overflow", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(incoming.try_recv().unwrap(), b"first");
+        route.enqueue(b"next", &drops);
+        assert_eq!(incoming.try_recv().unwrap(), b"next");
+        drop(incoming);
+        route.enqueue(b"late", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn only_request_zero_datagrams_fit_the_native_envelope() {

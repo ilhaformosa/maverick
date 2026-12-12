@@ -119,6 +119,7 @@ async fn concurrent_applications() -> Result<()> {
             let http = client.ready(HTTP_READY).await?;
             let ((uploads, replies, seconds), ()) = tokio::try_join!(datagrams(socks, count), parallel_tcp(socks, http, duration))?;
             soak::wait_for_drained(metrics, h3).await?;
+            let state = soak::metrics(metrics).await?;
             client.stop("-TERM").await?;
             let stats: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("stats.json"))?)?;
             let udp = &stats["udp"];
@@ -129,6 +130,7 @@ async fn concurrent_applications() -> Result<()> {
             println!("mixed_load {}", serde_json::json!({
                 "carrier":udp["last_session_carrier"], "tcp_replies":stats["tcp"]["flows_with_reply"], "sent":count, "send_seconds":seconds,
                 "local_received":udp["received"], "queued":udp["queued"], "queue_full":udp["queue_full"],
+                "h3_packet_queue_drops":state["h3_packet_queue_drops"],
                 "target_received":uploads, "returned":udp["target_replies"],
                 "local_sent":udp["delivered_to_socket"], "app_received":replies
             }));

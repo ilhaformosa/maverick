@@ -803,15 +803,23 @@ counters only. Target-opening diagnostics include:
   `advanced.tcp_connect_timeout_ms`;
 - `target_resolution_failures`: hostname resolution returned an error, excluding
   timeouts and egress-policy rejection;
-- `target_connect_timeouts`: resolution succeeded, but the target TCP connection
-  exceeded `advanced.tcp_connect_timeout_ms`; and
+- `target_connect_timeouts`: target TCP connection setup ran out of the
+  time remaining after any hostname lookup in `advanced.tcp_connect_timeout_ms`; and
 - `target_connect_failures`: resolution succeeded, but the target TCP connection
   returned an error before the timeout.
 
-These resolution counters cover hostnames carried by ordinary SOCKS5 TCP flows.
+The server uses a single time budget for name lookup and TCP connection setup.
+These resolution counters cover target hostnames carried by TCP flows.
 They are separate from the optional UDP DNS relay's existing `dns_queries`
 counter. An address rejected by the server egress policy is intentionally not
 counted as either a DNS or target-connect failure.
+
+`h3_packet_queue_drops` counts incoming QUIC packets discarded when a
+server connection's local queue was full. It includes packets for TCP
+tunnels as well as UDP traffic. QUIC can retransmit reliable stream data.
+The counter excludes closed queues and losses before the listener, and
+cannot establish application delivery. The client's `udp.queue_full` in
+the [local report](#local-connection-report) covers a separate queue.
 
 Metrics have a fixed, unlabeled numeric schema. They do not contain domains, IP
 addresses, ports, URLs, flow identifiers, user identifiers, credentials,

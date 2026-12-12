@@ -99,12 +99,13 @@ async fn sample(
     download: bool,
 ) -> Result<()> {
     let fixture = Fixture::for_transport(h3, 8)?;
-    fixture.server_config(true)?;
+    fixture.server_config_with_metrics(true)?;
     let dir = fixture.directory.path();
     let mut server = Cli::start(dir, "server", "server.yaml")?;
     let address = server
         .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
         .await?;
+    let metrics = server.ready(METRICS_READY).await?;
     let delay = Duration::from_millis(rtt_ms) / 2;
     let mut relay = tokio::task::JoinSet::new();
     let proxy = if h3 {
@@ -134,12 +135,14 @@ async fn sample(
         setup >= rtt_ms as f64 && seconds > 0.0,
         "delay not observed"
     );
+    let state = soak::metrics(metrics).await?;
     println!(
         "delayed_path {}",
         serde_json::json!({
             "carrier": if h3 { "h3_datagram_delay" } else { "h2_stream_delay" },
             "direction": if download { "download" } else { "upload" },
             "injected_rtt_ms": rtt_ms, "drop_every_nth_packet": loss_every,
+            "h3_packet_queue_drops": state["h3_packet_queue_drops"],
             "bytes": bytes, "cold_connect_ms": setup, "transfer_seconds": seconds,
             "mbit_s": bytes as f64 * 8.0 / 1e6 / seconds
         })

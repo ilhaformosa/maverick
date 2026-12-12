@@ -192,7 +192,7 @@ local results](docs/LOCAL_VALIDATION.md).
 For quick feedback after a CLI or configuration edit, run
 `./scripts/check.sh quick`. It checks formatting, the full-build CLI,
 configuration handoff, H2/H3 smoke, imported-profile transfers, a local
-diagnostic report and one automatic SDK example. This is an opt-in
+diagnostic report, load timing limits and one automatic SDK example. This is an opt-in
 shortcut for iteration. All required checks remain in place.
 
 | Scope | Command |
@@ -203,7 +203,8 @@ shortcut for iteration. All required checks remain in place.
 | Historical QUIC candidate | `./scripts/check.sh quiche-candidate` |
 | All four groups above | `./scripts/check.sh` |
 | Local dependency policy using cached advisories | `./scripts/security-dependency-inventory.sh --offline` |
-| Controlled performance and endurance runs | [Manual release-mode checks](docs/LOCAL_VALIDATION.md) |
+| Transfer speed and CPU cost | [Matched release-mode transfers](docs/LOCAL_VALIDATION.md#matched-file-transfers) |
+| One combined local acceptance run | `./scripts/check.sh load` |
 
 Use the complete entry for changes spanning those paths. The product
 group already runs `./scripts/local-harness.sh` and the local smoke test.
@@ -236,7 +237,13 @@ time. Do not split or restart a run to extend that limit. Choose one
 appropriate workload and shorten it to fit the time remaining.
 See the [combined load limits](docs/LOCAL_VALIDATION.md#one-hour-validation-limit).
 
-For a release-mode H2/H3 loopback comparison:
+For a full local acceptance pass on a changed runtime, run
+`./scripts/check.sh load` once. It starts with H3, checks automatic and H2
+connections, mixes TCP and UDP with curl and Python, then exercises
+interruption and idle recovery. It saves private evidence as it runs.
+See the [time budget and prerequisites](docs/LOCAL_VALIDATION.md#combined-local-acceptance).
+
+For a shorter release-mode H2/H3 loopback comparison:
 
 ```sh
 cargo test --locked --release -p maverick-cli --features experimental-h3 \
@@ -258,7 +265,7 @@ MAVERICK_SOAK_SECONDS=300 cargo test --locked --release -p maverick-cli \
   soak::long_running_carrier_resources -- --ignored --nocapture
 ```
 
-This uses three 100-second H2 reference phases and three 300-second H3 phases,
+This uses three 300-second H3 phases and three 100-second H2 reference phases,
 eight sustained bidirectional flows and four short flows/s. Each long flow
 sends 64 KiB per direction every 100 ms. Idle, cancellation and client-exit/
 restart checks bring the total to about 22 minutes. Set
@@ -270,8 +277,8 @@ MAVERICK_SOAK_SECONDS=600 MAVERICK_SOAK_CONCURRENCY=32 \
   --test h3_product soak::long_running_carrier_resources -- --ignored --nocapture
 ```
 
-This takes about 42 minutes: three 200-second H2 and three 600-second H3 phases,
-plus cleanup/recovery. All peers are paired before the common traffic window.
+Allow about 42 minutes for three 600-second H3 and three 200-second H2 phases
+plus cleanup and recovery. All peers are paired before the common traffic window.
 The report records concurrency, block size, setup time, verified bytes and
 transfer time. The byte/transfer-time ratio excludes setup and later recovery;
 it is an achieved paced rate, not maximum throughput. The normal CI lifecycle

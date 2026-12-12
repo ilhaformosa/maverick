@@ -37,6 +37,26 @@ Test the behavior that changed.
   changes.
 - For documentation-only changes, review the diff; runtime tests are unnecessary.
 - Do not repeat passing checks without relevant changes or failures.
+- For changes spanning the product variants, run `./scripts/check.sh`.
+  Use `./scripts/check.sh quick` for feedback while editing. Use the
+  manual `load` check only when the changed behavior calls for it.
+  Follow the current total time limit in STATUS.md.
+
+## Delivery to main
+
+- The owner authorizes delivery of completed Maverick code changes to
+  this repository's main branch. Respect narrower instructions for a task,
+  including inspection-only, local-only and draft-only requests.
+- Group related work into a reviewable change. Check the current base,
+  staged diff, generated files, attribution and complete outgoing history
+  for unintended changes and private data before pushing.
+- Reuse the task branch and pull request. Push after local verification,
+  mark the pull request ready, and squash into main only after the required
+  checks pass on the reviewed head. Recheck conflicts and changed scope
+  when the base advances. Never bypass protection or force-push main.
+- Verify the merged files and main checks, then report the pull request,
+  commit and remaining limits. Tags, releases and deployments need
+  separate authorization.
 
 ## Practical boundaries
 

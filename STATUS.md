@@ -17,10 +17,25 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-The local runtime is `18b1b68`. The full test run used the same runtime
-at `389d577`. It passed all four groups. The subsequent duration guards
-were checked separately. All eight running validation groups were
-stopped at the owner's request. Existing results were retained. The
+The [matched transfer study](docs/LOCAL_VALIDATION.md#matched-file-transfers)
+compares the earlier runtime with `c7f913a`. H2 now builds the frame and
+gRPC envelope in one buffer. H3 avoids copying the connection identifier
+on established routes and reads HTTP bodies into bounded frame storage.
+macOS can send several ready QUIC packets together. Packet and receive
+window limits stay unchanged. Linux keeps its existing UDP send path.
+The local results favor fixed H2 for repeated TCP work. Automatic mode
+still tries H3 first and native UDP still needs H3.
+
+The [combined local pass](docs/LOCAL_VALIDATION.md#sustained-traffic-on-the-changed-runtime)
+completed all modes, mixed TCP/UDP, three fault cycles and idle reconnection.
+The applications received 539,992 of 540,000 UDP replies. Eight requests
+were discarded by a local queue on the H2 path. H3 delivered all application
+replies here but its server packet queues still overflowed in mixed traffic.
+
+The earlier runtime `18b1b68` passed all four groups at `389d577`.
+The subsequent duration guards were checked separately.
+All eight earlier validation groups stopped at the owner's request.
+Existing results were retained. The
 longest run had already reached about 2 hours 45 minutes. The unfinished
 cycles do not qualify as passes. [Results in Chinese](docs/LOCAL_RESULTS.zh-CN.md)
 and [measurements and stop record](docs/LOCAL_VALIDATION.md#owner-requested-stop).
@@ -69,8 +84,8 @@ or 1.3.3. Both platforms passed full inventory and static archive checks.
 The manifests are unsigned. The disposable-key signature trial on 1.3.3
 does not authorize or sign a release.
 
-[Local evidence and limits](docs/LOCAL_VALIDATION.md). This work is
-experimental and unpublished. Hardware sleep, actual network transitions,
+[Local evidence and limits](docs/LOCAL_VALIDATION.md). These changes are
+experimental and have no release tag. Hardware sleep, actual network transitions,
 real-network performance and field recovery remain unverified.
 
 ## Maverick 1.3.3

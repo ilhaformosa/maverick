@@ -1,12 +1,12 @@
 # Maverick Status
 
-Date: 2026-12-12
+Date: 2026-12-13
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Local development after 1.3.3
+## Maverick 1.4.0-beta.1
 
 **Temporary validation limit, effective 2026-12-12.** Routine endurance
 work has one hour in total. Every verification task must finish within
@@ -17,6 +17,39 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+The [1.4.0-beta.1 preview](docs/releases/v1.4.0-beta.1.md) is for local
+evaluation. Keep 1.3.3 as the stable download. The release decision
+covers only a prerelease of the qualified main revision. It excludes
+deployment, field use and a change to automatic transport selection.
+[Package verification](docs/DEPLOYMENT.md#check-the-140-beta1-preview) and
+[Chinese quick start](docs/QUICKSTART.zh-CN.md).
+
+[Preview results](docs/LOCAL_VALIDATION.md#preview-transport-results)
+compare the preceding development runtime with the new one on Apple
+Silicon macOS. The CLI uses one server worker and two client workers
+unless configured explicitly. Linux and SDK applications retain their
+runtime choices. H3 server CPU per uncapped GiB fell 58.6%. H2 and H3
+used 11.3% and 31.0% less CPU at the same paced concurrency. In the
+duplex burst tests H3 server queue drops fell from 1,308 to zero. H3 and
+automatic still fell below 85% of direct at a 2.5 Gbit/s source rate.
+The uncapped gap also remains.
+
+The [startup regression](docs/LOCAL_VALIDATION.md#where-startup-datagrams-went)
+reproduced the missing H2 datagrams at the local per-target queue. The
+preview keeps its payload budget while admitting up to 64 small packets.
+Reliable SOCKS sessions wait for H2 send capacity. The local report shows
+which of the two queues was full. A successful enqueue cannot guarantee
+application delivery.
+
+The [preview acceptance](docs/LOCAL_VALIDATION.md#preview-acceptance)
+verified 33,600 MiB on the long connections and 6,724 short requests.
+The mixed applications received 540,000 of 540,000 UDP replies. The
+automatic route still counted 147 server QUIC queue drops. The three
+recovery cycles, idle reconnects and resource release checks passed.
+These results cover loopback on one machine.
+
+### Earlier development measurements
+
 The [matched transfer study](docs/LOCAL_VALIDATION.md#matched-file-transfers)
 compares the earlier runtime with `c7f913a`. H2 now builds the frame and
 gRPC envelope in one buffer. H3 avoids copying the connection identifier
@@ -26,7 +59,7 @@ window limits stay unchanged. Linux keeps its existing UDP send path.
 The local results favor fixed H2 for repeated TCP work. Automatic mode
 still tries H3 first and native UDP still needs H3.
 
-The [combined local pass](docs/LOCAL_VALIDATION.md#sustained-traffic-on-the-changed-runtime)
+The earlier [combined local pass](docs/LOCAL_VALIDATION.md#sustained-traffic-on-the-changed-runtime)
 completed all modes, mixed TCP/UDP, three fault cycles and idle reconnection.
 The applications received 539,992 of 540,000 UDP replies. Eight requests
 were discarded by a local queue on the H2 path. H3 delivered all application
@@ -89,9 +122,9 @@ or 1.3.3. Both platforms passed full inventory and static archive checks.
 The manifests are unsigned. The disposable-key signature trial on 1.3.3
 does not authorize or sign a release.
 
-[Local evidence and limits](docs/LOCAL_VALIDATION.md). These changes are
-experimental and have no release tag. Hardware sleep, actual network transitions,
-real-network performance and field recovery remain unverified.
+[Local evidence and limits](docs/LOCAL_VALIDATION.md). The preview remains
+experimental. Hardware sleep, actual network transitions, real-network
+performance and field recovery remain unverified.
 
 ## Maverick 1.3.3
 
@@ -1393,8 +1426,9 @@ dependency, certificate and configuration maintenance from
 against reviewed Apple/Linux artifacts, with native upgrade/rollback to the
 fixed Beta.4 partner. Later source changes are absent from those immutable files.
 
-A changed release requires a new exact RC, its applicable compatibility,
-independent security, supply-chain, native artifact/SBOM and rollback checks.
+Under the v1.2 RC and Stable contract, a changed release requires a new
+exact RC, its applicable compatibility, independent security, supply-chain,
+native artifact/SBOM and rollback checks.
 Stable requires H2/H3, TCP/UDP, both UDP policies and supported protected H2
 routes. Its exact candidate additionally requires authorized field use,
 72-hour observation and rollback across that scope, followed by publication
@@ -1419,7 +1453,7 @@ rules remain. This was per-alert review, not a new exhaustive security audit.
 
 ## Authorization and Deferred Scope
 
-The latest owner decision authorizes a persistent goal for complete TCP/UDP,
+The original transport scope covers TCP/UDP,
 new-connection/session H2/H3 selection, reachability avoidance/retry, and explicit
 native-required/reliable-compatible UDP policy. It includes the core/SDK,
 protocol/config/integration/release documentation, full candidate packages and
@@ -1430,8 +1464,9 @@ New direct configurations default to dual/auto; fixed H2/H3 remain available.
 Omitted existing settings retain their meaning. Protected relay generation
 requires inner origin TLS and stays on H2. TLS-terminating H3 relays, new crypto
 architectures, external client/Atlas development, endpoint/IP-block recovery
-and new infrastructure are excluded. Field use, deployment and public release
-remain deferred. Mac network and Surge settings are never changed.
+and new infrastructure are excluded. The [preview decision](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#preview-after-133)
+covers prerelease publication. Field use and deployment remain deferred.
+Mac network and Surge settings are never changed.
 
 Performance-based selection is frozen until explicitly unfrozen, including
 background scoring/testing and preparatory frameworks. Existing necessary

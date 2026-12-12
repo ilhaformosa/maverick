@@ -14,9 +14,51 @@ Maverick 仍是实验性隐私代理。这里的自检、导入和离线检查�
 | [1.4.0-beta.1 预发布版](releases/v1.4.0-beta.1.md) | 新增精简模板、便携链接与二维码、隐私范围说明和连接报告，改进传输和 UDP 启动排队 |
 | 仅支持 H2 的源码构建 | 生成配置时加 `--h2`，跳过需要 H3 的命令 |
 
-希望保留现有安装，继续用 1.3.3 即可。想体验新功能，请在单独的空目录试用预发布版。解压前，分别按[正式版校验](DEPLOYMENT.md#check-downloaded-files-before-extraction)或[预发布版校验](DEPLOYMENT.md#check-the-140-beta1-preview)核对下载文件。解压后用 `./maverick version` 查看版本，再核对 `SOURCE.txt` 中的源码提交。
+想继续使用 1.3.3，请按[正式版校验步骤](DEPLOYMENT.md#check-downloaded-files-before-extraction)核对文件。下面以预发布版为例，使用单独的目录，保留原有安装。
 
 旧版升级和回退测试覆盖 1.2.0 至 1.2.8、1.3.0 至 1.3.3。测试通过只说明相应组合经过验证，不代表这 13 个版本都会继续收到修复。回退时请使用当初配套保存的程序和私有配置。
+
+## 第一次下载预发布版
+
+在 [GitHub Releases](https://github.com/ilhaformosa/maverick/releases) 找到 `v1.4.0-beta.1`，展开 Assets。按下表选择文件名中间的系统标记。把同一平台的 `.tar.gz` 安装包、`.tar.gz.sha256` 校验文件和 `.cdx.json` 软件成分清单放进一个新目录。跳过 Source code 源码包。
+
+| 电脑 | 文件名中的系统标记 |
+|---|---|
+| Apple 芯片的 Mac | `aarch64-apple-darwin` |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` |
+
+在下载目录打开终端。下面的命令只核对文件，不运行程序。请保持下载的文件名不变。
+
+```sh
+case "$(uname -sm)" in
+  "Darwin arm64") target=aarch64-apple-darwin ;;
+  "Linux x86_64") target=x86_64-unknown-linux-gnu ;;
+  *) target= ;;
+esac
+if [ -n "$target" ]; then
+  base="maverick-1.4.0-beta.1-pilot-$target"
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
+  else
+    sha256sum "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
+  fi
+else
+  echo "没有适用的预编译包"
+fi
+```
+
+对照发布页上三个文件各自的 SHA-256 摘要。每一行开头的 64 位字符都必须与对应文件一致。缺文件、看不到摘要或结果不符时，请先停下。匹配表示文件与发布页一致，不能独立证明发布者身份。若另有可信的源码仓库，还可[检查包结构和依赖清单](DEPLOYMENT.md#check-the-140-beta1-preview)。
+
+确认一致后，在同一个终端解压到新目录。若有报错或系统阻止运行，请停在这一步，保留原安装和系统安全设置。
+
+```sh
+mkdir -m 700 maverick-preview &&
+tar -xzf "$base.tar.gz" -C maverick-preview &&
+cd maverick-preview/maverick-pilot &&
+./maverick version
+```
+
+第一行应显示 `maverick 1.4.0-beta.1`。继续使用这个终端。
 
 ## 第一步，在本机验证程序
 
@@ -96,6 +138,12 @@ cd "$HOME/maverick-practice" &&
 - 自定义证书信任文件需要单独交付。已修改本地监听、超时、连接上限、凭据轮换等高级设置时，保留原始私有 YAML。详见[便携交接规则](../CONFIG.md#portable-client-handoff)。
 
 预览旧版 v1 链接时，预发布版会隐藏凭据编号、密钥和证书指纹。服务器地址和路径仍会显示，请勿公开预览截图。
+
+## 怎样记录首次试用
+
+首次试用可以在第三步结束。请记录版本、系统类别、总用时和最先卡住的步骤。分别记录 H2 和 H3 是否各有三项通过、恢复后的配置能否配对，以及期间是否需要他人协助。需要求助时只给出步骤和错误类别，保留原始文件和日志在本机。程序不会自动提交这些记录。
+
+能独立完成以上练习，说明这个人能在这台设备上完成本机安装和配置交接。异机扫码、真实线路和实际应用访问需要另外验证。
 
 ## 如何判断一次连接是否成功
 

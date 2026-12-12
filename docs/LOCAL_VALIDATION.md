@@ -9,8 +9,9 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-For the newer runtime, start with [matched file transfers](#matched-file-transfers)
-and [combined local acceptance](#combined-local-acceptance).
+For 1.4.0-beta.1, start with the [preview transport results](#preview-transport-results)
+and [preview acceptance](#preview-acceptance). The [matched file test](#matched-file-transfers)
+and [combined local check](#combined-local-acceptance) explain the method.
 The earlier study ended with runtime `18b1b685bddc86cb2979f6c009647152fa757a37`.
 The change after `7773240` only affects dual-listener startup. Tests and
 workflow labels at `389d577` leave the product unchanged. Earlier
@@ -48,6 +49,161 @@ route. Oversized settings fail before listener startup. The delay matrix
 also has one overall deadline across all requested delays, transports
 and directions. Do not combine the example commands into an extended
 campaign. No 24–72 hour work is scheduled.
+
+## Preview transport results
+
+The changes in 1.4.0-beta.1 were measured against the preceding
+development build `0fd8152`, which already had combined H2 framing and
+batched macOS sends. These figures do not compare the preview directly
+with the published 1.3.3 package. The [previous study](#the-december-12-transfer-comparison)
+covers a different change. The candidate used the runtime at `f92d55b`
+before updating the package version. Only the Apple Silicon macOS CLI changes
+worker defaults. The bounded SOCKS UDP handoff applies on both OSes.
+
+### Paired measurements
+
+We used the [same file test](#matched-file-transfers) on both release-mode
+builds with `MAVERICK_BULK_ROUTES=direct,h2,h3,auto`. The three pairs ran
+old/new, new/old and old/new on one machine, with no overlapping proxy
+tests. Each speed uses nine observations per build. All 1,152 timed streams
+and 48 cold downloads passed payload and EOF checks. Timing starts after
+setup. CPU measures both CLI processes across all four uncapped sizes,
+using the median of three per-run totals.
+
+| 256 MiB | Download Gbit/s | Upload Gbit/s | Duplex Gbit/s | CPU s/GiB, all sizes |
+|---|---:|---:|---:|---:|
+| Direct TCP | 48.94 → 48.73 | 47.57 → 47.05 | 51.77 → 51.44 | — |
+| H2 | 13.17 → 13.61 | 12.56 → 13.02 | 13.73 → 13.30 | 1.60 → 1.44 |
+| H3 | 1.99 → 2.02 | 1.81 → 2.97 | 2.02 → 2.44 | 12.21 → 6.14 |
+| Automatic | 1.96 → 2.01 | 1.77 → 2.89 | 2.01 → 2.45 | 12.28 → 6.16 |
+
+The H3 server alone went from 8.39 to 3.47 CPU seconds per GiB
+(down 58.6%). H3 upload improved most. At 256 MiB the new H2 and
+H3 download medians were 27.9% and 4.1% of direct TCP. The direct
+control uses one socket pair. The proxies also do forwarding, encryption
+and flow control. The exploratory uncapped 85% goal remains open.
+
+For H3 the three 256 MiB upload medians per run ranged from 1.78 to
+1.83 Gbit/s before and 2.69 to 3.16 after. Uncapped H3 server CPU
+ranged from 8.29 to 8.42 and from 3.45 to 3.86 s/GiB respectively.
+Download rates overlapped. The smaller H2 upload results varied by size.
+
+| Upload, Gbit/s | 8 MiB | 32 MiB | 128 MiB |
+|---|---:|---:|---:|
+| Direct TCP | 37.77 → 43.68 | 46.49 → 46.24 | 46.22 → 48.12 |
+| H2 | 11.86 → 12.68 | 12.66 → 13.16 | 12.98 → 12.73 |
+| H3 | 1.99 → 2.97 | 1.87 → 3.05 | 1.83 → 2.94 |
+
+Setup was 35.62 → 37.14 ms on the first H2 download and 0.47 → 0.47 ms
+on later uncapped H2 requests. H3 measured 1.78 → 1.63 ms and
+1.15 → 1.12 ms. The first request has only three observations per
+build. H2 reused its connection for all later requests. Automatic
+selection used H3 throughout. Neither file matrix recorded a server
+queue drop.
+
+| Preview, 32 MiB download vs direct | 100 Mbit/s | 500 Mbit/s | 1 Gbit/s | 2.5 Gbit/s |
+|---|---:|---:|---:|---:|
+| H2 | 99.99% | 99.98% | 99.82% | 99.51% |
+| H3 | 99.98% | 99.86% | 99.73% | 75.96% |
+| Automatic | 99.96% | 99.95% | 99.77% | 80.46% |
+
+These are source write limits, with small timing variation around 100%.
+At 2.5 Gbit/s the controls for H3 and automatic were
+74.69% and 75.36% of their own direct run. Both preview routes still
+missed the 85% target. The three preview H3 run medians at this rate
+were 2,096, 1,935 and 1,830 Mbit/s. Variation between runs exceeds the
+small change in the pooled median. H2 passed at each rate.
+
+At 100 ms simulated round-trip time, H3 duplex throughput was
+63.94 → 60.59 Mbit/s for one connection and 173.69 → 190.25 for four.
+Server queue drops across three runs were 0 → 0 and 196 → 0,
+respectively. Single-connection throughput was lower. H2 also recorded
+a lower pooled 256 MiB duplex median, although it won two of the three
+individual run pairs. These short tests establish no uniform speedup.
+
+The 30-second cases `soak::paced_h2_reference` and
+`soak::paced_h3_reference` use 16 bidirectional connections, a 64 KiB
+write every 100 ms in each direction, plus short requests. CPU covers
+both processes from baseline through drain, including short connections
+and cancellation. The denominator is verified long-flow MiB. Each value
+is the median of three runs at that load.
+
+| Route | Client CPU ms/MiB | Server CPU ms/MiB | Combined ms/MiB | Reduction |
+|---|---:|---:|---:|---:|
+| H2 | 3.48 → 3.27 | 3.30 → 2.75 | 6.78 → 6.02 | 11.3% |
+| H3 | 9.35 → 8.03 | 16.05 → 9.48 | 25.40 → 17.52 | 31.0% |
+
+The total uses the median of sums. Each new run cost less than the
+corresponding control. H2 ranges still overlapped (5.65–7.15 versus
+4.45–6.17 ms/MiB). H3 ranges were 25.23–28.43 and 15.43–18.73 ms/MiB.
+In a separate three-run comparison
+the older H2 runtime at `9a69a40` measured 7.18 ms/MiB against 6.58 at
+`0fd8152`. The earlier indication of higher CPU after frame changes did
+not reproduce consistently. Keep the existing read size.
+
+### Bursts in both directions
+
+```sh
+MAVERICK_BURST_FLOWS=4 cargo test --release --locked -p maverick-cli \
+  --features experimental-h3 --test h3_product bulk::concurrent_bursts \
+  -- --ignored --exact --nocapture
+```
+
+The manual test opens 64 fresh TCP flows per direction on H2, then on
+H3. Each flow has a separate loopback target and checks 1 MiB in each
+active direction. Each wave uses 1, 4 (default), 16 or 32 concurrent
+flows. The timer includes setup, contents and EOF. The test waits for
+the server to release capacity between directions, outside the timer.
+Across three runs at each of 4, 16 and 32, each build checked 3,456
+transfers across the two carriers.
+
+| H3 flows per wave | Download Mbit/s | Upload Mbit/s | Duplex Mbit/s | Server CPU s/GiB | Server QUIC queue drops |
+|---|---:|---:|---:|---:|---:|
+| 4 | 1,753 → 1,950 | 2,111 → 2,553 | 2,060 → 2,369 | 7.84 → 3.68 | 403 → 0 |
+| 16 | 1,751 → 1,823 | 1,912 → 2,246 | 2,074 → 2,211 | 8.32 → 3.96 | 721 → 0 |
+| 32 | 1,803 → 1,863 | 2,110 → 2,378 | 2,110 → 2,264 | 8.24 → 3.96 | 184 → 0 |
+
+Rates and CPU are medians. Drops are sums across three runs. All 1,308
+old drops were in the duplex phase. The TCP data arrived even then
+because QUIC streams can retransmit. This counter also sees other QUIC
+traffic in mixed workloads. It cannot measure application UDP loss.
+
+The preview keeps the 256-packet server queue and 64-packet processing
+limit. The macOS arm64 server now runs its connection tasks on
+one Tokio worker. A second client worker helped concurrent
+downloads. The CLI respects `TOKIO_WORKER_THREADS`. Linux and SDK hosts
+keep their existing runtime choices. In short trials, gathering more
+input at once or adding a fairness lock did not consistently help.
+A single server worker can limit CPU parallelism. Test representative
+server loads before generalizing to other hardware or deployments.
+
+### Where startup datagrams went
+
+The client now separates local per-target saturation from an admitted
+carrier's full queue. With the counters added to the original 32-slot
+queue, one of three short mixed runs lost sequence numbers 32 through 39
+at the local input. The first datagram reached the target at 32.81 ms.
+That run received all 2,000 sends locally, counted eight input drops and
+zero carrier queue drops. The other two runs had no gap.
+
+The regression test holds the real TLS exchange until 65 one-byte
+datagrams have reached the client. This removes the variation in startup
+speed. The original queue dropped 33. Increasing its count limit alone
+transferred the problem to the H2 writer, which dropped 32. With the
+[bounded handoff](../CONFIG.md#local-connection-report), the first 64
+arrive in order and the 65th is rejected at input. A separate test checks
+the 32 × 65,507 byte H2 budget, its release on dequeue, and closure.
+Only that target's sender waits for H2 capacity. Replies and the
+idle timer still run.
+
+Four mixed runs of four seconds each delivered all 16,000 H2 replies,
+including a run with a 32.87 ms first target receipt. These exercises
+do not guarantee delivery when setup takes longer or a later burst
+exceeds either limit.
+
+The performance investigation took 3,152 seconds, including
+setup, discarded prototypes, comparisons and process cleanup. Raw logs
+remain private. The earlier interrupted long runs stayed closed.
 
 ## Matched file transfers
 
@@ -251,15 +407,69 @@ tests advance the cutoff, repeat it and move time backwards. Paused Tokio
 time exercises connection deadlines without changing the machine clock.
 
 To investigate a change in CPU per MiB without repeating the endurance
-pass, the ignored `soak::paced_h2_reference` case uses the same 16 H2
-flows, 64 KiB writes and four short requests per second for 30 seconds.
+pass, the ignored `soak::paced_h2_reference` and `soak::paced_h3_reference`
+cases each use 16 flows, 64 KiB writes and four short requests per second
+for 30 seconds.
 Select one build using `MAVERICK_CANDIDATE_CLI`. Count all control and
 candidate runs under the original deadline, including the 15-second idle
 period and restart after each sample. This check is distinct from the
 uncapped bulk transfer measurement.
 
+### Preview acceptance
+
+The [combined check](#combined-local-acceptance) built 1.4.0-beta.1
+locally at `effe034`. This separate product check used the versioned CLI
+and its default worker counts. It included no comparisons against older builds.
+The previous interrupted runs stayed closed.
+
+| Route | Payload seconds | Long MiB | Short requests | Client / server CPU ms per long MiB | Peak sampled client / server RSS, KiB | Idle descriptors, client / server |
+|---|---:|---:|---:|---:|---:|---:|
+| H3 | 720 | 14,400 | 2,884 | 6.65 / 7.71 | 24,128 / 24,624 | 11 / 11 |
+| Automatic | 600 | 12,000 | 2,400 | 7.48 / 8.28 | 23,488 / 26,240 | 11 / 12 |
+| H2 | 360 | 7,200 | 1,440 | 2.76 / 2.22 | 20,064 / 18,528 | 11 / 11 |
+
+All long transfers matched at both ends. The paced groups recorded no
+server QUIC queue drops. Automatic admitted all 2,430 pre-restart flows
+on H3. The 2,424 with replies match the 16 long transfers, 2,400 short
+requests and eight recovery transfers. The other six tested cancellation,
+interruption and exit. Each route released all active flows, connections
+and pre-authentication reservations at idle and on client exit. Each
+then completed eight transfers after a restart. H2 retained one pooled
+connection just after restart with no active flow.
+
+The mixed check ran three minutes per route using independent local
+applications, bulk traffic and sequence-numbered UDP datagrams.
+Each row includes six curl and six Python requests in the TCP total.
+
+| Mode | TCP with reply | UDP sent | At target | At application | Input / carrier queue drops | Server QUIC drops |
+|---|---:|---:|---:|---:|---:|---:|
+| H3 | 1,453 | 180,000 | 180,000 | 180,000 | 0 / 0 | 0 |
+| Automatic | 1,453 | 180,000 | 180,000 | 180,000 | 0 / 0 | 147 |
+| H2 | 1,453 | 180,000 | 180,000 | 180,000 | 0 / 0 | 0 |
+
+All 540,000 datagrams received an application reply. H2's first packet
+reached the target at 30.96 ms. The [previous pass](#sustained-traffic-on-the-changed-runtime)
+lost eight at startup. Server queue drops were previously 6,569 on H3
+and 7,018 on automatic. Both automatic runs used H3. The remaining
+147 drops show that contention is still possible. One mixed run cannot
+show a stable loss rate or an inherent difference between the two modes.
+
+Each interruption lasted one second. The original stream delivered the
+waiting bytes 123, 120 and 117 ms after forwarding resumed in the three cycles.
+The separate congestion relay deliberately dropped 21 packets per cycle
+and discarded 390, 291 and 371 at its rate-limited queue. Those counts
+are independent of the server queue. Each cycle also verified fresh
+connections after server restart and client suspension. Both external
+applications reconnected on all three routes after 120 seconds idle.
+
+The combined controller took 2,511 seconds, including the build.
+Review and cleanup brought the total to 2,515 seconds. No test
+endpoints remained. These are bounded local results. They do not cover
+hardware sleep, network transitions or long-term resource stability.
+
 ### Sustained traffic on the changed runtime
 
+The following results precede the 1.4.0-beta.1 scheduling and queue changes.
 The release-mode CLI built by the acceptance command matched the
 transfer-study executable byte for byte. Every long flow verified
 both directions. Each route also verified cancellation and eight fresh

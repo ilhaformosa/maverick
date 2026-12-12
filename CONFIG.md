@@ -642,8 +642,11 @@ console logs, profiles and credentials private.
 
 For persistent SOCKS UDP, each local target queue accepts up to 64 datagrams
 and 2,096,224 bytes of payload, whichever fills first. This gives small
-datagrams more room while the session opens. Once admitted, H2 takes the
-next datagram only when the tunnel has room. Other targets remain independent.
+datagrams more room while the session opens. The payload ceiling excludes
+queue bookkeeping. With the older implicit H3 policy, the 1,200-byte
+per-packet limit makes the effective maximum 76,800 bytes per target,
+up from 38,400. Once admitted, H2 takes the next datagram only when the
+tunnel has room. Other targets remain independent.
 Native H3 still drops on a full carrier queue. The SDK's nonblocking UDP
 send result and the legacy H2 exchange are unchanged. A zero local drop count
 does not guarantee delivery.

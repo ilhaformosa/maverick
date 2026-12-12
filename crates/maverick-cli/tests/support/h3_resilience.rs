@@ -5,7 +5,7 @@ use tokio::net::{TcpSocket, UdpSocket};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
-async fn start_server(fixture: &Fixture) -> Result<(Cli, SocketAddr, SocketAddr)> {
+pub(super) async fn start_server(fixture: &Fixture) -> Result<(Cli, SocketAddr, SocketAddr)> {
     let mut server = Cli::start(fixture.directory.path(), "server", "server.yaml")?;
     let address = server
         .ready(if fixture.h3 {
@@ -18,7 +18,7 @@ async fn start_server(fixture: &Fixture) -> Result<(Cli, SocketAddr, SocketAddr)
     Ok((server, address, metrics))
 }
 
-async fn start_client(
+pub(super) async fn start_client(
     fixture: &Fixture,
     server: SocketAddr,
 ) -> Result<(Cli, SocketAddr, SocketAddr)> {

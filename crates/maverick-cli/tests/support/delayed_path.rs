@@ -3,21 +3,23 @@
 //! so the H2 control does not simulate a distant TCP congestion controller.
 use super::*;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::UdpSocket;
+use tokio::task::JoinSet;
 use tokio::time::{sleep_until, Instant as Deadline};
 
 async fn delay_quic(
     socket: UdpSocket,
     server: SocketAddr,
-    delay: Duration,
-    loss_every: usize,
+    mut delay_for_packet: impl FnMut(usize) -> Option<Duration>,
 ) -> Result<()> {
     let mut client = None;
     let mut pending: VecDeque<(Deadline, SocketAddr, Vec<u8>)> = VecDeque::new();
     let mut packet = [0; 2048];
     let mut sequence = 0usize;
     loop {
-        // A separate deadline per packet, never a serial sleep per receive.
+        // Each packet gets its own deadline. Preserve order when delay
+        // decreases, so earlier packets can hold later ones past that minimum.
         let next = pending.front().map(|item| item.0);
         tokio::select! {
             _ = sleep_until(next.unwrap_or_else(Deadline::now)), if next.is_some() => {
@@ -36,9 +38,7 @@ async fn delay_quic(
                     server
                 };
                 sequence += 1;
-                if loss_every > 0 && sequence.is_multiple_of(loss_every) {
-                    continue;
-                }
+                let Some(delay) = delay_for_packet(sequence) else { continue };
                 ensure!(pending.len() < 8192, "delay fixture queue exhausted");
                 pending.push_back((Deadline::now() + delay, to, packet[..size].to_vec()));
             }
@@ -100,18 +100,15 @@ async fn sample(
 ) -> Result<()> {
     let fixture = Fixture::for_transport(h3, 8)?;
     fixture.server_config_with_metrics(true)?;
-    let dir = fixture.directory.path();
-    let mut server = Cli::start(dir, "server", "server.yaml")?;
-    let address = server
-        .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
-        .await?;
-    let metrics = server.ready(METRICS_READY).await?;
+    let (_server, address, metrics) = resilience::start_server(&fixture).await?;
     let delay = Duration::from_millis(rtt_ms) / 2;
-    let mut relay = tokio::task::JoinSet::new();
+    let mut relay = JoinSet::new();
     let proxy = if h3 {
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
-        relay.spawn(delay_quic(socket, address, delay, loss_every));
+        relay.spawn(delay_quic(socket, address, move |sequence| {
+            (loss_every == 0 || !sequence.is_multiple_of(loss_every)).then_some(delay)
+        }));
         addr
     } else {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -119,9 +116,7 @@ async fn sample(
         relay.spawn(delay_tls(listener, address, delay));
         addr
     };
-    fixture.client_config("client.yaml", proxy, true, Fault::None)?;
-    let mut client = Cli::start(dir, "client", "client.yaml")?;
-    let socks = client.ready(SOCKS_READY).await?;
+    let (_client, socks, _) = resilience::start_client(&fixture, proxy).await?;
     let target = TcpListener::bind("127.0.0.1:0").await?;
     let (upload_bytes, download_bytes) = if download { (0, bytes) } else { (bytes, 0) };
     let (setup, seconds) = tokio::select! {
@@ -185,6 +180,154 @@ async fn compare_delayed_paths() -> Result<()> {
                     })?;
             }
         }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_path() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.server_config_with_metrics(true)?;
+    let (_server, address, metrics) = resilience::start_server(&fixture).await?;
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    let addr = socket.local_addr()?;
+    let (set_delay, current) = tokio::sync::watch::channel(Some(Duration::from_millis(10)));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&drops);
+    let relay = delay_quic(socket, address, move |_| {
+        let delay = *current.borrow();
+        if delay.is_none() {
+            observed.fetch_add(1, Ordering::Relaxed);
+        }
+        delay
+    });
+    let exercise = async {
+        let (_client, socks, _) = resilience::start_client(&fixture, addr).await?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut local, status) = socks_connect(socks, target.local_addr()?).await?;
+        ensure!(status == 0, "changing path setup failed");
+        let (mut peer, _) = target.accept().await?;
+        let mut echoes = Vec::new();
+        for rtt in [20, 100, 200, 50] {
+            let _ = set_delay.send_replace(Some(Duration::from_millis(rtt / 2)));
+            let start = Instant::now();
+            local.write_u8(rtt as u8).await?;
+            ensure!(peer.read_u8().await? == rtt as u8);
+            peer.write_u8(rtt as u8).await?;
+            ensure!(local.read_u8().await? == rtt as u8);
+            let elapsed = start.elapsed();
+            ensure!(elapsed >= Duration::from_millis(rtt), "delay bypassed");
+            echoes.push(elapsed.as_millis());
+        }
+        // Drop both directions while unique bytes are outstanding. Keep the
+        // same process, SOCKS connection, target stream and UDP endpoints.
+        let _ = set_delay.send_replace(None);
+        local.write_u8(0x35).await?;
+        peer.write_u8(0x6a).await?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for stream in [&local, &peer] {
+            ensure!(
+                matches!(stream.try_read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+                "data arrived or the connection closed during the outage"
+            );
+        }
+        let dropped = drops.load(Ordering::Relaxed);
+        ensure!(dropped > 0, "no traffic reached the interrupted relay");
+        let restored = Instant::now();
+        let _ = set_delay.send_replace(Some(Duration::from_millis(10)));
+        ensure!(local.read_u8().await? == 0x6a && peer.read_u8().await? == 0x35);
+        let recovery_ms = restored.elapsed().as_millis();
+        tokio::try_join!(
+            transfer(local, 256 * 1024, 256 * 1024),
+            transfer(peer, 256 * 1024, 256 * 1024)
+        )?;
+        soak::wait_for_drained(metrics, true).await?;
+        let state = soak::metrics(metrics).await?;
+        ensure!(state["tcp_flows"] == 1, "expected exactly one admission");
+        println!(
+            "changing_path {}",
+            serde_json::json!({
+                "echo_ms":echoes, "blackout_drops":dropped, "recovery_ms":recovery_ms,
+                "h3_packet_queue_drops":state["h3_packet_queue_drops"]
+            })
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result = timeout(Duration::from_secs(25), exercise) => result.context("changing path timed out")?,
+        result = relay => { result?; bail!("relay stopped during the changing path test") }
+    }
+}
+
+// Compare equal total payload on one server. Each independent client uses
+// one delayed relay so no extra routing or packet parsing is needed.
+async fn duplex(concurrency: usize) -> Result<()> {
+    const BYTES: usize = 16 * 1024 * 1024;
+    let fixture = Fixture::for_transport(true, 8)?;
+    fixture.server_config_with_metrics(true)?;
+    let (server, address, metrics) = resilience::start_server(&fixture).await?;
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let mut relays = JoinSet::new();
+    let mut clients = Vec::new();
+    let mut pairs = Vec::new();
+    for i in 0..concurrency {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        relays.spawn(delay_quic(socket, address, |_| {
+            Some(Duration::from_millis(50))
+        }));
+        let name = format!("client-{i}.yaml");
+        fixture.client_config(&name, addr, true, Fault::None)?;
+        let mut client = Cli::start(fixture.directory.path(), "client", &name)?;
+        let socks = client.ready(SOCKS_READY).await?;
+        clients.push(client);
+        let (local, status) = socks_connect(socks, target.local_addr()?).await?;
+        ensure!(status == 0, "duplex setup failed");
+        pairs.push((local, target.accept().await?.0));
+    }
+    let before = soak::process_usage(server.child.id())?;
+    let bytes = BYTES / concurrency;
+    let mut flows = JoinSet::new();
+    let started = Instant::now();
+    for (local, peer) in pairs {
+        flows.spawn(async move {
+            tokio::try_join!(transfer(local, bytes, bytes), transfer(peer, bytes, bytes))
+        });
+    }
+    while !flows.is_empty() {
+        tokio::select! {
+            done = flows.join_next() => { done.context("missing transfer")???; }
+            stopped = relays.join_next() => {
+                stopped.context("missing delay relay")???;
+                bail!("delay relay stopped during transfer")
+            }
+        }
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    let after = soak::process_usage(server.child.id())?;
+    soak::wait_for_drained(metrics, true).await?;
+    let state = soak::metrics(metrics).await?;
+    ensure!(state["tcp_flows"] == concurrency);
+    println!(
+        "delayed_duplex {}",
+        serde_json::json!({
+            "connections":concurrency, "rtt_ms":100, "bytes_per_direction":BYTES,
+            "transfer_seconds":seconds, "combined_mbit_s":2.0 * BYTES as f64 * 8.0 / 1e6 / seconds,
+            "server_before":before, "server_after":after,
+            "h3_packet_queue_drops":state["h3_packet_queue_drops"]
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual release-mode delayed duplex measurement with ps and lsof"]
+async fn compare_delayed_duplex() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "requires --release");
+    for concurrency in [1, 4] {
+        timeout(Duration::from_secs(120), duplex(concurrency))
+            .await
+            .context("delayed duplex test timed out")??;
     }
     Ok(())
 }

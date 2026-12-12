@@ -85,7 +85,7 @@ fn cpu_seconds(text: &str) -> Result<f64> {
     })
 }
 
-fn process_usage(pid: u32) -> Result<Value> {
+pub(super) fn process_usage(pid: u32) -> Result<Value> {
     // Read only numeric process data; never collect command lines or file names.
     let ps = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "rss=", "-o", "time="])

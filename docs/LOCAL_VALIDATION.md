@@ -266,6 +266,39 @@ carriers. They use private files and only signal child processes they own.
   with the TLS category before reaching its target. Verify the matching
   client, restore the original server, and use the original client again.
 
+### One changing path
+
+The H3 integration suite also changes the minimum round-trip delay on
+one established TCP flow from 20 to 100, 200 and 50 ms. The relay keeps
+packet order. An older packet can delay a later one when the setting
+decreases. During a one-second interruption the relay drops incoming
+packets in both directions. Both endpoints have a distinct outstanding
+byte. They must stay open without receiving that byte until forwarding
+resumes. Check both bytes, another 256 KiB each way, a single server
+admission and release of all reservations.
+
+Ten repetitions on the installed development build `b18ecf9` dropped
+four packets per interruption. Both bytes arrived 105–146 ms after
+restoration, with a median of 113 ms. No server queue overflow was
+observed. UDP endpoints stayed fixed. This does not exercise a change
+of network interface or an IP address change.
+
+### Concurrent delayed transfers
+
+```sh
+cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product delayed_path::compare_delayed_duplex -- --ignored --exact --nocapture
+```
+
+This test requires `ps` and `lsof`. At 100 ms injected RTT, one server
+handles one or four independent clients. Each client has a dedicated
+packet relay. The total payload is 16 MiB **each way** in both cases,
+split evenly. All connections open before timing. Combined Mbit/s counts
+both directions and ends after both endpoints verify all bytes and EOF.
+The resource samples describe the server just before and after transfer.
+Subtract cumulative CPU seconds. Resident memory samples cannot establish
+a peak or a hard memory bound.
+
 ## Starter compatibility
 
 Use a trusted local build of the previous full CLI. Set

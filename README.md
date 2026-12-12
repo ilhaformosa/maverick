@@ -22,6 +22,18 @@ The maintainer deferred pre-release field testing for 1.3.3. Real-network
 interoperability and operational rollback remain unverified for this version.
 Extended field runs are on hold. See the [current release status](STATUS.md).
 
+## Which version do I have?
+
+| Source | What you can rely on |
+|---|---|
+| Published `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
+| Development checkout | A local build can still display 1.3.3. Record the Git revision as well. Portable starter links, the connection report and the latest transfer changes are development features. |
+| Earlier releases | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8 and 1.3.0–1.3.3. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) has manifests for 1.3.2 and 1.3.3. |
+
+The recovery matrix tests specific combinations. It makes no commitment
+to maintain every old version or backport future fixes. Keep the matching
+binary and private configuration together for rollback.
+
 ## Build and Configure
 
 Source builds and ordinary CI use Rust stable 1.100.0, pinned in
@@ -98,6 +110,28 @@ matching credential private. `check-config` validates configuration syntax and
 policy; it does not prove certificate files or a remote server work. Ordinary
 startup uses `server -c server.generated.yaml` and
 `client -c client.generated.yaml`. Field validation remains deferred.
+
+## Who can see what?
+
+Only traffic sent to the proxy goes through it. A listening
+port alone cannot tell you which applications did so.
+
+| Participant | What remains visible |
+|---|---|
+| Application | Its destinations, account and application data. It can resolve names locally before contacting Maverick. |
+| Local network or Internet provider | The proxy or intermediary connection, timing, volume and visible TLS metadata. Local DNS queries may be visible depending on how the application resolves names. |
+| Intermediary with origin-pinned inner TLS | The outer connection, origin TLS name, timing and volume. The inner session protects Maverick authentication, requested targets and payloads. |
+| Legacy intermediary terminating TLS without inner protection | Maverick authentication and tunnel contents, including requested targets. Application-level encryption such as HTTPS still applies. |
+| Maverick server | Requested destinations and any application data sent without its own encryption. |
+| Destination service | The server's outgoing address and whatever the application shares, including login information and cookies. |
+
+For example, if an application sends an IP address to SOCKS after a
+local lookup, the earlier DNS query stays outside Maverick. If it sends
+a name, the server resolves it. Read the [DNS guide](CONFIG.md#dns)
+and [trust boundaries](THREAT_MODEL.md#trust-boundaries) before relying
+on a mode name.
+
+## Choosing a transport
 
 H2 and H3 both carry TCP and persistent UDP sessions. H3 provides native
 unreliable datagrams up to 1200 bytes; H2 provides reliable compatibility up to
@@ -203,6 +237,7 @@ shortcut for iteration. All required checks remain in place.
 | Historical QUIC candidate | `./scripts/check.sh quiche-candidate` |
 | All four groups above | `./scripts/check.sh` |
 | Local dependency policy using cached advisories | `./scripts/security-dependency-inventory.sh --offline` |
+| Platform dependency inventories after changing dependencies or features | `./scripts/test-cyclonedx-sbom.sh` with the [pinned tools](scripts/install-security-tools.sh) |
 | Transfer speed and CPU cost | [Matched release-mode transfers](docs/LOCAL_VALIDATION.md#matched-file-transfers) |
 | One combined local acceptance run | `./scripts/check.sh load` |
 

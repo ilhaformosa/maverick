@@ -986,6 +986,16 @@ client shutdown. All counters must drain after shutdown.
 
 ## Package and workflow checks
 
+At `6149633`, after the transfer and load changes, the local four-group
+check took 595 seconds. Product, rustls, H3 and the isolated candidate
+reported 854, 153, 366 and 14 passes. The 1,387 passes and 26 ignored
+entries include repeated tests across builds. The separate quick check
+took 16 seconds for 120 passes and one SDK example. Later review covered
+the macOS-only dependency, replay fixtures and link preview. For Linux and
+macOS results against the submitted revision see [PR #171](https://github.com/ilhaformosa/maverick/pull/171/checks).
+
+### Earlier local package
+
 The local macOS arm64 package was built from the clean `18b1b68`
 checkout. The inventory and archive were verified against that revision.
 The extracted CLI matched the executable used in the installed tests.
@@ -1014,8 +1024,8 @@ archive is a different artifact.
   of credential switching and restoration for 1.3.3 and development.
 - The separate Beta.4 macOS drill passed an injected preflight failure,
   upgrade and rollback. Both archived platform sets for 1.3.2 and 1.3.3
-  passed static download checks and full inventory checks. Linux execution
-  of the current development version remains unverified.
+  passed static download checks and full inventory checks. This local
+  study did not execute the Linux binary.
 - The [Chinese walkthrough](QUICKSTART.zh-CN.md) ran in a temporary home.
   All six local smoke checks passed. Five generated files had private
   permissions, and the restored starter matched the original byte for
@@ -1027,7 +1037,7 @@ archive is a different artifact.
   different builds. There were 20 ignored entries, including repeats of manual or
   installed-package tests. The separate warm `quick` run took about
   two seconds and ran 118 tests plus an SDK example. The two checks
-  have different coverage. No remote CI was requested.
+  have different coverage. That earlier study ran locally.
 - After the stop, the one-hour controls were checked separately with
   parameter tests, formatting and Clippy. The release-mode test runner
   rejected 841 s for the fixed matrix, 3,361 s for the automatic run and
@@ -1046,6 +1056,9 @@ advances a synthetic clock by one second per burst. It checks occupancy at
 every step and records lock wait and insertion time during the last 30
 of 150 bursts. The JSON arrays contain mean, median and p95 nanoseconds.
 The table reports medians across five runs of the old and new code.
+Those runs used the counter-based fixture from `305490a`. The current
+fixture hashes each second and index into a distinct synthetic input
+before timing the lock. The occupancy and expiry checks are unchanged.
 
 | Workers | Inserts per burst | Median insert before / after (ns) | Median lock wait before / after (ns) |
 |---:|---:|---:|---:|

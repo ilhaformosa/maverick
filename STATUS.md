@@ -78,6 +78,11 @@ use imported configurations for TCP and UDP. On this host the four QR
 variants also passed software decoding, import and offline pairing.
 No physical scanner or device transfer was tested.
 
+The [legacy v1 link preview](CONFIG.md#profile-uri-v1-sharing-and-parser-boundary)
+now hides the credential ID and certificate pin along with the secret.
+The endpoint and paths remain visible to the operator. Imports preserve
+the supplied values.
+
 The development checkout can [verify the three downloads for one platform](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 against the local Git tag and a separately retained manifest for 1.3.2
 or 1.3.3. Both platforms passed full inventory and static archive checks.

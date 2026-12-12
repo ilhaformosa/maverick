@@ -384,13 +384,17 @@ async fn http_connect(proxy: SocketAddr, target: SocketAddr) -> Result<TcpStream
 }
 
 async fn exchange(proxy: SocketAddr, target: SocketAddr, http: bool, payload: &[u8]) -> Result<()> {
-    let mut stream = if http {
+    let stream = if http {
         http_connect(proxy, target).await?
     } else {
         let (stream, status) = socks_connect(proxy, target).await?;
         ensure!(status == 0, "SOCKS CONNECT rejected: status {status}");
         stream
     };
+    exchange_payload(stream, payload).await
+}
+
+async fn exchange_payload(mut stream: TcpStream, payload: &[u8]) -> Result<()> {
     stream.write_all(payload).await?;
     stream.shutdown().await?;
     let mut received = Vec::new();

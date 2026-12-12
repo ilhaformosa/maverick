@@ -32,7 +32,7 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             let input = std::fs::read_to_string(&path)?;
             let yaml = input.replacen(
                 &format!("  quiche_h3: {h3}"),
-                "  auto_h3: true\n  max_concurrent_flows: 1\n  udp_policy: allow_reliable",
+                "  auto_h3: true\n  max_concurrent_flows: 2\n  udp_policy: allow_reliable",
                 1,
             );
             std::fs::write(&path, yaml)?;
@@ -46,12 +46,15 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             let proxy = client.ready(SOCKS_READY).await?;
             client.ready(HTTP_READY).await?;
             let target = TcpListener::bind("127.0.0.1:0").await?;
-            let addr = target.local_addr()?;
-            tokio::try_join!(
-                async { echo(target.accept().await?.0).await },
-                exchange(proxy, addr, false, b"private-report-payload")
-            )?;
-            let (control, socket) = socks_udp(proxy).await?;
+            // Keep TCP in one slot until UDP has used the other. A second UDP
+            // target must hit the limit, independent of TCP cleanup after EOF.
+            let (stream, status) = socks_connect(proxy, target.local_addr()?)
+                .await
+                .context("open report TCP flow")?;
+            ensure!(status == 0, "report TCP flow rejected");
+            let (control, socket) = socks_udp(proxy)
+                .await
+                .context("open report UDP association")?;
             let first = UdpSocket::bind("127.0.0.1:0").await?;
             let second = UdpSocket::bind("127.0.0.1:0").await?;
             let udp_addr = first.local_addr()?;
@@ -72,6 +75,11 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             let n = socket.recv(&mut buf).await?;
             ensure!(&buf[..n] == packet(udp_addr, b"reply"));
             drop(control);
+            tokio::try_join!(
+                async { echo(target.accept().await?.0).await },
+                exchange_payload(stream, b"private-report-payload")
+            )
+            .context("finish report TCP flow after UDP exchange")?;
             client.stop(if h3 { "-TERM" } else { "-INT" }).await?;
             let output = dir.join("report.json");
             let text = std::fs::read_to_string(&output)?;

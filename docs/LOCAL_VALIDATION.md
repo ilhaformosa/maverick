@@ -258,3 +258,33 @@ on all four routes. For this test, protected H2 terminates both TLS layers
 at the local test origin. The separate intermediary tests cover forwarding.
 Each pooled protected H2 connection holds two admission permits until
 client shutdown. All counters must drain after shutdown.
+
+## Replay cache cost
+
+```sh
+cargo test --release --locked -p maverick-tests --test replay_cost \
+  replay_shard_cost -- --ignored --exact --nocapture
+```
+
+This measures only the post-authentication replay cache. One credential
+shares one shard with a 120-second window and 16,384-entry limit. The test
+advances a synthetic clock by one second per burst. It checks occupancy at
+every step and records lock wait and insertion time during the last 30
+of 150 bursts. The JSON arrays contain mean, median and p95 nanoseconds.
+The table reports medians across five runs of the old and new code.
+
+| Workers | Inserts per burst | Median insert before / after (ns) | Median lock wait before / after (ns) |
+|---:|---:|---:|---:|
+| 1 | 1 | 417 / 375 | 42 / 42 |
+| 1 | 16 | 792 / 125 | 41 / 41 |
+| 1 | 64 | 2541 / 125 | 41 / 41 |
+| 1 | 128 | 5083 / 84 | 41 / 41 |
+| 4 | 128 | 6459 / 125 | 20291 / 792 |
+
+The original implementation traversed the shard on each insert. The new
+one skips that traversal when the cutoff is unchanged. The first insertion
+of each new second still pays for cleanup. At 128 inserts in one worker,
+the first insert median was 22.2 µs before and 20.8 µs after. The window,
+per-credential limits, per-shard limits and duplicate checks are unchanged.
+Small differences at low rates can reflect timer granularity. These bursts
+do not measure real arrival rates, TLS or complete connection latency.

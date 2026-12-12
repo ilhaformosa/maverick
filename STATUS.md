@@ -14,6 +14,9 @@ can grow on active connections. Opt-in H2 and H3 TCP uploads collect frames
 until the batch fills, the first frame's deadline arrives, or the application
 closes its upload. Shaping stays off by default.
 
+The server skips redundant replay-cache scans at the same expiry cutoff.
+Timestamp, duplicate and capacity checks still run for every admission.
+
 The client applies one deadline through TCP target admission. Server DNS
 lookup and target TCP connect share a timeout. Local preflight rejects
 SDK-only packet runtime requests. The packet adapter rejects explicit UDP

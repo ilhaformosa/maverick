@@ -20,6 +20,7 @@ pub struct ReplayCache {
     window_secs: i64,
     max_entries_per_credential: usize,
     max_credentials: usize,
+    last_cutoff: Option<i64>,
     credentials: HashMap<String, CredentialReplayState>,
 }
 
@@ -33,6 +34,7 @@ impl ReplayCache {
             window_secs,
             max_entries_per_credential,
             max_credentials,
+            last_cutoff: None,
             credentials: HashMap::new(),
         }
     }
@@ -82,6 +84,12 @@ impl ReplayCache {
 
     pub fn cleanup(&mut self, now_unix: i64) {
         let cutoff = now_unix.saturating_sub(self.window_secs);
+        // Timestamps have whole-second precision. Every insert since the
+        // last pass was checked against this inclusive lower bound. Only
+        // an identical cutoff can skip work, including across clock changes.
+        if self.last_cutoff == Some(cutoff) {
+            return;
+        }
         self.credentials.retain(|_, state| {
             state.entries.retain(|entry| {
                 let keep = entry.timestamp_unix >= cutoff;
@@ -92,6 +100,7 @@ impl ReplayCache {
             });
             !state.entries.is_empty()
         });
+        self.last_cutoff = Some(cutoff);
     }
 
     pub fn len(&self) -> usize {
@@ -183,5 +192,30 @@ mod tests {
         assert_eq!(cache.len(), 1);
         cache.check_and_insert("u", [3u8; 32], 111, 111).unwrap();
         assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn repeated_cutoff_preserves_replay_and_capacity_checks() {
+        let mut cache = ReplayCache::new(10, 2, 1);
+        cache.check_and_insert("a", [1; 32], 90, 100).unwrap();
+        assert!(cache.check_and_insert("a", [1; 32], 100, 100).is_err());
+        cache.check_and_insert("a", [2; 32], 110, 100).unwrap();
+        assert!(cache.check_and_insert("a", [3; 32], 100, 100).is_err());
+        assert!(cache.check_and_insert("b", [3; 32], 100, 100).is_err());
+        cache.check_and_insert("a", [3; 32], 101, 101).unwrap();
+        assert_eq!(cache.len(), 2);
+        cache.check_and_insert("b", [4; 32], 121, 121).unwrap();
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn earlier_clock_can_admit_an_older_timestamp_until_the_clock_returns() {
+        let mut cache = ReplayCache::new(10, 2, 1);
+        cache.check_and_insert("a", [1; 32], 100, 100).unwrap();
+        cache.check_and_insert("a", [2; 32], 89, 99).unwrap();
+        cache.cleanup(100);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.check_and_insert("a", [1; 32], 100, 100).is_err());
+        cache.check_and_insert("a", [3; 32], 100, 100).unwrap();
     }
 }

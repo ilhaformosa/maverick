@@ -23,18 +23,21 @@ mod portable;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum ConfigUriCommand {
-    /// Export a client profile URI. Secrets are omitted unless explicitly requested.
+    /// Export a private client link. Use --portable for a generated starter.
     Export {
+        /// Source client YAML. Keep the original for advanced settings.
         #[arg(long)]
         client: PathBuf,
+        /// Include the plaintext secret in a legacy v1 link. Keep it confidential.
         #[arg(long)]
         include_secret: bool,
+        /// Render a text QR code without the secret. Decode locally.
         #[arg(long)]
         qr: bool,
         /// Preserve starter settings in a secret-free v2 link. Preview only without --credential-file.
         #[arg(long, conflicts_with = "include_secret")]
         portable: bool,
-        /// Write the matching private credential separately for a portable link or QR.
+        /// Write the matching plaintext credential. Transfer separately through a private channel.
         #[arg(long, requires = "portable", value_name = "NEW_FILE")]
         credential_file: Option<PathBuf>,
         /// Save the link or text QR in a new owner-only file instead of printing.
@@ -43,17 +46,20 @@ pub(super) enum ConfigUriCommand {
     },
     /// Import a canonical maverick://profile/v1?... or portable v2 link. Use --uri - for stdin.
     Import {
+        /// Read one profile link. Use - for standard input to avoid shell history.
         #[arg(
             long,
             required_unless_present = "clipboard",
             conflicts_with = "clipboard"
         )]
         uri: Option<String>,
+        /// Read the clipboard and try to clear it after a successful file write.
         #[arg(long)]
         clipboard: bool,
         /// Preview without writing or clearing the clipboard. With --output, validate the intended import.
         #[arg(long)]
         dry_run: bool,
+        /// Destination for the private client YAML. Omit for a preview.
         #[arg(long)]
         output: Option<PathBuf>,
         #[command(flatten)]

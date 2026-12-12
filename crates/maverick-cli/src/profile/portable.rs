@@ -13,7 +13,7 @@ const MISMATCH: &str = "credential does not match this portable profile";
 
 #[derive(Debug, Default, PartialEq, clap::Args)]
 pub(crate) struct Files {
-    /// Trusted private file from the same portable export. Required to write v2 YAML.
+    /// Matching private file from the same v2 export. The client YAML uses version 1.
     #[arg(long)]
     credential_file: Option<PathBuf>,
     /// Local copy of the outer CA file named by digest in a portable profile.

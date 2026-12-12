@@ -110,8 +110,10 @@ never permit fallback. Existing sessions retain their carrier and packets are
 not replayed. Target silence is not a tunnel reachability failure.
 
 Protected intermediaries use H2 only. H3 fronting, local DNS/TUN and rustls
-selection remain unsupported. Profile URI v1 rejects new transport/UDP policies
-it cannot preserve; use full YAML or stored SDK profiles.
+selection remain unsupported. Profile URI v1 rejects new transport and UDP
+policies it cannot preserve. Keep custom settings in private YAML or stored
+SDK profiles. Development builds can also transfer generated starters with
+[portable v2 links](CONFIG.md#portable-client-handoff).
 See [CONFIG.md](CONFIG.md#transport).
 
 For an H2 intermediary that terminates outer TLS, the CLI provides

@@ -42,7 +42,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Start the local SOCKS5 client.
+    /// Start the configured local proxy listeners. System routing and DNS stay unchanged.
     Client {
         #[arg(short, long)]
         config: PathBuf,
@@ -78,7 +78,7 @@ enum Commands {
         #[arg(long)]
         cert: PathBuf,
     },
-    /// Write example client/server config files to the current directory.
+    /// Create private client and server YAML templates in the current directory.
     GenConfig(gen_config::Options),
     /// Validate a client or server config file.
     CheckConfig(check_config::Options),
@@ -169,7 +169,7 @@ enum Commands {
         #[arg(long)]
         proxy_vpn_conflict_checked: bool,
     },
-    /// Export or dry-run import Maverick profile URIs.
+    /// Export, preview or import a client profile. Use export --portable for new starters.
     ConfigUri {
         #[command(subcommand)]
         command: ConfigUriCommand,

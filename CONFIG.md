@@ -475,8 +475,10 @@ H2 validates protected configuration before dialing.
 The outer POST uses `application/octet-stream`; the intermediary must support
 simultaneous streaming in both directions. HTTP-body boundaries are irrelevant
 to the inner TLS byte stream. This path is H2-only: combining it with H3 or
-WebSocket is rejected. H3 remains direct; protected intermediary configurations stay H2. Profile URI v1 and
-Config v2 policy projection reject protection they cannot preserve; use YAML.
+WebSocket is rejected. H3 remains direct. Protected intermediary configurations
+stay on H2. Profile URI v1 and Config v2 policy projection reject protection
+they cannot preserve. Use private YAML or the development
+[portable handoff](#portable-client-handoff) for supported starters.
 Rust callers constructing advanced-settings struct literals must supply the
 new field or use `..Default::default()`; omitted YAML fields remain compatible.
 
@@ -1539,7 +1541,8 @@ This semantic contract does not imply that deferred capabilities exist:
 - T014 is the boundary for read-only observed diagnostics for the actual TLS
   version and group, actual carrier, binding status, and observed name privacy.
 - T015 is the boundary for PQ and KEX policy plus downgrade tests.
-- T011 is the boundary for Profile URI v2.
+- The [portable v2 link](#portable-client-handoff) transfers version 1
+  starter settings independently of this Config v2 design.
 - Future H3 and UDP work is the boundary for making `h3` an executable carrier
   choice and defining its data-plane behavior.
 
@@ -1901,8 +1904,9 @@ during deserialization before that status is available.
 
 ## Profile URI v1 sharing and parser boundary
 
-A v1 URI is an endpoint/credential profile, not a full configuration backup.
-Export rejects H3, custom CA paths, nondefault channel binding, enabled auth v2,
+A v1 URI carries a limited endpoint and credential profile.
+Export rejects automatic selection, fixed H3, explicit UDP policy, protected
+H2, custom CA paths, nondefault key exchange or channel binding, enabled auth v2,
 credential-rotation settings, enabled fronting/WebSocket routing, and a TLS
 fingerprint different from this build's import default. These connection,
 authentication and trust settings cannot be represented by v1; silently dropping
@@ -1998,7 +2002,7 @@ Link parsing errors omit untrusted fields and credentials. Passing a link that
 appears to contain credentials on the command line triggers the argv
 warning even for some malformed inputs. Prefer stdin or the clipboard.
 
-Profile URI v2 is still unimplemented and `/v2` remains rejected. A future v2
-codec should be unified in core while remaining a separate compatibility
-boundary from the stored-profile schema; this v1 tightening does not implement
-migration, a complete config v2, or a runtime consumer.
+Through release 1.3.3 the CLI accepts only v1 links. The development CLI
+dispatches [portable v2 links](#portable-client-handoff) to a separate reader.
+Both readers write version 1 client YAML. Neither changes the stored SDK
+profile schema, wire protocol or experimental Config v2 policy.

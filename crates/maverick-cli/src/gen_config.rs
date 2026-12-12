@@ -17,13 +17,13 @@ const GENERATED_SERVER_CONFIG: &str = "server.generated.yaml";
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Options {
-    /// Generate fixed H2 TCP/reliable UDP configurations.
+    /// Generate fixed H2 with reliable UDP. Required for direct use in H2-only builds.
     #[arg(long, conflicts_with_all = ["quiche_h3", "auto_h3", "relay"])]
     h2: bool,
-    /// UDP behavior; omission chooses native_required for fixed H3, allow_reliable otherwise.
+    /// Defaults to native_required for fixed H3 and allow_reliable otherwise.
     #[arg(long, value_parser = ["native_required", "allow_reliable"])]
     udp_policy: Option<String>,
-    /// Generate explicit H3 TCP/native UDP configurations; requires experimental-h3.
+    /// Generate fixed H3 with native UDP in an H3-capable build.
     #[arg(long)]
     quiche_h3: bool,
     /// Generate a dual server and automatic client (the direct default).
@@ -32,6 +32,7 @@ pub(super) struct Options {
     /// Generate an H2 intermediary pair with mandatory origin protection.
     #[arg(long, conflicts_with = "quiche_h3", requires_all = ["origin_name", "origin_cert"])]
     relay: bool,
+    /// Server name on the origin certificate behind the intermediary.
     #[arg(long, requires = "relay")]
     origin_name: Option<String>,
     /// Owner-verified public leaf certificate, used to derive the origin pin.

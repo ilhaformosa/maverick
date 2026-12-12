@@ -313,7 +313,17 @@ where
         }
     };
     let downstream = async {
-        let mut buf = vec![0; (16 * 1024).min(max)];
+        // Fill native send batches on the download path without changing
+        // the byte budget per paced or padded read.
+        let chunk = if cfg!(target_os = "macos")
+            && !policy.padding.is_enabled()
+            && policy.rate_limiter.is_none()
+        {
+            64 * 1024
+        } else {
+            16 * 1024
+        };
+        let mut buf = vec![0; chunk.min(max)];
         loop {
             // Once our response FIN is sent, this direction is done and the
             // remaining upload must survive the driver's normal sender closure.

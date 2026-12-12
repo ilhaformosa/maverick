@@ -170,7 +170,14 @@ impl H3ClientTunnel {
         let max = sender.max_frame_size;
         let (activity, mut progress) = tokio::sync::watch::channel(());
         let upload = async {
-            let mut bytes = vec![0; (16 * 1024).min(max)];
+            // Keep each upload burst small enough for the shared server
+            // listener. Shaping keeps its original read granularity.
+            let chunk = if cfg!(target_os = "macos") && !sender.padding.is_enabled() {
+                20 * 1024
+            } else {
+                16 * 1024
+            };
+            let mut bytes = vec![0; chunk.min(max)];
             loop {
                 // Watch only while uploading: the driver also closes this
                 // sender after our FIN, while the response may still be live.

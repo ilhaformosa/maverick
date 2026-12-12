@@ -2,22 +2,89 @@ use super::*;
 use serde_json::{json, Value};
 use tokio::time::{interval, sleep, sleep_until, Instant as Deadline, MissedTickBehavior};
 
-async fn start_observed_pair(fixture: &Fixture) -> Result<(Cli, Cli, SocketAddr, SocketAddr)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoadRoute {
+    H2,
+    H3,
+    Auto,
+}
+
+impl LoadRoute {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::H2 => "h2",
+            Self::H3 => "h3",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+pub(super) struct ObservedPair {
+    pub server: Cli,
+    pub client: Cli,
+    pub socks: SocketAddr,
+    pub http: SocketAddr,
+    pub metrics: SocketAddr,
+}
+
+pub(super) async fn start_observed_pair(
+    fixture: &Fixture,
+    route: LoadRoute,
+    report: bool,
+) -> Result<ObservedPair> {
+    let dir = fixture.directory.path();
     fixture.server_config_with_metrics(true)?;
-    let mut server = Cli::start(fixture.directory.path(), "server", "server.yaml")?;
+    if route == LoadRoute::Auto {
+        let path = dir.join("server.yaml");
+        let yaml = std::fs::read_to_string(&path)?;
+        std::fs::write(
+            &path,
+            yaml.replace("  quiche_h3: true", "  dual_h2_h3: true"),
+        )?;
+    }
+    let mut server = Cli::start(dir, "server", "server.yaml")?;
     let address = server
-        .ready(if fixture.h3 {
-            SERVER_READY
-        } else {
-            H2_SERVER_READY
+        .ready(match route {
+            LoadRoute::H2 => H2_SERVER_READY,
+            LoadRoute::H3 => SERVER_READY,
+            LoadRoute::Auto => DUAL_SERVER_READY,
         })
         .await?;
     let metrics = server.ready(METRICS_READY).await?;
     fixture.client_config("client.yaml", address, true, Fault::None)?;
-    let mut client = Cli::start(fixture.directory.path(), "client", "client.yaml")?;
-    let proxy = client.ready(SOCKS_READY).await?;
-    client.ready(HTTP_READY).await?;
-    Ok((server, client, proxy, metrics))
+    if report || route == LoadRoute::Auto {
+        let path = dir.join("client.yaml");
+        let mut yaml = std::fs::read_to_string(&path)?;
+        if route == LoadRoute::Auto {
+            yaml = yaml.replace("  quiche_h3: true", "  auto_h3: true");
+            ensure!(
+                yaml.contains("  auto_h3: true"),
+                "missing automatic test policy"
+            );
+        }
+        yaml.push_str("  udp_policy: allow_reliable\n");
+        std::fs::write(&path, yaml)?;
+    }
+    let mut client = if report {
+        Cli::spawn(
+            dir,
+            "client",
+            "client.yaml",
+            &["--report", "stats.json"],
+            None,
+        )?
+    } else {
+        Cli::start(dir, "client", "client.yaml")?
+    };
+    let socks = client.ready(SOCKS_READY).await?;
+    let http = client.ready(HTTP_READY).await?;
+    Ok(ObservedPair {
+        server,
+        client,
+        socks,
+        http,
+        metrics,
+    })
 }
 
 pub(super) async fn metrics(address: SocketAddr) -> Result<Value> {
@@ -113,7 +180,7 @@ pub(super) fn process_usage(pid: u32) -> Result<Value> {
 }
 
 async fn snapshot(
-    h3: bool,
+    route: LoadRoute,
     phase: &str,
     started: Instant,
     server: &Cli,
@@ -123,7 +190,7 @@ async fn snapshot(
 ) -> Result<()> {
     let state = metrics(address).await?;
     let mut row = json!({
-        "carrier": if h3 { "h3" } else { "h2" }, "phase": phase,
+        "carrier": route.label(), "phase": phase,
         "elapsed_seconds": started.elapsed().as_secs_f64(),
         "active_connections": state["active_connections"], "active_flows": state["active_flows"],
         "active_pre_auth": state["active_pre_auth"], "tcp_flows": state["tcp_flows"],
@@ -208,7 +275,7 @@ async fn cancelled_local_flow(proxy: SocketAddr) -> Result<()> {
 }
 
 async fn exercise(
-    h3: bool,
+    route: LoadRoute,
     seconds: u64,
     cycles: usize,
     concurrency: usize,
@@ -216,12 +283,19 @@ async fn exercise(
     resources: bool,
 ) -> Result<()> {
     // Keep room for short flows while all sustained H3 connections are active.
+    let h3 = route != LoadRoute::H2;
     let fixture = Fixture::for_transport(h3, concurrency.max(16) * 2)?;
-    let (server, client, proxy, address) = start_observed_pair(&fixture).await?;
+    let ObservedPair {
+        server,
+        mut client,
+        socks: proxy,
+        metrics: address,
+        ..
+    } = start_observed_pair(&fixture, route, route == LoadRoute::Auto).await?;
     let target = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
     let started = Instant::now();
     snapshot(
-        h3,
+        route,
         "baseline",
         started,
         &server,
@@ -274,12 +348,12 @@ async fn exercise(
                     checked_stage(
                         flow_batch(proxy, &target, 4, 16 * 1024).await,
                         address,
-                        &format!("{} short-flow churn, cycle {cycle}, completed {short_flows}, elapsed {:.3}s", if h3 { "h3" } else { "h2" }, load_started.elapsed().as_secs_f64()),
+                        &format!("{} short-flow churn, cycle {cycle}, completed {short_flows}, elapsed {:.3}s", route.label(), load_started.elapsed().as_secs_f64()),
                     ).await?;
                     short_flows += 4;
                 }
                 _ = samples.tick() => {
-                    snapshot(h3, &format!("load-{cycle}"), started, &server, Some(&client), address, resources).await?;
+                    snapshot(route, &format!("load-{cycle}"), started, &server, Some(&client), address, resources).await?;
                 }
             }
         }
@@ -297,7 +371,7 @@ async fn exercise(
         flow_batch(proxy, &target, 8, 64 * 1024).await?;
         wait_for_drained(address, h3).await?;
         snapshot(
-            h3,
+            route,
             &format!("drained-{cycle}"),
             started,
             &server,
@@ -308,12 +382,12 @@ async fn exercise(
         .await?;
         println!(
             "soak {}",
-            json!({"carrier":if h3 {"h3"} else {"h2"}, "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "recovery":"passed"})
+            json!({"carrier":route.label(), "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "recovery":"passed"})
         );
         if resources {
             sleep(Duration::from_secs(15)).await;
             snapshot(
-                h3,
+                route,
                 &format!("idle-{cycle}"),
                 started,
                 &server,
@@ -332,7 +406,7 @@ async fn exercise(
     let mut bytes = [0; 6];
     peer.read_exact(&mut bytes).await?;
     snapshot(
-        h3,
+        route,
         "before-client-stop",
         started,
         &server,
@@ -341,6 +415,24 @@ async fn exercise(
         resources,
     )
     .await?;
+    if route == LoadRoute::Auto {
+        client.stop("-TERM").await?;
+        let report: Value =
+            serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
+        let tcp = &report["tcp"];
+        let total = metrics(address).await?["tcp_flows"]
+            .as_u64()
+            .context("missing server flow count")?;
+        ensure!(
+            tcp["open_failures"] == 0 && tcp["h2_admitted"] == 0 && tcp["h3_admitted"] == total,
+            "healthy automatic path did not admit all TCP flows through H3"
+        );
+        println!(
+            "soak {}",
+            json!({"carrier":"auto","h3_admitted":total,
+            "h2_admitted":tcp["h2_admitted"], "flows_with_reply":tcp["flows_with_reply"]})
+        );
+    }
     drop(client);
     // Keep the same 15-second deadline, but continue as soon as cleanup
     // reaches the target. H2 need not wait for the QUIC idle timeout.
@@ -351,7 +443,7 @@ async fn exercise(
     drop(held);
     wait_for_drained(address, true).await?;
     snapshot(
-        h3,
+        route,
         "client-stopped",
         started,
         &server,
@@ -366,7 +458,7 @@ async fn exercise(
     flow_batch(proxy, &target, 8, 64 * 1024).await?;
     wait_for_drained(address, h3).await?;
     snapshot(
-        h3,
+        route,
         "restarted",
         started,
         &server,
@@ -381,10 +473,10 @@ async fn exercise(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn active_carriers_outlive_idle_timeout_and_release_admission() -> Result<()> {
     timeout(Duration::from_secs(90), async {
-        for h3 in [false, true] {
+        for route in [LoadRoute::H2, LoadRoute::H3] {
             // Preserve the former eight-flow aggregate rate (10 MiB/s) while
             // checking 32 sessions. Release measurements retain 64 KiB blocks.
-            exercise(h3, 12, 1, 32, 16 * 1024, false).await?;
+            exercise(route, 12, 1, 32, 16 * 1024, false).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -392,9 +484,7 @@ async fn active_carriers_outlive_idle_timeout_and_release_admission() -> Result<
     .context("active-flow lifecycle test timed out")?
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "manual release-mode long run; requires ps and lsof"]
-async fn long_running_carrier_resources() -> Result<()> {
+fn soak_parameters() -> Result<(u64, usize)> {
     ensure!(
         !cfg!(debug_assertions),
         "run long resource measurement with --release"
@@ -415,9 +505,36 @@ async fn long_running_carrier_resources() -> Result<()> {
         (1..=128).contains(&concurrency),
         "soak concurrency must be between 1 and 128"
     );
+    Ok((seconds, concurrency))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual release-mode automatic path endurance test with ps and lsof"]
+async fn long_running_automatic() -> Result<()> {
+    let (seconds, concurrency) = soak_parameters()?;
+    timeout(
+        Duration::from_secs(seconds + 240),
+        exercise(LoadRoute::Auto, seconds, 1, concurrency, 64 * 1024, true),
+    )
+    .await
+    .context("automatic path endurance test timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual release-mode long run; requires ps and lsof"]
+async fn long_running_carrier_resources() -> Result<()> {
+    let (seconds, concurrency) = soak_parameters()?;
     timeout(Duration::from_secs(seconds * 4 + 240), async {
-        exercise(false, (seconds / 3).max(1), 3, concurrency, 64 * 1024, true).await?;
-        exercise(true, seconds, 3, concurrency, 64 * 1024, true).await?;
+        exercise(
+            LoadRoute::H2,
+            (seconds / 3).max(1),
+            3,
+            concurrency,
+            64 * 1024,
+            true,
+        )
+        .await?;
+        exercise(LoadRoute::H3, seconds, 3, concurrency, 64 * 1024, true).await?;
         Ok::<_, anyhow::Error>(())
     })
     .await

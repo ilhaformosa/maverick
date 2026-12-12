@@ -285,12 +285,17 @@ delivered all 5,000 to the target and returned all 5,000 to the application.
 This was one low-delay run with no injected loss. Local queue counts do
 not establish delivery by themselves.
 
+The current fixture runs fixed H2, fixed H3 and automatic in that order.
 Set `MAVERICK_MIXED_SECONDS` from 1 to 3600 for a longer run on each
-carrier. The default is five seconds. The test offers 1,000 datagrams per
+route. The default is five seconds. The test offers 1,000 datagrams per
 second, waits one extra second for replies and checks for invalid or
 duplicate payloads. It verifies one persistent UDP admission and alternates
 four concurrent small and large transfers twice per second. Report the
 actual send time and both endpoints' counts, including any missing replies.
+On a healthy dual server the automatic client must report H3 admissions
+for TCP and native H3 for UDP. Server packet drops apply to all QUIC
+traffic. Application loss is measured with independent message numbers
+at the target and the local application.
 
 The Unix CLI integration tests also exercise the following cases on both
 carriers. They use private files and only signal child processes they own.
@@ -430,6 +435,39 @@ used more memory on the one-client test and had a lower single-connection
 duplex median. The selected cap still permits more outstanding data per
 busy stream. Further increases need representative network and memory
 measurements. A bounded queue can still overflow.
+
+## Endurance and release of resources
+
+Use a trusted local release build. Supply `MAVERICK_CANDIDATE_CLI` for an
+installed executable. Both commands need `ps` and `lsof`. The test uses
+loopback and temporary files. Keep machine-specific resource output local.
+
+```sh
+MAVERICK_SOAK_SECONDS=90 MAVERICK_SOAK_CONCURRENCY=16 \
+  cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product soak::long_running_carrier_resources -- --ignored --exact --nocapture
+
+MAVERICK_SOAK_SECONDS=300 MAVERICK_SOAK_CONCURRENCY=1 \
+  cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product soak::long_running_automatic -- --ignored --exact --nocapture
+```
+
+The fixed test runs three H2 cycles at one third of the specified
+duration each, followed by three H3 cycles at the full duration each.
+The automatic test runs one continuous cycle at the specified duration
+on the dual listener. It checks the shutdown report against the server's
+admission count. In this healthy loopback setup, every automatic TCP
+connection must use H3. The separate selection tests cover H2 fallback.
+
+Each long connection offers 64 KiB every 100 ms in both directions.
+Another four short connections start roughly once per second. After
+verifying all long payloads, the fixture cancels a request, interrupts
+four others, checks eight new flows and waits for the server to release
+all request slots. A pooled H2 connection can retain one connection
+slot and its associated admission until idle expiry. Each cycle adds
+15 idle seconds. At the end, stop the client with an open request, verify
+target release, restart the client and transfer on eight fresh flows.
+Allow time for setup, checks and shutdown in addition to the load time.
 
 ## Starter compatibility
 

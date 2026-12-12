@@ -1,6 +1,7 @@
 //! Mixed application load. Observe packet loss at both endpoints without
 //! assuming a successful send means receipt. No private data in output.
 use super::native_udp::{packet, socks_udp};
+use super::soak::{LoadRoute, ObservedPair};
 use super::*;
 use tokio::net::UdpSocket;
 use tokio::time::{interval, sleep, MissedTickBehavior};
@@ -104,19 +105,12 @@ async fn concurrent_applications() -> Result<()> {
     );
     let count = duration * BURSTS_PER_SECOND * BURST;
     timeout(Duration::from_secs(60 + duration as u64 * 3), async {
-        for h3 in [false, true] {
+        for route in [LoadRoute::H2, LoadRoute::H3, LoadRoute::Auto] {
+            let h3 = route != LoadRoute::H2;
             let fixture = Fixture::for_transport(h3, 16)?;
             let dir = fixture.directory.path();
-            fixture.server_config_with_metrics(true)?;
-            let mut server = Cli::start(dir, "server", "server.yaml")?;
-            let address = server.ready(if h3 { SERVER_READY } else { H2_SERVER_READY }).await?;
-            let metrics = server.ready(METRICS_READY).await?;
-            fixture.client_config("client.yaml", address, true, Fault::None)?;
-            OpenOptions::new().append(true).open(dir.join("client.yaml"))?
-                .write_all(b"  udp_policy: allow_reliable\n")?;
-            let mut client = Cli::spawn(dir, "client", "client.yaml", &["--report","stats.json"], None)?;
-            let socks = client.ready(SOCKS_READY).await?;
-            let http = client.ready(HTTP_READY).await?;
+            let ObservedPair {server: _server, mut client, socks, http, metrics} =
+                soak::start_observed_pair(&fixture, route, true).await?;
             let ((uploads, replies, seconds), ()) = tokio::try_join!(datagrams(socks, count), parallel_tcp(socks, http, duration))?;
             soak::wait_for_drained(metrics, h3).await?;
             let state = soak::metrics(metrics).await?;
@@ -124,11 +118,12 @@ async fn concurrent_applications() -> Result<()> {
             let stats: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("stats.json"))?)?;
             let udp = &stats["udp"];
             ensure!(stats["tcp"]["flows_with_reply"] == 1 + 8 * duration);
+            ensure!(stats["tcp"][if h3 { "h3_admitted" } else { "h2_admitted" }] == 1 + 8 * duration);
             ensure!(stats["tcp"]["open_failures"] == 0 && udp["open_failures"] == 0);
             ensure!(udp[if h3 { "h3_native_admitted" } else { "h2_reliable_admitted" }] == 1);
             ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });
             println!("mixed_load {}", serde_json::json!({
-                "carrier":udp["last_session_carrier"], "tcp_replies":stats["tcp"]["flows_with_reply"], "sent":count, "send_seconds":seconds,
+                "configured":route.label(), "carrier":udp["last_session_carrier"], "tcp_replies":stats["tcp"]["flows_with_reply"], "sent":count, "send_seconds":seconds,
                 "local_received":udp["received"], "queued":udp["queued"], "queue_full":udp["queue_full"],
                 "h3_packet_queue_drops":state["h3_packet_queue_drops"],
                 "target_received":uploads, "returned":udp["target_replies"],

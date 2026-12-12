@@ -403,8 +403,8 @@ fn transport_config(tls: SslContextBuilder, limits: Limits) -> Result<quiche::Co
     config.set_initial_max_stream_data_bidi_local(65_536);
     config.set_initial_max_stream_data_bidi_remote(65_536);
     config.set_initial_max_stream_data_uni(4_096);
-    config.set_max_connection_window(2 * 1024 * 1024);
-    config.set_max_stream_window(1024 * 1024);
+    config.set_max_connection_window(4 * 1024 * 1024);
+    config.set_max_stream_window(2 * 1024 * 1024);
     config.set_initial_max_streams_bidi(1);
     config.set_initial_max_streams_uni(3);
     config.set_disable_active_migration(true);

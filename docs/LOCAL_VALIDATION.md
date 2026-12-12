@@ -60,8 +60,9 @@ the relative performance of the two carriers on a real network.
 
 - `MAVERICK_RTT_MS` selects a comma-separated sequence of 1–200 ms RTTs.
   Repeat an entry to take independent samples.
-- `MAVERICK_DELAY_MIB` selects 1–8 MiB per direction, default 2. Each flow
-  has a 30 second deadline. Use shorter transfers for very slow paths.
+- `MAVERICK_DELAY_MIB` selects 1–32 MiB per direction, default 2. Use a
+  larger transfer to measure sustained rates after the initial ramp-up.
+  Each flow has a 30-second deadline. Use shorter transfers for slow paths.
 - `MAVERICK_DROP_EVERY` drops every Nth datagram across the two directions
   (N at least 20). Zero disables loss. Only H3 runs with injected loss.
   This is deterministic packet loss, not an Internet loss distribution.
@@ -95,7 +96,9 @@ For 8 MiB at 100 ms, three-sample medians were 17.70 / 16.97 Mbit/s
 was unusually slow (12.65 Mbit/s). Three further samples ranged from
 47.05 to 49.35 Mbit/s. These short runs do not establish tail reliability.
 
-Use the 1 MiB stream and 2 MiB connection caps for development. The QUIC
+The first change used 1 MiB per stream and 2 MiB per connection.
+[Larger transfers and concurrent clients](#choosing-the-final-receive-window)
+informed the subsequent choice of 2 MiB and 4 MiB. The QUIC
 library grows credit with consumption. More outstanding data can increase
 memory use on busy connections. The initial allowance, the one-request
 model, application channel limits, native UDP limits and transport selection
@@ -143,6 +146,40 @@ more frames during the delay. The unshaped control medians for the two
 builds were 7.8 / 4.5 ms (H2) and 17.1 / 14.7 ms (H3). All samples used
 the corrected benchmark and 1 MiB stream cap. This verifies the cost of
 sequential waiting. It does not demonstrate a privacy benefit.
+
+A second comparison used five interleaved runs of each scenario per
+carrier, alternating carrier and scenario order. Each process ran three
+1 MiB echoes directly and three through SOCKS, with one flow per batch.
+All 480 echoes passed. First-byte and total times are medians of the
+five per-process p50s. Echo rates are median verified MiB/s. CPU is the
+median user plus system time in milliseconds for the **whole child
+process**, including startup, direct controls, server and client. It
+comes from the change in `getrusage(RUSAGE_CHILDREN)` around each
+invocation, with no other children of that measurement process. All
+measurements used mode `auto` with a fixed carrier.
+
+| Client batching comparison | First byte (ms) | Total (ms) | Echo MiB/s | Process CPU (ms) |
+|---|---:|---:|---:|---:|
+| H2 before, client shaping | 46.81 | 1438.37 | 0.69 | 220.83 |
+| H2 after, client shaping | 25.96 | 48.45 | 20.51 | 61.54 |
+| H3 before, client shaping | 49.56 | 1445.47 | 0.69 | 514.81 |
+| H3 after, client shaping | 24.25 | 54.89 | 17.90 | 146.15 |
+
+With shaping disabled the corresponding before/after medians were 4.45 /
+4.67 ms for H2 and 15.47 / 13.74 ms for H3. The initially measured
+improvement persists in package `b18ecf9`. Each cell below is H2 / H3.
+
+| Shaping enabled on | First byte (ms) | Total (ms) | Echo MiB/s | Process CPU (ms) |
+|---|---:|---:|---:|---:|
+| Neither | 3.40 / 1.60 | 6.32 / 10.31 | 144.75 / 87.28 | 65.12 / 123.82 |
+| Client | 27.01 / 23.82 | 49.89 / 54.77 | 20.09 / 18.06 | 65.76 / 133.95 |
+| Server | 2.59 / 1.67 | 4.79 / 11.06 | 152.80 / 78.67 | 64.10 / 133.47 |
+| Both | 26.61 / 24.03 | 48.25 / 55.87 | 20.64 / 17.82 | 61.37 / 145.73 |
+
+The batch timer affects client uploads. Server shaping uses its own
+padding rules. Short local runs can change order with scheduling, so a
+faster server-only sample is insufficient evidence of a speedup.
+Client shaping still adds visible delay. Leave it disabled by default.
 
 ## Many small transfers
 
@@ -298,6 +335,101 @@ both directions and ends after both endpoints verify all bytes and EOF.
 The resource samples describe the server just before and after transfer.
 Subtract cumulative CPU seconds. Resident memory samples cannot establish
 a peak or a hard memory bound.
+
+### Packaged H3 results after the queue change
+
+The macOS arm64 development archive at `b18ecf9` supplied both endpoints.
+At 100 ms RTT, the six 8 MiB uploads ranged from 30.18 to 32.00 Mbit/s
+(median 31.71) and the downloads from 29.77 to 31.27 (median 31.08).
+No overflow was reported in the twelve samples. The short 2 MiB series
+at 20, 50, 100, 150 and 200 ms also reported zero overflows in ten samples.
+
+Using 1 MiB per direction, the 100 ms sample without intentional loss
+reached 11.79 / 11.25 Mbit/s. Dropping every 200th, 100th or 50th
+packet produced 7.53 / 6.57, 3.52 / 4.40 and 1.68 / 2.08 Mbit/s.
+All 30 transfers with injected loss across the five RTTs completed
+without a server queue overflow. Higher queue capacity did not remove
+the cost of actual packet loss. These are individual measurements,
+and variation can be significant even on the same machine.
+
+The duplex comparison used five complete trials per build, alternating
+the order of the four builds. Other local tests were running. Rates are
+medians in Mbit/s. Server CPU is the median change in cumulative CPU
+milliseconds over a transfer. Memory is median resident KiB sampled at
+the end. Each cell gives the one-connection and four-connection results.
+
+| Build | Combined rate | Server CPU | Server memory |
+|---|---:|---:|---:|
+| Original `f9f8941` | 5.45 / 21.45 | 590 / 650 | 11,360 / 13,840 |
+| Original with only the 1 MiB stream and 2 MiB connection caps | 57.82 / 140.43 | 490 / 450 | 14,352 / 20,048 |
+| Package `241f6f3`, 64 packets | 53.28 / 155.06 | 500 / 430 | 14,320 / 20,720 |
+| Package `b18ecf9`, 256 packets | 63.02 / 167.94 | 450 / 420 | 14,144 / 19,184 |
+
+The window-only comparison isolates the change in flow control. The
+package at `b18ecf9` includes other fixes too. Its five single-connection
+trials ranged from 57.22 to 64.94 Mbit/s, and its four-connection trials
+from 143.25 to 179.26. No server queue overflow was reported. An extra
+attempt at `241f6f3` produced a single-connection result and failed
+before reporting the four-connection result. That first run did not
+retain enough error detail to identify the cause. The incomplete pair
+is excluded from the timing table and remains a recorded failure.
+
+A follow-up interleaved ten more trials each for `241f6f3` and
+`b18ecf9`. All 20 one-connection and 20 four-connection transfers
+completed. One-connection rates ranged from 17.52 to 65.22 Mbit/s before
+the queue change and 47.21–65.79 Mbit/s after. The development package
+reported no overflows. Separate capacity trials did observe queue
+overflow with multiple connections.
+
+### Choosing the final receive window
+
+A second controlled comparison held the 256-packet queue and driver
+fixed at `b18ecf9`. Only two values varied. For stream caps of 1, 2 and
+4 MiB, the connection caps were 2, 4 and 8 MiB. Initial credit stayed
+at 64 KiB per stream and 128 KiB per connection. Builds were tested in
+alternating ascending and descending order. Other local tests ran on the
+same host. Use a separate Cargo target directory for each source tree
+to avoid picking up artifacts from a different checkout.
+
+Upload / download in Mbit/s, with no intentional loss. Each value is
+the median of four runs for 8 MiB or three runs for 32 MiB.
+
+| Data per direction | RTT | 1 MiB cap | 2 MiB cap | 4 MiB cap |
+|---|---:|---:|---:|---:|
+| 8 MiB | 50 ms | 54.86 / 55.65 | 76.54 / 69.78 | 75.39 / 68.18 |
+| 8 MiB | 100 ms | 29.97 / 28.41 | 40.90 / 37.91 | 41.20 / 38.87 |
+| 8 MiB | 200 ms | 15.77 / 15.16 | 21.68 / 20.20 | 21.62 / 20.59 |
+| 32 MiB | 50 ms | 64.21 / 64.17 | 105.49 / 109.35 | 141.38 / 137.93 |
+| 32 MiB | 100 ms | 34.48 / 34.11 | 58.24 / 55.68 | 79.88 / 80.47 |
+| 32 MiB | 200 ms | 18.46 / 17.85 | 30.90 / 29.89 | 39.66 / 43.78 |
+
+All 126 one-way H3 transfers completed. One 32 MiB download with a
+4 MiB cap at 50 ms recorded 164 server queue drops. Upload rates in
+that cell ranged from 62.34 to 142.12 Mbit/s. A large median can hide
+substantial variation.
+
+For simultaneous upload and download, each cap had six trials per
+connection count. Each cell gives one / four connections. Rates, process
+CPU and memory are medians. Drops are packet totals across trials.
+
+| Stream cap | Combined Mbit/s | Server CPU (ms) | Server memory after (KiB) | Server queue drops |
+|---|---:|---:|---:|---:|
+| 1 MiB | 62.25 / 157.58 | 505 / 430 | 13,904 / 19,240 | 0 / 124 |
+| 2 MiB | 63.74 / 173.83 | 545 / 470 | 17,288 / 23,120 | 0 / 339 |
+| 4 MiB | 57.75 / 186.66 | 570 / 445 | 19,464 / 23,232 | 166 / 0 |
+
+Four of the 36 duplex trials recorded drops, including one four-client
+run with the 2 MiB cap. All completed. Each cap passed the separate
+slow-reader isolation, cancellation, changing-path and 32-flow checks.
+
+**Use 2 MiB per stream and 4 MiB per connection.** This improves
+one-way transfer at all three delays while keeping the best observed
+single-connection duplex median. The largest cap helped 32 MiB transfers
+and four simultaneous connections. It offered little benefit at 8 MiB,
+used more memory on the one-client test and had a lower single-connection
+duplex median. The selected cap still permits more outstanding data per
+busy stream. Further increases need representative network and memory
+measurements. A bounded queue can still overflow.
 
 ## Starter compatibility
 

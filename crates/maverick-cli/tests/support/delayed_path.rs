@@ -164,7 +164,7 @@ async fn compare_delayed_paths() -> Result<()> {
         .map(|s| s.parse::<usize>())
         .transpose()?
         .unwrap_or(2);
-    ensure!((1..=8).contains(&mib), "transfer size outside 1..=8 MiB");
+    ensure!((1..=32).contains(&mib), "transfer size outside 1..=32 MiB");
     for rtt in times.split(',') {
         let rtt = rtt.parse::<u64>()?;
         ensure!((1..=200).contains(&rtt), "RTT outside 1..=200 ms");

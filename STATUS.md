@@ -10,7 +10,9 @@ historical evidence; a result applies to its tested revision and workload.
 
 The development CLI compares matched direct and SOCKS workloads. The smoke
 test checks that the server rejected a client hello. The QUIC receive window
-can grow on active connections. The server can hold a burst of up to 256
+can grow to 2 MiB per stream and 4 MiB per connection. Initial credit is
+unchanged. See the [window comparison](docs/LOCAL_VALIDATION.md#choosing-the-final-receive-window).
+The server can hold a burst of up to 256
 QUIC packets per connection and processes up to 64 per turn. Its optional
 [local metrics](CONFIG.md#metrics) count queue overflow.
 Opt-in H2 and H3 TCP uploads collect frames

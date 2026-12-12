@@ -147,8 +147,15 @@ candidate_metadata_fingerprint() {
     return 1
   case "$(uname -s)" in
     Darwin)
-      find "$fingerprint_root" -mindepth 1 \
-        -exec stat -f '%d:%i:%u:%g:%p:%z:%m:%c:%N' {} + |
+      # Match stat -f '%d:%i:%u:%g:%p:%z:%m:%c:%N' in a single pass.
+      # lstat preserves the link itself. Keep mode in octal and times in seconds.
+      find "$fingerprint_root" -mindepth 1 -print0 |
+        LC_ALL=C perl -0ne '
+          chomp;
+          my @s = lstat($_) or die "cannot inspect candidate input\n";
+          printf "%d:%d:%d:%d:%o:%d:%d:%d:%s\n", @s[0,1,4,5,2,7,9,10], $_
+            or die "cannot write candidate metadata\n";
+        ' |
         LC_ALL=C sort | shasum -a 256 | awk '{print $1}'
       ;;
     Linux)

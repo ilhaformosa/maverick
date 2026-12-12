@@ -1196,6 +1196,21 @@ client shutdown. All counters must drain after shutdown.
 
 ## Package and workflow checks
 
+At `becb654` the four local groups reported 1,390 passing executions
+and 28 ignored entries, including feature combinations. The local Apple
+Silicon archive passed both native smoke checks. The Chinese and packaged
+English exercises restored a generated client file byte for byte. The
+installed 1.3.3 comparison passed all 30 cases. These checks used a
+developer-built package. Independent installation remains open.
+
+The isolated candidate group spent most of its 384 seconds inspecting
+the build tree before and after the tests. On the same local tree a
+single macOS scan took 162.12 seconds with `stat` and 2.90 seconds with
+streamed Perl `lstat`. Both produced the same digest. The check retains
+device, inode, user, group, mode, size, modification time, change time
+and path. It also checks the registry and product source as before.
+Linux retains its existing command. Savings depend on tree size.
+
 At `6149633`, after the transfer and load changes, the local four-group
 check took 595 seconds. Product, rustls, H3 and the isolated candidate
 reported 854, 153, 366 and 14 passes. The 1,387 passes and 26 ignored

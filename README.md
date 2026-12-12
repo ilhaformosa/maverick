@@ -1,5 +1,7 @@
 # Maverick
 
+[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
+
 Maverick is an experimental Rust privacy proxy for TCP and UDP. The project
 makes no production-readiness, anonymity, censorship-resistance or
 browser-equivalence claim.
@@ -183,19 +185,28 @@ compare equal direct and proxied echo workloads. Add `--quiche-h3` for
 fixed H3 in a full build. See [timing definitions, delay experiments and
 local results](docs/LOCAL_VALIDATION.md).
 
-For normal development:
+### Choose a development check
 
-```sh
-./scripts/check.sh
-```
+For quick feedback after a CLI or configuration edit, run
+`./scripts/check.sh quick`. It checks formatting, the full-build CLI,
+configuration handoff, H2/H3 smoke, imported-profile transfers, a local
+diagnostic report and one automatic SDK example. This is an opt-in
+shortcut for iteration. All required checks remain in place.
 
-For default-product-only changes, `./scripts/local-harness.sh` is the smaller
-entry. The complete shared check also covers the rustls compatibility matrix,
-configured H3 path and retained quiche candidate checks; it already includes
-the product harness. Use `./scripts/check.sh h3` (or `product`, `rustls`,
-`quiche-candidate`) while iterating, then the complete entry for changes
-spanning those paths. It requires existing Rust, C/C++ build and shell tools,
-including `jq`, `rg` and `shellcheck`; it does not install tools.
+| Scope | Command |
+|---|---|
+| Default product, SDK packet adapter and release gate regressions | `./scripts/check.sh product` |
+| Minimal H2 with rustls | `./scripts/check.sh rustls` |
+| H3, automatic and shared UDP integration | `./scripts/check.sh h3` |
+| Historical QUIC candidate | `./scripts/check.sh quiche-candidate` |
+| All four groups above | `./scripts/check.sh` |
+| Local dependency policy using cached advisories | `./scripts/security-dependency-inventory.sh --offline` |
+| Controlled performance and endurance runs | [Manual release-mode checks](docs/LOCAL_VALIDATION.md) |
+
+Use the complete entry for changes spanning those paths. The product
+group already runs `./scripts/local-harness.sh` and the local smoke test.
+These scripts require existing Rust, C/C++ build and shell tools,
+including `jq`, `rg` and `shellcheck`. They do not install tools.
 
 The same entry runs in CI, which also retains native release archive, SBOM,
 upgrade/rollback and CodeQL checks. Linux and macOS run in parallel. Long

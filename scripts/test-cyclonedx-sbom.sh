@@ -67,7 +67,9 @@ assert_literal_absent() {
 
 [[ -x "$generator" && -x "$verifier" ]] || fail
 command -v jq >/dev/null 2>&1 || fail
-bash -n "$generator" "$verifier" "$0" >/dev/null 2>&1 || fail
+for script in "$generator" "$verifier" "$0"; do
+  bash -n "$script" >/dev/null 2>&1 || fail
+done
 
 private_tmp="$(mktemp -d /tmp/maverick-sbom-test.XXXXXX 2>/dev/null)" || fail
 chmod 0700 "$private_tmp" >/dev/null 2>&1 || fail

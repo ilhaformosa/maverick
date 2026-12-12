@@ -122,6 +122,7 @@ active_docs=(
   docs/END_TO_END_PROTECTION.md
   docs/INTEGRATION.md
   docs/LOCAL_VALIDATION.md
+  docs/QUICKSTART.zh-CN.md
   docs/releases/v1.3.2.manifest
   docs/releases/v1.3.3.manifest
   docs/DEPLOYMENT.md
@@ -143,7 +144,7 @@ rg -q "$active_privacy_pattern" \
   AGENTS.md README.md STATUS.md ROADMAP.md CONFIG.md THREAT_MODEL.md SECURITY.md \
   docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md "$release_note" \
   docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt \
-  docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/DEPLOYMENT.md deploy/maverick.service \
+  docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/QUICKSTART.zh-CN.md docs/DEPLOYMENT.md deploy/maverick.service \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \
   scripts/build-pilot.sh scripts/verify-download.sh scripts/generate-cyclonedx-sbom.sh \

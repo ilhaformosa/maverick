@@ -6,21 +6,21 @@ use tokio::net::UdpSocket;
 use tokio::time::{interval, sleep, MissedTickBehavior};
 
 const BURST: usize = 10;
-const DATAGRAMS: usize = 5000;
+const BURSTS_PER_SECOND: usize = 100;
 
-async fn datagrams(proxy: SocketAddr) -> Result<(usize, usize, f64)> {
+async fn datagrams(proxy: SocketAddr, count: usize) -> Result<(usize, usize, f64)> {
     let (control, app) = socks_udp(proxy).await?;
     let destination = UdpSocket::bind("127.0.0.1:0").await?;
     let addr = destination.local_addr()?;
     let mut target = [0; 128];
     let mut local = [0; 128];
-    let mut uploads = vec![false; DATAGRAMS];
-    let mut replies = vec![false; DATAGRAMS];
+    let mut uploads = vec![false; count];
+    let mut replies = vec![false; count];
     let send = async {
-        let mut ticks = interval(Duration::from_millis(10));
+        let mut ticks = interval(Duration::from_millis(1000 / BURSTS_PER_SECOND as u64));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let started = Instant::now();
-        for first in (0..DATAGRAMS).step_by(BURST) {
+        for first in (0..count).step_by(BURST) {
             ticks.tick().await;
             for seq in first..first + BURST {
                 app.send(&packet(addr, &(seq as u32).to_be_bytes())).await?;
@@ -38,7 +38,7 @@ async fn datagrams(proxy: SocketAddr) -> Result<(usize, usize, f64)> {
                 let (n, peer) = received?;
                 ensure!(n == 4, "changed UDP upload");
                 let seq = u32::from_be_bytes(target[..4].try_into()?) as usize;
-                ensure!(seq < DATAGRAMS && !uploads[seq], "invalid or duplicate upload");
+                ensure!(seq < count && !uploads[seq], "invalid or duplicate upload");
                 uploads[seq] = true;
                 destination.send_to(&target[..n], peer).await?;
             }
@@ -46,7 +46,7 @@ async fn datagrams(proxy: SocketAddr) -> Result<(usize, usize, f64)> {
                 let n = received?;
                 ensure!(n == 14 && local[..n] == packet(addr, &local[10..14]), "invalid SOCKS reply");
                 let seq = u32::from_be_bytes(local[10..14].try_into()?) as usize;
-                ensure!(seq < DATAGRAMS && uploads[seq] && !replies[seq], "invalid or duplicate reply");
+                ensure!(seq < count && uploads[seq] && !replies[seq], "invalid or duplicate reply");
                 replies[seq] = true;
             }
         }
@@ -57,11 +57,15 @@ async fn datagrams(proxy: SocketAddr) -> Result<(usize, usize, f64)> {
     Ok((uploads.iter().filter(|&&v| v).count(), delivered, elapsed))
 }
 
-async fn parallel_tcp(socks: SocketAddr, http: SocketAddr) -> Result<()> {
+async fn parallel_tcp(socks: SocketAddr, http: SocketAddr, seconds: usize) -> Result<()> {
     let target = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
     let mut held = http_connect(http, target.local_addr()?).await?;
     let mut peer = target.accept().await?.0;
-    for i in 0..10 {
+    let mut ticks = interval(Duration::from_millis(500));
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    for round in 0..seconds * 2 {
+        ticks.tick().await;
+        let i = round as u8;
         held.write_u8(i).await?;
         ensure!(peer.read_u8().await? == i);
         peer.write_u8(i).await?;
@@ -73,7 +77,6 @@ async fn parallel_tcp(socks: SocketAddr, http: SocketAddr) -> Result<()> {
             if i % 2 == 0 { 1024 * 1024 } else { 4096 },
         )
         .await?;
-        sleep(Duration::from_millis(400)).await;
     }
     held.shutdown().await?;
     ensure!(peer.read(&mut [0]).await? == 0);
@@ -86,7 +89,17 @@ async fn parallel_tcp(socks: SocketAddr, http: SocketAddr) -> Result<()> {
 #[ignore = "release-mode mixed TCP and UDP measurements"]
 async fn concurrent_applications() -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");
-    timeout(Duration::from_secs(60), async {
+    let duration = std::env::var("MAVERICK_MIXED_SECONDS")
+        .ok()
+        .map(|value| value.parse::<usize>())
+        .transpose()?
+        .unwrap_or(5);
+    ensure!(
+        (1..=3600).contains(&duration),
+        "use 1 to 3600 seconds per carrier"
+    );
+    let count = duration * BURSTS_PER_SECOND * BURST;
+    timeout(Duration::from_secs(60 + duration as u64 * 3), async {
         for h3 in [false, true] {
             let fixture = Fixture::for_transport(h3, 16)?;
             let dir = fixture.directory.path();
@@ -100,15 +113,17 @@ async fn concurrent_applications() -> Result<()> {
             let mut client = Cli::spawn(dir, "client", "client.yaml", &["--report","stats.json"], None)?;
             let socks = client.ready(SOCKS_READY).await?;
             let http = client.ready(HTTP_READY).await?;
-            let ((uploads, replies, seconds), ()) = tokio::try_join!(datagrams(socks), parallel_tcp(socks, http))?;
+            let ((uploads, replies, seconds), ()) = tokio::try_join!(datagrams(socks, count), parallel_tcp(socks, http, duration))?;
             soak::wait_for_drained(metrics, h3).await?;
             client.stop("-TERM").await?;
             let stats: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("stats.json"))?)?;
             let udp = &stats["udp"];
-            ensure!(stats["tcp"]["flows_with_reply"] == 41);
+            ensure!(stats["tcp"]["flows_with_reply"] == 1 + 8 * duration);
+            ensure!(stats["tcp"]["open_failures"] == 0 && udp["open_failures"] == 0);
+            ensure!(udp[if h3 { "h3_native_admitted" } else { "h2_reliable_admitted" }] == 1);
             ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });
             println!("mixed_load {}", serde_json::json!({
-                "carrier":udp["last_session_carrier"], "sent":DATAGRAMS, "send_seconds":seconds,
+                "carrier":udp["last_session_carrier"], "tcp_replies":stats["tcp"]["flows_with_reply"], "sent":count, "send_seconds":seconds,
                 "local_received":udp["received"], "queued":udp["queued"], "queue_full":udp["queue_full"],
                 "target_received":uploads, "returned":udp["target_replies"],
                 "local_sent":udp["delivered_to_socket"], "app_received":replies

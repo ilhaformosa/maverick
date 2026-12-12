@@ -592,8 +592,10 @@ maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.js
 
 Use applications that explicitly target this local listener. Stop with
 Control-C, or SIGTERM on Unix. On clean shutdown, `--report` writes a new
-owner-only JSON file on Unix. Use a writable destination that does not
-already exist. No file is written by default. Forced termination can leave
+owner-only JSON file on Unix. Startup rejects a missing directory or an
+occupied destination. Use a writable directory. Actual write permissions
+and disk space still matter at shutdown. No file is written by default.
+Forced termination can leave
 no report. This feature has no upload, traffic probes or background checks.
 
 The report contains fixed categories, software version, OS family, counters

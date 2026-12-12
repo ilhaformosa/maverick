@@ -1842,6 +1842,18 @@ fn parse_rotation_timestamp(value: &str) -> Result<OffsetDateTime> {
     OffsetDateTime::parse(value, &Rfc3339).context("parse RFC3339 rotation timestamp")
 }
 
+fn check_output_parent(output: &Path) -> Result<()> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    anyhow::ensure!(
+        parent.is_dir(),
+        "output parent must be an existing directory"
+    );
+    Ok(())
+}
+
 fn write_private_file(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> Result<()> {
     let path = path.as_ref();
     let mut options = fs::OpenOptions::new();

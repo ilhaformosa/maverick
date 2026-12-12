@@ -181,6 +181,19 @@ async fn privacy_scope_and_report_destination_are_checked_offline() -> Result<()
     )
     .await?;
     ensure!(fs::read_to_string(tmp.path().join("report.json"))? == "original");
+    expect_check_error(
+        tmp.path(),
+        &[
+            "client",
+            "-c",
+            "client.yaml",
+            "--report",
+            "absent/report.json",
+        ],
+        "output parent must be an existing directory",
+    )
+    .await?;
+    ensure!(!tmp.path().join("absent").exists());
     Ok(())
 }
 

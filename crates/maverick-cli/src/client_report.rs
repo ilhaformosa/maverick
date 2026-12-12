@@ -1,6 +1,6 @@
 //! Only allowlisted values enter the optional JSON file. Do not serialize
 //! ClientConfig, log lines, private paths or errors into this report.
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, Result};
 use maverick_client::diagnostics::{ConnectionSnapshot, OpenFailure};
 use maverick_client::transport::{TransportKind, UdpRoute};
 use maverick_client::udp_session::UdpCarrier;
@@ -38,12 +38,12 @@ pub(super) fn print_privacy(config: &ClientConfig) {
 }
 
 pub(super) fn template(path: &Path, config: &ClientConfig) -> Result<Value> {
-    ensure!(
-        !path
-            .try_exists()
-            .context("cannot inspect diagnostic report destination")?,
-        "diagnostic report already exists, choose a new file"
-    );
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => bail!("diagnostic report already exists, choose a new file"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => bail!("cannot inspect diagnostic report destination"),
+    }
+    super::check_output_parent(path)?;
     let (route, _) = super::check_config::client_policy(config)?;
     Ok(json!({
         "schema": 1,

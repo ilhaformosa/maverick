@@ -428,15 +428,7 @@ fn check_destination(output: &Path) -> Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err).context("cannot inspect output path"),
     }
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    anyhow::ensure!(
-        parent.is_dir(),
-        "output parent must be an existing directory"
-    );
-    Ok(())
+    super::check_output_parent(output)
 }
 
 fn import_config_uri(uri: &str, dry_run: bool, output: Option<&Path>) -> Result<()> {

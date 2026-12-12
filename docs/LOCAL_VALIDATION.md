@@ -221,6 +221,13 @@ delivered all 5,000 to the target and returned all 5,000 to the application.
 This was one low-delay run with no injected loss. Local queue counts do
 not establish delivery by themselves.
 
+Set `MAVERICK_MIXED_SECONDS` from 1 to 3600 for a longer run on each
+carrier. The default is five seconds. The test offers 1,000 datagrams per
+second, waits one extra second for replies and checks for invalid or
+duplicate payloads. It verifies one persistent UDP admission and alternates
+four concurrent small and large transfers twice per second. Report the
+actual send time and both endpoints' counts, including any missing replies.
+
 The Unix CLI integration tests also exercise the following cases on both
 carriers. They use private files and only signal child processes they own.
 

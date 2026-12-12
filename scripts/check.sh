@@ -10,6 +10,17 @@ elif ! command -v cargo >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; th
 fi
 
 case "${1:-all}" in
+  quick)
+    echo "==> development feedback only (full checks remain separate)"
+    cargo fmt --all -- --check
+    cargo test --locked -p maverick-cli --features experimental-h3 \
+      --bin maverick --test user_smoke --test config_handoff
+    cargo test --locked -p maverick-cli --features experimental-h3 \
+      --test h3_product -- generated_config:: client_report::
+    cargo run --quiet --locked -p maverick-sdk --features experimental-h3 \
+      --example connector_loopback -- auto allow_reliable
+    echo "quick development checks OK"
+    ;;
   product) exec ./scripts/local-harness.sh ;;
   rustls) exec ./scripts/check-rustls.sh ;;
   h3) exec ./scripts/check-h3.sh ;;
@@ -17,11 +28,16 @@ case "${1:-all}" in
   all)
     for check in product rustls h3 quiche-candidate; do
       echo "==> $check"
-      ./scripts/check.sh "$check"
+      started=$SECONDS
+      result=0
+      ./scripts/check.sh "$check" || result=$?
+      printf '==> %s exit=%d elapsed=%ds\n' "$check" "$result" "$((SECONDS - started))"
+      if [[ "$result" -ne 0 ]]; then exit "$result"; fi
     done
+    exit 0
     ;;
   *)
-    echo "usage: $0 [all|product|rustls|h3|quiche-candidate]" >&2
+    echo "usage: $0 [quick|all|product|rustls|h3|quiche-candidate]" >&2
     exit 2
     ;;
 esac

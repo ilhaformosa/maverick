@@ -70,6 +70,15 @@ For a running client, use `maverick client --diagnose-udp -c client.yaml` in
 1.2.1 to see which SOCKS UDP carrier was admitted and whether
 the client received a reply from the target. [Read the diagnostic fields](CONFIG.md#observe-socks-udp-sessions).
 
+In a development build, inspect the scope of protection with
+`maverick check-config --kind client -c client.yaml --privacy --explain`.
+For connection troubleshooting, add `--diagnose-tcp` or
+`--report summary.json` to the client command. Stop cleanly to write the
+[local summary](CONFIG.md#local-connection-report). It separates configured
+preferences, admitted connections and observed replies. Normal logs can
+include private information. The CLI leaves system-wide routing and DNS
+unchanged.
+
 Generation creates matching credentials in owner-only files. `version` reports
 compiled support, not remote connectivity. The `experimental-h3` feature name
 is retained for source compatibility.

@@ -1,0 +1,99 @@
+//! Only allowlisted values enter the optional JSON file. Do not serialize
+//! ClientConfig, log lines, private paths or errors into this report.
+use anyhow::{ensure, Context, Result};
+use maverick_client::diagnostics::{ConnectionSnapshot, OpenFailure};
+use maverick_client::transport::{TransportKind, UdpRoute};
+use maverick_client::udp_session::UdpCarrier;
+use maverick_core::{ClientConfig, Mode};
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn dns_listener(config: &ClientConfig) -> bool {
+    config.local.dns.as_ref().is_some_and(|dns| dns.enabled)
+}
+
+fn client_shaping(config: &ClientConfig) -> bool {
+    config.mode != Mode::Stable && config.advanced.shaping.enabled
+}
+
+pub(super) fn print_privacy(config: &ClientConfig) {
+    println!("scope: applications using the configured local listeners only");
+    println!("system-wide routing and DNS: unchanged");
+    println!("local UDP DNS relay configured: {}", dns_listener(config));
+    println!("target names sent to the proxy: resolved at the server");
+    println!("DNS already performed by applications: outside the tunnel");
+    println!("actual application DNS path: unverified (offline)");
+    println!("server visibility: target addresses and any plaintext application data");
+    if config.advanced.end_to_end.is_some() {
+        println!("intermediary: inner TLS required, timing, volume and origin name remain visible");
+    } else if config.advanced.tls_terminating_fronting_enabled() {
+        println!("intermediary: provider can read tunnel contents");
+    }
+    println!("encrypted ClientHello: unavailable");
+    println!(
+        "client shaping enabled for this mode: {}",
+        client_shaping(config)
+    );
+    println!("peer mode agreement: unverified");
+}
+
+pub(super) fn template(path: &Path, config: &ClientConfig) -> Result<Value> {
+    ensure!(
+        !path
+            .try_exists()
+            .context("cannot inspect diagnostic report destination")?,
+        "diagnostic report already exists, choose a new file"
+    );
+    let (route, _) = super::check_config::client_policy(config)?;
+    Ok(json!({
+        "schema": 1,
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "compiled_h3":cfg!(feature="experimental-h3"),
+        "configured": {
+            "tcp_route":route,
+            "udp_allowed":UdpRoute::configured(config).allowed(),
+            "tls_key_exchange":config.advanced.tls_key_exchange.as_str(),
+            "local_dns_relay":dns_listener(config),
+            "system_routing_changed":false,
+            "application_dns_path":"unverified",
+            "client_shaping":client_shaping(config),
+        }
+    }))
+}
+
+pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -> Result<()> {
+    report["tcp"] = json!({
+        "h2_admitted":stats.tcp_h2, "h3_admitted":stats.tcp_h3,
+        "websocket_admitted":stats.tcp_websocket,
+        "flows_with_reply":stats.tcp_with_reply,
+        "open_failures":stats.tcp_open_failures,
+        "last_admitted_carrier":stats.last_tcp_carrier.map(TransportKind::as_str),
+        "last_setup_ms":stats.last_tcp_setup.map(|d|d.as_millis()),
+        "last_failure":stats.last_tcp_failure.map(OpenFailure::as_str)
+    });
+    let udp = stats.socks_udp;
+    report["udp"] = json!({
+        "h2_legacy_admitted":stats.udp_h2_legacy,
+        "h2_reliable_admitted":stats.udp_h2_reliable,
+        "h3_native_admitted":stats.udp_h3_native,
+        "last_session_carrier":stats.last_udp_carrier.map(|v|match v {
+            UdpCarrier::H2Reliable => "h2_reliable",
+            UdpCarrier::H3Native => "h3_native",
+        }),
+        "open_failures":stats.udp_open_failures,
+        "last_failure":stats.last_udp_failure.map(OpenFailure::as_str),
+        "received":udp.received, "queued":udp.queued,
+        "oversize":udp.oversize, "queue_full":udp.queue_full,
+        "session_limit":udp.session_limit, "session_closed":udp.session_closed,
+        "target_replies":udp.target_replies,
+        "delivered_to_socket":udp.delivered_to_socket, "reply_oversize":udp.reply_oversize,
+        "last_first_reply_ms":udp.last_first_reply.map(|d|d.as_millis())
+    });
+    report["automatic_selection"] = json!({
+        "h3_unavailable":stats.h3_unavailable,
+        "h3_cooldown_skips":stats.h3_cooldown_skips,
+        "h3_udp_unsupported":stats.h3_udp_unsupported,
+    });
+    super::write_private_file(path, serde_json::to_vec_pretty(&report)?)
+}

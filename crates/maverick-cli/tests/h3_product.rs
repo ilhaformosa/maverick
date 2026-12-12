@@ -26,6 +26,8 @@ const SOCKS_READY: &str = "Maverick SOCKS5 client listening";
 const HTTP_READY: &str = "Maverick HTTP CONNECT client listening";
 const METRICS_READY: &str = "Maverick local metrics listening";
 
+#[path = "support/client_report.rs"]
+mod client_report;
 #[path = "support/delayed_path.rs"]
 mod delayed_path;
 #[path = "support/h3_generated_config.rs"]

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod check_config;
+mod client_report;
 mod local;
 
 use std::env;
@@ -14,7 +15,6 @@ use anyhow::{Context, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::{Parser, Subcommand};
-use maverick_client::run_client;
 use maverick_core::config::{
     ClientAdvancedConfig, ClientServerConfig, LocalConfig, LogConfig, Socks5Config,
     TlsFingerprintMode,
@@ -55,6 +55,12 @@ enum Commands {
         /// Report the TLS leg, version, negotiated group and handshake type.
         #[arg(long)]
         diagnose_tls: bool,
+        /// Show only the carrier, setup duration and failure category for each TCP open.
+        #[arg(long)]
+        diagnose_tcp: bool,
+        /// Write a new private JSON summary on clean shutdown. Never replaces a file.
+        #[arg(long, value_name = "NEW_FILE")]
+        report: Option<PathBuf>,
     },
     /// Start the configured TLS proxy server.
     Server {
@@ -100,27 +106,7 @@ enum Commands {
         origin_ca: Option<PathBuf>,
     },
     /// Validate a client or server config file.
-    CheckConfig {
-        #[arg(short, long)]
-        config: PathBuf,
-        #[arg(long, value_parser = ["client", "server"])]
-        kind: String,
-        /// Explain the configured route, UDP behavior and compiled transports offline.
-        #[arg(long)]
-        explain: bool,
-        /// Check default config-file permissions and configured listener overlaps without binding.
-        #[arg(long)]
-        check_local: bool,
-        /// Load the configured server TLS certificate chain and matching private key offline.
-        #[arg(long)]
-        check_tls: bool,
-        /// Verify a staged public origin chain against a protected H2 client's inner TLS settings.
-        #[arg(long, conflicts_with = "check_tls")]
-        origin_cert: Option<PathBuf>,
-        /// Check the staged origin chain at this RFC3339 instant (explicit time zone).
-        #[arg(long, requires = "origin_cert", value_name = "RFC3339")]
-        at: Option<String>,
-    },
+    CheckConfig(check_config::Options),
     /// Compare a client and server YAML pair offline without printing private values.
     CheckPair {
         #[arg(long)]
@@ -274,17 +260,28 @@ async fn main() -> Result<()> {
             allow_loose_permissions,
             diagnose_udp,
             diagnose_tls,
+            diagnose_tcp,
+            report,
         } => {
             let cfg = read_client_config_for_start(&config, allow_loose_permissions)?;
-            init_tracing(&cfg.log.level, diagnose_udp, diagnose_tls);
-            run_client(cfg).await
+            check_config::require_cli_support(&cfg)?;
+            init_tracing(&cfg.log.level, diagnose_udp, diagnose_tls, diagnose_tcp);
+            let summary = report
+                .as_ref()
+                .map(|path| client_report::template(path, &cfg))
+                .transpose()?;
+            let snapshot = maverick_client::run_client_with_snapshot(cfg).await?;
+            if let (Some(path), Some(template)) = (report, summary) {
+                client_report::write(&path, template, snapshot)?;
+            }
+            Ok(())
         }
         Commands::Server {
             config,
             allow_loose_permissions,
         } => {
             let cfg = read_server_config_for_start(&config, allow_loose_permissions)?;
-            init_tracing(&cfg.log.level, false, false);
+            init_tracing(&cfg.log.level, false, false, false);
             run_server(cfg).await
         }
         Commands::GenUser { name } => {
@@ -377,39 +374,7 @@ async fn main() -> Result<()> {
             println!("wrote {GENERATED_CLIENT_CONFIG} and {GENERATED_SERVER_CONFIG}");
             Ok(())
         }
-        Commands::CheckConfig {
-            config,
-            kind,
-            explain,
-            check_local,
-            check_tls,
-            origin_cert,
-            at,
-        } => {
-            if explain || check_local || check_tls || origin_cert.is_some() {
-                return check_config::report(
-                    &config,
-                    &kind,
-                    explain,
-                    check_local,
-                    check_tls,
-                    origin_cert.as_deref(),
-                    check_time(at.as_deref())?,
-                );
-            }
-            match kind.as_str() {
-                "client" => {
-                    read_client_config(&config)?;
-                    println!("client config OK");
-                }
-                "server" => {
-                    read_server_config(&config)?;
-                    println!("server config OK");
-                }
-                _ => unreachable!(),
-            }
-            Ok(())
-        }
+        Commands::CheckConfig(options) => check_config::report(options),
         Commands::CheckPair { client, server, at } => {
             check_config::pair(&client, &server, check_time(at.as_deref())?)
         }
@@ -3001,10 +2966,16 @@ fn config_permission_warning(path: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn init_tracing(level: &str, diagnose_udp: bool, diagnose_tls: bool) {
+fn init_tracing(level: &str, diagnose_udp: bool, diagnose_tls: bool, diagnose_tcp: bool) {
     let filter = EnvFilter::try_from_default_env()
         .or_else(|_| EnvFilter::try_new(level))
         .unwrap_or_else(|_| EnvFilter::new("info"));
+    let tcp_filter = if diagnose_tcp {
+        "maverick::tcp_open=debug"
+    } else {
+        "maverick::tcp_open=off"
+    };
+    let filter = filter.add_directive(tcp_filter.parse().expect("static TCP log directive"));
     let udp_filter = if diagnose_udp {
         "maverick::socks_udp=debug"
     } else {

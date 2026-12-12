@@ -147,6 +147,56 @@ async fn expect_check_error(work: &Path, args: &[&str], message: &str) -> Result
 }
 
 #[tokio::test]
+async fn privacy_scope_and_report_destination_are_checked_offline() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let secret = SecretString::generate();
+    private_file(&tmp.path().join("client.yaml"), &client_yaml(&secret))?;
+    let output = cli(
+        tmp.path(),
+        &[
+            "check-config",
+            "--kind",
+            "client",
+            "-c",
+            "client.yaml",
+            "--privacy",
+        ],
+        None,
+    )
+    .await?;
+    ensure!(output.status.success() && output.stderr.is_empty());
+    let scope = std::str::from_utf8(&output.stdout)?;
+    ensure!(scope.contains("local UDP DNS relay configured: false"));
+    ensure!(scope.contains("actual application DNS path: unverified"));
+    ensure!(scope.contains("system-wide routing and DNS: unchanged"));
+    ensure!(!scope.contains("private") && !scope.contains(secret.expose_secret()));
+    private_file(&tmp.path().join("report.json"), "original")?;
+    expect_check_error(
+        tmp.path(),
+        &["client", "-c", "client.yaml", "--report", "report.json"],
+        "diagnostic report already exists, choose a new file",
+    )
+    .await?;
+    ensure!(fs::read_to_string(tmp.path().join("report.json"))? == "original");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_preflight_rejects_sdk_only_packet_runtime_before_listening() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let yaml = client_yaml(&SecretString::generate()) + "advanced:\n  experimental_tun: true\n";
+    private_file(&tmp.path().join("client.yaml"), &yaml)?;
+    let reason = "advanced.experimental_tun requires an SDK host with packet I/O and is unavailable in the CLI";
+    for extra in [None, Some("--check-local"), Some("--explain")] {
+        let mut args = vec!["check-config", "--kind", "client", "-c", "client.yaml"];
+        args.extend(extra);
+        expect_check_error(tmp.path(), &args, reason).await?;
+    }
+    expect_check_error(tmp.path(), &["client", "-c", "client.yaml"], reason).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn offline_server_tls_uses_staged_files_without_binding() -> Result<()> {
     let valid = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let other = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
@@ -1239,6 +1289,19 @@ async fn offline_pair_checks_shared_policy_and_the_selected_credential() -> Resu
             "TLS key exchange policies: client=prefer_hybrid, server=prefer_hybrid",
             "negotiated TLS group: unverified (offline)",
         ],
+    )
+    .await?;
+    let dns = c.replacen(
+        "local:\n",
+        "local:\n  dns:\n    enabled: true\n    listen: '127.0.0.1:0'\n",
+        1,
+    );
+    compare_pair(&dns, &s, false, &["configured DNS relay: mismatch"]).await?;
+    compare_pair(
+        &dns,
+        &format!("{s}dns:\n  upstream: '127.0.0.1:53'\n"),
+        true,
+        &["configured DNS relay: match"],
     )
     .await?;
     for (client_policy, server_policy) in [

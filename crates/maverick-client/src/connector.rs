@@ -12,6 +12,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 use crate::connection_manager::{ClientTunnelPool, H2ConnectionPoolSnapshot};
+use crate::diagnostics::{ConnectionSnapshot, Observations, OpenFailure};
 use crate::tunnel::ClientTunnel;
 
 /// A reusable client pool without SOCKS, HTTP, DNS or TUN listeners.
@@ -45,6 +46,7 @@ impl ProxyConnector {
     fn permit(&self) -> Result<OwnedSemaphorePermit> {
         Arc::clone(&self.flows)
             .try_acquire_owned()
+            .context(OpenFailure::LocalCapacity)
             .context("connector closed or flow limit reached")
     }
 
@@ -53,13 +55,9 @@ impl ProxyConnector {
     pub async fn connect_tcp(&self, target: TargetAddr, port: u16) -> Result<TcpSession> {
         let permit = self.permit()?;
         let config = self.pool.config();
-        let tunnel = timeout(
-            Duration::from_millis(config.advanced.connect_timeout_ms),
-            crate::session::open_tcp_tunnel(&self.pool, target, port),
-        )
-        .await
-        .context("connector TCP open timed out")??;
+        let tunnel = crate::session::open_tcp_tunnel(&self.pool, target, port).await?;
         Ok(TcpSession {
+            stats: Arc::clone(&self.pool.stats),
             tunnel,
             _permit: permit,
             idle_timeout: Duration::from_secs(config.advanced.idle_timeout_secs),
@@ -94,11 +92,20 @@ impl ProxyConnector {
     #[cfg(feature = "experimental-h3")]
     pub async fn open_native_udp(&self, target: TargetAddr, port: u16) -> Result<NativeUdpSession> {
         let permit = self.permit()?;
-        let inner = crate::h3::NativeUdpAssociation::open(self.pool.config(), target, port).await?;
+        let opened = crate::h3::NativeUdpAssociation::open(self.pool.config(), target, port).await;
+        self.pool
+            .stats
+            .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
+        let inner = opened?;
         Ok(NativeUdpSession {
             inner,
             _permit: permit,
         })
+    }
+
+    /// Counts completed remote admission attempts and first TCP replies.
+    pub fn connection_snapshot(&self) -> ConnectionSnapshot {
+        *self.pool.stats.counters()
     }
 
     pub fn h2_pool_snapshot(&self) -> H2ConnectionPoolSnapshot {
@@ -154,6 +161,7 @@ impl Drop for ProxyConnector {
 }
 
 pub struct TcpSession {
+    stats: Arc<Observations>,
     tunnel: ClientTunnel,
     _permit: OwnedSemaphorePermit,
     idle_timeout: Duration,
@@ -172,11 +180,17 @@ impl TcpSession {
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let Self {
+            stats,
             tunnel,
             _permit,
             idle_timeout,
         } = self;
-        let result = crate::session::relay_stream_and_tunnel(stream, tunnel, idle_timeout).await?;
+        let result = crate::session::relay_stream_and_tunnel(
+            stats.observe_reply(stream),
+            tunnel,
+            idle_timeout,
+        )
+        .await?;
         anyhow::ensure!(
             result != crate::session::RelayClose::Reset,
             "remote TCP flow reset"

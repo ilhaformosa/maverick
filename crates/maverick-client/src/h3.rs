@@ -1,6 +1,7 @@
 //! Explicit H3 frame-channel entry points. The default transport selector and
 //! the retired config-v1 H3 flag do not activate this module.
 
+use crate::diagnostics::OpenFailure;
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use maverick_core::auth::TlsChannelBinding;
@@ -65,7 +66,8 @@ pub async fn open(
         Ok::<_, anyhow::Error>((validate_negotiated_max_frame_size(maximum)?, features))
     })
     .await
-    .context("H3 authentication timed out")??;
+    .context("H3 authentication timed out")?
+    .context(OpenFailure::Handshake)?;
     Ok(ClientTunnel::H3(Box::new(H3ClientTunnel {
         udp_sessions: features & maverick_core::auth::FEATURE_UDP_SESSION != 0,
         receiver: channel.inbound,
@@ -95,8 +97,9 @@ pub async fn proxy_socks_connection(
         .await
         .context("SOCKS request timed out")??;
     let opened = async {
+        let deadline = tokio::time::Instant::now() + budget;
         let tunnel = open(config, channel, binding).await?;
-        crate::session::open_tcp_on_tunnel(tunnel, request.target, request.port).await
+        crate::session::open_tcp_on_tunnel(tunnel, request.target, request.port, deadline).await
     }
     .await;
     let tunnel = match opened {
@@ -352,6 +355,9 @@ impl NativeUdpAssociation {
         let ack = h3_channel::read_frame(&mut receiver, sender.max_frame_size)
             .await?
             .context("native UDP admission closed")?;
+        if ack.frame_type == FrameType::Error {
+            return Err(OpenFailure::remote(&ack.payload).into());
+        }
         anyhow::ensure!(
             ack.frame_type == FrameType::WindowUpdate
                 && ack.flags == 1

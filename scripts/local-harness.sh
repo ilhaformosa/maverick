@@ -20,7 +20,7 @@ echo "==> formatting"
 "$cargo_bin" fmt --all -- --check
 
 echo "==> clippy"
-"$cargo_bin" clippy --workspace --all-targets -- -D warnings
+"$cargo_bin" clippy --locked --workspace --all-targets -- -D warnings
 
 echo "==> all optional core features"
 "$cargo_bin" check --locked -p maverick-core --all-features
@@ -29,7 +29,11 @@ echo "==> B-002-S2 synthetic replay verifier"
 "$cargo_bin" build --locked -p maverick-tests --bin quiche-fork-replay-verifier
 
 echo "==> Rust tests"
-"$cargo_bin" test --workspace
+"$cargo_bin" test --locked --workspace
+
+echo "==> SDK packet runtime and loopback adapter"
+"$cargo_bin" check --locked -p maverick-sdk --features tun-runtime
+"$cargo_bin" test --locked -p maverick-tests --features tun-runtime --test tun_packet_runtime
 
 echo "==> optional Noise handshake and published transcript"
 "$cargo_bin" test --locked -p maverick-core --features noise-experimental --lib noise
@@ -38,14 +42,14 @@ echo "==> runnable public SDK example"
 "$cargo_bin" run --locked --quiet -p maverick-sdk --example connector_loopback -- h2
 
 echo "==> explicit rustls compatibility build"
-"$cargo_bin" check -p maverick-cli --no-default-features
+"$cargo_bin" check --locked -p maverick-cli --no-default-features
 
 echo "==> fixed H2 configuration compatibility (dual/auto defaults run in H3 gate)"
 config_tmp="$(mktemp -d)"
 trap 'rm -rf "$config_tmp"' EXIT
 (
   cd "$config_tmp"
-  "$cargo_bin" run --quiet --manifest-path "$repo_root/Cargo.toml" \
+  "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
     -p maverick-cli -- gen-config --h2 >/dev/null
   if [[ "$(uname -s)" == "Darwin" ]]; then
     [[ "$(stat -f '%Lp' client.generated.yaml)" == "600" ]] || exit 1
@@ -57,10 +61,10 @@ trap 'rm -rf "$config_tmp"' EXIT
   rg -q 'tls_fingerprint: "browser_mimic"' client.generated.yaml
   rg -q 'carrier: "h2"' client.generated.yaml
   rg -q 'carrier: "h2"' server.generated.yaml
-  "$cargo_bin" run --quiet --manifest-path "$repo_root/Cargo.toml" \
+  "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
     -p maverick-cli -- check-config --kind client \
     -c client.generated.yaml >/dev/null
-  "$cargo_bin" run --quiet --manifest-path "$repo_root/Cargo.toml" \
+  "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
     -p maverick-cli -- check-config --kind server \
     -c server.generated.yaml >/dev/null
 )
@@ -118,6 +122,7 @@ active_docs=(
   docs/TRANSPORT_ARCHITECTURE.md
   docs/END_TO_END_PROTECTION.md
   docs/INTEGRATION.md
+  docs/LOCAL_VALIDATION.md
   docs/DEPLOYMENT.md
   docs/NATIVE_UDP_AND_SELECTION.md
   docs/TEST_SERVER_PREPARATION.md
@@ -137,7 +142,7 @@ rg -q "$active_privacy_pattern" \
   AGENTS.md README.md STATUS.md ROADMAP.md CONFIG.md THREAT_MODEL.md SECURITY.md \
   docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md "$release_note" \
   docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt \
-  docs/INTEGRATION.md docs/DEPLOYMENT.md deploy/maverick.service \
+  docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/DEPLOYMENT.md deploy/maverick.service \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \
   scripts/build-pilot.sh scripts/generate-cyclonedx-sbom.sh \
@@ -177,14 +182,9 @@ for required_line in \
 done
 
 git diff --check
-bash -n scripts/local-harness.sh scripts/user-smoke.sh scripts/build-pilot.sh \
-  scripts/install-security-tools.sh scripts/test-install-security-tools.sh \
-  scripts/inspect-project-cache.sh scripts/test-inspect-project-cache.sh \
-  scripts/generate-cyclonedx-sbom.sh scripts/security-dependency-inventory.sh \
-  scripts/prepare-test-server.sh scripts/test-cyclonedx-sbom.sh \
-  scripts/test-prepare-test-server.sh scripts/verify-cyclonedx-sbom.sh \
-  scripts/verify-pilot-artifact.sh scripts/verify-release-tag.sh \
-  scripts/test-release-gates.sh
+for script in scripts/*.sh; do
+  bash -n "$script"
+done
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -s bash scripts/*.sh
 fi

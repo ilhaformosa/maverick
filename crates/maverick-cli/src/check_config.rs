@@ -1,8 +1,12 @@
 use anyhow::{anyhow, ensure, Result};
-use maverick_client::transport::{default_transport_kind, TransportKind};
+use maverick_client::transport::{default_transport_kind, TransportKind, UdpRoute};
 use maverick_core::config::UdpPolicy;
 use maverick_core::{ClientConfig, ServerConfig};
-use std::{fs, net::SocketAddr, path::Path};
+use std::{
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 const BUILD_TRANSPORTS: &str = if cfg!(feature = "experimental-h3") {
     "H2 and H3"
@@ -10,17 +14,64 @@ const BUILD_TRANSPORTS: &str = if cfg!(feature = "experimental-h3") {
     "H2 only"
 };
 
+#[derive(Debug, clap::Args)]
+pub(super) struct Options {
+    #[arg(short, long)]
+    config: PathBuf,
+    #[arg(long, value_parser = ["client", "server"])]
+    kind: String,
+    /// Explain the configured route, UDP behavior and compiled transports offline.
+    #[arg(long)]
+    explain: bool,
+    /// Explain DNS, application scope and trust limits for this client offline.
+    #[arg(long)]
+    privacy: bool,
+    /// Check default config-file permissions and configured listener overlaps without binding.
+    #[arg(long)]
+    check_local: bool,
+    /// Load the configured server TLS certificate chain and matching private key offline.
+    #[arg(long)]
+    check_tls: bool,
+    /// Verify a staged public origin chain against a protected H2 client's inner TLS settings.
+    #[arg(long, conflicts_with = "check_tls")]
+    origin_cert: Option<PathBuf>,
+    /// Check the staged origin chain at this RFC3339 instant (explicit time zone).
+    #[arg(long, requires = "origin_cert", value_name = "RFC3339")]
+    at: Option<String>,
+}
+
 /// Only fixed descriptions leave this command. File and YAML errors can contain
 /// private paths or excerpts, so detailed diagnostics stay in plain check-config.
-pub(super) fn report(
-    path: &Path,
-    kind: &str,
-    explain: bool,
-    check_local: bool,
-    check_tls: bool,
-    origin_cert: Option<&Path>,
-    at: Option<time::OffsetDateTime>,
-) -> Result<()> {
+pub(super) fn report(options: Options) -> Result<()> {
+    let Options {
+        config,
+        kind,
+        explain,
+        privacy,
+        check_local,
+        check_tls,
+        origin_cert,
+        at,
+    } = options;
+    if !(explain || privacy || check_local || check_tls || origin_cert.is_some()) {
+        match kind.as_str() {
+            "client" => require_cli_support(&super::read_client_config(&config)?)?,
+            "server" => {
+                super::read_server_config(&config)?;
+            }
+            _ => unreachable!(),
+        }
+        println!("{kind} config OK");
+        return Ok(());
+    }
+    let kind = kind.as_str();
+    let path = &config;
+    let origin_cert = origin_cert.as_deref();
+    let at = super::check_time(at.as_deref())?;
+    ensure!(
+        !privacy || kind == "client",
+        "--privacy requires --kind client"
+    );
     ensure!(
         !check_tls || kind == "server",
         "--check-tls requires --kind server"
@@ -70,6 +121,9 @@ pub(super) fn report(
                     chain,
                     verification_time,
                 )?;
+            }
+            if privacy {
+                super::client_report::print_privacy(&config);
             }
             (policy, config.advanced.tls_key_exchange)
         }
@@ -156,25 +210,31 @@ fn h2_route(protected: bool, fronted: bool) -> &'static str {
     }
 }
 
-fn client_policy(config: &ClientConfig) -> Result<(&'static str, &'static str)> {
+pub(super) fn require_cli_support(config: &ClientConfig) -> Result<()> {
+    ensure!(!config.advanced.experimental_tun, "advanced.experimental_tun requires an SDK host with packet I/O and is unavailable in the CLI");
+    maverick_client::check_runtime_support(config)
+}
+
+pub(super) fn client_policy(config: &ClientConfig) -> Result<(&'static str, &'static str)> {
     let advanced = &config.advanced;
     let carrier = default_transport_kind(config);
     require_compiled_h3(carrier == TransportKind::H3)?;
+    require_cli_support(config)?;
     let route = match carrier {
         TransportKind::H3 if advanced.auto_h3 => "direct automatic (new TCP connections prefer H3; H2 only after a pre-response network failure)",
         TransportKind::H3 => "direct H3",
         TransportKind::H2 => h2_route(advanced.end_to_end.is_some(), advanced.cdn_fronted_h2_enabled()),
         TransportKind::CloudflareWs => "legacy WebSocket intermediary (provider can read tunnel contents)",
     };
-    let udp = match (advanced.udp_policy, carrier) {
-        (_, TransportKind::CloudflareWs) => "policy omitted; UDP unsupported over WebSocket",
-        (None, TransportKind::H2) => "policy omitted; legacy H2 request/reply",
-        (None, TransportKind::H3) => "policy omitted; native H3 only",
-        (Some(UdpPolicy::NativeRequired), _) => "native_required; native H3 only",
-        (Some(UdpPolicy::AllowReliable), _) if advanced.auto_h3 =>
+    let udp = match UdpRoute::configured(config) {
+        UdpRoute::Unsupported => "policy omitted; UDP unsupported over WebSocket",
+        UdpRoute::H2Legacy => "policy omitted; legacy H2 request/reply",
+        UdpRoute::H3Native if advanced.udp_policy.is_none() => "policy omitted; native H3 only",
+        UdpRoute::H3Native if advanced.udp_policy == Some(UdpPolicy::NativeRequired) => "native_required; native H3 only",
+        UdpRoute::PreferNative =>
             "allow_reliable; prefer native H3; allow reliable H2 before sending data if H3 is unreachable before a reply or the authenticated peer lacks native UDP",
-        (Some(UdpPolicy::AllowReliable), TransportKind::H3) => "allow_reliable; fixed H3 uses native datagrams only",
-        (Some(UdpPolicy::AllowReliable), TransportKind::H2) => "allow_reliable; reliable H2 session",
+        UdpRoute::H3Native => "allow_reliable; fixed H3 uses native datagrams only",
+        UdpRoute::H2Reliable => "allow_reliable; reliable H2 session",
     };
     Ok((route, udp))
 }
@@ -228,6 +288,7 @@ pub(super) fn pair(
     let server = ServerConfig::from_yaml_str(&server_yaml).map_err(|_| {
         anyhow!("server configuration rejected (compiled direct transports: {BUILD_TRANSPORTS})")
     })?;
+    require_cli_support(&client)?;
     let kind = default_transport_kind(&client);
     let server_h3 = server.advanced.quiche_h3 || server.advanced.dual_h2_h3;
     require_compiled_h3(kind == TransportKind::H3 || server_h3)?;
@@ -238,9 +299,13 @@ pub(super) fn pair(
         && !server.advanced.quiche_h3;
     let tcp = if ws { "WebSocket" } else { shared_http(h2, h3) };
     let udp_h2 = h2
-        && (kind == TransportKind::H2
-            || client.advanced.udp_policy == Some(UdpPolicy::AllowReliable));
+        && matches!(
+            UdpRoute::configured(&client),
+            UdpRoute::H2Legacy | UdpRoute::H2Reliable | UdpRoute::PreferNative
+        );
     let udp = shared_http(udp_h2, h3);
+    let dns_requested = client.local.dns.as_ref().is_some_and(|dns| dns.enabled);
+    let dns_ok = !dns_requested || (h2 && server.dns.is_some());
 
     let protected = client.advanced.end_to_end.is_some();
     let protection_ok = protected == server.advanced.end_to_end;
@@ -292,6 +357,9 @@ pub(super) fn pair(
     let verdict = |ok| if ok { "match" } else { "mismatch" };
     println!("shared TCP carriers: {tcp}");
     println!("shared UDP carriers: {udp}");
+    if dns_requested {
+        println!("configured DNS relay: {}", verdict(dns_ok));
+    }
     println!("origin protection: {}", verdict(protection_ok));
     println!("tunnel path: {}", verdict(path_ok));
     println!("authentication version/epoch: {}", verdict(auth_ok));
@@ -313,7 +381,13 @@ pub(super) fn pair(
     println!("selected credential: {credential}");
     println!("remote connection: unverified (offline)");
     ensure!(
-        (udp_h2 || h3 || ws) && protection_ok && path_ok && auth_ok && binding_ok && credential_ok,
+        (udp_h2 || h3 || ws)
+            && dns_ok
+            && protection_ok
+            && path_ok
+            && auth_ok
+            && binding_ok
+            && credential_ok,
         "configuration pair mismatch"
     );
     Ok(())

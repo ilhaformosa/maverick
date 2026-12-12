@@ -22,6 +22,12 @@ This command measures fixed H2 or fixed H3 and never uses deployment YAML.
 - Each round runs one direct and one proxied batch with the same number of
   flows. The first path alternates. The client stays alive across rounds,
   so H2 can reuse a connection. The first connection is included.
+- For more than 1024 flows per path the default pause between rounds is
+  25 ms times concurrency. `--pause-ms` overrides it. Pauses are excluded
+  from batch throughput. At the first failed round both paths report their
+  actual counts and failure classes, and the benchmark exits nonzero.
+  Each pair of flows uses at least three local TCP connections. Consecutive
+  bursts can temporarily consume the host's available ephemeral ports.
 - Each flow starts its own clock immediately before opening TCP. Connect
   includes SOCKS negotiation and target admission on the proxy path.
   First byte runs from the same start through the first echoed byte.
@@ -92,6 +98,15 @@ memory use on busy connections. The initial allowance, the one-request
 model, channel limits, native UDP limits and transport selection are unchanged.
 This tests flow control, not the merits of a new automatic selection policy.
 
+For a separate paced comparison, each build ran three 30 s H2 cycles and
+three 90 s H3 cycles at 16 simultaneous flows, with short-flow churn and
+restarts. Each verified 7200 MiB of bidirectional long-flow payload.
+All twelve drain points reached zero active flows. File descriptor counts
+after each drain stayed at 12 per process on H2 and 11 on H3. Maximum
+sampled H3 client/server RSS was 25,712 / 24,176 KiB for the original
+build and 24,832 / 23,664 KiB for the 1 MiB cap. These are samples on a
+low-delay host. They do not bound worst-case memory on delayed links.
+
 ## Optional client shaping
 
 One 1 MiB echo per round, three rounds on each fixed carrier. The median
@@ -101,3 +116,41 @@ more frames during the delay. The unshaped control medians for the two
 builds were 7.8 / 4.5 ms (H2) and 17.1 / 14.7 ms (H3). All samples used
 the corrected benchmark and 1 MiB stream cap. This verifies the cost of
 sequential waiting. It does not demonstrate a privacy benefit.
+
+## Many small transfers
+
+The development build ran `bench-local --bytes 4096 --rounds 375 --concurrency 8`,
+then the same command with `--quiche-h3`. Each row has 3,000 verified
+transfers, with zero failures. Pauses between rounds were 200 ms. Times
+are milliseconds. H2 can reuse the underlying TLS connection. H3 currently
+opens one QUIC connection per flow. Both still authenticate every flow.
+
+| Path | Connect p50 | First byte p50 | Total p50 | Total p95 | Total p99 |
+|---|---:|---:|---:|---:|---:|
+| Direct TCP with H2 run | 0.419 | 0.692 | 0.695 | 1.475 | 3.186 |
+| SOCKS over H2 | 2.277 | 2.882 | 2.887 | 5.021 | 6.754 |
+| Direct TCP with H3 run | 0.493 | 0.846 | 0.849 | 1.609 | 2.316 |
+| SOCKS over H3 | 8.409 | 9.441 | 9.444 | 14.308 | 17.209 |
+
+An earlier back-to-back run without pauses had 572 direct and 584
+proxied failures in the second run. The host had 16,278 loopback TCP
+sockets in TIME_WAIT and a 16,384-port dynamic range. This affected the
+control as well. After the OS reclaimed ports normally, the paced run
+above completed. Keep failures in the record and check both controls.
+The samples share a host, run and connection pool. They cannot establish
+a 99.9% field success rate. For many short TCP requests, fixed H2 is the
+lower-cost option in this workload. Native UDP needs H3. The loopback
+results alone do not justify changing automatic selection.
+
+## Delayed transfers with injected loss
+
+One verified 1 MiB upload and download per cell, in Mbit/s. Each column
+uses a different `MAVERICK_DROP_EVERY` setting. Each row uses fixed H3.
+All 18 transfers completed. The path-wide drop schedule includes handshake
+and control traffic. Measured goodput still falls sharply with loss.
+
+| RTT | Every 200th | Every 100th | Every 50th |
+|---:|---:|---:|---:|
+| 20 ms | 27.54 / 21.39 | 16.57 / 16.43 | 8.49 / 7.17 |
+| 50 ms | 17.00 / 11.28 | 7.86 / 7.71 | 3.33 / 3.31 |
+| 100 ms | 6.79 / 5.70 | 4.00 / 4.11 | 1.62 / 1.99 |

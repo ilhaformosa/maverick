@@ -220,6 +220,36 @@ Other display strings are diagnostic text, not a stable classification API.
 Do not infer retry/security decisions by matching those strings. Keep secrets,
 private endpoint details and entire configurations out of UI telemetry/logs.
 
+### Connection observations
+
+Development SDK builds expose `connection_snapshot()` on `ProxyConnector`,
+`MaverickClient` and `GuiClientRuntime`. The latter two return an option
+when no runtime is held. Read it before shutdown/close. Keep the local
+listener state separate from these cumulative observations. For one
+particular flow use the session's `carrier()`. A successful TCP admission
+counts even when the peer sends no reply. The first successful write of
+target data to the caller's stream increments `tcp_with_reply` once.
+SOCKS-specific packet counters do not measure caller-owned SDK packets.
+Local capacity denials and cancelled futures are outside the completed
+remote open counts. The low-level configuration debug helper describes
+preference only.
+
+Use `OpenFailure::classify(&error)` to classify an open failure without
+parsing or sharing error strings. The enum is non-exhaustive.
+
+| Label | Interpretation |
+|---|---|
+| `config`, `unsupported` | Check local policy and compiled or authenticated peer capabilities. |
+| `local_capacity`, `remote_capacity` | The connector is closed or local slots are occupied, or the peer reported its flow limit. |
+| `network`, `tls`, `handshake` | Transport failed, TLS setup or verification failed, or the proxy handshake did not complete. A handshake failure alone does not identify a bad password. |
+| `proxy_timeout`, `target_timeout` | Setup budget expired before tunnel establishment or while waiting for TCP target admission. |
+| `target_connect` | The peer reported that the target connection failed. This can include name resolution and policy decisions. |
+| `protocol`, `other` | Invalid response, or no more precise classification available. |
+
+The local HTTP adapter returns 504 for setup timeouts and 503 for reported
+capacity failures. Other remote open failures return 502. SOCKS reports a
+general proxy failure when no actual destination refusal is known.
+
 ## Implement the wire protocol independently
 
 Use TLS/HTTP implementations with certificate-chain, hostname, leaf pin and

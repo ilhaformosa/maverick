@@ -309,9 +309,23 @@ impl ClientConfig {
         if self.advanced.quiche_h3 && self.advanced.auto_h3 {
             return Err(Error::Config("choose either quiche_h3 or auto_h3".into()));
         }
+        if self.advanced.experimental_tun && self.advanced.udp_policy.is_some() {
+            return Err(Error::Config(
+                "advanced.experimental_tun does not support explicit advanced.udp_policy sessions"
+                    .into(),
+            ));
+        }
         if self.advanced.udp_policy.is_some() && self.advanced.cloudflare_ws_enabled() {
             return Err(Error::Config(
                 "UDP session policy requires H2 or H3, not WebSocket".into(),
+            ));
+        }
+        if self.advanced.cloudflare_ws_enabled()
+            && (self.advanced.experimental_tun
+                || self.local.dns.as_ref().is_some_and(|dns| dns.enabled))
+        {
+            return Err(Error::Config(
+                "the WebSocket carrier does not support local DNS or experimental_tun".into(),
             ));
         }
         if self.advanced.udp_policy.is_some()
@@ -3367,6 +3381,19 @@ server:
         let err = cfg.validate().unwrap_err();
 
         assert!(err.to_string().contains("log.redact=false"));
+    }
+
+    #[test]
+    fn tun_rejects_explicit_udp_sessions_before_start() {
+        let mut cfg =
+            client_config_with_server(client_server_config("u_abc123", SecretString::generate()));
+        cfg.advanced.experimental_tun = true;
+        cfg.validate().unwrap();
+        for policy in [UdpPolicy::AllowReliable, UdpPolicy::NativeRequired] {
+            cfg.advanced.udp_policy = Some(policy);
+            let message = cfg.validate().unwrap_err().to_string();
+            assert!(message.contains("experimental_tun") && message.contains("udp_policy"));
+        }
     }
 
     #[test]

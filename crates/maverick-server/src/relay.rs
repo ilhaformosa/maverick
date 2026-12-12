@@ -310,7 +310,7 @@ async fn open_target_inner(
     let connect_started = Instant::now();
     match connect_with_timeout(
         connect_target_addresses(addrs, TARGET_CONNECT_RACE_DELAY, connect_target_tcp),
-        Duration::from_millis(timeout_ms),
+        Duration::from_millis(timeout_ms).saturating_sub(resolution_started.elapsed()),
     )
     .await
     {

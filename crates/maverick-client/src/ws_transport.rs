@@ -1,3 +1,4 @@
+use crate::diagnostics::OpenFailure;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -39,6 +40,7 @@ async fn connect_inner(config: &ClientConfig) -> Result<CloudflareWsTunnel> {
     let tls = connector
         .connect(server_name, tcp)
         .await
+        .context(OpenFailure::Tls)
         .context("TLS handshake failed")?;
     crate::tls_handshake::TlsHandshake::rustls(tls.get_ref().1)
         .check("outer_ws", config.advanced.tls_key_exchange)?;

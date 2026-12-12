@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::OwnedSemaphorePermit;
 
-use crate::transport::TransportKind;
+use crate::transport::{TransportKind, UdpRoute};
 use crate::udp_session::UdpCarrier;
 use crate::ClientTunnelPool;
 
@@ -182,19 +182,12 @@ pub(crate) async fn serve_udp_associate_with_pool(
     control_peer: Option<SocketAddr>,
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let socket = UdpSocket::bind(udp_relay_bind_addr(control.local_addr()?)).await?;
-    if tunnel_pool.config().advanced.udp_policy.is_some() {
-        return serve_session_udp_associate(
-            control,
-            socket,
-            tunnel_pool,
-            _flow_permit,
-            control_peer,
-        )
-        .await;
+    let route = UdpRoute::configured(tunnel_pool.config());
+    if route == UdpRoute::Unsupported {
+        return write_reply(&mut control, 0x07).await;
     }
-    #[cfg(feature = "experimental-h3")]
-    if tunnel_pool.config().advanced.quiche_h3 || tunnel_pool.config().advanced.auto_h3 {
+    let socket = UdpSocket::bind(udp_relay_bind_addr(control.local_addr()?)).await?;
+    if route != UdpRoute::H2Legacy {
         return serve_session_udp_associate(
             control,
             socket,
@@ -236,10 +229,12 @@ pub(crate) async fn serve_udp_associate_with_pool(
                     );
                     continue;
                 }
+                tunnel_pool.stats.counters().socks_udp.received += 1;
                 if association.is_none() {
                     let mut observation = UdpObservation::opening(tunnel_pool.config());
                     match crate::udp::UdpAssociation::open_with_pool(&tunnel_pool).await {
                         Ok(opened) => {
+                            tunnel_pool.stats.counters().udp_h2_legacy += 1;
                             observation.admitted(match opened.carrier() {
                                 TransportKind::H2 => "h2_legacy",
                                 TransportKind::CloudflareWs => "websocket",
@@ -248,6 +243,7 @@ pub(crate) async fn serve_udp_associate_with_pool(
                             association = Some((opened, observation));
                         }
                         Err(err) => {
+                            tunnel_pool.stats.udp(Err(&err));
                             observation.open_failed();
                             tracing::debug!(error = %err, "SOCKS UDP association open failed");
                             continue;
@@ -272,9 +268,13 @@ pub(crate) async fn serve_udp_associate_with_pool(
                         }
                     },
                 };
-                observation.received_reply();
+                observation.received_reply(&tunnel_pool.stats);
                 if let Ok(encoded) = encode_udp_response(&response) {
-                    let _ = socket.send_to(&encoded, peer).await;
+                    if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD {
+                        tunnel_pool.stats.counters().socks_udp.reply_oversize += 1;
+                    } else if socket.send_to(&encoded, peer).await.is_ok() {
+                        tunnel_pool.stats.counters().socks_udp.delivered_to_socket += 1;
+                    }
                 }
             }
         }
@@ -430,16 +430,28 @@ async fn serve_session_udp_associate(
                 let packet_limit = if pool.config().advanced.udp_policy.is_none() {
                     maverick_core::frame::MAX_NATIVE_UDP_PAYLOAD
                 } else { maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD };
-                if packet.data.len() > packet_limit
-                    || !accept_udp_peer(&mut associated_peer, peer, control_peer) { continue; }
+                if packet.data.len() > packet_limit {
+                    let mut stats = pool.stats.counters();
+                    stats.socks_udp.received += 1;
+                    stats.socks_udp.oversize += 1;
+                    continue;
+                }
+                if !accept_udp_peer(&mut associated_peer, peer, control_peer) { continue; }
+                pool.stats.counters().socks_udp.received += 1;
                 let key = (packet.target.clone(), packet.port);
                 if !children.contains_key(&key) {
-                    if children.len() >= TARGET_LIMIT { continue; }
+                    if children.len() >= TARGET_LIMIT {
+                        pool.stats.counters().socks_udp.session_limit += 1;
+                        continue;
+                    }
                     let base = base_slot_free;
                     let extra = if base { None } else {
                         match Arc::clone(&budget).try_acquire_owned() {
                             Ok(permit) => Some(permit),
-                            Err(_) => continue,
+                            Err(_) => {
+                                pool.stats.counters().socks_udp.session_limit += 1;
+                                continue;
+                            }
                         }
                     };
                     if base { base_slot_free = false; }
@@ -466,18 +478,31 @@ async fn serve_session_udp_associate(
                                 tokio::select! {
                                     packet = incoming.recv() => {
                                         let Some(packet) = packet else { break };
-                                        let _ = association.send(packet)?;
+                                        let size = packet.len();
+                                        match association.send(packet) {
+                                            Ok(true) => child_pool.stats.counters().socks_udp.queued += 1,
+                                            Ok(false) if size > association.max_payload() => child_pool.stats.counters().socks_udp.oversize += 1,
+                                            Ok(false) => child_pool.stats.counters().socks_udp.queue_full += 1,
+                                            Err(error) => {
+                                                child_pool.stats.counters().socks_udp.session_closed += 1;
+                                                return Err(error);
+                                            }
+                                        }
                                     }
                                     received = tokio::time::timeout(
                                         std::time::Duration::from_millis(config.advanced.udp_idle_timeout_ms), association.recv()) => {
                                         match received {
                                             Ok(Ok(data)) => {
-                                                observation.received_reply();
+                                                observation.received_reply(&child_pool.stats);
                                                 let response = UdpPacketPayload::new(child_key.0.clone(), child_key.1, data);
                                                 let encoded = encode_udp_response(&response)?;
                                                 // The local UDP packet includes the SOCKS header.
-                                                if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD { continue; }
+                                                if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD {
+                                                    child_pool.stats.counters().socks_udp.reply_oversize += 1;
+                                                    continue;
+                                                }
                                                 local.send_to(&encoded, peer).await?;
+                                                child_pool.stats.counters().socks_udp.delivered_to_socket += 1;
                                             }
                                             Ok(Err(error)) => return Err(error),
                                             Err(_) => break,
@@ -493,7 +518,11 @@ async fn serve_session_udp_associate(
                     });
                 }
                 if let Some(sender) = children.get(&key) {
-                    let _ = sender.try_send(packet.data);
+                    match sender.try_send(packet.data) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => pool.stats.counters().socks_udp.queue_full += 1,
+                        Err(mpsc::error::TrySendError::Closed(_)) => pool.stats.counters().socks_udp.session_closed += 1,
+                    }
                 }
             }
         }

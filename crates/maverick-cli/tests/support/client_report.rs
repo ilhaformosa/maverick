@@ -1,0 +1,123 @@
+use super::native_udp::{packet, socks_udp};
+use super::*;
+use tokio::net::UdpSocket;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> Result<()> {
+    timeout(Duration::from_secs(30), async {
+        for h3 in [false, true] {
+            let fixture = Fixture::for_transport(h3, 8)?;
+            fixture.server_config(true)?;
+            let dir = fixture.directory.path();
+            let ((mut server, address), _silent) = port_guard::with_port_guard(
+                async || {
+                    let mut server = Cli::start(dir, "server", "server.yaml")?;
+                    let addr = server
+                        .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
+                        .await?;
+                    Ok(((server, addr), addr))
+                },
+                async |address| {
+                    if h3 {
+                        Ok(None)
+                    } else {
+                        UdpSocket::bind(address).await.map(Some)
+                    }
+                },
+                async |(mut server, _)| server.stop("-TERM").await,
+            )
+            .await?;
+            fixture.client_config("client.yaml", address, true, Fault::None)?;
+            let path = dir.join("client.yaml");
+            let input = std::fs::read_to_string(&path)?;
+            let yaml = input.replacen(
+                &format!("  quiche_h3: {h3}"),
+                "  auto_h3: true\n  max_concurrent_flows: 1\n  udp_policy: allow_reliable",
+                1,
+            );
+            std::fs::write(&path, yaml)?;
+            let mut client = Cli::spawn(
+                dir,
+                "client",
+                "client.yaml",
+                &["--report", "report.json", "--diagnose-tcp"],
+                None,
+            )?;
+            let proxy = client.ready(SOCKS_READY).await?;
+            client.ready(HTTP_READY).await?;
+            let target = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = target.local_addr()?;
+            tokio::try_join!(
+                async { echo(target.accept().await?.0).await },
+                exchange(proxy, addr, false, b"private-report-payload")
+            )?;
+            let (control, socket) = socks_udp(proxy).await?;
+            let first = UdpSocket::bind("127.0.0.1:0").await?;
+            let second = UdpSocket::bind("127.0.0.1:0").await?;
+            let udp_addr = first.local_addr()?;
+            socket.send(&packet(udp_addr, b"one")).await?;
+            let mut buf = [0; 1600];
+            let (n, peer) = first.recv_from(&mut buf).await?;
+            ensure!(&buf[..n] == b"one");
+            socket
+                .send(&packet(second.local_addr()?, b"over budget"))
+                .await?;
+            if h3 {
+                socket.send(&packet(udp_addr, &[0; 1201])).await?;
+            }
+            socket.send(&packet(udp_addr, b"two")).await?;
+            let (n, source) = first.recv_from(&mut buf).await?;
+            ensure!(source == peer && &buf[..n] == b"two");
+            first.send_to(b"reply", source).await?;
+            let n = socket.recv(&mut buf).await?;
+            ensure!(&buf[..n] == packet(udp_addr, b"reply"));
+            drop(control);
+            client.stop(if h3 { "-TERM" } else { "-INT" }).await?;
+            let output = dir.join("report.json");
+            let text = std::fs::read_to_string(&output)?;
+            for value in [
+                fixture.secret.expose_secret(),
+                &fixture.pin,
+                "local-test-user",
+                "127.0.0.1",
+                "localhost",
+                "client.yaml",
+                "private-report-payload",
+                "ca.pem",
+            ] {
+                ensure!(
+                    !text.contains(value),
+                    "private field appeared in the report"
+                );
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(output.metadata()?.permissions().mode() & 0o077 == 0);
+            }
+            let report: serde_json::Value = serde_json::from_str(&text)?;
+            let tcp = &report["tcp"];
+            let udp = &report["udp"];
+            ensure!(
+                report["schema"] == 1
+                    && report["configured"]["application_dns_path"] == "unverified"
+            );
+            ensure!(tcp["last_admitted_carrier"] == if h3 { "h3" } else { "h2" });
+            ensure!(tcp["flows_with_reply"] == 1 && tcp["open_failures"] == 0);
+            ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });
+            ensure!(udp["received"] == if h3 { 4 } else { 3 });
+            ensure!(udp["session_limit"] == 1 && udp["queued"] == 2);
+            ensure!(udp["oversize"] == u64::from(h3));
+            ensure!(udp["target_replies"] == 1 && udp["delivered_to_socket"] == 1);
+            ensure!(udp["last_first_reply_ms"].is_number());
+            if !h3 {
+                ensure!(report["automatic_selection"]["h3_unavailable"] == 1);
+                ensure!(report["automatic_selection"]["h3_cooldown_skips"] == 1);
+            }
+            server.stop("-INT").await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("client report test timed out")?
+}

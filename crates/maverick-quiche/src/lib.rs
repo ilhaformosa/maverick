@@ -38,6 +38,14 @@ impl std::fmt::Display for NetworkUnavailable {
 
 impl std::error::Error for NetworkUnavailable {}
 
+/// Identify an explicit QUIC TLS error without parsing backend messages.
+pub fn is_tls_failure(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<quiche::Error>(),
+        Some(quiche::Error::TlsFail)
+    )
+}
+
 fn network_error(error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
         matches!(

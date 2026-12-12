@@ -10,6 +10,7 @@ use tokio::net::TcpStream;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{timeout, Duration};
 
+use crate::diagnostics::OpenFailure;
 use crate::socks5;
 use crate::tunnel::ClientTunnel;
 use crate::ClientTunnelPool;
@@ -88,7 +89,7 @@ pub(crate) async fn handle_local_connect(
     let mut tunnel = match open_tcp_tunnel(&tunnel_pool, target, port).await {
         Ok(tunnel) => tunnel,
         Err(err) => {
-            let _ = write_connect_failure(&mut local, &reply).await;
+            let _ = write_connect_failure(&mut local, &reply, OpenFailure::classify(&err)).await;
             return Err(err);
         }
     };
@@ -104,7 +105,7 @@ pub(crate) async fn handle_local_connect(
     }
 
     let _ = relay_stream_and_tunnel(
-        local,
+        tunnel_pool.stats.observe_reply(local),
         tunnel,
         Duration::from_secs(tunnel_pool.config().advanced.idle_timeout_secs),
     )
@@ -118,11 +119,32 @@ pub(crate) async fn open_tcp_tunnel(
     port: u16,
 ) -> Result<ClientTunnel> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let tunnel = tunnel_pool.open().await?;
-    open_tcp_on_tunnel(tunnel, target, port).await
+    let started = tokio::time::Instant::now();
+    let deadline = tunnel_pool.setup_deadline();
+    let result = async {
+        let tunnel = tunnel_pool.open_until(deadline).await?;
+        open_tcp_on_tunnel(tunnel, target, port, deadline).await
+    }
+    .await;
+    tunnel_pool.stats.tcp(
+        result.as_ref().map(ClientTunnel::carrier),
+        started.elapsed(),
+    );
+    result
 }
 
 pub(crate) async fn open_tcp_on_tunnel(
+    tunnel: ClientTunnel,
+    target: maverick_core::frame::TargetAddr,
+    port: u16,
+    deadline: tokio::time::Instant,
+) -> Result<ClientTunnel> {
+    tokio::time::timeout_at(deadline, admit_target(tunnel, target, port))
+        .await
+        .context(OpenFailure::TargetTimeout)?
+}
+
+async fn admit_target(
     mut tunnel: ClientTunnel,
     target: maverick_core::frame::TargetAddr,
     port: u16,
@@ -139,14 +161,23 @@ pub(crate) async fn open_tcp_on_tunnel(
         Some(frame) if frame.frame_type == FrameType::WindowUpdate && frame.flow_id == FLOW_ID => {
             Ok(tunnel)
         }
-        Some(frame) if matches!(frame.frame_type, FrameType::Error | FrameType::CloseFlow) => {
+        Some(frame) if frame.frame_type == FrameType::Error => {
+            let failure = OpenFailure::remote(&frame.payload);
             tunnel.finish_response().await?;
-            bail!("remote target connection failed")
+            Err(failure.into())
+        }
+        Some(frame) if frame.frame_type == FrameType::CloseFlow => {
+            tunnel.finish_response().await?;
+            Err(OpenFailure::TargetConnect.into())
         }
         Some(frame) if frame.frame_type == FrameType::TcpReset => {
-            bail!("remote target connection failed")
+            Err(OpenFailure::TargetConnect.into())
         }
-        _ => bail!("server closed before flow opened"),
+        Some(_) => Err(OpenFailure::Protocol.into()),
+        None => {
+            Err(anyhow::Error::new(OpenFailure::Network)
+                .context("server closed before flow opened"))
+        }
     }
 }
 
@@ -163,13 +194,26 @@ async fn write_connect_success(local: &mut TcpStream, reply: &ConnectReply) -> R
     }
 }
 
-async fn write_connect_failure(local: &mut TcpStream, reply: &ConnectReply) -> Result<()> {
+async fn write_connect_failure(
+    local: &mut TcpStream,
+    reply: &ConnectReply,
+    failure: OpenFailure,
+) -> Result<()> {
     match reply {
-        ConnectReply::Socks5 => socks5::write_failure(local).await,
+        // A general proxy failure does not establish a target TCP refusal.
+        ConnectReply::Socks5 => socks5::write_reply(local, 0x01).await,
         ConnectReply::HttpConnect => {
-            local
-                .write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n")
-                .await?;
+            let status: &[u8] = match failure {
+                OpenFailure::TargetTimeout | OpenFailure::ProxyTimeout => {
+                    b"HTTP/1.1 504 Gateway Timeout\r\n"
+                }
+                OpenFailure::RemoteCapacity | OpenFailure::LocalCapacity => {
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                }
+                _ => b"HTTP/1.1 502 Bad Gateway\r\n",
+            };
+            local.write_all(status).await?;
+            local.write_all(b"content-length: 0\r\n\r\n").await?;
             local.flush().await?;
             Ok(())
         }

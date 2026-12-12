@@ -37,6 +37,7 @@ pub use maverick_client::connector::{
     Bytes, ProxyConnector, TargetAddr, TcpSession, UdpCapabilityUnsupported, UdpCarrier,
     UdpPacketPayload, UdpSession,
 };
+pub use maverick_client::diagnostics::{ConnectionSnapshot, OpenFailure, SocksUdpSnapshot};
 pub use maverick_client::transport::TransportKind;
 pub use maverick_core::config::UdpPolicy;
 
@@ -66,6 +67,12 @@ impl MaverickClient {
 
     pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
         self.handle.as_ref().map(|handle| handle.local_addr)
+    }
+
+    pub fn connection_snapshot(&self) -> Option<ConnectionSnapshot> {
+        self.handle
+            .as_ref()
+            .map(|handle| handle.connection_snapshot())
     }
 
     #[cfg(feature = "tun-runtime")]
@@ -147,6 +154,13 @@ impl GuiClientRuntime {
 
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.client.as_ref().and_then(MaverickClient::local_addr)
+    }
+
+    /// Runtime observations are separate from listener lifecycle and configuration.
+    pub fn connection_snapshot(&self) -> Option<ConnectionSnapshot> {
+        self.client
+            .as_ref()
+            .and_then(MaverickClient::connection_snapshot)
     }
 
     pub fn diagnostics(&self) -> GuiDiagnosticsSnapshot {

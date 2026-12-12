@@ -25,6 +25,10 @@ pub(super) struct Bench {
     /// Number of equal-sized batches per path, alternating which path goes first.
     #[arg(long, default_value_t = 5)]
     rounds: usize,
+    /// Outside the timed batches. Defaults to 25 ms per concurrent flow for
+    /// runs over 1024 flows per path, zero for smaller runs.
+    #[arg(long)]
+    pause_ms: Option<u64>,
     /// Use fixed H3 for the proxy path. The default is fixed H2.
     #[arg(long)]
     quiche_h3: bool,
@@ -96,6 +100,7 @@ pub(super) async fn smoke(quiche_h3: bool) -> Result<()> {
             bytes: 4096,
             concurrency: 1,
             rounds: 1,
+            pause_ms: None,
             mode: "auto".into(),
             client_shaping: false,
             server_shaping: false,
@@ -111,6 +116,7 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
         bytes,
         concurrency,
         rounds,
+        pause_ms,
         mode,
         client_shaping,
         server_shaping,
@@ -130,7 +136,7 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
         !quiche_h3 || cfg!(feature = "experimental-h3"),
         "--quiche-h3 requires a build with --features experimental-h3"
     );
-    init_tracing("warn", false, false);
+    init_tracing("warn", false, false, false);
     let echo_addr = start_echo_server().await?;
     let tmp = tempfile::tempdir()?;
     let cert_path = tmp.path().join("cert.pem");
@@ -263,15 +269,26 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
         check_udp_session(config).await?;
         println!("udp_session_roundtrip: PASS");
     } else {
+        // A proxied flow consumes two local TCP connections in addition to
+        // its direct control. Large consecutive runs exhausted local ports.
+        let pause = pause_ms.unwrap_or(if rounds * concurrency > 1024 {
+            25 * concurrency as u64
+        } else {
+            0
+        });
         println!("payload_bytes: {bytes}");
         println!("concurrency: {concurrency}");
         println!("rounds: {rounds}");
+        println!("pause_ms: {pause}");
         println!("mode: {}", mode_name(mode));
         println!("client_shaping: {client_shaping}");
         println!("server_shaping: {server_shaping}");
         let mut direct = Measurements::default();
         let mut proxy = Measurements::default();
         for round in 0..rounds {
+            if round > 0 && pause > 0 {
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+            }
             for via_proxy in [round % 2 != 0, round % 2 == 0] {
                 let results = if via_proxy { &mut proxy } else { &mut direct };
                 results
@@ -283,12 +300,18 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
                     )
                     .await?;
             }
+            if direct.failed + proxy.failed != 0 {
+                break;
+            }
         }
         direct.report("direct", bytes);
         proxy.report("socks", bytes);
+        if let Some(failure) = client.connection_snapshot().last_tcp_failure {
+            println!("last_proxy_open_failure: {}", failure.as_str());
+        }
         ensure!(
             direct.failed + proxy.failed == 0,
-            "at least one benchmark flow failed"
+            "benchmark stopped after a failed round. For local port pressure, increase --pause-ms"
         );
     }
     client.shutdown().await?;
@@ -375,6 +398,7 @@ async fn measure_flow(
 struct Measurements {
     samples: Vec<Sample>,
     failed: usize,
+    failures: std::collections::BTreeMap<&'static str, usize>,
     elapsed: Duration,
 }
 
@@ -400,7 +424,17 @@ impl Measurements {
         while let Some(result) = tasks.join_next().await {
             match result? {
                 Ok(sample) => self.samples.push(sample),
-                Err(_) => self.failed += 1,
+                Err(err) => {
+                    self.failed += 1;
+                    let kind = match err.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+                        Some(
+                            std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::AddrInUse,
+                        ) => "local_address_unavailable",
+                        Some(_) => "io",
+                        None => "negotiation_or_echo",
+                    };
+                    *self.failures.entry(kind).or_default() += 1;
+                }
             }
         }
         self.elapsed += start.elapsed();
@@ -411,6 +445,9 @@ impl Measurements {
         let count = self.samples.len();
         println!("{path}_successful_flows: {count}");
         println!("{path}_failed_flows: {}", self.failed);
+        for (kind, n) in &self.failures {
+            println!("{path}_failed_{kind}: {n}");
+        }
         if count == 0 {
             return;
         }

@@ -509,6 +509,20 @@ DNS relay is implemented over authenticated tunnel frames. Client DNS listens
 on UDP locally when enabled; server DNS sends UDP queries to the configured
 upstream.
 
+The ordinary target lookup and this listener are different paths. A domain
+passed to SOCKS or HTTP CONNECT is resolved by the proxy server using its
+system resolver. Applications that already resolved a name can pass an IP
+address. Maverick cannot observe or protect those earlier lookups. The
+optional local DNS listener forwards only queries explicitly sent to it.
+It requires H2 and a configured server DNS upstream. `check-pair` rejects a
+requested listener without that counterpart. No CLI command redirects the
+system resolver as part of ordinary client startup.
+
+Use `check-config --kind client -c client.yaml --privacy` for an offline
+description. A local mode label does not certify a matching server policy.
+Client shaping requires its own enabled switch and a mode other than
+`stable`. The current runtime cannot enable encrypted ClientHello.
+
 ## UDP
 
 With an omitted UDP policy on H2, relay uses SOCKS5 UDP ASSOCIATE and authenticated
@@ -568,6 +582,43 @@ addresses, ports, credentials and payloads. The CLI enables them only with
 For a bug report, copy only the `SOCKS UDP session=` lines for the relevant
 session number.
 
+## Local connection report
+
+Development builds support the following optional client diagnostics.
+
+```sh
+maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
+```
+
+Use applications that explicitly target this local listener. Stop with
+Control-C, or SIGTERM on Unix. On clean shutdown, `--report` writes a new
+owner-only JSON file on Unix. Use a writable destination that does not
+already exist. No file is written by default. Forced termination can leave
+no report. This feature has no upload, traffic probes or background checks.
+
+The report contains fixed categories, software version, OS family, counters
+and durations. It omits addresses, domains, paths, pins, user names, secrets
+and payloads. Review usage counts and timings before sharing. Keep ordinary
+console logs, profiles and credentials private.
+
+| Field | How to read it |
+|---|---|
+| `configured` | Local choices and limits. Application DNS remains unverified. |
+| `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
+| `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |
+| `last_admitted_carrier`, `last_session_carrier` | Most recent successful TCP or persistent UDP admission. Concurrent flows can use different carriers. |
+| `open_failures`, `last_failure` | Failed remote opens and the latest fixed failure label. Later successes preserve the last failure. |
+| `udp.received`, `queued` | Local SOCKS datagrams received and accepted into the selected persistent session's queue. Legacy exchanges have no such queue. |
+| `oversize`, `queue_full`, `session_limit`, `session_closed` | Locally observed upload drops. Counts exclude losses after enqueue. Pending datagrams can be discarded if session setup fails or the control socket closes. |
+| `target_replies`, `delivered_to_socket`, `reply_oversize` | Replies observed at the tunnel, accepted by the local UDP socket, or too large after adding SOCKS headers. A successful local send does not prove application receipt. |
+| `last_first_reply_ms` | From session opening through the first target reply, including setup. Missing observations are null. |
+| `automatic_selection` | H3 pre-response unavailability, skipped attempts during cooldown, and authenticated native-UDP capability absence permitting reliable H2. |
+
+For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
+admission or a failure label at open failure. See [error categories](docs/INTEGRATION.md#connection-observations).
+No entry in this report proves protection of other applications or current
+network health.
+
 ## Experimental Packet Runtime
 
 `advanced.experimental_tun` defaults to `false`. It is a second runtime gate in
@@ -585,6 +636,12 @@ I/O through the SDK. `stable` mode rejects the flag, and a client build without
 synthetic/loopback evidence and an accepted approved-host Phase 2 IPv4 matrix
 through a separate namespace-local TUN runner. That runner is not a product
 network helper. IPv6 is not scheduled, and platform integration remains open.
+
+The current packet adapter requires the legacy H2 UDP exchange. An explicit
+`udp_policy` with `experimental_tun` is rejected at validation. Applications
+requiring persistent UDP should use the connector or normal SOCKS listener.
+CLI preflight and startup both reject packet runtime settings because the
+CLI cannot supply the host's packet I/O.
 
 ## Auth v2 and Rotation
 
@@ -909,6 +966,15 @@ machine-specific CA path to another machine without supplying the corresponding
 trusted certificate and correct local path.
 
 ## Validation
+
+For the ordinary client and SDK connector, `connect_timeout_ms` is one
+remote TCP setup budget after the local request has been parsed. It covers
+carrier selection, the proxy connection, authentication and remote target
+admission. On first reuse of an idle H2 connection, the handshake can use
+half the remaining budget, leaving room for the existing single recovery
+attempt if the connection is unshared. Local request parsing and an
+established flow's idle timeout remain separate. The server's
+`tcp_connect_timeout_ms` covers target resolution and TCP connection together.
 
 ```sh
 maverick check-config --kind client -c client.yaml

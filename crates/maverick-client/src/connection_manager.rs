@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use crate::diagnostics::{Observations, OpenFailure};
 use anyhow::{bail, Context, Result};
 use maverick_core::ClientConfig;
 use tokio::sync::{watch, Mutex as AsyncMutex};
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at, Instant as Deadline};
 use tracing::debug;
 
 use crate::transport::{self, H2TunnelRequestSender, TransportKind};
@@ -58,6 +59,7 @@ pub(crate) struct H2PoolShutdownSnapshot {
 }
 
 pub(crate) struct ClientTunnelPool {
+    pub(crate) stats: Arc<Observations>,
     config: Arc<ClientConfig>,
     h2: H2ConnectionManager,
     #[cfg(feature = "experimental-h3")]
@@ -67,6 +69,7 @@ pub(crate) struct ClientTunnelPool {
 impl ClientTunnelPool {
     pub(crate) fn new(config: Arc<ClientConfig>) -> Self {
         Self {
+            stats: Arc::default(),
             h2: H2ConnectionManager::new(Arc::clone(&config)),
             #[cfg(feature = "experimental-h3")]
             h3_unavailable_until: Mutex::new(None),
@@ -78,22 +81,28 @@ impl ClientTunnelPool {
         &self.config
     }
 
+    pub(crate) fn setup_deadline(&self) -> Deadline {
+        Deadline::now() + Duration::from_millis(self.config.advanced.connect_timeout_ms)
+    }
+
     pub(crate) async fn open(&self) -> Result<ClientTunnel> {
-        #[cfg(feature = "experimental-h3")]
-        if self.config.advanced.auto_h3 {
-            self.config.validate()?;
-            return timeout(
-                Duration::from_millis(self.config.advanced.connect_timeout_ms),
-                self.open_auto(),
-            )
-            .await
-            .context("automatic connection selection timed out")?;
-        }
-        match transport::default_transport_kind(&self.config) {
-            TransportKind::H2 => self.open_h2().await,
-            TransportKind::CloudflareWs => tunnel::open(&self.config).await,
-            TransportKind::H3 => tunnel::open(&self.config).await,
-        }
+        self.open_until(self.setup_deadline()).await
+    }
+
+    pub(crate) async fn open_until(&self, deadline: Deadline) -> Result<ClientTunnel> {
+        timeout_at(deadline, async {
+            #[cfg(feature = "experimental-h3")]
+            if self.config.advanced.auto_h3 {
+                self.config.validate()?;
+                return self.open_auto(deadline).await;
+            }
+            match transport::default_transport_kind(&self.config) {
+                TransportKind::H2 => self.open_h2(deadline).await,
+                TransportKind::CloudflareWs | TransportKind::H3 => tunnel::open(&self.config).await,
+            }
+        })
+        .await
+        .context(OpenFailure::ProxyTimeout)?
     }
 
     #[cfg(feature = "experimental-h3")]
@@ -104,10 +113,12 @@ impl ClientTunnelPool {
             .unwrap_or_else(|e| e.into_inner())
             .is_some_and(|until| until > Instant::now());
         if skip_h3 {
+            self.stats.counters().h3_cooldown_skips += 1;
             return Ok(None);
         }
         let connected = crate::h3_transport::auto_connect(&self.config).await?;
         if connected.is_none() {
+            self.stats.counters().h3_unavailable += 1;
             *self
                 .h3_unavailable_until
                 .lock()
@@ -118,24 +129,32 @@ impl ClientTunnelPool {
     }
 
     #[cfg(feature = "experimental-h3")]
-    async fn open_auto(&self) -> Result<ClientTunnel> {
+    async fn open_auto(&self, deadline: Deadline) -> Result<ClientTunnel> {
         if let Some(connection) = self.connect_auto_h3().await? {
             debug!("automatic selection chose H3 for new TCP connection");
             return crate::h3::open(&self.config, connection.channel, connection.binding).await;
         }
         debug!("automatic selection chose H2 for new TCP connection");
-        self.open_h2().await
+        self.open_h2(deadline).await
     }
 
-    pub(crate) async fn open_h2(&self) -> Result<ClientTunnel> {
+    pub(crate) async fn open_h2(&self, deadline: Deadline) -> Result<ClientTunnel> {
         let mut last_error = None;
         let mut timeout_recovery_pending = false;
         for attempt in 0..MAX_READY_ATTEMPTS {
             let tunnel_open_started_at = Instant::now();
             let managed = self.h2.acquire().await?;
             let generation = managed.generation;
-            match timeout(
-                Duration::from_millis(self.config.advanced.connect_timeout_ms),
+            // Only the first reuse of an idle connection can reserve part of
+            // this same deadline for the existing one-time stale-pool recovery.
+            let now = Deadline::now();
+            let handshake_end = if attempt == 0 && managed.was_idle {
+                now + deadline.saturating_duration_since(now) / 2
+            } else {
+                deadline
+            };
+            match timeout_at(
+                handshake_end,
                 tunnel::open_managed_h2(&self.config, managed),
             )
             .await
@@ -156,8 +175,10 @@ impl ClientTunnelPool {
                     let retired = self
                         .h2
                         .retire_after_handshake_timeout_if_unshared(generation);
-                    let err = err.context("pooled H2 tunnel handshake timed out");
-                    if retired && attempt + 1 < MAX_READY_ATTEMPTS {
+                    let err = err
+                        .context(OpenFailure::ProxyTimeout)
+                        .context("pooled H2 tunnel handshake timed out");
+                    if retired && attempt + 1 < MAX_READY_ATTEMPTS && Deadline::now() < deadline {
                         timeout_recovery_pending = true;
                         last_error = Some(err);
                         continue;
@@ -168,13 +189,14 @@ impl ClientTunnelPool {
                     self.h2.invalidate_after_stream_open_failure(generation);
                     last_error = Some(err.context("pooled H2 stream open failed"));
                 }
-                Ok(Err(err)) => return Err(err),
+                Ok(Err(err)) => return Err(err.context(OpenFailure::Handshake)),
                 Err(_) => {
                     let retired = self
                         .h2
                         .retire_after_handshake_timeout_if_unshared(generation);
-                    let err = anyhow::anyhow!("pooled H2 tunnel handshake timed out");
-                    if retired && attempt + 1 < MAX_READY_ATTEMPTS {
+                    let err = anyhow::Error::new(OpenFailure::ProxyTimeout)
+                        .context("pooled H2 tunnel handshake timed out");
+                    if retired && attempt + 1 < MAX_READY_ATTEMPTS && Deadline::now() < deadline {
                         timeout_recovery_pending = true;
                         last_error = Some(err);
                         continue;
@@ -394,12 +416,14 @@ struct CachedH2Connection {
 }
 
 struct H2Checkout {
+    was_idle: bool,
     generation: u64,
     transport: H2TunnelRequestSender,
     lease: H2ConnectionLease,
 }
 
 pub(crate) struct ManagedH2TunnelRequestSender {
+    was_idle: bool,
     pub(crate) transport: H2TunnelRequestSender,
     pub(crate) lease: H2ConnectionLease,
     generation: u64,
@@ -482,6 +506,7 @@ impl H2ConnectionManager {
                             channel_binding,
                         },
                         lease: checkout.lease,
+                        was_idle: checkout.was_idle,
                         generation,
                     });
                 }
@@ -490,7 +515,10 @@ impl H2ConnectionManager {
                     last_error =
                         Some(anyhow::Error::new(err).context("pooled H2 connection closed"));
                 }
-                Err(_) => bail!("pooled H2 stream acquisition timed out"),
+                Err(_) => {
+                    return Err(anyhow::Error::new(OpenFailure::ProxyTimeout)
+                        .context("pooled H2 stream acquisition timed out"))
+                }
             }
         }
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("pooled H2 stream acquisition failed")))
@@ -530,6 +558,7 @@ impl H2ConnectionManager {
         let Some(connection) = state.connection.as_mut() else {
             return Ok(None);
         };
+        let was_idle = connection.active_streams == 0;
         connection.active_streams = connection.active_streams.saturating_add(1);
         connection.idle_since = None;
         let generation = connection.generation;
@@ -539,6 +568,7 @@ impl H2ConnectionManager {
         state.streams_opened = state.streams_opened.saturating_add(1);
         state.streams_reused = state.streams_reused.saturating_add(1);
         Ok(Some(H2Checkout {
+            was_idle,
             generation,
             transport: H2TunnelRequestSender {
                 sender,
@@ -586,6 +616,7 @@ impl H2ConnectionManager {
         });
         debug!(generation, "created pooled H2 connection");
         Ok(H2Checkout {
+            was_idle: false,
             generation,
             transport,
             lease: H2ConnectionLease {

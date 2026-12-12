@@ -14,6 +14,13 @@ can grow on active connections. Opt-in H2 and H3 TCP uploads collect frames
 until the batch fills, the first frame's deadline arrives, or the application
 closes its upload. Shaping stays off by default.
 
+The client applies one deadline through TCP target admission. Server DNS
+lookup and target TCP connect share a timeout. Local preflight rejects
+SDK-only packet runtime requests. The packet adapter rejects explicit UDP
+policies before starting. The CLI can explain privacy boundaries and write
+an optional local report. The SDK exposes admission and reply counts
+separately from startup. [Diagnostics](CONFIG.md#local-connection-report).
+
 [Local evidence and limits](docs/LOCAL_VALIDATION.md). This work is
 experimental and unpublished. Hardware sleep, actual network transitions,
 real-network performance and field recovery remain unverified.

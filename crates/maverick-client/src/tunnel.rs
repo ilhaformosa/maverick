@@ -1,3 +1,4 @@
+use crate::diagnostics::OpenFailure;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -345,9 +346,9 @@ pub async fn open(config: &ClientConfig) -> Result<ClientTunnel> {
             crate::h3::open(config, connection.channel, connection.binding).await
         }
         TunnelRequestSender::H2(sender) => open_h2(config, sender, None).await,
-        TunnelRequestSender::CloudflareWs(connection) => {
-            open_cloudflare_ws(config, *connection).await
-        }
+        TunnelRequestSender::CloudflareWs(connection) => open_cloudflare_ws(config, *connection)
+            .await
+            .context(OpenFailure::Handshake),
     }
 }
 

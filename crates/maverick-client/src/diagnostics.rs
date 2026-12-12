@@ -1,0 +1,257 @@
+//! Fixed labels for local diagnostics and embedders. Raw errors stay local.
+use crate::transport::TransportKind;
+use crate::udp_session::UdpCarrier;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use anyhow::Error;
+use maverick_core::frame::ErrorCode;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum OpenFailure {
+    Config,
+    LocalCapacity,
+    Network,
+    Tls,
+    Handshake,
+    ProxyTimeout,
+    TargetTimeout,
+    RemoteCapacity,
+    TargetConnect,
+    Protocol,
+    Unsupported,
+    Other,
+}
+
+impl OpenFailure {
+    /// Classify a session-open failure without parsing text or copying private values.
+    pub fn classify(error: &Error) -> Self {
+        if let Some(&failure) = error.downcast_ref::<Self>() {
+            return failure;
+        }
+        if let Some(cause) = error.downcast_ref::<maverick_core::Error>() {
+            use maverick_core::Error as Core;
+            return match cause {
+                Core::Config(_) | Core::InvalidSecret | Core::Yaml(_) => Self::Config,
+                Core::Io(_) => Self::Network,
+                Core::Auth | Core::Replay(_) => Self::Handshake,
+                _ => Self::Protocol,
+            };
+        }
+        if error.is::<tokio::time::error::Elapsed>() {
+            return Self::ProxyTimeout;
+        }
+        if error.is::<crate::udp_session::UdpCapabilityUnsupported>() {
+            return Self::Unsupported;
+        }
+        #[cfg(feature = "experimental-h3")]
+        if error.is::<maverick_quiche::NetworkUnavailable>() {
+            return Self::Network;
+        }
+        if error.is::<std::io::Error>() {
+            return Self::Network;
+        }
+        Self::Other
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::LocalCapacity => "local_capacity",
+            Self::Network => "network",
+            Self::Tls => "tls",
+            Self::Handshake => "handshake",
+            Self::ProxyTimeout => "proxy_timeout",
+            Self::TargetTimeout => "target_timeout",
+            Self::RemoteCapacity => "remote_capacity",
+            Self::TargetConnect => "target_connect",
+            Self::Protocol => "protocol",
+            Self::Unsupported => "unsupported",
+            Self::Other => "other",
+        }
+    }
+
+    pub(crate) fn remote(bytes: &[u8]) -> Self {
+        match ErrorCode::decode(bytes) {
+            Ok(ErrorCode::TargetConnectFailed) => Self::TargetConnect,
+            Ok(ErrorCode::FlowLimitExceeded) => Self::RemoteCapacity,
+            Ok(ErrorCode::InternalError) => Self::Other,
+            _ => Self::Protocol,
+        }
+    }
+}
+
+impl std::fmt::Display for OpenFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for OpenFailure {}
+
+/// Local totals since startup. Last admission and most recent failure are
+/// separate historical observations. Neither is a live health check.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ConnectionSnapshot {
+    pub tcp_h2: u64,
+    pub tcp_h3: u64,
+    pub tcp_websocket: u64,
+    pub tcp_with_reply: u64,
+    pub tcp_open_failures: u64,
+    pub last_tcp_carrier: Option<TransportKind>,
+    pub last_tcp_setup: Option<Duration>,
+    pub last_tcp_failure: Option<OpenFailure>,
+    pub udp_h2_legacy: u64,
+    pub udp_h2_reliable: u64,
+    pub udp_h3_native: u64,
+    pub udp_open_failures: u64,
+    pub last_udp_carrier: Option<UdpCarrier>,
+    pub last_udp_failure: Option<OpenFailure>,
+    pub h3_unavailable: u64,
+    pub h3_cooldown_skips: u64,
+    pub h3_udp_unsupported: u64,
+    pub socks_udp: SocksUdpSnapshot,
+}
+
+/// Local SOCKS datagrams only. A queued packet may still be lost in transit.
+/// No endpoints, payloads, credential identifiers or filenames are retained.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SocksUdpSnapshot {
+    pub received: u64,
+    pub queued: u64,
+    pub oversize: u64,
+    pub queue_full: u64,
+    pub session_limit: u64,
+    pub session_closed: u64,
+    pub target_replies: u64,
+    pub delivered_to_socket: u64,
+    pub reply_oversize: u64,
+    pub last_first_reply: Option<Duration>,
+}
+
+#[derive(Default)]
+pub(crate) struct Observations(Mutex<ConnectionSnapshot>);
+
+impl Observations {
+    pub(crate) fn counters(&self) -> MutexGuard<'_, ConnectionSnapshot> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn tcp(&self, result: Result<TransportKind, &Error>, elapsed: Duration) {
+        match result {
+            Ok(carrier) => {
+                tracing::debug!(target: "maverick::tcp_open",
+                    "TCP stage=admitted carrier={} setup_ms={}", carrier.as_str(), elapsed.as_millis());
+                let mut stats = self.counters();
+                match carrier {
+                    TransportKind::H2 => stats.tcp_h2 += 1,
+                    TransportKind::H3 => stats.tcp_h3 += 1,
+                    TransportKind::CloudflareWs => stats.tcp_websocket += 1,
+                }
+                stats.last_tcp_carrier = Some(carrier);
+                stats.last_tcp_setup = Some(elapsed);
+            }
+            Err(error) => {
+                let failure = OpenFailure::classify(error);
+                tracing::debug!(target: "maverick::tcp_open",
+                    "TCP stage=open_failed reason={} setup_ms={}", failure.as_str(), elapsed.as_millis());
+                let mut stats = self.counters();
+                stats.tcp_open_failures += 1;
+                stats.last_tcp_failure = Some(failure);
+            }
+        }
+    }
+
+    pub(crate) fn udp(&self, result: Result<UdpCarrier, &Error>) {
+        let mut stats = self.counters();
+        match result {
+            Ok(carrier) => {
+                match carrier {
+                    UdpCarrier::H2Reliable => stats.udp_h2_reliable += 1,
+                    UdpCarrier::H3Native => stats.udp_h3_native += 1,
+                }
+                stats.last_udp_carrier = Some(carrier);
+            }
+            Err(error) => {
+                stats.udp_open_failures += 1;
+                stats.last_udp_failure = Some(OpenFailure::classify(error));
+            }
+        }
+    }
+
+    /// Wrap only the data relay, after any local SOCKS/HTTP success reply.
+    pub(crate) fn observe_reply<S: AsyncRead + AsyncWrite + Unpin>(
+        self: &Arc<Self>,
+        stream: S,
+    ) -> impl AsyncRead + AsyncWrite + Unpin {
+        FirstReply {
+            stream,
+            pending: Some(Arc::clone(self)),
+        }
+    }
+}
+
+struct FirstReply<S> {
+    stream: S,
+    pending: Option<Arc<Observations>>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for FirstReply<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for FirstReply<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let result = Pin::new(&mut self.stream).poll_write(cx, buf);
+        if let Poll::Ready(Ok(1..)) = result {
+            if let Some(stats) = self.pending.take() {
+                stats.counters().tcp_with_reply += 1;
+            }
+        }
+        result
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_use_only_typed_causes_and_remote_codes() {
+        let misleading = anyhow::anyhow!("tls proxy_timeout private-value");
+        assert_eq!(OpenFailure::classify(&misleading), OpenFailure::Other);
+        let failure = Error::new(OpenFailure::TargetTimeout).context("private context");
+        assert_eq!(OpenFailure::classify(&failure).as_str(), "target_timeout");
+        assert_eq!(
+            OpenFailure::remote(&ErrorCode::FlowLimitExceeded.encode()),
+            OpenFailure::RemoteCapacity
+        );
+        assert_eq!(
+            OpenFailure::remote(&ErrorCode::TargetConnectFailed.encode()),
+            OpenFailure::TargetConnect
+        );
+        assert_eq!(OpenFailure::remote(&[0]), OpenFailure::Protocol);
+    }
+}

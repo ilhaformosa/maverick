@@ -149,6 +149,7 @@ async fn tcp_matrix(protected: bool, carrier: u8) -> Result<()> {
         ensure!(restored.advanced.auto_h3 == (carrier == 2));
         ensure!(restored.advanced.end_to_end.is_some() == protected);
         let connector = ProxyConnector::new(restored)?;
+        ensure!(connector.connection_snapshot() == ConnectionSnapshot::default());
         ensure!(connector.h2_pool_snapshot().connections_created == 0);
         let target = TcpListener::bind("127.0.0.1:0").await?;
         for target_first in [false, true] {
@@ -166,18 +167,27 @@ async fn tcp_matrix(protected: bool, carrier: u8) -> Result<()> {
                         TransportKind::H3
                     }
             );
-            ensure!(
-                connector
-                    .connect_tcp(
-                        TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
-                        target.local_addr()?.port()
-                    )
-                    .await
-                    .is_err(),
-                "local flow limit bypassed"
-            );
+            let capacity_error = connector
+                .connect_tcp(
+                    TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+                    target.local_addr()?.port(),
+                )
+                .await
+                .err()
+                .context("local flow limit bypassed")?;
+            ensure!(OpenFailure::classify(&capacity_error) == OpenFailure::LocalCapacity);
             transfer(session, &target, target_first).await?;
         }
+        let observed = connector.connection_snapshot();
+        ensure!(
+            observed.last_tcp_carrier
+                == Some(if carrier == 0 {
+                    TransportKind::H2
+                } else {
+                    TransportKind::H3
+                })
+        );
+        ensure!(observed.tcp_h2 + observed.tcp_h3 == 2 && observed.tcp_with_reply == 2);
         if carrier == 0 {
             ensure!(
                 connector.h2_pool_snapshot().connections_created == 1,
@@ -238,13 +248,21 @@ async fn connector_errors_do_not_open_target_and_dropped_opens_release_capacity(
             if pin_error { config.server.cert_pin = Some(format!("sha256/{}", URL_SAFE_NO_PAD.encode([0; 32]))); }
             else { config.server.secret = SecretString::generate(); }
             let connector = ProxyConnector::new(config)?;
-            ensure!(connector.connect_tcp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST), target.local_addr()?.port()).await.is_err());
+            let error = connector.connect_tcp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST), target.local_addr()?.port()).await.err().context("unexpected target admission")?;
+            ensure!(OpenFailure::classify(&error) == if pin_error { OpenFailure::Tls } else { OpenFailure::Handshake });
+            let snapshot=connector.connection_snapshot();
+            ensure!(snapshot.tcp_open_failures==1 && snapshot.last_tcp_carrier.is_none());
+            ensure!(snapshot.last_tcp_failure==Some(OpenFailure::classify(&error)));
             ensure!(timeout(Duration::from_millis(60), target.accept()).await.is_err());
         }
         let silent = TcpListener::bind("127.0.0.1:0").await?;
         let mut config = fixture.client.clone();
         config.server.address = silent.local_addr()?.to_string();
+        config.advanced.connect_timeout_ms = 200;
         let connector = ProxyConnector::new(config)?;
+        let error = connector.connect_tcp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),target.local_addr()?.port()).await.err().context("silent peer opened")?;
+        ensure!(OpenFailure::classify(&error)==OpenFailure::ProxyTimeout);
+        drop(silent.accept().await?);
         for _ in 0..2 {
             let open = connector.connect_tcp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST), target.local_addr()?.port());
             tokio::pin!(open);
@@ -357,6 +375,9 @@ async fn udp_session_matrix(protected: bool, carrier: u8, policy: UdpPolicy) -> 
         let address = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
         let port = target.local_addr()?.port();
         let mut session = connector.open_udp(address.clone(), port).await?;
+        let snapshot = connector.connection_snapshot();
+        ensure!(snapshot.last_udp_carrier == Some(session.carrier()));
+        ensure!(snapshot.udp_h2_reliable + snapshot.udp_h3_native == 1);
         ensure!(
             session.carrier()
                 == if carrier == 0 {

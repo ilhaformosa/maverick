@@ -536,16 +536,26 @@ fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
     Ok((seconds, concurrency, budget))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "short H2 CPU comparison at the same fixed load as priority_load"]
-async fn paced_h2_reference() -> Result<()> {
+async fn paced_reference(route: LoadRoute) -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");
     timeout(
         Duration::from_secs(75),
-        exercise(LoadRoute::H2, 30, 1, 16, 64 * 1024, true),
+        exercise(route, 30, 1, 16, 64 * 1024, true),
     )
     .await
-    .context("paced H2 comparison timed out")?
+    .context("paced comparison timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "short H2 CPU comparison at the same fixed load as priority_load"]
+async fn paced_h2_reference() -> Result<()> {
+    paced_reference(LoadRoute::H2).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "short H3 CPU comparison at the same fixed load as priority_load"]
+async fn paced_h3_reference() -> Result<()> {
+    paced_reference(LoadRoute::H3).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

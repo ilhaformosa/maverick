@@ -197,8 +197,22 @@ enum ExperimentalCommand {
     List,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+// Apple Silicon loopback measurements favor keeping the shared QUIC
+// socket and its drivers on one server worker. Two client workers also
+// leave room for concurrent downloads. Preserve explicit Tokio settings.
+fn network_runtime(apple_workers: Option<usize>) -> Result<tokio::runtime::Runtime> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && env::var_os("TOKIO_WORKER_THREADS").is_none()
+    {
+        if let Some(workers) = apple_workers {
+            builder.worker_threads(workers);
+        }
+    }
+    builder.enable_all().build().context("start async runtime")
+}
+
+fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Client {
@@ -216,7 +230,8 @@ async fn main() -> Result<()> {
                 .as_ref()
                 .map(|path| client_report::template(path, &cfg))
                 .transpose()?;
-            let snapshot = maverick_client::run_client_with_snapshot(cfg).await?;
+            let snapshot = network_runtime(Some(2))?
+                .block_on(maverick_client::run_client_with_snapshot(cfg))?;
             if let (Some(path), Some(template)) = (report, summary) {
                 client_report::write(&path, template, snapshot)?;
             }
@@ -228,7 +243,7 @@ async fn main() -> Result<()> {
         } => {
             let cfg = read_server_config_for_start(&config, allow_loose_permissions)?;
             init_tracing(&cfg.log.level, false, false, false);
-            run_server(cfg).await
+            network_runtime(Some(1))?.block_on(run_server(cfg))
         }
         Commands::GenUser { name } => {
             let secret = SecretString::generate();
@@ -334,8 +349,12 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
-        Commands::BenchLocal(options) => local::run(options, false).await,
-        Commands::UserSmoke { quiche_h3 } => local::smoke(quiche_h3).await,
+        Commands::BenchLocal(options) => {
+            network_runtime(None)?.block_on(local::run(options, false))
+        }
+        Commands::UserSmoke { quiche_h3 } => {
+            network_runtime(None)?.block_on(local::smoke(quiche_h3))
+        }
     }
 }
 

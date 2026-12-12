@@ -146,7 +146,7 @@ results alone do not justify changing automatic selection.
 
 One verified 1 MiB upload and download per cell, in Mbit/s. Each column
 uses a different `MAVERICK_DROP_EVERY` setting. Each row uses fixed H3.
-All 18 transfers completed. The path-wide drop schedule includes handshake
+All 30 transfers completed. The path-wide drop schedule includes handshake
 and control traffic. Measured goodput still falls sharply with loss.
 
 | RTT | Every 200th | Every 100th | Every 50th |
@@ -154,3 +154,80 @@ and control traffic. Measured goodput still falls sharply with loss.
 | 20 ms | 27.54 / 21.39 | 16.57 / 16.43 | 8.49 / 7.17 |
 | 50 ms | 17.00 / 11.28 | 7.86 / 7.71 | 3.33 / 3.31 |
 | 100 ms | 6.79 / 5.70 | 4.00 / 4.11 | 1.62 / 1.99 |
+| 150 ms | 4.67 / 4.86 | 3.26 / 2.99 | 1.31 / 1.32 |
+| 200 ms | 4.77 / 4.08 | 2.48 / 2.40 | 1.04 / 1.08 |
+
+The last two RTTs were added with runtime `3eecabd`, using the same fixture.
+A later result can exceed an earlier one. Each cell is a single pair.
+
+## Choosing a path for TCP
+
+```sh
+cargo test --locked --release -p maverick-tests --features experimental-h3 \
+  --test end_to_end route_comparison::same_workload_across_routes -- --ignored --exact --nocapture
+```
+
+Five release runs with the runtime from `3eecabd`. Each cell is the median
+of five per-run statistics. A separate two-flow endurance test was active
+on the same host. Do not compare the absolute numbers to other machines.
+
+- First open includes process-local initialization. The order is fixed,
+  and some initialization can be shared across paths. Next are 50 serial
+  4 KiB downloads per route. Times below are in ms from the start of each
+  connection. Reply means the first application byte.
+- The remaining columns use Mbit/s. Each trial downloads 8 MiB in total
+  as one file, four concurrent files, or one file from a source paced at
+  100 Mbit/s. A run takes the median of five trials per case. Batch time
+  includes local listener setup, connections, reads, content verification
+  and shutdown. Source pacing leaves latency and congestion local.
+
+| Route | First open | Open p50 | p95 | Reply p50 | p95 | One file | Four files | Paced |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 0.22 | 0.10 | 0.14 | 0.19 | 0.23 | 18946 | 23243 | 99.63 |
+| TLS 1.3 | 1.63 | 0.75 | 0.99 | 0.94 | 1.27 | 7246 | 19335 | 99.34 |
+| H2 | 7.67 | 0.54 | 1.11 | 0.84 | 1.56 | 8246 | 10487 | 99.44 |
+| H3 | 3.44 | 1.23 | 2.50 | 1.49 | 3.06 | 1275 | 1267 | 99.08 |
+| Automatic | 2.88 | 1.22 | 1.93 | 1.49 | 2.25 | 1220 | 1184 | 99.13 |
+| Protected H2 | 11.79 | 0.51 | 1.20 | 0.69 | 1.66 | 6026 | 7399 | 99.36 |
+
+The TLS control uses a fresh authenticated TLS 1.3 server connection to
+a fixed local destination, with no resumption or client authentication.
+Automatic used H3 on every connection to the H3-capable server. Protected
+H2 used a local TLS-terminating intermediary with independent outer and
+inner trust. The timing fixture turns off capture of the intermediary's
+traffic. The separate protection tests retain capture and content checks.
+
+The exploratory 85% of direct goodput goal was met for the paced source.
+**No proxy path met it in the uncapped test.** H2 achieved about 44% of
+the single-file direct result and H3 about 7%. H2 is a useful choice for
+many small TCP requests or high-throughput local transfers. Fixed H3 can
+reduce the first open cost here and supplies native UDP. Protected H2
+serves a different trust requirement. Select it when an intermediary
+terminates TLS. Use automatic when the pre-response H2 fallback is useful.
+These tests cannot rank paths on the public Internet.
+
+## Concurrent applications and recovery
+
+```sh
+cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product mixed_load::concurrent_applications -- --ignored --exact --nocapture
+```
+
+On each carrier a low-frequency HTTP CONNECT flow ran with 40 SOCKS flows
+in batches of four, alternating 4 KiB and 1 MiB in each direction. All
+41 had a verified reply. At the same time each UDP client sent 5,000
+four-byte messages, ten per 10 ms tick. Both H2 reliable and H3 native
+delivered all 5,000 to the target and returned all 5,000 to the application.
+This was one low-delay run with no injected loss. Local queue counts do
+not establish delivery by themselves.
+
+The Unix CLI integration tests also exercise the following cases on both
+carriers. They use private files and only signal child processes they own.
+
+- Suspend the client until the server releases the idle flow. Resume it,
+  verify the old stream terminates and open fresh SOCKS and HTTP flows.
+  This leaves the host awake and does not exercise device sleep.
+- Change the server certificate and issuer at the same endpoint. With
+  the correct new issuer but old leaf pin, a fresh connection must fail
+  with the TLS category before reaching its target. Verify the matching
+  client, restore the original server, and use the original client again.

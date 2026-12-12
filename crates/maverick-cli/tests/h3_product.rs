@@ -34,6 +34,8 @@ mod delayed_path;
 mod generated_config;
 #[path = "support/host_context.rs"]
 mod host_context;
+#[path = "support/mixed_load.rs"]
+mod mixed_load;
 #[path = "../../maverick-tests/tests/support/port_guard.rs"]
 mod port_guard;
 #[path = "support/h3_resilience.rs"]
@@ -155,11 +157,16 @@ impl Cli {
         Ok(process)
     }
 
-    async fn stop(&mut self, signal: &str) -> Result<()> {
+    fn signal(&self, signal: &str) -> Result<()> {
         let sent = Command::new("kill")
             .args([signal, &self.child.id().to_string()])
             .status()?;
         ensure!(sent.success(), "failed to signal owned CLI process");
+        Ok(())
+    }
+
+    async fn stop(&mut self, signal: &str) -> Result<()> {
+        self.signal(signal)?;
         timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(status) = self.child.try_wait()? {

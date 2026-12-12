@@ -7,7 +7,13 @@ use tokio::task::JoinSet;
 
 async fn start_server(fixture: &Fixture) -> Result<(Cli, SocketAddr, SocketAddr)> {
     let mut server = Cli::start(fixture.directory.path(), "server", "server.yaml")?;
-    let address = server.ready(SERVER_READY).await?;
+    let address = server
+        .ready(if fixture.h3 {
+            SERVER_READY
+        } else {
+            H2_SERVER_READY
+        })
+        .await?;
     let metrics = server.ready(METRICS_READY).await?;
     Ok((server, address, metrics))
 }
@@ -137,8 +143,8 @@ async fn healthy_pair(socks: SocketAddr, http: SocketAddr) -> Result<()> {
     };
     tokio::try_join!(
         origin,
-        exchange(socks, address, false, b"healthy SOCKS beside a slow reader"),
-        exchange(http, address, true, b"healthy HTTP beside a slow reader")
+        exchange(socks, address, false, b"healthy SOCKS request"),
+        exchange(http, address, true, b"healthy CONNECT request")
     )?;
     Ok(())
 }
@@ -298,4 +304,104 @@ async fn configured_h3_client_recovers_after_server_restart() -> Result<()> {
     })
     .await
     .context("H3 server-restart test timed out")?
+}
+
+// Pause only our child. The OS, network and server keep running. This
+// exercises an expired flow and a fresh request, not device sleep/wake.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_connections_after_client_suspension_and_remote_idle_expiry() -> Result<()> {
+    let exercise = async |h3| -> Result<()> {
+        let fixture = Fixture::for_transport(h3, 8)?;
+        fixture.server_config_with_metrics(true)?;
+        let (_server, address, metrics) = start_server(&fixture).await?;
+        let (client, socks, http) = start_client(&fixture, address).await?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut held, status) = socks_connect(socks, target.local_addr()?).await?;
+        ensure!(status == 0);
+        let mut peer = target.accept().await?.0;
+        held.write_u8(1).await?;
+        ensure!(peer.read_u8().await? == 1);
+        client.signal("-STOP")?;
+        timeout(Duration::from_secs(18), async {
+            ensure!(peer.read(&mut [0]).await? == 0, "target was not closed");
+            soak::wait_for_drained(metrics, h3).await
+        })
+        .await
+        .context("suspended client retained an idle flow")??;
+        client.signal("-CONT")?;
+        let read = timeout(Duration::from_secs(12), held.read_u8())
+            .await
+            .context("resumed client retained expired local stream")?;
+        ensure!(
+            matches!(read, Err(e) if matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted))
+        );
+        healthy_pair(socks, http).await?;
+        soak::wait_for_drained(metrics, h3).await
+    };
+    timeout(Duration::from_secs(45), async {
+        tokio::try_join!(exercise(false), exercise(true))?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("post-suspension recovery timed out")?
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_certificate_cutover_rejects_old_pin_and_allows_restore() -> Result<()> {
+    timeout(Duration::from_secs(60), async {
+        for h3 in [false, true] {
+            let old = Fixture::for_transport(h3, 8)?;
+            let mut new = Fixture::for_transport(h3, 8)?;
+            new.secret = old.secret.clone();
+            old.server_config_with_metrics(true)?;
+            new.server_config_with_metrics(true)?;
+            let (server, address, _) = start_server(&old).await?;
+            for f in [&old, &new] {
+                pin_live_listener_for_restart(&f.directory.path().join("server.yaml"), address)?;
+            }
+            let (_client, socks, http) = start_client(&old, address).await?;
+            healthy_pair(socks, http).await?;
+            drop(server);
+
+            let (replacement, live, _) = start_server(&new).await?;
+            ensure!(live == address);
+            // Isolate the old leaf pin from CA trust. The stale client trusts
+            // the new issuer and has the right name and credential.
+            new.client_config("stale.yaml", live, true, Fault::None)?;
+            let dir = new.directory.path();
+            let path = dir.join("stale.yaml");
+            let original = std::fs::read_to_string(&path)?;
+            let stale = original.replace(&new.pin, &old.pin);
+            ensure!(stale != original);
+            std::fs::write(path, stale)?;
+            let mut client = Cli::spawn(
+                dir,
+                "client",
+                "stale.yaml",
+                &["--report", "stale.json"],
+                None,
+            )?;
+            let stale_socks = client.ready(SOCKS_READY).await?;
+            client.ready(HTTP_READY).await?;
+            rejected_before_target(stale_socks).await?;
+            client.stop("-TERM").await?;
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join("stale.json"))?)?;
+            ensure!(report["tcp"]["last_failure"] == "tls" && report["tcp"]["open_failures"] == 1);
+            let (_current, updated_socks, updated_http) = start_client(&new, live).await?;
+            healthy_pair(updated_socks, updated_http).await?;
+            drop(replacement);
+
+            // Reuse the original running client across both server restarts.
+            let (_restored, live, metrics) = start_server(&old).await?;
+            ensure!(live == address);
+            healthy_pair(socks, http).await?;
+            soak::wait_for_drained(metrics, h3).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("outer TLS certificate change and restore timed out")?
 }

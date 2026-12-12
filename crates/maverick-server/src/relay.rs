@@ -410,7 +410,11 @@ where
     let flow_id = flow.id;
     let mut target_write = Some(target_write);
     let mut pending_target_write: Option<Pin<Box<dyn Future<Output = Result<W>> + Send>>> = None;
-    let mut target_buf = vec![0u8; 16 * 1024];
+    let chunk_size = maverick_core::grpc::tcp_read_size(
+        max_frame_size,
+        policy.padding.is_enabled() || policy.rate_limiter.is_some(),
+    );
+    let mut target_buf = vec![0u8; chunk_size];
     let mut client_eof = false;
     let mut target_eof = false;
     let mut response_ended = false;

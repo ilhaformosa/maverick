@@ -380,11 +380,12 @@ where
 {
     let (mut local_read, mut local_write) = tokio::io::split(local);
     let (activity, mut progress) = tokio::sync::watch::channel(());
+    let chunk_size = tunnel.tcp_read_size();
     let mut batcher = std::mem::replace(&mut tunnel.batcher, RuntimeBatcher::disabled());
     let (mut sender, mut receiver) = tunnel.split(Some(&activity));
     let completion: Result<(RelayClose, bool)> = {
         let upload = async {
-            let mut bytes = vec![0; 16 * 1024];
+            let mut bytes = vec![0; chunk_size];
             loop {
                 let (frames, fin) = tokio::select! {
                     batch = read_tcp_batch(&mut local_read, &mut bytes, &mut batcher, FLOW_ID, &activity) => batch?,

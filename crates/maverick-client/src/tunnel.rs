@@ -71,6 +71,10 @@ pub(crate) struct H2Receiver<'a> {
 }
 
 impl H2ClientTunnel {
+    pub(crate) fn tcp_read_size(&self) -> usize {
+        maverick_core::grpc::tcp_read_size(self.max_frame_size, self.padding.is_enabled())
+    }
+
     pub(crate) fn split<'a>(
         &'a mut self,
         activity: Option<&'a tokio::sync::watch::Sender<()>>,

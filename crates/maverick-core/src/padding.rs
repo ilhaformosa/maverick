@@ -96,6 +96,10 @@ pub struct RuntimePadding {
 }
 
 impl RuntimePadding {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn disabled() -> Self {
         Self {
             enabled: false,

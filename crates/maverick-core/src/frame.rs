@@ -79,22 +79,29 @@ impl Frame {
     }
 
     pub fn encode(&self, max_frame_size: usize) -> Result<Bytes> {
+        let mut out = BytesMut::with_capacity(self.encoded_len(max_frame_size)?);
+        self.encode_into(&mut out);
+        Ok(out.freeze())
+    }
+
+    pub(crate) fn encoded_len(&self, max_frame_size: usize) -> Result<usize> {
         if self.payload.len() > max_frame_size {
             return Err(Error::FrameTooLarge {
                 length: self.payload.len(),
                 max: max_frame_size,
             });
         }
-        let encoded_len = FRAME_HEADER_LEN
+        FRAME_HEADER_LEN
             .checked_add(self.payload.len())
-            .ok_or(Error::MalformedFrame("frame length overflow"))?;
-        let mut out = BytesMut::with_capacity(encoded_len);
+            .ok_or(Error::MalformedFrame("frame length overflow"))
+    }
+
+    pub(crate) fn encode_into(&self, out: &mut BytesMut) {
         out.put_u8(self.frame_type as u8);
         out.put_u8(self.flags);
         out.put_u64(self.flow_id);
         out.put_u32(self.payload.len() as u32);
         out.extend_from_slice(&self.payload);
-        Ok(out.freeze())
     }
 
     pub fn decode_from(buf: &mut BytesMut, max_frame_size: usize) -> Result<Option<Self>> {

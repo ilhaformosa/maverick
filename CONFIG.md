@@ -628,9 +628,18 @@ console logs, profiles and credentials private.
 | `open_failures`, `last_failure` | Failed remote opens and the latest fixed failure label. Later successes preserve the last failure. |
 | `udp.received`, `queued` | Local SOCKS datagrams received and accepted into the selected persistent session's queue. Legacy exchanges have no such queue. |
 | `oversize`, `queue_full`, `session_limit`, `session_closed` | Locally observed upload drops. Counts exclude losses after enqueue. Pending datagrams can be discarded if session setup fails or the control socket closes. |
+| `ingress_queue_full`, `session_queue_full` | The two parts of `queue_full`. The first counts packets rejected by the local per-target queue. The second counts packets rejected by the admitted carrier's send queue. |
 | `target_replies`, `delivered_to_socket`, `reply_oversize` | Replies observed at the tunnel, accepted by the local UDP socket, or too large after adding SOCKS headers. A successful local send does not prove application receipt. |
 | `last_first_reply_ms` | From session opening through the first target reply, including setup. Missing observations are null. |
 | `automatic_selection` | H3 pre-response unavailability, skipped attempts during cooldown, and authenticated native-UDP capability absence permitting reliable H2. |
+
+For persistent SOCKS UDP, each local target queue accepts up to 64 datagrams
+and 2,096,224 bytes of payload, whichever fills first. This gives small
+datagrams more room while the session opens. Once admitted, H2 takes the
+next datagram only when the tunnel has room. Other targets remain independent.
+Native H3 still drops on a full carrier queue. The SDK's nonblocking UDP
+send result and the legacy H2 exchange are unchanged. A zero local drop count
+does not guarantee delivery.
 
 For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
 admission, a failure label at open failure, or `idle_timeout` after a local

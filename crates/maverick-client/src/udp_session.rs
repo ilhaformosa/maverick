@@ -159,6 +159,14 @@ impl DatagramSession {
         ))
     }
 
+    pub(crate) fn reliable_outbound(&self) -> Option<mpsc::Sender<Bytes>> {
+        match self {
+            Self::Reliable(session) => Some(session.outgoing.clone()),
+            #[cfg(feature = "experimental-h3")]
+            Self::Native(_) => None,
+        }
+    }
+
     pub fn carrier(&self) -> UdpCarrier {
         match self {
             Self::Reliable(_) => UdpCarrier::H2Reliable,

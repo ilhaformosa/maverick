@@ -144,7 +144,12 @@ pub struct SocksUdpSnapshot {
     pub received: u64,
     pub queued: u64,
     pub oversize: u64,
+    /// Sum of ingress_queue_full and session_queue_full.
     pub queue_full: u64,
+    /// Dropped before the per-target worker could accept the datagram.
+    pub ingress_queue_full: u64,
+    /// Dropped by an admitted carrier's outbound queue.
+    pub session_queue_full: u64,
     pub session_limit: u64,
     pub session_closed: u64,
     pub target_replies: u64,

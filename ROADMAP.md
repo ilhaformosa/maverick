@@ -1,6 +1,6 @@
 # Maverick Roadmap
 
-Date: 2026-12-12
+Date: 2026-12-13
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
@@ -19,17 +19,19 @@ Earlier proposals for longer trials are inactive.
 | Phase | Outcome and remaining decision |
 |---|---|
 | 1. Comparable measurements | First and subsequent streams, endpoint CPU, upload, download, duplex, source pacing and the original 8 MiB workload are recorded. The H3 2.5 Gbit/s source target and the longer-term uncapped target remain open. |
-| 2. Observed product issues | Keep the measured window and queue limits, combined H2 encoding and bounded macOS sends. Track CPU per MiB under paced concurrency separately. Evaluate TCP defaults again when representative paths are available. |
-| 3. Recovery and endurance | The bounded local pass covered all three modes, mixed traffic, idle reconnect and three recovery cycles. Track local UDP queue loss and simultaneous burst overflow. The prior runs remain partial. Physical devices, network changes and longer endurance remain open. |
-| 4. Delivery | Starter handoff, local diagnostics, the connector contract, local package checks and faster feedback are in place. An independent user's first installation is still unobserved. |
+| 2. Observed product issues | Keep the [measured worker settings](docs/LOCAL_VALIDATION.md#preview-transport-results), bounded UDP queues and H2 wait for capacity. Reassess server parallelism and TCP defaults with representative paths. |
+| 3. Recovery and endurance | See [preview acceptance](docs/LOCAL_VALIDATION.md#preview-acceptance) for all three modes, mixed traffic, idle reconnect and three recovery cycles. Earlier interrupted runs remain partial. Physical devices, network changes and longer endurance remain open. |
+| 4. Delivery | Qualify [1.4.0-beta.1](docs/releases/v1.4.0-beta.1.md) on both native platforms. Verify upgrades, restores and the six public files. Keep 1.3.3 as Latest. An independent user's first installation remains unobserved. |
 
 Prioritize concrete failures affecting ordinary use. Revisit field work
 only with a named owner-controlled environment, a separate device and
 explicit authorization. Availability of those resources alone does not
 lift the time limit. Do not arrange 24–72 hour tests. Hold phase five
 and all long-term product choices for discussion. Deliver qualified code
-through [the main-branch workflow](AGENTS.md#delivery-to-main). No deployment,
-public release, host networking changes or new protocols are planned here.
+through [the main-branch workflow](AGENTS.md#delivery-to-main). The
+[preview decision](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#preview-after-133)
+only covers prerelease publication. No deployment, host networking changes
+or new protocols are planned.
 
 ## Pin inventory and recovery after 1.3.2
 

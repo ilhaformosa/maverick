@@ -118,6 +118,7 @@ active_docs=(
   docs/RC3_SECURITY_REVIEW.md
   docs/STABLE_RELEASE_TOOLING.md
   docs/STABLE_START_HERE.txt
+  docs/releases/v1.4.0-beta.1-START_HERE.txt
   docs/TRANSPORT_ARCHITECTURE.md
   docs/END_TO_END_PROTECTION.md
   docs/INTEGRATION.md
@@ -144,7 +145,7 @@ active_privacy_status=0
 rg -q "$active_privacy_pattern" \
   AGENTS.md README.md STATUS.md ROADMAP.md CONFIG.md THREAT_MODEL.md SECURITY.md \
   docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md "$release_note" \
-  docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt \
+  docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt docs/releases/v1.4.0-beta.1-START_HERE.txt \
   docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/QUICKSTART.zh-CN.md docs/DEPLOYMENT.md deploy/maverick.service \
   docs/LOCAL_RESULTS.zh-CN.md scripts/check-local-load.sh \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \

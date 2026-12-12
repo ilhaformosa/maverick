@@ -3,15 +3,16 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.3.3.
+interoperability on real networks remains unverified for 1.3.3 and the
+1.4.0-beta.1 preview.
 
 ## Use the Rust SDK
 
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for the development
-line. Preserve these call patterns across patch changes. Pin a reviewed
+The following is the supported Rust source surface for 1.4.0-beta.1.
+Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
 | Task | Supported calls and types |
@@ -20,8 +21,8 @@ revision and compile the application with its own lockfile before upgrading.
 | Reuse one connection pool | `ProxyConnector::new` inside Tokio, then `close` to stop new opens |
 | Relay one TCP connection | `connect_tcp(TargetAddr, port)`, `TcpSession::carrier` and `relay` |
 | Open a fixed-target UDP session | Set `UdpPolicy`, call `open_udp(TargetAddr, port)`, then `carrier`, `max_payload`, `send(Bytes)`, `recv` and `close` on `UdpSession` |
-| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. Development builds provide `as_str()` for both. |
-| Classify and count | Development builds provide `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
+| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. The preview provides `as_str()` for both. |
+| Classify and count | The preview provides `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
 
 Keep a wildcard when matching non-exhaustive error categories. Read the
 snapshot fields you need. It can gain fields. Use safe labels for reporting.
@@ -33,7 +34,7 @@ error prose, the shape of configuration struct literals, internal connection
 pool counters, helper IPC, experimental packet adapters or OS credential
 backends. Existing public entry points remain available. Changes to the
 supported calls need a documented migration and consumer check. The
-development additions above are absent from the 1.3.3 tag.
+preview additions above are absent from the 1.3.3 tag.
 
 ### Run a complete consumer first
 
@@ -84,6 +85,10 @@ Alternatively, pin the Git dependency to the tag for your package. For a
 ```toml
 maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.3.3", features = ["experimental-h3"] }
 ```
+
+For the preview, change the tag to `v1.4.0-beta.1`. The CLI's Apple
+Silicon worker counts apply only to its client and server commands. An
+embedded connector uses the Tokio runtime supplied by the application.
 
 When pairing an application with a release binary, check that the resolved
 Git commit in the application lockfile matches `git_revision` in the CLI
@@ -168,7 +173,7 @@ returned sessions remain caller-owned; close does not terminate them. Cancel
 their relay futures or drop them when the embedding application shuts down.
 Opens already in progress remain caller-owned too.
 
-**Upgrade note for development builds.** In 1.3.3 a local idle timeout
+**Upgrade note for 1.4.0-beta.1.** In 1.3.3 a local idle timeout
 could end an H2 or WebSocket relay with `Ok(())`. It now returns a
 typed error on all three transports. Test `error.is::<maverick_sdk::TcpIdleTimeout>()`
 on a relay error to distinguish idle expiry from an ordinary close. The
@@ -256,7 +261,7 @@ private endpoint details and entire configurations out of UI telemetry/logs.
 
 ### Connection observations
 
-Development SDK builds expose `connection_snapshot()` on `ProxyConnector`,
+The preview SDK exposes `connection_snapshot()` on `ProxyConnector`,
 `MaverickClient` and `GuiClientRuntime`. The latter two return an option
 when no runtime is held. Read it before shutdown/close. Keep the local
 listener state separate from these cumulative observations. For one

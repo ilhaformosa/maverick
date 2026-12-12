@@ -264,6 +264,73 @@ async fn measure(route: &str, tls: &Tls, paced: bool) -> Result<()> {
     Ok(())
 }
 
+// Isolate the upload, download and duplex bursts seen with mixed applications.
+// Keep 64 fresh flows per direction. Each target belongs to exactly one flow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual release-mode burst throughput and QUIC queue pressure by direction"]
+async fn concurrent_bursts() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    let flows = std::env::var("MAVERICK_BURST_FLOWS")
+        .ok()
+        .map(|n| n.parse::<u64>())
+        .transpose()?
+        .unwrap_or(4);
+    ensure!(matches!(flows, 1 | 4 | 16 | 32), "use 1, 4, 16 or 32 flows");
+    let waves = 64 / flows;
+    timeout(Duration::from_secs(90), async {
+        for route in [soak::LoadRoute::H2, soak::LoadRoute::H3] {
+            let fixture = Fixture::for_transport(route.uses_h3(), 128)?;
+            let pair = soak::start_observed_pair(&fixture, route, false).await?;
+            let mut previous = 0;
+            let mut completed = 0u64;
+            for (direction, up, down) in [
+                ("download", 0, MIB),
+                ("upload", MIB, 0),
+                ("duplex", MIB, MIB),
+            ] {
+                let before = cpu(&pair)?;
+                let started = Instant::now();
+                for _ in 0..waves {
+                    let mut tasks = JoinSet::new();
+                    for _ in 0..flows {
+                        let proxy = pair.socks;
+                        tasks.spawn(async move {
+                            let target = TcpListener::bind("127.0.0.1:0").await?;
+                            measured_flow(proxy, &target, up, down).await
+                        });
+                    }
+                    while let Some(flow) = tasks.join_next().await {
+                        flow??;
+                        completed += 1;
+                    }
+                }
+                let seconds = started.elapsed().as_secs_f64();
+                let after = cpu(&pair)?;
+                soak::wait_for_drained(pair.metrics, route.uses_h3()).await?;
+                let state = soak::metrics(pair.metrics).await?;
+                ensure!(state["tcp_flows"] == completed);
+                let drops = state["h3_packet_queue_drops"]
+                    .as_u64()
+                    .context("missing packet count")?;
+                let bytes = (up + down) as u64 * waves * flows;
+                println!(
+                    "burst {}",
+                    json!({
+                        "route":route.label(), "direction":direction, "waves":waves, "flows_per_wave":flows,
+                        "bytes":bytes, "seconds":seconds, "mbit_s":bytes as f64 * 8.0 / seconds / 1e6,
+                        "client_cpu_s":after[0]-before[0], "server_cpu_s":after[1]-before[1],
+                        "packet_queue_drops":drops-previous,
+                    })
+                );
+                previous = drops;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("concurrent burst check timed out")?
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual release-mode speed, source rate and endpoint CPU comparison"]
 async fn transfer_matrix() -> Result<()> {

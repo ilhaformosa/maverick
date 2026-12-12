@@ -1,14 +1,23 @@
 # Stable release tooling preparation
 
-Owner authorization: 2026-11-11. Protocol and SDK functionality are frozen.
-This task prepares and independently reviews release tooling with local/CI
-verification. It does not authorize field use, deployment, a release tag, a
-GitHub Release, or setting a publication approval.
+## 1.4.0-beta.1 preview
+
+This preview uses the full H2/H3 package and dependency checks. The
+release channel and package profile are separate. Only `1.4.0-beta.1` is
+enabled in the 1.4 series. The tag workflow must use both archives from
+the qualified main commit, verify their inventories and publish with
+`--prerelease --latest=false`. Stable releases still require approval
+for the exact revision. The [preview check](DEPLOYMENT.md#check-the-140-beta1-preview)
+does not use a stable manifest.
+
+The original November 11 tooling review covered only local and CI
+verification. Historical preparation sections below grant no publication
+or deployment authority.
 
 ## Offline development after 1.3.3
 
-Keep new local builds with the same version string out of the download
-directory. Set `MAVERICK_PILOT_DIST_DIR` to an absolute path for a new
+Keep local builds out of the download directory. Set
+`MAVERICK_PILOT_DIST_DIR` to an absolute path for a new
 private staging directory when running `scripts/build-pilot.sh`. The default
 remains `dist/`. Identify each build by its full Git revision, target and
 archive hash. Never treat a local rebuild as a published archive.

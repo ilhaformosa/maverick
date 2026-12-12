@@ -12,7 +12,7 @@ use maverick_core::frame::{TargetAddr, UdpPacketPayload};
 use maverick_core::ClientConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
 use crate::transport::{TransportKind, UdpRoute};
 use crate::ClientTunnelPool;
@@ -389,6 +389,41 @@ fn encode_udp_response(packet: &UdpPacketPayload) -> Result<Bytes> {
     Ok(out.freeze())
 }
 
+// Reserve room for a burst of small packets during setup, with the
+// same payload byte ceiling as the old 32-datagram queue.
+type PendingPacket = (Bytes, OwnedSemaphorePermit);
+
+struct TargetQueue {
+    sender: mpsc::Sender<PendingPacket>,
+    bytes: Arc<Semaphore>,
+}
+
+impl TargetQueue {
+    fn new() -> (Self, mpsc::Receiver<PendingPacket>) {
+        let (sender, incoming) = mpsc::channel(64);
+        let bytes = Arc::new(Semaphore::new(
+            32 * maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD,
+        ));
+        (Self { sender, bytes }, incoming)
+    }
+
+    fn enqueue(&self, data: Bytes, stats: &crate::diagnostics::Observations) {
+        if let Ok(permit) = Arc::clone(&self.bytes).try_acquire_many_owned(data.len() as u32) {
+            match self.sender.try_send((data, permit)) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    stats.counters().socks_udp.session_closed += 1;
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {}
+            }
+        }
+        let mut stats = stats.counters();
+        stats.socks_udp.ingress_queue_full += 1;
+        stats.socks_udp.queue_full += 1;
+    }
+}
+
 async fn serve_session_udp_associate(
     mut control: TcpStream,
     socket: UdpSocket,
@@ -397,7 +432,6 @@ async fn serve_session_udp_associate(
     control_peer: Option<SocketAddr>,
 ) -> Result<()> {
     use std::collections::HashMap;
-    use tokio::sync::mpsc;
     const TARGET_LIMIT: usize = 64;
     let budget = Arc::clone(flow_permit.semaphore());
     let socket = Arc::new(socket);
@@ -405,7 +439,7 @@ async fn serve_session_udp_associate(
     options.set_send_buffer_size(131_072)?;
     options.set_recv_buffer_size(131_072)?;
     write_udp_associate_success(&mut control, socket.local_addr()?).await?;
-    let mut children: HashMap<(TargetAddr, u16), mpsc::Sender<Bytes>> = HashMap::new();
+    let mut children: HashMap<(TargetAddr, u16), TargetQueue> = HashMap::new();
     let mut tasks = tokio::task::JoinSet::new();
     let mut base_slot_free = true;
     let mut control_buf = [0];
@@ -454,7 +488,7 @@ async fn serve_session_udp_associate(
                         }
                     };
                     if base { base_slot_free = false; }
-                    let (sender, mut incoming) = mpsc::channel(32);
+                    let (sender, mut incoming) = TargetQueue::new();
                     children.insert(key.clone(), sender);
                     let child_pool = Arc::clone(&pool);
                     let local = Arc::clone(&socket);
@@ -470,15 +504,29 @@ async fn serve_session_udp_associate(
                             .await
                             .inspect_err(|_| observation.open_failed())?;
                             observation.admitted(association.carrier().as_str());
+                            let reliable = association.reliable_outbound();
                             loop {
                                 tokio::select! {
-                                    packet = incoming.recv() => {
-                                        let Some(packet) = packet else { break };
+                                    packet = async {
+                                        // This worker is the only H2 producer. Wait before dequeue
+                                        // so replies and idle expiry stay live during backpressure.
+                                        if let Some(tx) = &reliable {
+                                            if tx.capacity() == 0 {
+                                                drop(tx.reserve().await);
+                                            }
+                                        }
+                                        incoming.recv().await
+                                    } => {
+                                        let Some((packet, _space)) = packet else { break };
                                         let size = packet.len();
                                         match association.send(packet) {
                                             Ok(true) => child_pool.stats.counters().socks_udp.queued += 1,
                                             Ok(false) if size > association.max_payload() => child_pool.stats.counters().socks_udp.oversize += 1,
-                                            Ok(false) => child_pool.stats.counters().socks_udp.queue_full += 1,
+                                            Ok(false) => {
+                                                let mut stats = child_pool.stats.counters();
+                                                stats.socks_udp.session_queue_full += 1;
+                                                stats.socks_udp.queue_full += 1;
+                                            }
                                             Err(error) => {
                                                 child_pool.stats.counters().socks_udp.session_closed += 1;
                                                 return Err(error);
@@ -514,11 +562,7 @@ async fn serve_session_udp_associate(
                     });
                 }
                 if let Some(sender) = children.get(&key) {
-                    match sender.try_send(packet.data) {
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Full(_)) => pool.stats.counters().socks_udp.queue_full += 1,
-                        Err(mpsc::error::TrySendError::Closed(_)) => pool.stats.counters().socks_udp.session_closed += 1,
-                    }
+                    sender.enqueue(packet.data, &pool.stats);
                 }
             }
         }
@@ -538,6 +582,26 @@ mod tests {
     use std::net::SocketAddr;
     use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn udp_target_queue_bounds_payload_bytes_and_releases_capacity() {
+        let (queue, mut pending) = TargetQueue::new();
+        let stats = crate::diagnostics::Observations::default();
+        let large = Bytes::from(vec![0; maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD]);
+        for _ in 0..32 {
+            queue.enqueue(large.clone(), &stats);
+        }
+        queue.enqueue(Bytes::from_static(b"x"), &stats);
+        assert_eq!(pending.len(), 32);
+        assert_eq!(stats.counters().socks_udp.ingress_queue_full, 1);
+        drop(pending.try_recv().unwrap());
+        queue.enqueue(large, &stats);
+        assert_eq!(pending.len(), 32);
+        assert_eq!(stats.counters().socks_udp.queue_full, 1);
+        drop(pending);
+        queue.enqueue(Bytes::new(), &stats);
+        assert_eq!(stats.counters().socks_udp.session_closed, 1);
+    }
 
     fn retired_h3_config() -> ClientConfig {
         ClientConfig {

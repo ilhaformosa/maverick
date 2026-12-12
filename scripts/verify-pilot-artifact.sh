@@ -182,7 +182,8 @@ done
 
 [[ -n "$archive_path" && -n "$expected_version" && -n "$expected_revision" ]] || fail
 [[ -n "$expected_target" && -n "$verification_level" ]] || fail
-"$repo_root/scripts/release-channel.sh" "$expected_version" >/dev/null 2>&1 || fail
+profile="$("$repo_root/scripts/release-channel.sh" --profile "$expected_version" 2>/dev/null)" || fail
+[[ "$profile" == full || "$profile" == legacy ]] || fail
 [[ "$expected_revision" =~ ^[0-9a-f]{40}$ ]] || fail
 case "$expected_target" in
   aarch64-apple-darwin | x86_64-unknown-linux-gnu) ;;
@@ -460,7 +461,7 @@ cmp -s "$expected_source_file" "$payload_root/SOURCE.txt" || fail
 
 features_line="$LEGACY_FEATURES_LINE"
 guide_sha256="$LEGACY_START_HERE_SHA256"
-if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.[0123] ]]; then
+if [[ "$profile" == full ]]; then
   features_line+=",udp-sessions,udp-policy,quiche-h3"
   guide_sha256="c0eeaab17a9ce421d86bc1b94b6e3fd97a3320d1ee8b4d36c6857f6397c3586d"
 fi
@@ -482,6 +483,8 @@ elif [[ "$expected_version" == 1.3.2 ]]; then
   guide_sha256="39c83222eb066df2e1eedb589c0bd32d03bf5f916ea07d79c64cd6c5e740a3fd"
 elif [[ "$expected_version" == 1.3.3 ]]; then
   guide_sha256="542ac471f0fc3beeb232675471b3500d1460343d8066eee45689670fa273b8d1"
+elif [[ "$expected_version" == 1.4.0-beta.1 ]]; then
+  guide_sha256="4f979ea83167aeeba1dce818417411da6333fa38e9eaf6d6b55533b4c405e2e3"
 fi
 expected_version_file="$private_tmp/expected-version"
 printf '%s\n' \
@@ -636,7 +639,7 @@ case "$smoke_failure_status" in
   *) fail ;;
 esac
 
-if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.[0123] ]]; then
+if [[ "$profile" == full ]]; then
   for required in 'carrier: h2' 'udp_session_roundtrip: PASS'; do
     [[ "$(grep -Fxc "$required" "$native_smoke_output" 2>/dev/null)" == "1" ]] || fail
   done

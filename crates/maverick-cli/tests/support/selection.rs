@@ -28,7 +28,7 @@ pub(super) async fn server_with_guard<G>(
     .await
 }
 
-fn client_config(
+pub(super) fn client_config(
     fixture: &Fixture,
     address: SocketAddr,
     fault: Fault,

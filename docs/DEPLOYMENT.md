@@ -39,6 +39,39 @@ folder. A separately trusted checkout detects a changed archive even if its
 checksum file changed with it. The records are unsigned and cannot establish
 the publisher's identity independently. [Trust limits](../SECURITY.md#download-verification).
 
+### Check the 1.4.0-beta.1 preview
+
+For local evaluation, choose the three matching files from the
+`v1.4.0-beta.1` entry on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
+Keep them in a separate directory. There is no stable download manifest
+for this beta. Check the file hashes against the digests on GitHub.
+The checks below compare the archive and inventory with a separately
+trusted source checkout containing the tag. They run no downloaded code.
+The files are unsigned. These checks cannot independently prove who
+published them.
+
+Use Bash in the checkout. The example assumes a sibling directory named
+`downloads`. On Linux x86_64, set `target=x86_64-unknown-linux-gnu`.
+
+```bash
+(
+  set -e
+  version=1.4.0-beta.1
+  target=aarch64-apple-darwin
+  revision="$(git rev-parse --verify "refs/tags/v$version^{commit}")"
+  base="../downloads/maverick-$version-pilot-$target"
+  expected=(--expected-version "$version" --expected-revision "$revision" --expected-target "$target")
+  ./scripts/verify-pilot-artifact.sh --archive "$base.tar.gz" "${expected[@]}" --verification-level static
+  ./scripts/verify-cyclonedx-sbom.sh --sbom "$base.cdx.json" "${expected[@]}" --verification-level structural --source-root .
+)
+```
+
+Stop on any error. For the dependency graph check, use `full` in place of
+`structural` with a local Cargo cache. Extract a checked archive into an
+empty directory. Follow its [START_HERE.txt](releases/v1.4.0-beta.1-START_HERE.txt)
+for the two local smoke tests, configuration exercise and rollback.
+The remaining deployment examples use 1.3.3.
+
 ### Extract the checked archive
 
 For example, on Linux run the following in the download directory. Extract

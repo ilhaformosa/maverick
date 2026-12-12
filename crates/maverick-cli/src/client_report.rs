@@ -83,6 +83,7 @@ pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -
         "last_failure":stats.last_udp_failure.map(OpenFailure::as_str),
         "received":udp.received, "queued":udp.queued,
         "oversize":udp.oversize, "queue_full":udp.queue_full,
+        "ingress_queue_full":udp.ingress_queue_full, "session_queue_full":udp.session_queue_full,
         "session_limit":udp.session_limit, "session_closed":udp.session_closed,
         "target_replies":udp.target_replies,
         "delivered_to_socket":udp.delivered_to_socket, "reply_oversize":udp.reply_oversize,

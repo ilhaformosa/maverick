@@ -117,6 +117,11 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             ensure!(udp["received"] == if h3 { 4 } else { 3 });
             ensure!(udp["session_limit"] == 1 && udp["queued"] == 2);
             ensure!(udp["oversize"] == u64::from(h3));
+            ensure!(
+                udp["queue_full"] == 0
+                    && udp["ingress_queue_full"] == 0
+                    && udp["session_queue_full"] == 0
+            );
             ensure!(udp["target_replies"] == 1 && udp["delivered_to_socket"] == 1);
             ensure!(udp["last_first_reply_ms"].is_number());
             if !h3 {
@@ -129,6 +134,81 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
     })
     .await
     .context("client report test timed out")?
+}
+
+#[tokio::test]
+async fn h2_udp_startup_burst_uses_bounded_space_before_admission() -> Result<()> {
+    timeout(Duration::from_secs(12), async {
+        let fixture = Fixture::for_transport(false, 4)?;
+        let server = maverick_server::start_server(selection::server_config(&fixture)?).await?;
+        let gate = TcpListener::bind("127.0.0.1:0").await?;
+        let mut config = selection::client_config(&fixture, gate.local_addr()?, Fault::None, 0)?;
+        config.advanced.auto_h3 = false;
+        config.advanced.udp_policy = Some(maverick_core::config::UdpPolicy::AllowReliable);
+        let client = maverick_client::start_client(config).await?;
+        let (control, app) = socks_udp(client.local_addr).await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = target.local_addr()?;
+
+        // Hold the actual TLS exchange until the client has handled the burst.
+        // No timing assumption about the speed of the handshake on this host.
+        for seq in 0..65u8 {
+            app.send(&packet(addr, &[seq])).await?;
+            while client.connection_snapshot().socks_udp.received <= u64::from(seq) {
+                tokio::task::yield_now().await;
+            }
+        }
+        let before = client.connection_snapshot().socks_udp;
+        ensure!(before.received == 65 && before.queued == 0);
+        ensure!(
+            before.ingress_queue_full == 1,
+            "ingress drops: {}",
+            before.ingress_queue_full
+        );
+        ensure!(before.queue_full == 1 && before.session_queue_full == 0);
+
+        let (mut downstream, _) = gate.accept().await?;
+        let mut upstream = TcpStream::connect(server.local_addr).await?;
+        let forward = tokio::io::copy_bidirectional(&mut downstream, &mut upstream);
+        let verify = async {
+            loop {
+                let observed = client.connection_snapshot().socks_udp;
+                ensure!(
+                    observed.session_queue_full == 0,
+                    "session drops: {}",
+                    observed.session_queue_full
+                );
+                if observed.queued == 64 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let mut buf = [0; 16];
+            for seq in 0..64u8 {
+                let (n, source) = target.recv_from(&mut buf).await?;
+                ensure!(buf[..n] == [seq], "startup burst changed or reordered");
+                if seq == 63 {
+                    target.send_to(b"ok", source).await?;
+                }
+            }
+            let n = app.recv(&mut buf).await?;
+            ensure!(buf[..n] == packet(addr, b"ok"));
+            let after = client.connection_snapshot().socks_udp;
+            ensure!(after.queued == 64 && after.ingress_queue_full == 1);
+            ensure!(after.session_queue_full == 0 && after.queue_full == 1);
+            drop(control);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = forward => bail!("H2 test relay stopped early: {result:?}"),
+            result = verify => result?,
+        }
+        client.shutdown().await?;
+        server.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("H2 UDP startup burst timed out")?
 }
 
 #[tokio::test]

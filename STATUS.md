@@ -26,6 +26,9 @@ separately from startup. [Diagnostics](CONFIG.md#local-connection-report).
 The [connector compatibility boundary](docs/INTEGRATION.md#connector-compatibility-boundary)
 covers the Rust calls used to open, observe and close TCP and UDP sessions.
 Closed connectors and full local flow slots have distinct error categories.
+TCP timeouts distinguish transport setup, tunnel handshake, target admission
+and local relay inactivity. SDK callers should handle the new typed
+[idle timeout](docs/INTEGRATION.md#configure-and-own-the-connector) on established flows.
 
 Shorter version 1 templates retain the previous settings in seven generated
 cases. [Portable handoff](CONFIG.md#portable-client-handoff) supports automatic,

@@ -67,6 +67,7 @@ pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -
         "h2_admitted":stats.tcp_h2, "h3_admitted":stats.tcp_h3,
         "websocket_admitted":stats.tcp_websocket,
         "flows_with_reply":stats.tcp_with_reply,
+        "idle_timeouts":stats.tcp_idle_timeouts,
         "open_failures":stats.tcp_open_failures,
         "last_admitted_carrier":stats.last_tcp_carrier.map(TransportKind::as_str),
         "last_setup_ms":stats.last_tcp_setup.map(|d|d.as_millis()),

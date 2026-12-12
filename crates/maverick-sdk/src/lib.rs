@@ -6,6 +6,7 @@
 //! explicit [UdpPolicy] and use [ProxyConnector::open_udp]. A queued send
 //! does not establish delivery. Use [OpenFailure::classify] for session
 //! setup errors and [ProxyConnector::connection_snapshot] for observations.
+//! [TcpIdleTimeout] identifies local idle expiration during a TCP relay.
 //! Close sessions before [ProxyConnector::close] when stopping an application.
 //! Packet runtime, platform helpers and experimental features have separate
 //! support boundaries. Pin the same source revision as the application CLI.
@@ -47,7 +48,9 @@ pub use maverick_client::connector::{
     Bytes, ProxyConnector, TargetAddr, TcpSession, UdpCapabilityUnsupported, UdpCarrier,
     UdpPacketPayload, UdpSession,
 };
-pub use maverick_client::diagnostics::{ConnectionSnapshot, OpenFailure, SocksUdpSnapshot};
+pub use maverick_client::diagnostics::{
+    ConnectionSnapshot, OpenFailure, SocksUdpSnapshot, TcpIdleTimeout,
+};
 pub use maverick_client::transport::TransportKind;
 pub use maverick_core::config::UdpPolicy;
 

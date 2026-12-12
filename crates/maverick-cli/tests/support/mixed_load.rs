@@ -74,7 +74,11 @@ async fn parallel_tcp(socks: SocketAddr, http: SocketAddr, seconds: usize) -> Re
             socks,
             &target,
             4,
-            if i % 2 == 0 { 1024 * 1024 } else { 4096 },
+            if i.is_multiple_of(2) {
+                1024 * 1024
+            } else {
+                4096
+            },
         )
         .await?;
     }

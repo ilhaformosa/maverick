@@ -20,6 +20,7 @@ pub enum OpenFailure {
     Tls,
     Handshake,
     ProxyTimeout,
+    HandshakeTimeout,
     TargetTimeout,
     RemoteCapacity,
     TargetConnect,
@@ -68,6 +69,7 @@ impl OpenFailure {
             Self::Tls => "tls",
             Self::Handshake => "handshake",
             Self::ProxyTimeout => "proxy_timeout",
+            Self::HandshakeTimeout => "handshake_timeout",
             Self::TargetTimeout => "target_timeout",
             Self::RemoteCapacity => "remote_capacity",
             Self::TargetConnect => "target_connect",
@@ -95,6 +97,19 @@ impl std::fmt::Display for OpenFailure {
 
 impl std::error::Error for OpenFailure {}
 
+/// An admitted TCP flow stopped making progress in either direction.
+/// This is separate from a setup failure or a blocked write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TcpIdleTimeout;
+
+impl std::fmt::Display for TcpIdleTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TCP relay idle timeout")
+    }
+}
+
+impl std::error::Error for TcpIdleTimeout {}
+
 /// Local totals since startup. Last admission and most recent failure are
 /// separate historical observations. Neither is a live health check.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -104,6 +119,7 @@ pub struct ConnectionSnapshot {
     pub tcp_h3: u64,
     pub tcp_websocket: u64,
     pub tcp_with_reply: u64,
+    pub tcp_idle_timeouts: u64,
     pub tcp_open_failures: u64,
     pub last_tcp_carrier: Option<TransportKind>,
     pub last_tcp_setup: Option<Duration>,

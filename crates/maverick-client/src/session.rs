@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{timeout, Duration};
 
-use crate::diagnostics::OpenFailure;
+use crate::diagnostics::{Observations, OpenFailure, TcpIdleTimeout};
 use crate::socks5;
 use crate::tunnel::ClientTunnel;
 use crate::ClientTunnelPool;
@@ -104,8 +104,9 @@ pub(crate) async fn handle_local_connect(
             .await?;
     }
 
-    let _ = relay_stream_and_tunnel(
-        tunnel_pool.stats.observe_reply(local),
+    let _ = relay_observed(
+        &tunnel_pool.stats,
+        local,
         tunnel,
         Duration::from_secs(tunnel_pool.config().advanced.idle_timeout_secs),
     )
@@ -204,9 +205,9 @@ async fn write_connect_failure(
         ConnectReply::Socks5 => socks5::write_reply(local, 0x01).await,
         ConnectReply::HttpConnect => {
             let status: &[u8] = match failure {
-                OpenFailure::TargetTimeout | OpenFailure::ProxyTimeout => {
-                    b"HTTP/1.1 504 Gateway Timeout\r\n"
-                }
+                OpenFailure::TargetTimeout
+                | OpenFailure::ProxyTimeout
+                | OpenFailure::HandshakeTimeout => b"HTTP/1.1 504 Gateway Timeout\r\n",
                 OpenFailure::RemoteCapacity | OpenFailure::LocalCapacity => {
                     b"HTTP/1.1 503 Service Unavailable\r\n"
                 }
@@ -224,6 +225,26 @@ async fn write_connect_failure(
 pub(crate) enum RelayClose {
     Graceful,
     Reset,
+}
+
+pub(crate) async fn relay_observed<S>(
+    stats: &Arc<Observations>,
+    local: S,
+    tunnel: ClientTunnel,
+    idle_timeout: Duration,
+) -> Result<RelayClose>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let result = relay_stream_and_tunnel(stats.observe_reply(local), tunnel, idle_timeout).await;
+    if result
+        .as_ref()
+        .is_err_and(|error| error.is::<TcpIdleTimeout>())
+    {
+        stats.counters().tcp_idle_timeouts += 1;
+        tracing::debug!(target: "maverick::tcp_open", "TCP stage=relay_ended reason=idle_timeout");
+    }
+    result
 }
 
 pub(crate) async fn relay_stream_and_tunnel<S>(
@@ -253,7 +274,7 @@ where
 
         tokio::select! {
             _ = tokio::time::sleep(idle_timeout) => {
-                break;
+                return Err(TcpIdleTimeout.into());
             }
             local_read_result = local_read.read(&mut local_buf), if !local_eof => {
                 let n = local_read_result?;
@@ -439,7 +460,7 @@ where
                 changed = timeout(idle, progress.changed()) => {
                     match changed {
                         Ok(changed) => changed?,
-                        Err(_) => break Ok((RelayClose::Graceful, false)),
+                        Err(_) => break Err(TcpIdleTimeout.into()),
                     }
                 }
             }

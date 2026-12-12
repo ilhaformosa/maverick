@@ -104,7 +104,10 @@ cd "$HOME/maverick-practice" &&
 | 本地已监听，但没有接入记录 | 检查应用是否选择了正确的代理入口和端口。 |
 | `tls` | 核对服务端名称、信任链、证书有效期和指纹。请保留证书检查。 |
 | `handshake` | 核对凭据、启用时间和双方配置。握手未完成有多种可能原因。 |
-| `proxy_timeout` 或 `target_timeout` | 前者发生在代理接入阶段，后者发生在等候目标连接时。 |
+| `proxy_timeout` | 选择或建立底层连接时用完了等待时间。 |
+| `handshake_timeout` | 底层连接已就绪，代理握手尚未完成。也可能在等待可用的传输名额。 |
+| `target_timeout` | 代理握手已完成，但在剩余时间内没有收到目标连接确认。 |
+| `tcp.idle_timeouts` 增长 | 已接通的连接在设定时间内没有收发进展，由本机结束。 |
 | `tcp.*_admitted` 增长 | 已连上远端目标。再看 `flows_with_reply` 是否有返回数据。只上传的应用可能没有回复。 |
 | UDP 已排队但应用没有回应 | 依次看 `oversize`、`queue_full`、`session_limit`、`target_replies`、`delivered_to_socket`。排队成功只说明本机接受了数据。 |
 | 换版本后失败 | 保留当前材料，使用另一个目录恢复同一套旧程序、旧配置和匹配的信任文件。再次检查配对和新连接。 |

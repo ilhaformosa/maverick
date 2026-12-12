@@ -179,6 +179,7 @@ impl TcpSession {
     /// Forwards caller-owned I/O, including TCP half-close in either direction.
     /// Cancellation is ordinary Rust future cancellation: dropping this future
     /// drops the local I/O and tunnel. Runtime errors are returned to the caller.
+    /// A local idle expiration returns [crate::diagnostics::TcpIdleTimeout].
     pub async fn relay<S>(self, stream: S) -> Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -189,12 +190,7 @@ impl TcpSession {
             _permit,
             idle_timeout,
         } = self;
-        let result = crate::session::relay_stream_and_tunnel(
-            stats.observe_reply(stream),
-            tunnel,
-            idle_timeout,
-        )
-        .await?;
+        let result = crate::session::relay_observed(&stats, stream, tunnel, idle_timeout).await?;
         anyhow::ensure!(
             result != crate::session::RelayClose::Reset,
             "remote TCP flow reset"

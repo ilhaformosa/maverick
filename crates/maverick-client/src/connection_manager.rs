@@ -90,19 +90,32 @@ impl ClientTunnelPool {
     }
 
     pub(crate) async fn open_until(&self, deadline: Deadline) -> Result<ClientTunnel> {
-        timeout_at(deadline, async {
-            #[cfg(feature = "experimental-h3")]
-            if self.config.advanced.auto_h3 {
-                self.config.validate()?;
-                return self.open_auto(deadline).await;
+        // Each stage uses the original absolute deadline. A single timer
+        // around both stages obscures which one ran out of time.
+        #[cfg(feature = "experimental-h3")]
+        if self.config.advanced.auto_h3 {
+            self.config.validate()?;
+            return self.open_auto(deadline).await;
+        }
+        match transport::default_transport_kind(&self.config) {
+            TransportKind::H2 => self.open_h2(deadline).await,
+            TransportKind::CloudflareWs | TransportKind::H3 => {
+                let carrier = timeout_at(deadline, transport::connect(&self.config))
+                    .await
+                    .context(OpenFailure::ProxyTimeout)??;
+                self.authenticate(carrier, deadline).await
             }
-            match transport::default_transport_kind(&self.config) {
-                TransportKind::H2 => self.open_h2(deadline).await,
-                TransportKind::CloudflareWs | TransportKind::H3 => tunnel::open(&self.config).await,
-            }
-        })
-        .await
-        .context(OpenFailure::ProxyTimeout)?
+        }
+    }
+
+    async fn authenticate(
+        &self,
+        carrier: transport::TunnelRequestSender,
+        deadline: Deadline,
+    ) -> Result<ClientTunnel> {
+        timeout_at(deadline, tunnel::open_connected(&self.config, carrier))
+            .await
+            .context(OpenFailure::HandshakeTimeout)?
     }
 
     #[cfg(feature = "experimental-h3")]
@@ -130,9 +143,14 @@ impl ClientTunnelPool {
 
     #[cfg(feature = "experimental-h3")]
     async fn open_auto(&self, deadline: Deadline) -> Result<ClientTunnel> {
-        if let Some(connection) = self.connect_auto_h3().await? {
+        if let Some(connection) = timeout_at(deadline, self.connect_auto_h3())
+            .await
+            .context(OpenFailure::ProxyTimeout)??
+        {
             debug!("automatic selection chose H3 for new TCP connection");
-            return crate::h3::open(&self.config, connection.channel, connection.binding).await;
+            return self
+                .authenticate(transport::TunnelRequestSender::H3(connection), deadline)
+                .await;
         }
         debug!("automatic selection chose H2 for new TCP connection");
         self.open_h2(deadline).await
@@ -143,7 +161,9 @@ impl ClientTunnelPool {
         let mut timeout_recovery_pending = false;
         for attempt in 0..MAX_READY_ATTEMPTS {
             let tunnel_open_started_at = Instant::now();
-            let managed = self.h2.acquire().await?;
+            let managed = timeout_at(deadline, self.h2.acquire())
+                .await
+                .context(OpenFailure::ProxyTimeout)??;
             let generation = managed.generation;
             // Only the first reuse of an idle connection can reserve part of
             // this same deadline for the existing one-time stale-pool recovery.
@@ -176,7 +196,7 @@ impl ClientTunnelPool {
                         .h2
                         .retire_after_handshake_timeout_if_unshared(generation);
                     let err = err
-                        .context(OpenFailure::ProxyTimeout)
+                        .context(OpenFailure::HandshakeTimeout)
                         .context("pooled H2 tunnel handshake timed out");
                     if retired && attempt + 1 < MAX_READY_ATTEMPTS && Deadline::now() < deadline {
                         timeout_recovery_pending = true;
@@ -194,7 +214,7 @@ impl ClientTunnelPool {
                     let retired = self
                         .h2
                         .retire_after_handshake_timeout_if_unshared(generation);
-                    let err = anyhow::Error::new(OpenFailure::ProxyTimeout)
+                    let err = anyhow::Error::new(OpenFailure::HandshakeTimeout)
                         .context("pooled H2 tunnel handshake timed out");
                     if retired && attempt + 1 < MAX_READY_ATTEMPTS && Deadline::now() < deadline {
                         timeout_recovery_pending = true;

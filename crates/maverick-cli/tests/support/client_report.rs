@@ -104,6 +104,7 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             );
             ensure!(tcp["last_admitted_carrier"] == if h3 { "h3" } else { "h2" });
             ensure!(tcp["flows_with_reply"] == 1 && tcp["open_failures"] == 0);
+            ensure!(tcp["idle_timeouts"] == 0);
             ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });
             ensure!(udp["received"] == if h3 { 4 } else { 3 });
             ensure!(udp["session_limit"] == 1 && udp["queued"] == 2);
@@ -120,4 +121,47 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
     })
     .await
     .context("client report test timed out")?
+}
+
+#[tokio::test]
+async fn local_idle_expiry_is_counted_after_admission() -> Result<()> {
+    timeout(Duration::from_secs(12), async {
+        let fixture = Fixture::for_transport(false, 4)?;
+        fixture.server_config(true)?;
+        let dir = fixture.directory.path();
+        let mut server = Cli::start(dir, "server", "server.yaml")?;
+        let address = server.ready(H2_SERVER_READY).await?;
+        fixture.client_config("client.yaml", address, true, Fault::None)?;
+        let path = dir.join("client.yaml");
+        let yaml = std::fs::read_to_string(&path)?
+            .replace("idle_timeout_secs: 10", "idle_timeout_secs: 1");
+        std::fs::write(path, yaml)?;
+        let mut client = Cli::spawn(
+            dir,
+            "client",
+            "client.yaml",
+            &["--report", "stats.json"],
+            None,
+        )?;
+        let socks = client.ready(SOCKS_READY).await?;
+        client.ready(HTTP_READY).await?;
+        let destination = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut app, status) = socks_connect(socks, destination.local_addr()?).await?;
+        ensure!(status == 0);
+        let (_peer, _) = destination.accept().await?;
+        ensure!(app.read(&mut [0]).await? == 0);
+        client.stop("-TERM").await?;
+        let stats: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("stats.json"))?)?;
+        let tcp = &stats["tcp"];
+        ensure!(tcp["h2_admitted"] == 1 && tcp["idle_timeouts"] == 1);
+        ensure!(
+            tcp["flows_with_reply"] == 0
+                && tcp["open_failures"] == 0
+                && tcp["last_failure"].is_null()
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("local idle report timed out")?
 }

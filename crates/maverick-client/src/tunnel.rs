@@ -340,7 +340,14 @@ fn record_h2_runtime_failure<T>(
 }
 
 pub async fn open(config: &ClientConfig) -> Result<ClientTunnel> {
-    match transport::connect(config).await? {
+    open_connected(config, transport::connect(config).await?).await
+}
+
+pub(crate) async fn open_connected(
+    config: &ClientConfig,
+    carrier: TunnelRequestSender,
+) -> Result<ClientTunnel> {
+    match carrier {
         #[cfg(feature = "experimental-h3")]
         TunnelRequestSender::H3(connection) => {
             crate::h3::open(config, connection.channel, connection.binding).await

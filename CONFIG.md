@@ -608,6 +608,7 @@ console logs, profiles and credentials private.
 | `configured` | Local choices and limits. Application DNS remains unverified. |
 | `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
 | `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |
+| `tcp.idle_timeouts` | The local relay saw no progress in either direction during its idle interval. Open failures, remote closes and blocked writes are separate. |
 | `last_admitted_carrier`, `last_session_carrier` | Most recent successful TCP or persistent UDP admission. Concurrent flows can use different carriers. |
 | `open_failures`, `last_failure` | Failed remote opens and the latest fixed failure label. Later successes preserve the last failure. |
 | `udp.received`, `queued` | Local SOCKS datagrams received and accepted into the selected persistent session's queue. Legacy exchanges have no such queue. |
@@ -617,7 +618,8 @@ console logs, profiles and credentials private.
 | `automatic_selection` | H3 pre-response unavailability, skipped attempts during cooldown, and authenticated native-UDP capability absence permitting reliable H2. |
 
 For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
-admission or a failure label at open failure. See [error categories](docs/INTEGRATION.md#connection-observations).
+admission, a failure label at open failure, or `idle_timeout` after a local
+relay idle expiry. See [error categories](docs/INTEGRATION.md#connection-observations).
 No entry in this report proves protection of other applications or current
 network health.
 

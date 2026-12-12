@@ -360,6 +360,32 @@ fn connector_requires_runtime_without_spawning_or_binding() -> Result<()> {
 }
 
 #[tokio::test]
+async fn idle_flow_is_distinct_from_open_failure_and_eof() -> Result<()> {
+    let mut fixture = Fixture::start(false, 0).await?;
+    fixture.client.advanced.idle_timeout_secs = 1;
+    let proxy = ProxyConnector::new(fixture.client)?;
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let session = proxy
+        .connect_tcp(
+            TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+            target.local_addr()?.port(),
+        )
+        .await?;
+    let (_peer, _) = target.accept().await?;
+    let (_app, relay) = tokio::io::duplex(64);
+    let error = timeout(Duration::from_secs(4), session.relay(relay))
+        .await?
+        .expect_err("idle timeout reported as graceful close");
+    ensure!(error.is::<TcpIdleTimeout>());
+    let snapshot = proxy.connection_snapshot();
+    ensure!(snapshot.tcp_h2 == 1 && snapshot.tcp_with_reply == 0);
+    ensure!(snapshot.tcp_idle_timeouts == 1 && snapshot.tcp_open_failures == 0);
+    ensure!(snapshot.last_tcp_failure.is_none());
+    proxy.close();
+    fixture.server.shutdown().await
+}
+
+#[tokio::test]
 async fn missing_udp_policy_is_a_local_configuration_error() -> Result<()> {
     let unused = TcpListener::bind("127.0.0.1:0").await?;
     let config = client_config_builder()

@@ -54,7 +54,7 @@ enum Commands {
         /// Report the TLS leg, version, negotiated group and handshake type.
         #[arg(long)]
         diagnose_tls: bool,
-        /// Show only the carrier, setup duration and failure category for each TCP open.
+        /// Show TCP setup duration and carrier or failure category, plus local idle expirations.
         #[arg(long)]
         diagnose_tcp: bool,
         /// Write a new private JSON summary on clean shutdown. Never replaces a file.

@@ -315,3 +315,18 @@ TCP flow with reply and one persistent UDP session before shutdown.
 This checks that the example works with a separate dependency graph. It
 does not demonstrate integration into a third-party product. The long-lived
 contract is limited to the [connector surface](INTEGRATION.md#connector-compatibility-boundary).
+
+## Timeout checks
+
+One accepted local TCP request gets one remote setup deadline. In a test
+with 100 ms total and 65 ms already spent, target admission expired at
+100–102 ms on the paused clock. With a shared H2 connection deliberately
+stalled after transport setup, SOCKS, HTTP CONNECT and the connector
+each reported `handshake_timeout`. HTTP returned 504. A separate silent
+TLS service produced `proxy_timeout`. Authentication rejection, TLS pin
+failure and flow limits have separate categories.
+
+For an established, inactive flow, the idle timer no longer looks like
+a successful H2 relay. A local CLI process and the SDK each recorded
+one TCP admission, one local idle timeout, no reply and no open failure.
+The H3 relay tests also check the typed timeout after progress stops.

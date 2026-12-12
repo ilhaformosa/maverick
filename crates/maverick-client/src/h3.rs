@@ -66,6 +66,7 @@ pub async fn open(
         Ok::<_, anyhow::Error>((validate_negotiated_max_frame_size(maximum)?, features))
     })
     .await
+    .context(OpenFailure::HandshakeTimeout)
     .context("H3 authentication timed out")?
     .context(OpenFailure::Handshake)?;
     Ok(ClientTunnel::H3(Box::new(H3ClientTunnel {
@@ -240,7 +241,8 @@ impl H3ClientTunnel {
             tokio::select! {
                 result = &mut relay => return result,
                 changed = timeout(idle, progress.changed()) => {
-                    changed.context("H3 relay idle timeout")??;
+                    changed.map_err(|_| crate::diagnostics::TcpIdleTimeout)
+                        .context("H3 relay idle timeout")??;
                 }
             }
         }
@@ -827,11 +829,9 @@ mod tests {
             assert_eq!(&reply, b"x");
         }
         tokio::time::advance(Duration::from_secs(3)).await;
-        assert!(task
-            .await?
-            .unwrap_err()
-            .to_string()
-            .contains("idle timeout"));
+        let error = task.await?.unwrap_err();
+        assert!(error.is::<crate::diagnostics::TcpIdleTimeout>());
+        assert!(error.to_string().contains("idle timeout"));
         Ok(())
     }
 }

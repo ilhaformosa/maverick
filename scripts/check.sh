@@ -16,11 +16,13 @@ case "${1:-all}" in
     cargo test --locked -p maverick-cli --features experimental-h3 \
       --bin maverick --test user_smoke --test config_handoff
     cargo test --locked -p maverick-cli --features experimental-h3 \
-      --test h3_product -- generated_config:: client_report::
+      --test h3_product -- generated_config:: client_report:: \
+      soak::load_budget_caps_the_entire_run_before_startup soak::reads_cpu_time
     cargo run --quiet --locked -p maverick-sdk --features experimental-h3 \
       --example connector_loopback -- auto allow_reliable
     echo "quick development checks OK"
     ;;
+  load) exec bash ./scripts/check-local-load.sh ;;
   product) exec ./scripts/local-harness.sh ;;
   rustls) exec ./scripts/check-rustls.sh ;;
   h3) exec ./scripts/check-h3.sh ;;
@@ -37,7 +39,7 @@ case "${1:-all}" in
     exit 0
     ;;
   *)
-    echo "usage: $0 [quick|all|product|rustls|h3|quiche-candidate]" >&2
+    echo "usage: $0 [quick|all|product|rustls|h3|quiche-candidate|load]" >&2
     exit 2
     ;;
 esac

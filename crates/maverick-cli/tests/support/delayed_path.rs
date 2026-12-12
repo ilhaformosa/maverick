@@ -11,7 +11,7 @@ use tokio::time::{sleep_until, Instant as Deadline};
 async fn delay_quic(
     socket: UdpSocket,
     server: SocketAddr,
-    mut delay_for_packet: impl FnMut(usize) -> Option<Duration>,
+    mut delay_for_packet: impl FnMut(usize, usize) -> Option<Duration>,
 ) -> Result<()> {
     let mut client = None;
     let mut pending: VecDeque<(Deadline, SocketAddr, Vec<u8>)> = VecDeque::new();
@@ -38,7 +38,7 @@ async fn delay_quic(
                     server
                 };
                 sequence += 1;
-                let Some(delay) = delay_for_packet(sequence) else { continue };
+                let Some(delay) = delay_for_packet(sequence,size) else { continue };
                 ensure!(pending.len() < 8192, "delay fixture queue exhausted");
                 pending.push_back((Deadline::now() + delay, to, packet[..size].to_vec()));
             }
@@ -106,7 +106,7 @@ async fn sample(
     let proxy = if h3 {
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
-        relay.spawn(delay_quic(socket, address, move |sequence| {
+        relay.spawn(delay_quic(socket, address, move |sequence, _| {
             (loss_every == 0 || !sequence.is_multiple_of(loss_every)).then_some(delay)
         }));
         addr
@@ -200,7 +200,7 @@ async fn changing_path() -> Result<()> {
     let (set_delay, current) = tokio::sync::watch::channel(Some(Duration::from_millis(10)));
     let drops = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&drops);
-    let relay = delay_quic(socket, address, move |_| {
+    let relay = delay_quic(socket, address, move |_, _| {
         let delay = *current.borrow();
         if delay.is_none() {
             observed.fetch_add(1, Ordering::Relaxed);
@@ -279,7 +279,7 @@ async fn duplex(concurrency: usize) -> Result<()> {
     for i in 0..concurrency {
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
-        relays.spawn(delay_quic(socket, address, |_| {
+        relays.spawn(delay_quic(socket, address, |_, _| {
             Some(Duration::from_millis(50))
         }));
         let name = format!("client-{i}.yaml");
@@ -336,4 +336,76 @@ async fn compare_delayed_duplex() -> Result<()> {
             .context("delayed duplex test timed out")??;
     }
     Ok(())
+}
+
+// Share one bottleneck between directions. Limit the queue by service
+// time, vary the rate and introduce deterministic loss during slow periods.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual bounded congestion, queue and recovery check"]
+async fn congestion_and_recovery() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.server_config_with_metrics(true)?;
+    let (_server, address, metrics) = resilience::start_server(&fixture).await?;
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    let addr = socket.local_addr()?;
+    let (rate, current) = tokio::sync::watch::channel(24_u64);
+    let losses = AtomicUsize::new(0);
+    let overflow = AtomicUsize::new(0);
+    let mut next = Deadline::now();
+    let relay = delay_quic(socket, address, |sequence, len| {
+        let mbps = *current.borrow();
+        if mbps == 6 && sequence.is_multiple_of(157) {
+            losses.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let now = Deadline::now();
+        if next.saturating_duration_since(now) > Duration::from_millis(80) {
+            overflow.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        next = next.max(now) + Duration::from_nanos(len as u64 * 8_000 / mbps);
+        Some(next - now + Duration::from_millis(10))
+    });
+    let exercise = async {
+        let (_client, socks, _) = resilience::start_client(&fixture, addr).await?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut local, status) = socks_connect(socks, target.local_addr()?).await?;
+        ensure!(status == 0);
+        let mut remote = target.accept().await?.0;
+        const BYTES: usize = 1024 * 1024;
+        let mut received = vec![0; BYTES];
+        for (index, mbps) in [24, 6, 24, 6, 24].into_iter().enumerate() {
+            rate.send_replace(mbps);
+            let data = vec![index as u8; BYTES];
+            let start = Instant::now();
+            tokio::try_join!(remote.write_all(&data), local.read_exact(&mut received))?;
+            let elapsed = start.elapsed();
+            ensure!(received == data, "corruption after rate change");
+            ensure!(
+                elapsed.as_secs_f64() >= BYTES as f64 * 8.0 / (mbps as f64 * 1e6),
+                "queue bypassed"
+            );
+            local.write_u8(index as u8).await?;
+            ensure!(remote.read_u8().await? == index as u8);
+            println!(
+                "congestion {}",
+                serde_json::json!({"mbps":mbps,"bytes":BYTES,
+                "seconds":elapsed.as_secs_f64(),"injected_drops":losses.load(Ordering::Relaxed),
+                "bottleneck_drops":overflow.load(Ordering::Relaxed)})
+            );
+        }
+        ensure!(losses.load(Ordering::Relaxed) > 0);
+        tokio::try_join!(
+            transfer(local, 65536, 65536),
+            transfer(remote, 65536, 65536)
+        )?;
+        soak::wait_for_drained(metrics, true).await?;
+        let state = soak::metrics(metrics).await?;
+        ensure!(state["tcp_flows"] == 1 && state["h3_packet_queue_drops"] == 0);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result = timeout(Duration::from_secs(60), exercise) => result.context("congestion test timed out")?,
+        result = relay => { result?; bail!("congestion relay stopped") }
+    }
 }

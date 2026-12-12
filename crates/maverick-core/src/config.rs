@@ -3638,7 +3638,7 @@ auth:
     }
 
     #[test]
-    fn client_credential_selector_switches_after_not_before() {
+    fn client_credential_selector_switches_at_not_before() {
         let active_secret = SecretString::generate();
         let next_secret = SecretString::generate();
         let server = client_server_config("u_active", active_secret);
@@ -3652,15 +3652,14 @@ auth:
             }),
             ..ClientCredentialRotationConfig::default()
         };
-        let now = parse_rfc3339("test.now", "2026-07-15T00:00:01Z")
-            .unwrap()
-            .unix_timestamp();
+        let switch = 1_784_073_600; // 2026-07-15 00:00:00 UTC
 
-        let selected = select_client_credential_at_unix(&server, &rotation, now).unwrap();
-
-        assert_eq!(selected.id, "u_next");
-        assert_eq!(selected.secret, &next_secret);
-        assert_eq!(selected.selection, ClientCredentialSelection::Next);
+        for now in [switch, switch + 1, switch + 86_400] {
+            let selected = select_client_credential_at_unix(&server, &rotation, now).unwrap();
+            assert_eq!(selected.id, "u_next");
+            assert_eq!(selected.secret, &next_secret);
+            assert_eq!(selected.selection, ClientCredentialSelection::Next);
+        }
     }
 
     #[test]

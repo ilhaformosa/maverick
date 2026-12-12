@@ -8,15 +8,32 @@ historical evidence; a result applies to its tested revision and workload.
 
 ## Local development after 1.3.3
 
+**Temporary validation limit, effective 2026-12-12.** Routine endurance
+work has one hour in total. Every verification task must finish within
+one hour, including all its stages, repeated attempts and cleanup.
+Count elapsed time and shorten or stop work as needed. Do not reset
+the clock by splitting or restarting tasks. This remains in force until
+the owner explicitly changes it. Runs over two hours can be reconsidered
+only when an independent device and real-network conditions exist.
+No 24–72 hour tests are scheduled.
+
+The local runtime is `18b1b68`. The full test run used the same runtime
+at `389d577`. It passed all four groups. The subsequent duration guards
+were checked separately. All eight running validation groups were
+stopped at the owner's request. Existing results were retained. The
+longest run had already reached about 2 hours 45 minutes. The unfinished
+cycles do not qualify as passes. [Results in Chinese](docs/LOCAL_RESULTS.zh-CN.md)
+and [measurements and stop record](docs/LOCAL_VALIDATION.md#owner-requested-stop).
+
 The development CLI compares matched direct and SOCKS workloads. The smoke
 test checks that the server rejected a client hello. The QUIC receive window
 can grow to 2 MiB per stream and 4 MiB per connection. Initial credit is
 unchanged. See the [window comparison](docs/LOCAL_VALIDATION.md#choosing-the-final-receive-window).
-The server can hold a burst of up to 256
-QUIC packets per connection and processes up to 64 per turn. Its optional
+The server can hold up to 256 QUIC packets per connection and processes
+up to 64 per turn. Its optional
 [local metrics](CONFIG.md#metrics) count queue overflow.
-Opt-in H2 and H3 TCP uploads collect frames
-until the batch fills, the first frame's deadline arrives, or the application
+Opt-in H2 and H3 TCP uploads collect frames until the batch fills,
+the first frame's deadline arrives, or the application
 closes its upload. Shaping stays off by default.
 
 The server skips redundant replay-cache scans at the same expiry cutoff.

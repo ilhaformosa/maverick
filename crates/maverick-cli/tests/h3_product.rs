@@ -25,6 +25,8 @@ const H2_SERVER_READY: &str = "Maverick server listening";
 const SOCKS_READY: &str = "Maverick SOCKS5 client listening";
 const HTTP_READY: &str = "Maverick HTTP CONNECT client listening";
 const METRICS_READY: &str = "Maverick local metrics listening";
+// The current validation budget covers all stages of one run together.
+const VALIDATION_LIMIT: Duration = Duration::from_secs(3_600);
 
 #[path = "support/client_report.rs"]
 mod client_report;

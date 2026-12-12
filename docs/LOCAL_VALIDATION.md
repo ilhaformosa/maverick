@@ -7,6 +7,80 @@ bind loopback on OS-assigned ports, and verify the payload at the endpoints.
 Keep raw output private. The observations below are development evidence,
 not a field qualification or a promise about Internet performance.
 
+## What the local checks cover
+
+The final runtime in this study is `18b1b685bddc86cb2979f6c009647152fa757a37`.
+The change after `7773240` only affects dual-listener startup. Tests and
+workflow labels at `389d577` leave the product unchanged. Earlier
+measurements below identify their control or development build. Timings
+vary with other work on the machine. In particular, mixed traffic and
+endurance tests ran during some of the short measurements.
+
+| Question | Evidence |
+|---|---|
+| Which route suits repeated connections and file transfers? | [Six routes and both paced and uncapped workloads](#choosing-a-path-for-tcp) |
+| Why change H3? | [Receive bursts](#server-receive-bursts) and [window tradeoffs](#choosing-the-final-receive-window) |
+| What happens during disruption? | [Suspension, certificate changes and packet loss](#concurrent-applications-and-recovery) |
+| Which measurements cover lasting use? | [Continuous load, idle periods and resource release](#endurance-and-release-of-resources) |
+| What is verified for delivery? | [Package and workflow checks](#package-and-workflow-checks) and [starter compatibility](#starter-compatibility) |
+
+## One-hour validation limit
+
+Effective 2026-12-12, reserve at most **one hour of elapsed time for an
+entire validation**. This is the routine endurance budget and the upper
+limit for every other check until the owner changes it. Count time already
+spent on builds, setup, every stage, pauses, repeated attempts and cleanup.
+Do not split a workload or reset its clock. Select a shorter duration if
+the remaining budget requires it. The test timers cannot see time spent
+outside the test process.
+
+| One workload | Parameter | Largest setting for a fresh test process | Time accounted for |
+|---|---|---:|---|
+| Automatic endurance | `MAVERICK_SOAK_SECONDS` | 3,360 s | One load period and 240 s for setup, recovery and cleanup |
+| Fixed H2 and H3 together | `MAVERICK_SOAK_SECONDS` | 840 s | Three one-third H2 periods, three H3 periods and 240 s for the remaining steps |
+| Mixed applications | `MAVERICK_MIXED_SECONDS` | 1,180 s | Three routes and 60 s for startup, late replies and shutdown |
+
+The two manual endurance tests default to the respective maximum if
+the seconds setting is absent. Mixed load defaults to five seconds per
+route. Oversized settings fail before listener startup. The delay matrix
+also has one overall deadline across all requested delays, transports
+and directions. Do not combine the example commands into an extended
+campaign. No 24–72 hour work is scheduled.
+
+## Owner-requested stop
+
+At 18:23 Taipei time on 2026-12-12, all eight running groups stopped when
+the owner shortened the active round. Time already spent counted. The
+longest group had run for about 2 h 45 min. No long run was restarted.
+The durations below describe the prior run, not future instructions.
+Groups overlapped and their durations must not be added together.
+
+| Group | Wall time at stop | Last observation or completed part |
+|---|---:|---|
+| Fixed control `3eecabd` | 2 h 44 min 55 s | First H2 cycle verified 25,200 short flows and 15,747.5 MiB of long-flow payload. Stopped during the next H2 cycle. |
+| Fixed `461b51c` | 2 h 05 min 59 s | First H2 cycle verified 25,600 short flows and 15,997.375 MiB. Stopped during the next H2 cycle. |
+| Fixed `241f6f3` | 1 h 46 min 20 s | First H2 cycle in progress. Last sampled TCP flow counter 25,441. |
+| Fixed `b18ecf9` | 1 h 22 min 41 s | First H2 cycle in progress. Last sampled TCP flow counter 19,801. |
+| Fixed `7773240` | 43 min 12 s | First H2 cycle in progress. Last sampled TCP flow counter 10,322. |
+| Automatic `18b1b68` | 31 min 49 s | The 1,890 s sample showed 7,561 TCP flows and one active flow. No final admission report or restart check. |
+| Mixed `18b1b68` | 31 min 48 s | H2 completed. Stopped during H3. The automatic phase had not begun. |
+| Idle applications `18b1b68` | 15 min | Initial downloads and ten-minute resource samples completed. The post-idle downloads and final reports were not collected. |
+
+Both completed H2 cycles passed cancellation and recovery checks. Their
+idle samples showed zero flows, connections and pre-auth reservations.
+The longer fixed comparisons did not reach their H3 phases. Intermediate
+TCP counters do not prove payload delivery. The retained logs show
+nonzero exits from stopping live streams and waiting applications.
+These are **interrupted runs**, excluded from pass totals.
+
+The stop procedure identified each test executable and its parent,
+signaled only owned clients, and allowed the runners to release their
+children. All 20 client/server processes and eight test runners exited.
+The 41 observed loopback bindings belonged to those processes. No
+original process ID remained at the follow-up check. The local evidence
+retains 1,131 complete records from the five fixed runs, one automatic
+run and the idle check, plus the mixed-load log and shutdown record.
+
 ## Compare direct TCP and SOCKS
 
 ```sh
@@ -206,6 +280,18 @@ a 99.9% field success rate. For many short TCP requests, fixed H2 is the
 lower-cost option in this workload. Native UDP needs H3. The loopback
 results alone do not justify changing automatic selection.
 
+The installed `18b1b68` executable repeated this test with 200 ms pauses
+and 3,000 transfers per row. Every echo passed. These measurements
+overlapped other local checks. Both direct control rows also show a
+longer tail than in the earlier run.
+
+| Path | Connect p50 | First byte p50 | Total p50 | Total p95 | Total p99 |
+|---|---:|---:|---:|---:|---:|
+| Direct TCP with H2 run | 0.455 | 0.827 | 0.829 | 1.848 | 12.380 |
+| SOCKS over H2 | 1.862 | 2.529 | 2.531 | 5.066 | 14.981 |
+| Direct TCP with H3 run | 0.397 | 0.759 | 0.761 | 1.348 | 7.918 |
+| SOCKS over H3 | 3.687 | 4.556 | 4.557 | 8.694 | 22.554 |
+
 ## Delayed transfers with injected loss
 
 One verified 1 MiB upload and download per cell, in Mbit/s. Each column
@@ -270,6 +356,25 @@ serves a different trust requirement. Select it when an intermediary
 terminates TLS. Use automatic when the pre-response H2 fallback is useful.
 These tests cannot rank paths on the public Internet.
 
+The same benchmark on the final source ran five more times alongside
+local endurance and mixed traffic. Columns use the same units as above.
+
+| Route | First open | Open p50 | p95 | Reply p50 | p95 | One file | Four files | Paced |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 0.20 | 0.09 | 0.13 | 0.16 | 0.21 | 19586 | 45364 | 99.66 |
+| TLS 1.3 | 1.16 | 0.63 | 0.86 | 0.78 | 1.04 | 6994 | 16671 | 99.52 |
+| H2 | 4.39 | 0.46 | 0.72 | 0.71 | 0.99 | 9667 | 11264 | 99.50 |
+| H3 | 2.48 | 1.11 | 1.79 | 1.35 | 2.25 | 1204 | 1186 | 99.35 |
+| Automatic | 2.20 | 1.03 | 1.84 | 1.25 | 2.21 | 1229 | 1187 | 99.32 |
+| Protected H2 | 8.67 | 0.50 | 1.03 | 0.72 | 1.46 | 5424 | 6840 | 99.42 |
+
+Every proxy path exceeded 99% of the paced control. Single-file goodput
+without pacing reached 49.4% of direct for H2 and 6.1% for H3. The 85%
+goal remains unmet without pacing. In a separate CLI exercise, eight
+concurrent requests per batch with a 100 ms pause completed 2,208 H2
+and 2,040 H3 flows in about 30 seconds per carrier. Both then recovered
+from eight interrupted flows and transferred on eight fresh connections.
+
 ## Concurrent applications and recovery
 
 ```sh
@@ -286,7 +391,7 @@ This was one low-delay run with no injected loss. Local queue counts do
 not establish delivery by themselves.
 
 The current fixture runs fixed H2, fixed H3 and automatic in that order.
-Set `MAVERICK_MIXED_SECONDS` from 1 to 3600 for a longer run on each
+Set `MAVERICK_MIXED_SECONDS` from 1 to 1,180 for a longer run on each
 route. The default is five seconds. The test offers 1,000 datagrams per
 second, waits one extra second for replies and checks for invalid or
 duplicate payloads. It verifies one persistent UDP admission and alternates
@@ -296,6 +401,32 @@ On a healthy dual server the automatic client must report H3 admissions
 for TCP and native H3 for UDP. Server packet drops apply to all QUIC
 traffic. Application loss is measured with independent message numbers
 at the target and the local application.
+
+Before the time-limit change, a two-route comparison on `5dfe3b1` ran
+for 3,608.5 s. Each carrier produced 14,401 TCP replies and returned
+all 1,800,000 UDP messages to the application. On `18b1b68`, the
+completed H2 part of the interrupted comparison also returned 1,800,000
+of 1,800,000 messages and verified 14,401 TCP replies. Only the separate
+five-second trial completed all three routes on that package. Each route
+verified 41 TCP replies and all 5,000 UDP responses. The H3 and automatic
+servers reported 45 and 132 QUIC packet queue drops respectively. That
+counter includes traffic for concurrent TCP streams. It cannot identify
+individual lost application datagrams.
+
+### Independent local applications
+
+Three private generated profiles were exported, imported and started
+with local certificates and ephemeral listeners. System curl used SOCKS5
+and Python `http.client` used HTTP CONNECT to fetch the same 256 KiB
+loopback page concurrently. A short rehearsal verified all twelve
+downloads before and after eight seconds of inactivity, including four
+TCP replies per client report. The automatic client reported H3. No
+outside host or system proxy setting was involved.
+
+In the interrupted idle observation, the first six downloads passed.
+Over the first ten minutes, each client's cumulative CPU time increased
+by approximately 0.03 s. Each server showed no increase at the precision
+of `ps`. These two sample points do not establish long-term stability.
 
 The Unix CLI integration tests also exercise the following cases on both
 carriers. They use private files and only signal child processes they own.
@@ -340,6 +471,12 @@ both directions and ends after both endpoints verify all bytes and EOF.
 The resource samples describe the server just before and after transfer.
 Subtract cumulative CPU seconds. Resident memory samples cannot establish
 a peak or a hard memory bound.
+
+The final `18b1b68` package completed five paired trials. One and four
+connections reached median combined rates of 74.60 and 184.48 Mbit/s,
+respectively. Two four-connection trials recorded 114 and 134 server
+queue drops. All payloads were verified. Ten changing-path checks on
+this package received the outstanding bytes 106–197 ms after restoration.
 
 ### Packaged H3 results after the queue change
 
@@ -436,7 +573,25 @@ duplex median. The selected cap still permits more outstanding data per
 busy stream. Further increases need representative network and memory
 measurements. A bounded queue can still overflow.
 
+### Confirmation on the selected settings
+
+With the selected caps in the `7773240` macOS package, the 100 ms RTT
+test delivered 18.71 / 17.74 Mbit/s for 2 MiB, 43.08 / 44.50 for 8 MiB
+and 63.56 / 64.61 for 32 MiB. Upload comes first. The 8 MiB values are
+medians of six trials per direction. The other sizes had one trial per
+direction. The original 2 MiB reference was 3.10 / 2.91 Mbit/s.
+These checks overlapped other work and do not isolate every code change.
+
+The separate 1 MiB loss series completed all 30 H3 transfers. With a
+100 ms RTT it reached 7.65 / 7.74 Mbit/s dropping every 200th packet,
+4.57 / 2.96 dropping every 100th and 1.64 / 2.11 dropping every 50th.
+No server packet queue overflow appeared in these one-way samples.
+The ceiling on a lossy real network remains unknown.
+
 ## Endurance and release of resources
+
+The [combined time limit](#one-hour-validation-limit) applies. These are
+alternative examples. The earlier long comparison was stopped by the owner.
 
 Use a trusted local release build. Supply `MAVERICK_CANDIDATE_CLI` for an
 installed executable. Both commands need `ps` and `lsof`. The test uses
@@ -469,6 +624,14 @@ slot and its associated admission until idle expiry. Each cycle adds
 target release, restart the client and transfer on eight fresh flows.
 Allow time for setup, checks and shutdown in addition to the load time.
 
+A separate completed 16-flow check on `7773240` verified 7,200 MiB
+of long-flow data and 1,444 short flows. All six drain checks reached
+zero active flows. Every idle sample returned to 11 descriptors per
+process. Maximum sampled H3 client/server memory was 24,896 / 24,256 KiB.
+Both clients restarted and transferred fresh data. The short automatic
+rehearsal on `18b1b68` verified 20 MiB on two long flows, 32 short flows
+and all eight transfers after restart.
+
 ## Starter compatibility
 
 Use a trusted local build of the previous full CLI. Set
@@ -495,6 +658,55 @@ on all four routes. For this test, protected H2 terminates both TLS layers
 at the local test origin. The separate intermediary tests cover forwarding.
 Each pooled protected H2 connection holds two admission permits until
 client shutdown. All counters must drain after shutdown.
+
+## Package and workflow checks
+
+The local macOS arm64 package was built from the clean `18b1b68`
+checkout. The inventory and archive were verified against that revision.
+The extracted CLI matched the executable used in the installed tests.
+These SHA-256 digests identify the local experimental build only.
+The development package still displays 1.3.3. The published 1.3.3
+archive is a different artifact.
+
+| Item | Local SHA-256 |
+|---|---|
+| Archive | `8f3e199b695501aa14a3b70e08f8acb4d48e62d93cc38db80ef7eca09fe8bd0c` |
+| Extracted executable | `f685a0b2c0d544560a2500bdb1922142ceb82a3e156384067c75fb4b9fc05ea4` |
+| CycloneDX inventory | `790d4612797e5f0f564e9ea99c1416499d0e4ac7b96e74d7f0ac2261e6c19fcb` |
+
+- The 177 dependency name/version pairs matched published 1.3.3.
+  All four lockfiles matched the baseline. The refreshed RustSec
+  check during development used `9af89d8dc6de67777f9d58b78106c8add835ea2b`.
+  The final cached advisory, source, license and dependency checks passed.
+  Unused license allowances still produced warnings. Refresh before any
+  release. No new release was signed or published.
+- Thirteen verified macOS releases, 1.2.0–1.2.8 and 1.3.0–1.3.3, each
+  exercised six routes. Each route used the original pair, a new client,
+  a new server, both upgraded and both restored with their original YAML.
+  TCP and UDP passed in all 390 combinations. The five hybrid-capable
+  releases also passed strict mixed-version checks. The suite checked
+  legacy 1.2.6 link migration, seven starter variants and four stages
+  of credential switching and restoration for 1.3.3 and development.
+- The separate Beta.4 macOS drill passed an injected preflight failure,
+  upgrade and rollback. Both archived platform sets for 1.3.2 and 1.3.3
+  passed static download checks and full inventory checks. Linux execution
+  of the current development version remains unverified.
+- The [Chinese walkthrough](QUICKSTART.zh-CN.md) ran in a temporary home.
+  All six local smoke checks passed. Five generated files had private
+  permissions, and the restored starter matched the original byte for
+  byte. Four software-decoded QR profiles paired successfully. This
+  does not test an independent user, a camera or a second device.
+- `./scripts/check.sh` finished in 533 seconds across the four groups.
+  Product, rustls, H3 and the isolated candidate reported 853, 153, 365
+  and 14 passes respectively. The 1,385 passes include repeat tests in
+  different builds. There were 20 ignored entries, including repeats of manual or
+  installed-package tests. The separate warm `quick` run took about
+  two seconds and ran 118 tests plus an SDK example. The two checks
+  have different coverage. No remote CI was requested.
+- After the stop, the one-hour controls were checked separately with
+  parameter tests, formatting and Clippy. The release-mode test runner
+  rejected 841 s for the fixed matrix, 3,361 s for the automatic run and
+  1,181 s per mixed route before starting any client or server.
 
 ## Replay cache cost
 

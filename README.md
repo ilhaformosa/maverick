@@ -1,6 +1,6 @@
 # Maverick
 
-[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
+[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [本轮结果与限制](docs/LOCAL_RESULTS.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
 
 Maverick is an experimental Rust privacy proxy for TCP and UDP. The project
 makes no production-readiness, anonymity, censorship-resistance or
@@ -19,8 +19,8 @@ release](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 against the source tag and recorded file digests before extracting it.
 
 The maintainer deferred pre-release field testing for 1.3.3. Real-network
-interoperability, operational rollback and the planned 72-hour soak remain
-unverified for this version. See the [current release status](STATUS.md).
+interoperability and operational rollback remain unverified for this version.
+Extended field runs are on hold. See the [current release status](STATUS.md).
 
 ## Build and Configure
 
@@ -230,6 +230,12 @@ clock. These checks have no performance thresholds and change no host networking
 
 ## Manual Performance and Resource Measurements
 
+**Current temporary limit.** Budget at most one hour of wall time per
+validation, including setup, all stages, retries and cleanup. Count elapsed
+time. Do not split or restart a run to extend that limit. Choose one
+appropriate workload and shorten it to fit the time remaining.
+See the [combined load limits](docs/LOCAL_VALIDATION.md#one-hour-validation-limit).
+
 For a release-mode H2/H3 loopback comparison:
 
 ```sh
@@ -243,7 +249,8 @@ This measures connection setup and verified bulk transfers, then checks
 comparable conditions for quantitative comparisons; report an unreliable
 comparison instead of claiming a speedup.
 
-For longer sustained/churn traffic and process-resource sampling:
+For sustained traffic, short connections and resource sampling, this
+example uses a shorter workload within the one-hour budget.
 
 ```sh
 MAVERICK_SOAK_SECONDS=300 cargo test --locked --release -p maverick-cli \

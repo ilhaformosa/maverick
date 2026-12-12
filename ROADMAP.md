@@ -7,19 +7,26 @@ contains the execution order, not a second history of completed pull requests.
 
 ## Current order for local work after 1.3.3
 
-1. Measure equivalent workloads, delayed paths and shaping with the same
-   verified payloads. Keep the baseline binary separate from development.
-2. Address observed performance limits and inconsistent timeout, error,
-   diagnostic and configuration behavior. Keep selection rules predictable.
-3. Exercise local failures, recovery, sustained traffic and upgrade/restore
-   with isolated processes. Record the boundaries in [local validation](docs/LOCAL_VALIDATION.md).
-   Other devices and real-network qualification are unavailable.
-4. Simplify configuration handoff and local diagnosis, document the supported
-   SDK surface, and improve the repeatability of local development checks.
+The owner stopped the current endurance work. Keep the [partial results](docs/LOCAL_VALIDATION.md#owner-requested-stop).
+Do not resume it or start a replacement run. Until the owner explicitly
+changes the limit, routine sustained validation has a **one-hour total
+budget**. Every validation is capped at one hour, counting elapsed time,
+setup, all stages and cleanup together. Never split a validation to extend it.
+Earlier proposals for longer trials are inactive.
 
-Defer long-term product direction until the owner reviews these results.
-No deployment, public release, host networking changes, background scoring
-or live session migration are part of this work.
+| Phase | Outcome and remaining decision |
+|---|---|
+| 1. Comparable measurements | The local controls, timing distributions and delayed paths are recorded. Uncapped throughput still falls short of the exploratory target. |
+| 2. Observed product issues | The measured window, packet queue, batching, timeout, configuration and diagnostic changes are in local development. Keep automatic selection unchanged pending field evidence. |
+| 3. Recovery and endurance | Short loopback fault and recovery cases and macOS rollback passed. Longer runs stopped early. No field qualification is claimed. |
+| 4. Delivery | Starter handoff, local diagnostics, the connector contract, local package checks and faster feedback are in place. An independent user's first installation is still unobserved. |
+
+Prioritize concrete failures affecting ordinary use. Revisit field work
+only with a named owner-controlled environment, a separate device and
+explicit authorization. Availability of those resources alone does not
+lift the time limit. Do not arrange 24–72 hour tests. Hold phase five
+and all long-term product choices for discussion. No deployment, public
+release, host networking changes or new protocols are planned here.
 
 ## Pin inventory and recovery after 1.3.2
 
@@ -886,6 +893,9 @@ support and real forwarding tests. Additional language bindings or adapters
 need a concrete consuming application requirement.
 
 ## Proposed Field Acceptance — Discussion Only
+
+This historical proposal is inactive. The [current limits](#current-order-for-local-work-after-133)
+take precedence over every earlier duration or candidate mentioned below.
 
 This is the field plan proposed before the one-release waiver. A future trial
 requires a fresh choice of candidate and environment. The original candidate was the

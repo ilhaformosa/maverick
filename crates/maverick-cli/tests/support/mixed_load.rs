@@ -94,18 +94,17 @@ async fn parallel_tcp(socks: SocketAddr, http: SocketAddr, seconds: usize) -> Re
 #[ignore = "release-mode mixed TCP and UDP measurements"]
 async fn concurrent_applications() -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");
-    let duration = std::env::var("MAVERICK_MIXED_SECONDS")
+    let requested = std::env::var("MAVERICK_MIXED_SECONDS")
         .ok()
-        .map(|value| value.parse::<usize>())
+        .map(|value| value.parse::<u64>())
         .transpose()?
         .unwrap_or(5);
-    ensure!(
-        (1..=3600).contains(&duration),
-        "use 1 to 3600 seconds per carrier"
-    );
+    let routes = [LoadRoute::H2, LoadRoute::H3, LoadRoute::Auto];
+    let (seconds, budget) = soak::load_budget(Some(requested), routes.len() as u64, 60)?;
+    let duration = seconds as usize;
     let count = duration * BURSTS_PER_SECOND * BURST;
-    timeout(Duration::from_secs(60 + duration as u64 * 3), async {
-        for route in [LoadRoute::H2, LoadRoute::H3, LoadRoute::Auto] {
+    timeout(budget, async {
+        for route in routes {
             let h3 = route != LoadRoute::H2;
             let fixture = Fixture::for_transport(h3, 16)?;
             let dir = fixture.directory.path();

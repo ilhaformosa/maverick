@@ -148,6 +148,12 @@ async fn sample(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual release-mode delay and throughput measurements"]
 async fn compare_delayed_paths() -> Result<()> {
+    timeout(VALIDATION_LIMIT, run_delayed_paths())
+        .await
+        .context("combined delay measurements exceeded one hour")?
+}
+
+async fn run_delayed_paths() -> Result<()> {
     ensure!(!cfg!(debug_assertions), "requires --release");
     let loss_every = std::env::var("MAVERICK_DROP_EVERY")
         .ok()

@@ -484,17 +484,32 @@ async fn active_carriers_outlive_idle_timeout_and_release_admission() -> Result<
     .context("active-flow lifecycle test timed out")?
 }
 
-fn soak_parameters() -> Result<(u64, usize)> {
+// Reserve time for setup, idle observations, recovery and shutdown. Check
+// the bound before multiplying the caller's requested duration.
+pub(super) fn load_budget(
+    requested: Option<u64>,
+    units: u64,
+    reserve: u64,
+) -> Result<(u64, Duration)> {
+    let max = (VALIDATION_LIMIT.as_secs() - reserve) / units;
+    let seconds = requested.unwrap_or(max);
+    ensure!(
+        (1..=max).contains(&seconds),
+        "use 1 to {max} seconds per unit to fit all stages within one hour"
+    );
+    Ok((seconds, Duration::from_secs(seconds * units + reserve)))
+}
+
+fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
     ensure!(
         !cfg!(debug_assertions),
         "run long resource measurement with --release"
     );
-    let seconds = std::env::var("MAVERICK_SOAK_SECONDS")
+    let requested = std::env::var("MAVERICK_SOAK_SECONDS")
         .ok()
         .map(|value| value.parse::<u64>())
-        .transpose()?
-        .unwrap_or(300);
-    ensure!(seconds > 0, "soak phase must be nonzero");
+        .transpose()?;
+    let (seconds, budget) = load_budget(requested, units, 240)?;
     let concurrency = std::env::var("MAVERICK_SOAK_CONCURRENCY")
         .ok()
         .map(|value| value.parse::<usize>())
@@ -505,15 +520,15 @@ fn soak_parameters() -> Result<(u64, usize)> {
         (1..=128).contains(&concurrency),
         "soak concurrency must be between 1 and 128"
     );
-    Ok((seconds, concurrency))
+    Ok((seconds, concurrency, budget))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual release-mode automatic path endurance test with ps and lsof"]
 async fn long_running_automatic() -> Result<()> {
-    let (seconds, concurrency) = soak_parameters()?;
+    let (seconds, concurrency, budget) = soak_parameters(1)?;
     timeout(
-        Duration::from_secs(seconds + 240),
+        budget,
         exercise(LoadRoute::Auto, seconds, 1, concurrency, 64 * 1024, true),
     )
     .await
@@ -523,8 +538,9 @@ async fn long_running_automatic() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual release-mode long run; requires ps and lsof"]
 async fn long_running_carrier_resources() -> Result<()> {
-    let (seconds, concurrency) = soak_parameters()?;
-    timeout(Duration::from_secs(seconds * 4 + 240), async {
+    // Three H2 thirds and three H3 phases share a single deadline.
+    let (seconds, concurrency, budget) = soak_parameters(4)?;
+    timeout(budget, async {
         exercise(
             LoadRoute::H2,
             (seconds / 3).max(1),
@@ -539,6 +555,25 @@ async fn long_running_carrier_resources() -> Result<()> {
     })
     .await
     .context("long resource measurement timed out")?
+}
+
+#[test]
+fn load_budget_caps_the_entire_run_before_startup() -> Result<()> {
+    for (units, reserve, maximum) in [(1, 240, 3360), (4, 240, 840), (3, 60, 1180)] {
+        assert_eq!(
+            load_budget(None, units, reserve)?,
+            (maximum, VALIDATION_LIMIT)
+        );
+        assert_eq!(
+            load_budget(Some(maximum), units, reserve)?.1,
+            VALIDATION_LIMIT
+        );
+        for invalid in [0, maximum + 1, u64::MAX] {
+            assert!(load_budget(Some(invalid), units, reserve).is_err());
+        }
+    }
+    assert_eq!(load_budget(Some(5), 3, 60)?.1.as_secs(), 75);
+    Ok(())
 }
 
 #[test]

@@ -321,7 +321,10 @@ if [[ "$verification_level" == "full" ]]; then
 
   metadata_features="maverick-cli/browser-tls"
   root_features='["browser-tls"]'
-  if [[ "$expected_version" == 1.2.0-rc.[3-7] || "$expected_version" == 1.2.[012345678] || "$expected_version" == 1.3.[0123] ]]; then
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  profile="$("$script_dir/release-channel.sh" --profile "$expected_version" 2>/dev/null)" || fail source-version
+  [[ "$profile" == full || "$profile" == legacy ]] || fail source-version
+  if [[ "$profile" == full ]]; then
     metadata_features="maverick-cli/experimental-h3"
     root_features='["browser-tls","experimental-h3"]'
   fi

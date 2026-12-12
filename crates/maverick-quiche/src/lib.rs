@@ -14,15 +14,26 @@ use rand::{rngs::SysRng, TryRng};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
+#[cfg(target_os = "macos")]
+mod batch;
+#[cfg(target_os = "macos")]
+use batch::Sender as SendState;
+#[cfg(not(target_os = "macos"))]
+type SendState = ();
+
 const MAX_UDP: usize = 1_350;
 const CONNECTION_ID_LEN: usize = 16;
-const PACKET_QUEUE: usize = 64;
+// Delayed traffic can arrive in bursts larger than one receive turn.
+// Bound queued payload to 256 * 1350 bytes per server connection.
+const SERVER_PACKET_QUEUE: usize = 256;
+const RECEIVE_BATCH: usize = 64;
 const SERVER_RECEIVE_BUFFER: usize = 2 * 1024 * 1024;
 
 /// No peer response was received before a network failure/deadline. Only this
@@ -37,6 +48,14 @@ impl std::fmt::Display for NetworkUnavailable {
 }
 
 impl std::error::Error for NetworkUnavailable {}
+
+/// Identify an explicit QUIC TLS error without parsing backend messages.
+pub fn is_tls_failure(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<quiche::Error>(),
+        Some(quiche::Error::TlsFail)
+    )
+}
 
 fn network_error(error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
@@ -77,6 +96,7 @@ pub struct ServeOptions {
     pub max_connections: usize,
     pub max_connections_per_source: usize,
     pub admission: Arc<Semaphore>,
+    pub packet_queue_drops: Arc<AtomicU64>,
 }
 
 /// Existing established-connection fixtures use the same byte/framing driver
@@ -213,6 +233,19 @@ struct Route {
     primary: bool,
 }
 
+impl Route {
+    fn enqueue(&self, packet: &[u8], drops: &AtomicU64) {
+        // A busy connection must never block the shared UDP listener.
+        match self.packets.try_reserve() {
+            Ok(slot) => slot.send(packet.to_vec()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                drops.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+}
+
 /// Serve one UDP listener. Each connection owns one request/session and one
 /// bounded packet queue. Normal stop notifies and joins its drivers; dropping
 /// this task aborts them.
@@ -251,6 +284,9 @@ where
             .context("set H3 UDP receive buffer")?;
     }
     let socket = Arc::new(socket);
+    #[cfg(target_os = "macos")]
+    let send_lock = Arc::new(Mutex::new(SendState::new(&socket)?));
+    #[cfg(not(target_os = "macos"))]
     let send_lock = Arc::new(Mutex::new(()));
     let mut config = transport_config(tls, options.limits)?;
     let mut routes: HashMap<Vec<u8>, Route> = HashMap::new();
@@ -276,11 +312,9 @@ where
                     Ok(header) => header,
                     Err(_) => continue,
                 };
-                let destination = header.dcid.to_vec();
-                if let Some(route) = routes.get(&destination) {
+                if let Some(route) = routes.get(header.dcid.as_ref()) {
                     if route.peer == peer {
-                        // A full queue drops a datagram; QUIC handles packet loss.
-                        let _ = route.packets.try_send(packet[..len].to_vec());
+                        route.enqueue(&packet[..len], &options.packet_queue_drops);
                     }
                     continue;
                 }
@@ -299,6 +333,7 @@ where
                     Ok(permit) => permit,
                     Err(_) => continue,
                 };
+                let destination = header.dcid.to_vec();
                 let source = random_id()?.to_vec();
                 if routes.contains_key(&source) { continue; }
                 let mut conn = match quiche::accept(
@@ -310,7 +345,7 @@ where
                 if conn.recv(&mut packet[..len], quiche::RecvInfo { from: peer, to: local }).is_err() {
                     continue;
                 }
-                let (send, incoming) = mpsc::channel(PACKET_QUEUE);
+                let (send, incoming) = mpsc::channel(SERVER_PACKET_QUEUE);
                 routes.insert(destination.clone(), Route { peer, packets: send.clone(), primary: false });
                 routes.insert(source.clone(), Route { peer, packets: send, primary: true });
                 let mut io = PacketIo {
@@ -372,14 +407,14 @@ fn transport_config(tls: SslContextBuilder, limits: Limits) -> Result<quiche::Co
     config.set_max_recv_udp_payload_size(MAX_UDP);
     config.set_max_send_udp_payload_size(MAX_UDP);
     config.enable_dgram(true, h3_channel::DATAGRAM_QUEUE, h3_channel::DATAGRAM_QUEUE);
-    // One default Maverick frame of stream credit avoids the measured 8 KiB
-    // flow-control bottleneck. Keep total receive credit bounded at 128 KiB.
+    // Keep the initial credit small. Let quiche grow it on active streams:
+    // a fixed 64 KiB cap stalls bulk transfers on delayed paths.
     config.set_initial_max_data(131_072);
     config.set_initial_max_stream_data_bidi_local(65_536);
     config.set_initial_max_stream_data_bidi_remote(65_536);
     config.set_initial_max_stream_data_uni(4_096);
-    config.set_max_connection_window(131_072);
-    config.set_max_stream_window(65_536);
+    config.set_max_connection_window(4 * 1024 * 1024);
+    config.set_max_stream_window(2 * 1024 * 1024);
     config.set_initial_max_streams_bidi(1);
     config.set_initial_max_streams_uni(3);
     config.set_disable_active_migration(true);
@@ -416,7 +451,7 @@ struct PacketIo {
     peer: SocketAddr,
     incoming: Option<mpsc::Receiver<Vec<u8>>>,
     connected: bool,
-    send_lock: Option<Arc<Mutex<()>>>,
+    send_lock: Option<Arc<Mutex<SendState>>>,
 }
 
 impl PacketIo {
@@ -424,24 +459,38 @@ impl PacketIo {
         Ok(Self {
             local: socket.local_addr()?,
             connected: socket.peer_addr().is_ok(),
+            #[cfg(target_os = "macos")]
+            send_lock: Some(Arc::new(Mutex::new(SendState::new(&socket)?))),
             socket: Arc::new(socket),
             peer,
             incoming: None,
+            #[cfg(not(target_os = "macos"))]
             send_lock: None,
         })
     }
 
-    async fn recv(&mut self) -> Result<Vec<u8>> {
+    async fn recv(&mut self, packet: &mut Vec<u8>) -> Result<()> {
         if let Some(incoming) = &mut self.incoming {
-            return incoming.recv().await.context("H3 UDP listener closed");
+            *packet = incoming.recv().await.context("H3 UDP listener closed")?;
+            return Ok(());
         }
-        let mut packet = [0; MAX_UDP + 1];
+        packet.resize(MAX_UDP + 1, 0);
         loop {
-            let (len, peer) = self.socket.recv_from(&mut packet).await?;
+            let (len, peer) = self.socket.recv_from(packet).await?;
             if peer == self.peer && len <= MAX_UDP {
-                return Ok(packet[..len].to_vec());
+                packet.truncate(len);
+                return Ok(());
             }
         }
+    }
+
+    async fn send_one(&self, packet: &[u8]) -> Result<()> {
+        if self.connected {
+            self.socket.send(packet).await?;
+        } else {
+            self.socket.send_to(packet, self.peer).await?;
+        }
+        Ok(())
     }
 
     async fn flush(&self, conn: &mut quiche::Connection) -> Result<()> {
@@ -450,16 +499,16 @@ impl PacketIo {
             Some(lock) => Some(lock.lock().await),
             None => None,
         };
+        #[cfg(target_os = "macos")]
+        if let Some(mut batch) = _send {
+            return batch.flush(self, conn).await;
+        }
         let mut packet = [0; MAX_UDP];
         loop {
             match conn.send(&mut packet) {
                 Ok((len, info)) => {
                     ensure!(info.to == self.peer, "unexpected QUIC peer");
-                    if self.connected {
-                        self.socket.send(&packet[..len]).await?;
-                    } else {
-                        self.socket.send_to(&packet[..len], info.to).await?;
-                    }
+                    self.send_one(&packet[..len]).await?;
                 }
                 Err(quiche::Error::Done) => return Ok(()),
                 Err(error) => return Err(error.into()),
@@ -484,7 +533,7 @@ impl PacketIo {
         // Consume packets already available before flushing ACKs. Keep the
         // existing per-turn bound and never wait for more packets to arrive.
         let mut packet = [0; MAX_UDP + 1];
-        for _ in 1..PACKET_QUEUE {
+        for _ in 1..RECEIVE_BATCH {
             if let Some(incoming) = &mut self.incoming {
                 let Ok(mut queued) = incoming.try_recv() else {
                     break;
@@ -512,6 +561,7 @@ async fn handshake(
     deadline: Duration,
 ) -> Result<()> {
     let mut peer_responded = false;
+    let mut packet = Vec::new();
     let result = tokio::time::timeout(deadline, async {
         loop {
             io.flush(conn).await?;
@@ -524,8 +574,8 @@ async fn handshake(
             }
             let wait = conn.timeout().unwrap_or(Duration::from_secs(1));
             tokio::select! {
-                received = io.recv() => {
-                    let mut packet = received?;
+                received = io.recv(&mut packet) => {
+                    received?;
                     peer_responded = true;
                     io.receive(conn, &mut packet)?;
                 },
@@ -556,6 +606,7 @@ impl Driver {
     async fn run(mut self, stop: impl Future<Output = ()>) -> Result<()> {
         tokio::pin!(stop);
         let mut wire_in = BytesMut::new();
+        let mut packet = Vec::new();
         let mut pending_in = None;
         let mut wire_out = Bytes::new();
         let mut end_out = false;
@@ -654,23 +705,22 @@ impl Driver {
             }
             // Unreliable traffic cannot block reliable control or grow a queue.
             // The session enables delivery only after authentication/target approval.
-            let mut datagram_buffer = [0; MAX_UDP];
             for _ in 0..h3_channel::DATAGRAM_QUEUE {
-                match self.conn.dgram_recv(&mut datagram_buffer) {
-                    Ok(size) => {
-                        let packet = &datagram_buffer[..size];
+                match self.conn.dgram_recv_buf() {
+                    Ok(packet) => {
                         if self
                             .app
                             .datagrams
                             .enabled
                             .load(std::sync::atomic::Ordering::Acquire)
                         {
-                            if let Some(payload) = http_datagram_payload(packet) {
+                            if let Some(payload) = http_datagram_payload(&packet) {
+                                let offset = packet.len() - payload.len();
                                 let _ = self
                                     .app
                                     .datagrams
                                     .inbound
-                                    .try_send(Bytes::copy_from_slice(payload));
+                                    .try_send(Bytes::from(packet).slice(offset..));
                             }
                         }
                     }
@@ -695,19 +745,15 @@ impl Driver {
                 if let Some(frame) = Frame::decode_from(&mut wire_in, self.max_frame_size)? {
                     pending_in = Some(Some(frame));
                 } else if headers && body_readable {
-                    let mut buf = [0; 16 * 1024];
-                    let capacity = buf
-                        .len()
-                        .min(self.max_frame_size + FRAME_HEADER_LEN - wire_in.len());
-                    match self.h3.recv_body(&mut self.conn, 0, &mut buf[..capacity]) {
+                    let capacity =
+                        (64 * 1024).min(self.max_frame_size + FRAME_HEADER_LEN - wire_in.len());
+                    let buf = bytes::BufMut::limit(&mut wire_in, capacity);
+                    match self.h3.recv_body_buf(&mut self.conn, 0, buf) {
                         Ok(0) | Err(h3::Error::Done) => {
                             body_readable = false;
                             continue;
                         }
-                        Ok(len) => {
-                            wire_in.extend_from_slice(&buf[..len]);
-                            continue;
-                        }
+                        Ok(_) => continue,
                         Err(error) => return Err(error.into()),
                     }
                 } else if end_in {
@@ -762,8 +808,9 @@ impl Driver {
                     }
                     app_finished = true;
                 }
-                received = self.io.recv() => {
-                    self.io.receive(&mut self.conn, &mut received?)?;
+                received = self.io.recv(&mut packet) => {
+                    received?;
+                    self.io.receive(&mut self.conn, &mut packet)?;
                     self.io.receive_ready(&mut self.conn)?;
                 }
                 _ = tokio::time::sleep(wait) => self.conn.on_timeout(),
@@ -785,7 +832,7 @@ impl Driver {
                             let mut wire = Vec::with_capacity(packet.len() + 1);
                             wire.push(0); // RFC 9297 Quarter Stream ID for request 0.
                             wire.extend_from_slice(&packet);
-                            match self.conn.dgram_send(&wire) {
+                            match self.conn.dgram_send_buf(wire) {
                                 Ok(()) | Err(quiche::Error::Done | quiche::Error::BufferTooShort) => {}
                                 Err(error) => return Err(error.into()),
                             }
@@ -822,6 +869,27 @@ fn http_datagram_payload(packet: &[u8]) -> Option<&[u8]> {
 #[cfg(test)]
 mod datagram_tests {
     use super::*;
+
+    #[test]
+    fn queue_drops_count_overflow_but_exclude_closed_routes() {
+        let (packets, mut incoming) = mpsc::channel(1);
+        let route = Route {
+            peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            packets,
+            primary: true,
+        };
+        let drops = AtomicU64::new(0);
+        route.enqueue(b"first", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        route.enqueue(b"overflow", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(incoming.try_recv().unwrap(), b"first");
+        route.enqueue(b"next", &drops);
+        assert_eq!(incoming.try_recv().unwrap(), b"next");
+        drop(incoming);
+        route.enqueue(b"late", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn only_request_zero_datagrams_fit_the_native_envelope() {

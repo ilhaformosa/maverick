@@ -67,7 +67,9 @@ assert_literal_absent() {
 
 [[ -x "$generator" && -x "$verifier" ]] || fail
 command -v jq >/dev/null 2>&1 || fail
-bash -n "$generator" "$verifier" "$0" >/dev/null 2>&1 || fail
+for script in "$generator" "$verifier" "$0"; do
+  bash -n "$script" >/dev/null 2>&1 || fail
+done
 
 private_tmp="$(mktemp -d /tmp/maverick-sbom-test.XXXXXX 2>/dev/null)" || fail
 chmod 0700 "$private_tmp" >/dev/null 2>&1 || fail
@@ -305,15 +307,19 @@ linux_components="$(jq '.components | length' "$linux_first")"
 mac_components="$(jq '.components | length' "$mac_first")"
 # Counts include the four Maverick library crates. Full verification above also
 # compares every component and dependency edge with locked Cargo metadata.
-[[ "$linux_components" == 179 && "$mac_components" == 177 ]] || fail
+if [[ "$linux_components" != 179 || "$mac_components" != 178 ]]; then
+  echo "Unexpected component counts (Linux $linux_components, macOS $mac_components)" >&2
+  fail
+fi
 jq -r '.components[] | "\(.name)@\(.version)"' "$linux_first" | sort -u \
   >"$private_tmp/linux-components"
 jq -r '.components[] | "\(.name)@\(.version)"' "$mac_first" | sort -u \
   >"$private_tmp/mac-components"
-target_delta="$(
-  comm -3 "$private_tmp/linux-components" "$private_tmp/mac-components"
-)"
-[[ "$target_delta" == $'core_detect@1.0.0\nlinux-raw-sys@0.12.1' ]] || fail
+linux_only="$(comm -23 "$private_tmp/linux-components" "$private_tmp/mac-components")"
+mac_only="$(comm -13 "$private_tmp/linux-components" "$private_tmp/mac-components")"
+[[ "$linux_only" == $'core_detect@1.0.0\nlinux-raw-sys@0.12.1' ]] || fail
+# Only the macOS QUIC sender uses the native UDP batching helper.
+[[ "$mac_only" == 'quinn-udp@0.5.16' ]] || fail
 
 fixture_path=""
 make_fixture() {

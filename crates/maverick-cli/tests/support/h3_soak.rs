@@ -2,22 +2,102 @@ use super::*;
 use serde_json::{json, Value};
 use tokio::time::{interval, sleep, sleep_until, Instant as Deadline, MissedTickBehavior};
 
-async fn start_observed_pair(fixture: &Fixture) -> Result<(Cli, Cli, SocketAddr, SocketAddr)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoadRoute {
+    H2,
+    H2Rustls,
+    H3,
+    Auto,
+}
+
+impl LoadRoute {
+    pub(super) fn uses_h3(self) -> bool {
+        matches!(self, Self::H3 | Self::Auto)
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::H2 => "h2",
+            Self::H2Rustls => "h2-rustls",
+            Self::H3 => "h3",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+pub(super) struct ObservedPair {
+    pub server: Cli,
+    pub client: Cli,
+    pub socks: SocketAddr,
+    pub http: SocketAddr,
+    pub metrics: SocketAddr,
+}
+
+pub(super) async fn start_observed_pair(
+    fixture: &Fixture,
+    route: LoadRoute,
+    report: bool,
+) -> Result<ObservedPair> {
+    let dir = fixture.directory.path();
     fixture.server_config_with_metrics(true)?;
-    let mut server = Cli::start(fixture.directory.path(), "server", "server.yaml")?;
+    if route == LoadRoute::Auto {
+        let path = dir.join("server.yaml");
+        let yaml = std::fs::read_to_string(&path)?;
+        std::fs::write(
+            &path,
+            yaml.replace("  quiche_h3: true", "  dual_h2_h3: true"),
+        )?;
+    }
+    let mut server = Cli::start(dir, "server", "server.yaml")?;
     let address = server
-        .ready(if fixture.h3 {
-            SERVER_READY
-        } else {
-            H2_SERVER_READY
+        .ready(match route {
+            LoadRoute::H2 | LoadRoute::H2Rustls => H2_SERVER_READY,
+            LoadRoute::H3 => SERVER_READY,
+            LoadRoute::Auto => DUAL_SERVER_READY,
         })
         .await?;
     let metrics = server.ready(METRICS_READY).await?;
     fixture.client_config("client.yaml", address, true, Fault::None)?;
-    let mut client = Cli::start(fixture.directory.path(), "client", "client.yaml")?;
-    let proxy = client.ready(SOCKS_READY).await?;
-    client.ready(HTTP_READY).await?;
-    Ok((server, client, proxy, metrics))
+    if report || matches!(route, LoadRoute::Auto | LoadRoute::H2Rustls) {
+        let path = dir.join("client.yaml");
+        let mut yaml = std::fs::read_to_string(&path)?;
+        if route == LoadRoute::Auto {
+            yaml = yaml.replace("  quiche_h3: true", "  auto_h3: true");
+            ensure!(
+                yaml.contains("  auto_h3: true"),
+                "missing automatic test policy"
+            );
+        }
+        if route == LoadRoute::H2Rustls {
+            yaml = yaml.replace(
+                "tls_fingerprint: browser_mimic",
+                "tls_fingerprint: rustls_default",
+            );
+            ensure!(yaml.contains("tls_fingerprint: rustls_default"));
+        }
+        yaml.push_str("  udp_policy: allow_reliable\n");
+        std::fs::write(&path, yaml)?;
+    }
+    let mut client = if report {
+        Cli::spawn(
+            dir,
+            "client",
+            "client.yaml",
+            &["--report", "stats.json"],
+            None,
+        )?
+    } else {
+        Cli::start(dir, "client", "client.yaml")?
+    };
+    let socks = client.ready(SOCKS_READY).await?;
+    let http = client.ready(HTTP_READY).await?;
+    Ok(ObservedPair {
+        server,
+        client,
+        socks,
+        http,
+        metrics,
+    })
 }
 
 pub(super) async fn metrics(address: SocketAddr) -> Result<Value> {
@@ -45,6 +125,13 @@ pub(super) async fn wait_for_drained(
     address: SocketAddr,
     require_closed_connections: bool,
 ) -> Result<()> {
+    wait_for_idle(address, (!require_closed_connections).then_some(1)).await
+}
+
+pub(super) async fn wait_for_idle(
+    address: SocketAddr,
+    pooled_h2_layers: Option<u64>,
+) -> Result<()> {
     let mut last_observed = None;
     timeout(Duration::from_secs(3), async {
         loop {
@@ -56,12 +143,11 @@ pub(super) async fn wait_for_drained(
                 .as_u64()
                 .context("missing admission gauge")?;
             last_observed = Some((state["active_flows"].clone(), connections, admission));
-            // H2 deliberately holds a connection admission permit for each
-            // pooled TLS connection, in addition to temporary request permits.
-            let admission_released = if require_closed_connections {
-                connections == 0 && admission == 0
-            } else {
-                admission == connections
+            // A protected H2 connection holds an outer and an inner permit
+            // while pooled. Every request permit must still be released.
+            let admission_released = match pooled_h2_layers {
+                None => connections == 0 && admission == 0,
+                Some(layers) => admission == layers * connections,
             };
             if state["active_flows"] == 0 && admission_released {
                 return Ok::<_, anyhow::Error>(());
@@ -79,7 +165,7 @@ fn cpu_seconds(text: &str) -> Result<f64> {
     })
 }
 
-fn process_usage(pid: u32) -> Result<Value> {
+pub(super) fn process_usage(pid: u32) -> Result<Value> {
     // Read only numeric process data; never collect command lines or file names.
     let ps = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "rss=", "-o", "time="])
@@ -107,7 +193,7 @@ fn process_usage(pid: u32) -> Result<Value> {
 }
 
 async fn snapshot(
-    h3: bool,
+    route: LoadRoute,
     phase: &str,
     started: Instant,
     server: &Cli,
@@ -117,10 +203,11 @@ async fn snapshot(
 ) -> Result<()> {
     let state = metrics(address).await?;
     let mut row = json!({
-        "carrier": if h3 { "h3" } else { "h2" }, "phase": phase,
+        "carrier": route.label(), "phase": phase,
         "elapsed_seconds": started.elapsed().as_secs_f64(),
         "active_connections": state["active_connections"], "active_flows": state["active_flows"],
         "active_pre_auth": state["active_pre_auth"], "tcp_flows": state["tcp_flows"],
+        "h3_packet_queue_drops": state["h3_packet_queue_drops"],
     });
     if resources {
         let server_pid = server.child.id();
@@ -201,7 +288,7 @@ async fn cancelled_local_flow(proxy: SocketAddr) -> Result<()> {
 }
 
 async fn exercise(
-    h3: bool,
+    route: LoadRoute,
     seconds: u64,
     cycles: usize,
     concurrency: usize,
@@ -209,12 +296,19 @@ async fn exercise(
     resources: bool,
 ) -> Result<()> {
     // Keep room for short flows while all sustained H3 connections are active.
+    let h3 = route.uses_h3();
     let fixture = Fixture::for_transport(h3, concurrency.max(16) * 2)?;
-    let (server, client, proxy, address) = start_observed_pair(&fixture).await?;
+    let ObservedPair {
+        server,
+        mut client,
+        socks: proxy,
+        metrics: address,
+        ..
+    } = start_observed_pair(&fixture, route, route == LoadRoute::Auto).await?;
     let target = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
     let started = Instant::now();
     snapshot(
-        h3,
+        route,
         "baseline",
         started,
         &server,
@@ -267,12 +361,12 @@ async fn exercise(
                     checked_stage(
                         flow_batch(proxy, &target, 4, 16 * 1024).await,
                         address,
-                        &format!("{} short-flow churn, cycle {cycle}, completed {short_flows}, elapsed {:.3}s", if h3 { "h3" } else { "h2" }, load_started.elapsed().as_secs_f64()),
+                        &format!("{} short-flow churn, cycle {cycle}, completed {short_flows}, elapsed {:.3}s", route.label(), load_started.elapsed().as_secs_f64()),
                     ).await?;
                     short_flows += 4;
                 }
                 _ = samples.tick() => {
-                    snapshot(h3, &format!("load-{cycle}"), started, &server, Some(&client), address, resources).await?;
+                    snapshot(route, &format!("load-{cycle}"), started, &server, Some(&client), address, resources).await?;
                 }
             }
         }
@@ -290,7 +384,7 @@ async fn exercise(
         flow_batch(proxy, &target, 8, 64 * 1024).await?;
         wait_for_drained(address, h3).await?;
         snapshot(
-            h3,
+            route,
             &format!("drained-{cycle}"),
             started,
             &server,
@@ -301,12 +395,12 @@ async fn exercise(
         .await?;
         println!(
             "soak {}",
-            json!({"carrier":if h3 {"h3"} else {"h2"}, "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "recovery":"passed"})
+            json!({"carrier":route.label(), "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "recovery":"passed"})
         );
         if resources {
             sleep(Duration::from_secs(15)).await;
             snapshot(
-                h3,
+                route,
                 &format!("idle-{cycle}"),
                 started,
                 &server,
@@ -325,7 +419,7 @@ async fn exercise(
     let mut bytes = [0; 6];
     peer.read_exact(&mut bytes).await?;
     snapshot(
-        h3,
+        route,
         "before-client-stop",
         started,
         &server,
@@ -334,6 +428,24 @@ async fn exercise(
         resources,
     )
     .await?;
+    if route == LoadRoute::Auto {
+        client.stop("-TERM").await?;
+        let report: Value =
+            serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
+        let tcp = &report["tcp"];
+        let total = metrics(address).await?["tcp_flows"]
+            .as_u64()
+            .context("missing server flow count")?;
+        ensure!(
+            tcp["open_failures"] == 0 && tcp["h2_admitted"] == 0 && tcp["h3_admitted"] == total,
+            "healthy automatic path did not admit all TCP flows through H3"
+        );
+        println!(
+            "soak {}",
+            json!({"carrier":"auto","h3_admitted":total,
+            "h2_admitted":tcp["h2_admitted"], "flows_with_reply":tcp["flows_with_reply"]})
+        );
+    }
     drop(client);
     // Keep the same 15-second deadline, but continue as soon as cleanup
     // reaches the target. H2 need not wait for the QUIC idle timeout.
@@ -344,7 +456,7 @@ async fn exercise(
     drop(held);
     wait_for_drained(address, true).await?;
     snapshot(
-        h3,
+        route,
         "client-stopped",
         started,
         &server,
@@ -359,7 +471,7 @@ async fn exercise(
     flow_batch(proxy, &target, 8, 64 * 1024).await?;
     wait_for_drained(address, h3).await?;
     snapshot(
-        h3,
+        route,
         "restarted",
         started,
         &server,
@@ -374,10 +486,10 @@ async fn exercise(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn active_carriers_outlive_idle_timeout_and_release_admission() -> Result<()> {
     timeout(Duration::from_secs(90), async {
-        for h3 in [false, true] {
+        for route in [LoadRoute::H2, LoadRoute::H3] {
             // Preserve the former eight-flow aggregate rate (10 MiB/s) while
             // checking 32 sessions. Release measurements retain 64 KiB blocks.
-            exercise(h3, 12, 1, 32, 16 * 1024, false).await?;
+            exercise(route, 12, 1, 32, 16 * 1024, false).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -385,19 +497,32 @@ async fn active_carriers_outlive_idle_timeout_and_release_admission() -> Result<
     .context("active-flow lifecycle test timed out")?
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "manual release-mode long run; requires ps and lsof"]
-async fn long_running_carrier_resources() -> Result<()> {
+// Reserve time for setup, idle observations, recovery and shutdown. Check
+// the bound before multiplying the caller's requested duration.
+pub(super) fn load_budget(
+    requested: Option<u64>,
+    units: u64,
+    reserve: u64,
+) -> Result<(u64, Duration)> {
+    let max = (VALIDATION_LIMIT.as_secs() - reserve) / units;
+    let seconds = requested.unwrap_or(max);
+    ensure!(
+        (1..=max).contains(&seconds),
+        "use 1 to {max} seconds per unit to fit all stages within one hour"
+    );
+    Ok((seconds, Duration::from_secs(seconds * units + reserve)))
+}
+
+fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
     ensure!(
         !cfg!(debug_assertions),
         "run long resource measurement with --release"
     );
-    let seconds = std::env::var("MAVERICK_SOAK_SECONDS")
+    let requested = std::env::var("MAVERICK_SOAK_SECONDS")
         .ok()
         .map(|value| value.parse::<u64>())
-        .transpose()?
-        .unwrap_or(300);
-    ensure!(seconds > 0, "soak phase must be nonzero");
+        .transpose()?;
+    let (seconds, budget) = load_budget(requested, units, 240)?;
     let concurrency = std::env::var("MAVERICK_SOAK_CONCURRENCY")
         .ok()
         .map(|value| value.parse::<usize>())
@@ -408,13 +533,91 @@ async fn long_running_carrier_resources() -> Result<()> {
         (1..=128).contains(&concurrency),
         "soak concurrency must be between 1 and 128"
     );
-    timeout(Duration::from_secs(seconds * 4 + 240), async {
-        exercise(false, (seconds / 3).max(1), 3, concurrency, 64 * 1024, true).await?;
-        exercise(true, seconds, 3, concurrency, 64 * 1024, true).await?;
+    Ok((seconds, concurrency, budget))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "short H2 CPU comparison at the same fixed load as priority_load"]
+async fn paced_h2_reference() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(
+        Duration::from_secs(75),
+        exercise(LoadRoute::H2, 30, 1, 16, 64 * 1024, true),
+    )
+    .await
+    .context("paced H2 comparison timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "part of scripts/check.sh load, requires release mode, ps and lsof"]
+async fn priority_load() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(1_860), async {
+        for (route, seconds) in [
+            (LoadRoute::H3, 720),
+            (LoadRoute::Auto, 600),
+            (LoadRoute::H2, 360),
+        ] {
+            exercise(route, seconds, 1, 16, 64 * 1024, true).await?;
+            println!("load_complete {}", route.label());
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("sustained load exceeded its allowance")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual release-mode automatic path endurance test with ps and lsof"]
+async fn long_running_automatic() -> Result<()> {
+    let (seconds, concurrency, budget) = soak_parameters(1)?;
+    timeout(
+        budget,
+        exercise(LoadRoute::Auto, seconds, 1, concurrency, 64 * 1024, true),
+    )
+    .await
+    .context("automatic path endurance test timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual release-mode long run; requires ps and lsof"]
+async fn long_running_carrier_resources() -> Result<()> {
+    // Three H2 thirds and three H3 phases share a single deadline.
+    let (seconds, concurrency, budget) = soak_parameters(4)?;
+    timeout(budget, async {
+        exercise(LoadRoute::H3, seconds, 3, concurrency, 64 * 1024, true).await?;
+        exercise(
+            LoadRoute::H2,
+            (seconds / 3).max(1),
+            3,
+            concurrency,
+            64 * 1024,
+            true,
+        )
+        .await?;
         Ok::<_, anyhow::Error>(())
     })
     .await
     .context("long resource measurement timed out")?
+}
+
+#[test]
+fn load_budget_caps_the_entire_run_before_startup() -> Result<()> {
+    for (units, reserve, maximum) in [(1, 240, 3360), (4, 240, 840), (3, 60, 1180)] {
+        assert_eq!(
+            load_budget(None, units, reserve)?,
+            (maximum, VALIDATION_LIMIT)
+        );
+        assert_eq!(
+            load_budget(Some(maximum), units, reserve)?.1,
+            VALIDATION_LIMIT
+        );
+        for invalid in [0, maximum + 1, u64::MAX] {
+            assert!(load_budget(Some(invalid), units, reserve).is_err());
+        }
+    }
+    assert_eq!(load_budget(Some(5), 3, 60)?.1.as_secs(), 75);
+    Ok(())
 }
 
 #[test]

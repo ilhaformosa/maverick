@@ -25,8 +25,16 @@ baselines=(
   "1.2.8 c0c065964623346588c382e43c33c41499567e4e 8935d41d069cd6be4dd6d990ae1397fc6e554d77f56a827e985c44a419e69734 3f3065d01a3b136089ec3488f37e65039ce7048c65088655720c99e9bb1fdbbb"
   "1.3.0 270e1c95f7126dc92e0f6e980165d5e38ab1f500 a01340c6e204815c427b34c7a6edb81e610d65e5b204075739b4cd2c384f328a a4e53f80f55c41957a08c0848cf50e0f8f81a7afc7b0d519dd9f788eb4088fe2"
   "1.3.1 72caf06e70b64067d711a393892d5822c31bf3f4 886f5429c87f9f2a79b516a0c5a4e413b6e879bc590e0b042266f547fd832783 db23543dddad9117d51eb7e5d815becbf3b1c3db4f54ece5ef6a18c87535f609"
-  "1.3.2 59f2500666ec7d5f85c701131981787212b5c1ea 2b132b7704595d6afe370b9b04b04dc21109f658414e473d86f20e702d94ae85 6cc51ef3ee01ef689f35f4e65537a56f89ab37362c6fbd83d8b7f2a19d05f5c3"
 )
+# Use the same pins as the offline download check for recent releases.
+for release in 1.3.2 1.3.3; do
+  manifest="$script_dir/../docs/releases/v$release.manifest"
+  revision="$(awk '$1 == "commit" {print $2}' "$manifest")"
+  mac_sha="$(awk -v version="$release" '$2 == "maverick-" version "-pilot-aarch64-apple-darwin.tar.gz" {print $1}' "$manifest")"
+  linux_sha="$(awk -v version="$release" '$2 == "maverick-" version "-pilot-x86_64-unknown-linux-gnu.tar.gz" {print $1}' "$manifest")"
+  [[ "$revision" =~ ^[0-9a-f]{40}$ && "$mac_sha" =~ ^[0-9a-f]{64}$ && "$linux_sha" =~ ^[0-9a-f]{64}$ ]]
+  baselines+=("$release $revision $mac_sha $linux_sha")
+done
 latest="${baselines[${#baselines[@]}-1]%% *}"
 selection="$1"
 if [[ "$selection" != --all-published ]]; then
@@ -70,6 +78,10 @@ test_baseline() {
   # executable as the current-stable upgrade drill.
   if [[ "$baseline_version" == "$latest" ]]; then
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+      --test config_handoff portable_profile::starter_settings_match_full_templates -- --exact --ignored |
+      tee "$scratch/starters"
+    grep -Fxq 'test portable_profile::starter_settings_match_full_templates ... ok' "$scratch/starters"
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test h3_product preflight_and_restart | tee "$scratch/preflight"
     grep -Fxq 'test local_client_preflight_and_restart ... ok' "$scratch/preflight"

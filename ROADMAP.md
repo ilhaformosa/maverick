@@ -1,9 +1,35 @@
 # Maverick Roadmap
 
-Date: 2026-12-11
+Date: 2026-12-12
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Current order for local work after 1.3.3
+
+Keep the [earlier partial results](docs/LOCAL_VALIDATION.md#owner-requested-stop).
+Do not resume those runs. For new runtime changes use the
+[combined local check](docs/LOCAL_VALIDATION.md#combined-local-acceptance)
+when warranted. Until the owner explicitly
+changes the limit, routine sustained validation has a **one-hour total
+budget**. Every validation is capped at one hour, counting elapsed time,
+setup, all stages and cleanup together. Never split a validation to extend it.
+Earlier proposals for longer trials are inactive.
+
+| Phase | Outcome and remaining decision |
+|---|---|
+| 1. Comparable measurements | First and subsequent streams, endpoint CPU, upload, download, duplex, source pacing and the original 8 MiB workload are recorded. The H3 2.5 Gbit/s source target and the longer-term uncapped target remain open. |
+| 2. Observed product issues | Keep the measured window and queue limits, combined H2 encoding and bounded macOS sends. Track CPU per MiB under paced concurrency separately. Evaluate TCP defaults again when representative paths are available. |
+| 3. Recovery and endurance | The bounded local pass covered all three modes, mixed traffic, idle reconnect and three recovery cycles. Track local UDP queue loss and simultaneous burst overflow. The prior runs remain partial. Physical devices, network changes and longer endurance remain open. |
+| 4. Delivery | Starter handoff, local diagnostics, the connector contract, local package checks and faster feedback are in place. An independent user's first installation is still unobserved. |
+
+Prioritize concrete failures affecting ordinary use. Revisit field work
+only with a named owner-controlled environment, a separate device and
+explicit authorization. Availability of those resources alone does not
+lift the time limit. Do not arrange 24–72 hour tests. Hold phase five
+and all long-term product choices for discussion. Deliver qualified code
+through [the main-branch workflow](AGENTS.md#delivery-to-main). No deployment,
+public release, host networking changes or new protocols are planned here.
 
 ## Pin inventory and recovery after 1.3.2
 
@@ -870,6 +896,9 @@ support and real forwarding tests. Additional language bindings or adapters
 need a concrete consuming application requirement.
 
 ## Proposed Field Acceptance — Discussion Only
+
+This historical proposal is inactive. The [current limits](#current-order-for-local-work-after-133)
+take precedence over every earlier duration or candidate mentioned below.
 
 This is the field plan proposed before the one-release waiver. A future trial
 requires a fresh choice of candidate and environment. The original candidate was the

@@ -44,4 +44,25 @@ CARGO_BIN=test_cargo bash -c '
 ' _ "$repo_root/scripts/security-dependency-inventory.sh" >/dev/null 2>&1 || result=$?
 [[ "$result" -eq 47 ]] || fail
 
+# Local inventory can use cached data, never in place of a release audit.
+if "$repo_root/scripts/security-dependency-inventory.sh" --offline --release-audit >/dev/null 2>&1; then
+  fail
+fi
+offline_checks="$(
+  CARGO_BIN=inventory_probe bash -c '
+    inventory_probe() {
+      case "$*" in
+        *--help) return 0 ;;
+        "audit --no-fetch --file "*) echo audited ;;
+        "deny --frozen "*) echo checked ;;
+        *) return 1 ;;
+      esac
+    }
+    export -f inventory_probe
+    exec "$1" --offline
+  ' _ "$repo_root/scripts/security-dependency-inventory.sh"
+)" || fail
+[[ "$(grep -cx audited <<<"$offline_checks")" == 4 ]] || fail
+[[ "$(grep -cx checked <<<"$offline_checks")" == 3 ]] || fail
+
 echo "security inventory focused tests OK (search outcomes and isolated fixture advisory failure)"

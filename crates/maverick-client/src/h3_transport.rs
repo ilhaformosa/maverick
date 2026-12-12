@@ -1,4 +1,5 @@
 //! Explicit quiche dialer for the existing TCP tunnel/session path.
+use crate::diagnostics::OpenFailure;
 use anyhow::{Context, Result};
 use boring::ssl::{SslContext, SslContextBuilder, SslMethod, SslVersion};
 use maverick_core::frame::MAX_NEGOTIATED_FRAME_SIZE;
@@ -75,10 +76,10 @@ async fn connect_with_budget(
                         .peer_certificate()
                         .context("H3 peer certificate missing")?;
                     let digest = Sha256::digest(cert.to_der()?);
-                    anyhow::ensure!(
-                        bool::from(digest.as_slice().ct_eq(&expected)),
-                        "H3 server certificate pin mismatch"
-                    );
+                    if !bool::from(digest.as_slice().ct_eq(&expected)) {
+                        return Err(anyhow::Error::new(OpenFailure::Tls)
+                            .context("H3 server certificate pin mismatch"));
+                    }
                 }
                 crate::tls_handshake::TlsHandshake::boring(ssl)
                     .check("outer_h3", config.advanced.tls_key_exchange)?;
@@ -99,6 +100,9 @@ async fn connect_with_budget(
             }
             // Do not hide a TLS failure by trying another address, then reporting
             // that address's network failure as permission to downgrade.
+            Err(error) if maverick_quiche::is_tls_failure(&error) => {
+                return Err(error.context(OpenFailure::Tls))
+            }
             Err(error) => return Err(error),
         };
         return Ok(connection);

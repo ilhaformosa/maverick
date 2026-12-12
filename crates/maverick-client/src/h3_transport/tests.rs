@@ -150,6 +150,7 @@ impl Peer {
                 max_connections: 2,
                 max_connections_per_source: 2,
                 admission: Arc::clone(&admission),
+                packet_queue_drops: Arc::default(),
             },
             send,
             stopped,

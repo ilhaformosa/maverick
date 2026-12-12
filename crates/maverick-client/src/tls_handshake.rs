@@ -1,4 +1,5 @@
 //! Connection-local TLS observations. Never infer a fresh group from a cached session.
+use crate::diagnostics::OpenFailure;
 #[cfg(feature = "browser-tls")]
 use boring::ssl::{SslRef, SslVersion};
 
@@ -139,12 +140,14 @@ impl TlsHandshake {
             _ => "unknown",
         };
         tracing::debug!(target: "maverick::tls_handshake", "TLS handshake leg={leg} version={version} group={group} kind={kind}");
-        anyhow::ensure!(
-            policy.is_preferred()
-                || (self.version == ObservedOuterTlsVersion::Tls13
-                    && self.group == ObservedOuterTlsGroup::X25519MlKem768),
-            "TLS key exchange on {leg} requires a fresh X25519MLKEM768 handshake"
-        );
+        if !policy.is_preferred()
+            && (self.version != ObservedOuterTlsVersion::Tls13
+                || self.group != ObservedOuterTlsGroup::X25519MlKem768)
+        {
+            return Err(anyhow::Error::new(OpenFailure::Tls).context(format!(
+                "TLS key exchange on {leg} requires a fresh X25519MLKEM768 handshake"
+            )));
+        }
         Ok(())
     }
 }

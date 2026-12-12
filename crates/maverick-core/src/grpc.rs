@@ -5,6 +5,17 @@ use crate::frame::{Frame, FRAME_HEADER_LEN};
 
 const GRPC_MESSAGE_HEADER_LEN: usize = 5;
 
+/// Leave room for both headers in four default 16 KiB HTTP/2 DATA frames.
+/// Shaping and throttling retain their original scheduling granularity.
+pub fn tcp_read_size(max_frame_size: usize, paced: bool) -> usize {
+    let limit = if paced {
+        16 * 1024
+    } else {
+        64 * 1024 - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN
+    };
+    max_frame_size.min(limit)
+}
+
 pub fn encode_grpc_message(message: Bytes) -> Bytes {
     let mut out = BytesMut::with_capacity(GRPC_MESSAGE_HEADER_LEN + message.len());
     out.put_u8(0);
@@ -14,7 +25,12 @@ pub fn encode_grpc_message(message: Bytes) -> Bytes {
 }
 
 pub fn encode_grpc_frame(frame: Frame, max_frame_size: usize) -> Result<Bytes> {
-    Ok(encode_grpc_message(frame.encode(max_frame_size)?))
+    let len = frame.encoded_len(max_frame_size)?;
+    let mut out = BytesMut::with_capacity(GRPC_MESSAGE_HEADER_LEN + len);
+    out.put_u8(0);
+    out.put_u32(len as u32);
+    frame.encode_into(&mut out);
+    Ok(out.freeze())
 }
 
 pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Result<Option<Frame>> {
@@ -56,6 +72,27 @@ pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Resu
 mod tests {
     use super::*;
     use crate::frame::FrameType;
+
+    #[test]
+    fn combined_encoding_preserves_wire_bytes_and_payload_limit() {
+        let limit = tcp_read_size(65_536, false);
+        assert_eq!(tcp_read_size(65_536, true), 16 * 1024);
+        assert_eq!(tcp_read_size(4096, false), 4096);
+        for n in [0, 1, 16 * 1024, limit] {
+            let frame = Frame::new(FrameType::TcpData, 1, 0x1122_3344, vec![0x56; n]);
+            let previous = encode_grpc_message(frame.encode(limit).unwrap());
+            let encoded = encode_grpc_frame(frame, limit).unwrap();
+            assert_eq!(encoded, previous);
+            if n == limit {
+                assert_eq!(encoded.len(), 64 * 1024);
+            }
+        }
+        let large = Frame::new(FrameType::TcpData, 0, 2, vec![0; limit + 1]);
+        assert!(matches!(
+            encode_grpc_frame(large, limit),
+            Err(Error::FrameTooLarge { .. })
+        ));
+    }
 
     #[test]
     fn grpc_frame_roundtrip() {

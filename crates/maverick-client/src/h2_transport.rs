@@ -1,3 +1,4 @@
+use crate::diagnostics::OpenFailure;
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -115,6 +116,7 @@ async fn connect_end_to_end(config: &ClientConfig, outer: H2Connection) -> Resul
     let tls = TlsConnector::from(Arc::new(tls_config))
         .connect(ServerName::try_from(inner.server_name.clone())?, io)
         .await
+        .context(OpenFailure::Tls)
         .context("end-to-end origin TLS verification failed")?;
     anyhow::ensure!(
         tls.get_ref().1.alpn_protocol() == Some(b"h2"),
@@ -148,6 +150,7 @@ async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
     let tls = connector
         .connect(server_name, tcp)
         .await
+        .context(OpenFailure::Tls)
         .context("TLS handshake failed")?;
     let handshake = TlsHandshake::rustls(tls.get_ref().1);
     handshake.check("outer_h2", config.advanced.tls_key_exchange)?;
@@ -205,6 +208,7 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
     connect_config.set_enable_ech_grease(true);
     let tls = tokio_boring::connect(connect_config, &config.server.server_name, tcp)
         .await
+        .context(OpenFailure::Tls)
         .context("browser TLS handshake failed")?;
     if let Some(pin) = &config.server.cert_pin {
         let expected_sha256 = parse_cert_pin(pin)?;
@@ -215,7 +219,8 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
         let cert_der = cert.to_der().context("encode browser TLS peer cert")?;
         let digest = Sha256::digest(&cert_der);
         if !bool::from(digest.as_slice().ct_eq(&expected_sha256)) {
-            anyhow::bail!("browser TLS server certificate pin mismatch");
+            return Err(anyhow::Error::new(OpenFailure::Tls)
+                .context("browser TLS server certificate pin mismatch"));
         }
     }
     let handshake = TlsHandshake::boring(tls.ssl());

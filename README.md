@@ -1,5 +1,7 @@
 # Maverick
 
+[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [本轮结果与限制](docs/LOCAL_RESULTS.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
+
 Maverick is an experimental Rust privacy proxy for TCP and UDP. The project
 makes no production-readiness, anonymity, censorship-resistance or
 browser-equivalence claim.
@@ -12,9 +14,13 @@ Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.
 
+With a separately trusted development checkout, [check a downloaded
+release](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+against the source tag and recorded file digests before extracting it.
+
 The maintainer deferred pre-release field testing for 1.3.3. Real-network
-interoperability, operational rollback and the planned 72-hour soak remain
-unverified for this version. See the [current release status](STATUS.md).
+interoperability and operational rollback remain unverified for this version.
+Extended field runs are on hold. See the [current release status](STATUS.md).
 
 ## Build and Configure
 
@@ -61,14 +67,26 @@ Before handing off a pair of files, use `maverick check-pair --client client.yam
 Version 1.2.3 also checks the staged server certificate and key, or a protected
 H2 client's public origin chain, before restart. [Offline checks](CONFIG.md#validation).
 
-Use `maverick config-uri import --uri - --dry-run --output client.yaml`
-to check a profile before importing it. The preview leaves the file unwritten
-and preserves clipboard input when you use `--clipboard` in place of `--uri -`.
-[Profile import](CONFIG.md#profile-uri-v1-sharing-and-parser-boundary).
+Development builds write shorter starter templates with the same settings.
+Use [portable handoff](CONFIG.md#portable-client-handoff) for automatic,
+fixed H2/H3 and origin-protected starters. Export a secret-free link or QR
+and a separate, matching private credential file. Keep both private.
+Version 1.3.3 supports [legacy profile links](CONFIG.md#profile-uri-v1-sharing-and-parser-boundary)
+and private YAML. For a preview use `config-uri import --uri - --dry-run`.
+Add `--output client.yaml` to check the intended destination and inputs.
 
 For a running client, use `maverick client --diagnose-udp -c client.yaml` in
 1.2.1 to see which SOCKS UDP carrier was admitted and whether
 the client received a reply from the target. [Read the diagnostic fields](CONFIG.md#observe-socks-udp-sessions).
+
+In a development build, inspect the scope of protection with
+`maverick check-config --kind client -c client.yaml --privacy --explain`.
+For connection troubleshooting, add `--diagnose-tcp` or
+`--report summary.json` to the client command. Stop cleanly to write the
+[local summary](CONFIG.md#local-connection-report). It separates configured
+preferences, admitted connections and observed replies. Normal logs can
+include private information. The CLI leaves system-wide routing and DNS
+unchanged.
 
 Generation creates matching credentials in owner-only files. `version` reports
 compiled support, not remote connectivity. The `experimental-h3` feature name
@@ -92,8 +110,10 @@ never permit fallback. Existing sessions retain their carrier and packets are
 not replayed. Target silence is not a tunnel reachability failure.
 
 Protected intermediaries use H2 only. H3 fronting, local DNS/TUN and rustls
-selection remain unsupported. Profile URI v1 rejects new transport/UDP policies
-it cannot preserve; use full YAML or stored SDK profiles.
+selection remain unsupported. Profile URI v1 rejects new transport and UDP
+policies it cannot preserve. Keep custom settings in private YAML or stored
+SDK profiles. Development builds can also transfer generated starters with
+[portable v2 links](CONFIG.md#portable-client-handoff).
 See [CONFIG.md](CONFIG.md#transport).
 
 For an H2 intermediary that terminates outer TLS, the CLI provides
@@ -159,21 +179,37 @@ payload exchange and wrong-credential rejection. The result identifies
 `carrier: h2` or `carrier: h3`. Bare `user-smoke` and the default-build shell
 wrapper keep H2; a build without H3 rejects an explicit H3 request. Neither
 check uses a deployment configuration or establishes real-network usability.
-Printed timings are diagnostic, not performance pass criteria.
+The negative control requires a complete SOCKS failure reply and a rejection
+recorded at server authentication. A broken connection alone fails the check.
 
-For normal development:
+Use `maverick bench-local --bytes 1048576 --concurrency 4 --rounds 5` to
+compare equal direct and proxied echo workloads. Add `--quiche-h3` for
+fixed H3 in a full build. See [timing definitions, delay experiments and
+local results](docs/LOCAL_VALIDATION.md).
 
-```sh
-./scripts/check.sh
-```
+### Choose a development check
 
-For default-product-only changes, `./scripts/local-harness.sh` is the smaller
-entry. The complete shared check also covers the rustls compatibility matrix,
-configured H3 path and retained quiche candidate checks; it already includes
-the product harness. Use `./scripts/check.sh h3` (or `product`, `rustls`,
-`quiche-candidate`) while iterating, then the complete entry for changes
-spanning those paths. It requires existing Rust, C/C++ build and shell tools,
-including `jq`, `rg` and `shellcheck`; it does not install tools.
+For quick feedback after a CLI or configuration edit, run
+`./scripts/check.sh quick`. It checks formatting, the full-build CLI,
+configuration handoff, H2/H3 smoke, imported-profile transfers, a local
+diagnostic report, load timing limits and one automatic SDK example. This is an opt-in
+shortcut for iteration. All required checks remain in place.
+
+| Scope | Command |
+|---|---|
+| Default product, SDK packet adapter and release gate regressions | `./scripts/check.sh product` |
+| Minimal H2 with rustls | `./scripts/check.sh rustls` |
+| H3, automatic and shared UDP integration | `./scripts/check.sh h3` |
+| Historical QUIC candidate | `./scripts/check.sh quiche-candidate` |
+| All four groups above | `./scripts/check.sh` |
+| Local dependency policy using cached advisories | `./scripts/security-dependency-inventory.sh --offline` |
+| Transfer speed and CPU cost | [Matched release-mode transfers](docs/LOCAL_VALIDATION.md#matched-file-transfers) |
+| One combined local acceptance run | `./scripts/check.sh load` |
+
+Use the complete entry for changes spanning those paths. The product
+group already runs `./scripts/local-harness.sh` and the local smoke test.
+These scripts require existing Rust, C/C++ build and shell tools,
+including `jq`, `rg` and `shellcheck`. They do not install tools.
 
 The same entry runs in CI, which also retains native release archive, SBOM,
 upgrade/rollback and CodeQL checks. Linux and macOS run in parallel. Long
@@ -195,7 +231,19 @@ clock. These checks have no performance thresholds and change no host networking
 
 ## Manual Performance and Resource Measurements
 
-For a release-mode H2/H3 loopback comparison:
+**Current temporary limit.** Budget at most one hour of wall time per
+validation, including setup, all stages, retries and cleanup. Count elapsed
+time. Do not split or restart a run to extend that limit. Choose one
+appropriate workload and shorten it to fit the time remaining.
+See the [combined load limits](docs/LOCAL_VALIDATION.md#one-hour-validation-limit).
+
+For a full local acceptance pass on a changed runtime, run
+`./scripts/check.sh load` once. It starts with H3, checks automatic and H2
+connections, mixes TCP and UDP with curl and Python, then exercises
+interruption and idle recovery. It saves private evidence as it runs.
+See the [time budget and prerequisites](docs/LOCAL_VALIDATION.md#combined-local-acceptance).
+
+For a shorter release-mode H2/H3 loopback comparison:
 
 ```sh
 cargo test --locked --release -p maverick-cli --features experimental-h3 \
@@ -208,7 +256,8 @@ This measures connection setup and verified bulk transfers, then checks
 comparable conditions for quantitative comparisons; report an unreliable
 comparison instead of claiming a speedup.
 
-For longer sustained/churn traffic and process-resource sampling:
+For sustained traffic, short connections and resource sampling, this
+example uses a shorter workload within the one-hour budget.
 
 ```sh
 MAVERICK_SOAK_SECONDS=300 cargo test --locked --release -p maverick-cli \
@@ -216,7 +265,7 @@ MAVERICK_SOAK_SECONDS=300 cargo test --locked --release -p maverick-cli \
   soak::long_running_carrier_resources -- --ignored --nocapture
 ```
 
-This uses three 100-second H2 reference phases and three 300-second H3 phases,
+This uses three 300-second H3 phases and three 100-second H2 reference phases,
 eight sustained bidirectional flows and four short flows/s. Each long flow
 sends 64 KiB per direction every 100 ms. Idle, cancellation and client-exit/
 restart checks bring the total to about 22 minutes. Set
@@ -228,8 +277,8 @@ MAVERICK_SOAK_SECONDS=600 MAVERICK_SOAK_CONCURRENCY=32 \
   --test h3_product soak::long_running_carrier_resources -- --ignored --nocapture
 ```
 
-This takes about 42 minutes: three 200-second H2 and three 600-second H3 phases,
-plus cleanup/recovery. All peers are paired before the common traffic window.
+Allow about 42 minutes for three 600-second H3 and three 200-second H2 phases
+plus cleanup and recovery. All peers are paired before the common traffic window.
 The report records concurrency, block size, setup time, verified bytes and
 transfer time. The byte/transfer-time ratio excludes setup and later recovery;
 it is an achieved paced rate, not maximum throughput. The normal CI lifecycle

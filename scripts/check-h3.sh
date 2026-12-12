@@ -22,6 +22,7 @@ printf 'H3 loopback suites together: %ss\n' "$((SECONDS - started))"
 
 for carrier in h3 auto; do
   for policy in allow_reliable native_required; do
+    printf '==> SDK example %s %s\n' "$carrier" "$policy"
     cargo run --locked --quiet -p maverick-sdk --features experimental-h3 \
       --example connector_loopback -- "$carrier" "$policy"
   done

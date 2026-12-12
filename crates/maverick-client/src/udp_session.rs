@@ -1,4 +1,6 @@
 //! Persistent UDP sessions. Selection happens before any application data.
+use crate::diagnostics::OpenFailure;
+use crate::transport::UdpRoute;
 use crate::{connection_manager::ClientTunnelPool, tunnel::ClientTunnel};
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
@@ -24,6 +26,41 @@ pub enum UdpCarrier {
     H3Native,
 }
 
+impl UdpCarrier {
+    /// The same fixed label used in the CLI report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::H2Reliable => "h2_reliable",
+            Self::H3Native => "h3_native",
+        }
+    }
+}
+
+/// H2 and H3 announce their negotiated payload cap in the same two-byte field.
+pub(crate) fn admitted_payload(
+    reply: Option<Frame>,
+    flags: u8,
+    flow_id: u64,
+    limit: usize,
+) -> Result<usize> {
+    let ack = reply
+        .context(OpenFailure::Network)
+        .context("UDP admission closed")?;
+    if ack.frame_type == FrameType::Error {
+        return Err(OpenFailure::remote(&ack.payload).into());
+    }
+    anyhow::ensure!(
+        ack.frame_type == FrameType::WindowUpdate
+            && ack.flags == flags
+            && ack.flow_id == flow_id
+            && ack.payload.len() == 2,
+        OpenFailure::Protocol
+    );
+    let maximum = usize::from(u16::from_be_bytes([ack.payload[0], ack.payload[1]]));
+    anyhow::ensure!((1..=limit).contains(&maximum), OpenFailure::Protocol);
+    Ok(maximum)
+}
+
 pub enum DatagramSession {
     Reliable(ReliableUdpAssociation),
     #[cfg(feature = "experimental-h3")]
@@ -36,12 +73,19 @@ impl DatagramSession {
         target: TargetAddr,
         port: u16,
     ) -> Result<Self> {
-        tokio::time::timeout(
-            std::time::Duration::from_millis(pool.config().advanced.connect_timeout_ms),
-            Self::open_inner(pool, target, port),
-        )
-        .await
-        .context("UDP session setup timed out")?
+        pool.config()
+            .advanced
+            .udp_policy
+            .context(OpenFailure::Config)
+            .context("UDP sessions require an explicit udp_policy")?;
+        let deadline = pool.setup_deadline();
+        let result =
+            tokio::time::timeout_at(deadline, Self::open_inner(pool, target, port, deadline))
+                .await
+                .context("UDP session setup timed out")
+                .and_then(|result| result);
+        pool.stats.udp(result.as_ref().map(Self::carrier));
+        result
     }
 
     pub(crate) async fn open_for_socks(
@@ -54,22 +98,24 @@ impl DatagramSession {
         }
         #[cfg(feature = "experimental-h3")]
         if pool.config().advanced.quiche_h3 || pool.config().advanced.auto_h3 {
-            return Ok(Self::Native(Box::new(
-                crate::h3::NativeUdpAssociation::open(pool.config(), target, port).await?,
-            )));
+            let opened = crate::h3::NativeUdpAssociation::open(pool.config(), target, port).await;
+            pool.stats
+                .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
+            return Ok(Self::Native(Box::new(opened?)));
         }
         bail!("legacy H2 UDP uses its request/response path")
     }
 
-    async fn open_inner(pool: &ClientTunnelPool, target: TargetAddr, port: u16) -> Result<Self> {
-        use maverick_core::config::UdpPolicy;
+    async fn open_inner(
+        pool: &ClientTunnelPool,
+        target: TargetAddr,
+        port: u16,
+        deadline: tokio::time::Instant,
+    ) -> Result<Self> {
         let config = pool.config();
-        let policy = config
-            .advanced
-            .udp_policy
-            .context("UDP sessions require an explicit udp_policy")?;
+        let route = UdpRoute::configured(config);
         #[cfg(feature = "experimental-h3")]
-        if config.advanced.quiche_h3 || config.advanced.auto_h3 {
+        if matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative) {
             let connected = if config.advanced.auto_h3 {
                 pool.connect_auto_h3().await?
             } else {
@@ -91,21 +137,25 @@ impl DatagramSession {
             match native {
                 Ok(session) => return Ok(Self::Native(Box::new(session))),
                 Err(error)
-                    if config.advanced.auto_h3
-                        && policy == UdpPolicy::AllowReliable
+                    if route == UdpRoute::PreferNative
                         && (error
                             .downcast_ref::<maverick_quiche::NetworkUnavailable>()
                             .is_some()
-                            || error.downcast_ref::<UdpCapabilityUnsupported>().is_some()) => {}
+                            || error.downcast_ref::<UdpCapabilityUnsupported>().is_some()) =>
+                {
+                    if error.is::<UdpCapabilityUnsupported>() {
+                        pool.stats.counters().h3_udp_unsupported += 1;
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
         anyhow::ensure!(
-            policy == UdpPolicy::AllowReliable,
+            matches!(route, UdpRoute::H2Reliable | UdpRoute::PreferNative),
             "native UDP cannot use H2"
         );
         Ok(Self::Reliable(
-            ReliableUdpAssociation::open(pool, target, port).await?,
+            ReliableUdpAssociation::open(pool, target, port, deadline).await?,
         ))
     }
 
@@ -160,8 +210,9 @@ impl ReliableUdpAssociation {
         pool: &ClientTunnelPool,
         target: TargetAddr,
         port: u16,
+        deadline: tokio::time::Instant,
     ) -> Result<Self> {
-        let ClientTunnel::H2(mut tunnel) = pool.open_h2().await? else {
+        let ClientTunnel::H2(mut tunnel) = pool.open_h2(deadline).await? else {
             bail!("reliable UDP requires H2");
         };
         anyhow::ensure!(tunnel.udp_sessions, UdpCapabilityUnsupported);
@@ -179,24 +230,13 @@ impl ReliableUdpAssociation {
                 false,
             )
             .await?;
-        let ack = tunnel
-            .split(None)
-            .1
-            .read_next_frame()
-            .await?
-            .context("UDP admission closed")?;
-        anyhow::ensure!(
-            ack.frame_type == FrameType::WindowUpdate
-                && ack.flags == RELIABLE_UDP_FLAGS
-                && ack.flow_id == 1
-                && ack.payload.len() == 2,
-            "reliable UDP admission rejected"
-        );
-        let maximum = usize::from(u16::from_be_bytes([ack.payload[0], ack.payload[1]]));
-        anyhow::ensure!(
-            maximum > 0 && maximum <= MAX_RELIABLE_UDP_PAYLOAD && maximum <= tunnel.max_frame_size,
-            "invalid reliable UDP payload limit"
-        );
+        let ack = tunnel.split(None).1.read_next_frame().await?;
+        let maximum = admitted_payload(
+            ack,
+            RELIABLE_UDP_FLAGS,
+            1,
+            MAX_RELIABLE_UDP_PAYLOAD.min(tunnel.max_frame_size),
+        )?;
         let (outgoing, mut packets) = mpsc::channel::<Bytes>(32);
         let (received, incoming) = mpsc::channel(32);
         let (stop, mut stopped) = oneshot::channel();
@@ -352,4 +392,66 @@ pub(crate) async fn exchange(
         packet.port,
         reply.context("UDP response timed out")??,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maverick_core::frame::ErrorCode;
+
+    #[test]
+    fn admission_reports_negotiated_limits_and_typed_rejections() -> Result<()> {
+        for flags in [1, RELIABLE_UDP_FLAGS] {
+            let valid = Frame::new(
+                FrameType::WindowUpdate,
+                flags,
+                1,
+                1200_u16.to_be_bytes().to_vec(),
+            );
+            ensure_limit(&valid, flags)?;
+            for invalid in [
+                Frame {
+                    flags: 0,
+                    ..valid.clone()
+                },
+                Frame {
+                    flow_id: 9,
+                    ..valid.clone()
+                },
+                Frame {
+                    frame_type: FrameType::Padding,
+                    ..valid.clone()
+                },
+                Frame {
+                    payload: Bytes::new(),
+                    ..valid.clone()
+                },
+                Frame {
+                    payload: Bytes::from_static(&[0, 0]),
+                    ..valid.clone()
+                },
+            ] {
+                let err = admitted_payload(Some(invalid), flags, 1, 1200).unwrap_err();
+                assert_eq!(OpenFailure::classify(&err), OpenFailure::Protocol);
+            }
+            let failure = Frame::new(
+                FrameType::Error,
+                0,
+                1,
+                ErrorCode::FlowLimitExceeded.encode(),
+            );
+            let err = admitted_payload(Some(failure), flags, 1, 1200).unwrap_err();
+            assert_eq!(OpenFailure::classify(&err), OpenFailure::RemoteCapacity);
+            let err = admitted_payload(None, flags, 1, 1200).unwrap_err();
+            assert_eq!(OpenFailure::classify(&err), OpenFailure::Network);
+        }
+        Ok(())
+    }
+
+    fn ensure_limit(frame: &Frame, flags: u8) -> Result<()> {
+        assert_eq!(admitted_payload(Some(frame.clone()), flags, 1, 1200)?, 1200);
+        let err = admitted_payload(Some(frame.clone()), flags, 1, 1199).unwrap_err();
+        assert_eq!(OpenFailure::classify(&err), OpenFailure::Protocol);
+        Ok(())
+    }
 }

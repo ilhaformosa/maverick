@@ -339,10 +339,13 @@ advanced:
 ```
 
 When absent, both flags retain false for compatibility and conflict with `quiche_h3: true`. Dual mode binds
-TCP/H2 and UDP/H3 on the same `listen` port, including the same OS-assigned port
-when zero is requested. Authentication, replay, connection/user limits and
-metrics are shared; startup bind failure releases both endpoints, and shutdown
-stops both. Dual mode and auto mode reject fronting, WebSocket and `end_to_end`.
+TCP/H2 and UDP/H3 on the same `listen` port. With port zero the operating
+system selects a TCP port. If the UDP port is already occupied, the
+development server releases TCP and selects again, up to four pairs in total.
+An explicit port is never changed. Other errors stop startup immediately.
+Authentication, replay, connection/user limits and metrics are shared.
+Startup failure and shutdown release both listeners. Dual mode and auto
+mode reject fronting, WebSocket and `end_to_end`.
 Use protected H2 configurations separately for TLS-terminating intermediaries.
 
 For each new TCP flow, the client prefers H3 within at most one second or half
@@ -475,8 +478,10 @@ H2 validates protected configuration before dialing.
 The outer POST uses `application/octet-stream`; the intermediary must support
 simultaneous streaming in both directions. HTTP-body boundaries are irrelevant
 to the inner TLS byte stream. This path is H2-only: combining it with H3 or
-WebSocket is rejected. H3 remains direct; protected intermediary configurations stay H2. Profile URI v1 and
-Config v2 policy projection reject protection they cannot preserve; use YAML.
+WebSocket is rejected. H3 remains direct. Protected intermediary configurations
+stay on H2. Profile URI v1 and Config v2 policy projection reject protection
+they cannot preserve. Use private YAML or the development
+[portable handoff](#portable-client-handoff) for supported starters.
 Rust callers constructing advanced-settings struct literals must supply the
 new field or use `..Default::default()`; omitted YAML fields remain compatible.
 
@@ -508,6 +513,20 @@ These are explicit active-probe residuals, not origin-equivalence claims.
 DNS relay is implemented over authenticated tunnel frames. Client DNS listens
 on UDP locally when enabled; server DNS sends UDP queries to the configured
 upstream.
+
+The ordinary target lookup and this listener are different paths. A domain
+passed to SOCKS or HTTP CONNECT is resolved by the proxy server using its
+system resolver. Applications that already resolved a name can pass an IP
+address. Maverick cannot observe or protect those earlier lookups. The
+optional local DNS listener forwards only queries explicitly sent to it.
+It requires H2 and a configured server DNS upstream. `check-pair` rejects a
+requested listener without that counterpart. No CLI command redirects the
+system resolver as part of ordinary client startup.
+
+Use `check-config --kind client -c client.yaml --privacy` for an offline
+description. A local mode label does not certify a matching server policy.
+Client shaping requires its own enabled switch and a mode other than
+`stable`. The current runtime cannot enable encrypted ClientHello.
 
 ## UDP
 
@@ -568,6 +587,47 @@ addresses, ports, credentials and payloads. The CLI enables them only with
 For a bug report, copy only the `SOCKS UDP session=` lines for the relevant
 session number.
 
+## Local connection report
+
+Development builds support the following optional client diagnostics.
+
+```sh
+maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
+```
+
+Use applications that explicitly target this local listener. Stop with
+Control-C, or SIGTERM on Unix. On clean shutdown, `--report` writes a new
+owner-only JSON file on Unix. Startup rejects a missing directory or an
+occupied destination. Use a writable directory. Actual write permissions
+and disk space still matter at shutdown. No file is written by default.
+Forced termination can leave
+no report. This feature has no upload, traffic probes or background checks.
+
+The report contains fixed categories, software version, OS family, counters
+and durations. It omits addresses, domains, paths, pins, user names, secrets
+and payloads. Review usage counts and timings before sharing. Keep ordinary
+console logs, profiles and credentials private.
+
+| Field | How to read it |
+|---|---|
+| `configured` | Local choices and limits. Application DNS remains unverified. |
+| `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
+| `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |
+| `tcp.idle_timeouts` | The local relay saw no progress in either direction during its idle interval. Open failures, remote closes and blocked writes are separate. |
+| `last_admitted_carrier`, `last_session_carrier` | Most recent successful TCP or persistent UDP admission. Concurrent flows can use different carriers. |
+| `open_failures`, `last_failure` | Failed remote opens and the latest fixed failure label. Later successes preserve the last failure. |
+| `udp.received`, `queued` | Local SOCKS datagrams received and accepted into the selected persistent session's queue. Legacy exchanges have no such queue. |
+| `oversize`, `queue_full`, `session_limit`, `session_closed` | Locally observed upload drops. Counts exclude losses after enqueue. Pending datagrams can be discarded if session setup fails or the control socket closes. |
+| `target_replies`, `delivered_to_socket`, `reply_oversize` | Replies observed at the tunnel, accepted by the local UDP socket, or too large after adding SOCKS headers. A successful local send does not prove application receipt. |
+| `last_first_reply_ms` | From session opening through the first target reply, including setup. Missing observations are null. |
+| `automatic_selection` | H3 pre-response unavailability, skipped attempts during cooldown, and authenticated native-UDP capability absence permitting reliable H2. |
+
+For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
+admission, a failure label at open failure, or `idle_timeout` after a local
+relay idle expiry. See [error categories](docs/INTEGRATION.md#connection-observations).
+No entry in this report proves protection of other applications or current
+network health.
+
 ## Experimental Packet Runtime
 
 `advanced.experimental_tun` defaults to `false`. It is a second runtime gate in
@@ -585,6 +645,12 @@ I/O through the SDK. `stable` mode rejects the flag, and a client build without
 synthetic/loopback evidence and an accepted approved-host Phase 2 IPv4 matrix
 through a separate namespace-local TUN runner. That runner is not a product
 network helper. IPv6 is not scheduled, and platform integration remains open.
+
+The current packet adapter requires the legacy H2 UDP exchange. An explicit
+`udp_policy` with `experimental_tun` is rejected at validation. Applications
+requiring persistent UDP should use the connector or normal SOCKS listener.
+CLI preflight and startup both reject packet runtime settings because the
+CLI cannot supply the host's packet I/O.
 
 ## Auth v2 and Rotation
 
@@ -742,15 +808,23 @@ counters only. Target-opening diagnostics include:
   `advanced.tcp_connect_timeout_ms`;
 - `target_resolution_failures`: hostname resolution returned an error, excluding
   timeouts and egress-policy rejection;
-- `target_connect_timeouts`: resolution succeeded, but the target TCP connection
-  exceeded `advanced.tcp_connect_timeout_ms`; and
+- `target_connect_timeouts`: target TCP connection setup ran out of the
+  time remaining after any hostname lookup in `advanced.tcp_connect_timeout_ms`; and
 - `target_connect_failures`: resolution succeeded, but the target TCP connection
   returned an error before the timeout.
 
-These resolution counters cover hostnames carried by ordinary SOCKS5 TCP flows.
+The server uses a single time budget for name lookup and TCP connection setup.
+These resolution counters cover target hostnames carried by TCP flows.
 They are separate from the optional UDP DNS relay's existing `dns_queries`
 counter. An address rejected by the server egress policy is intentionally not
 counted as either a DNS or target-connect failure.
+
+`h3_packet_queue_drops` counts incoming QUIC packets discarded when a
+server connection's local queue was full. It includes packets for TCP
+tunnels as well as UDP traffic. QUIC can retransmit reliable stream data.
+The counter excludes closed queues and losses before the listener, and
+cannot establish application delivery. The client's `udp.queue_full` in
+the [local report](#local-connection-report) covers a separate queue.
 
 Metrics have a fixed, unlabeled numeric schema. They do not contain domains, IP
 addresses, ports, URLs, flow identifiers, user identifiers, credentials,
@@ -902,13 +976,93 @@ both filenames before writing, so an existing server file does not leave a new
 client file with mismatched credentials. Existing files are never overwritten;
 this is not a transaction across filesystem failures or concurrent generators.
 
-The files are templates: set the server endpoint/name and TLS certificate/key
-paths before use, and keep the shared credential private. URI v1 cannot carry
-H3 or a custom CA; use the YAML files for those configurations. Do not copy a
-machine-specific CA path to another machine without supplying the corresponding
-trusted certificate and correct local path.
+The starter files use version 1 YAML. Set the server address, certificate
+name and TLS certificate/key paths before use. Keep the shared credential
+private. The development generator omits settings such as disabled experiments
+and default timers. Explicit per-user limits and the disabled intermediary's
+H2 setting are retained. The local SOCKS listener is the only active client
+listener. HTTP CONNECT and the local DNS relay start disabled.
+
+## Portable client handoff
+
+Use this with **development builds at both ends**. Profile URI v2 is a
+handoff format for the four starter routes. The running configuration and
+wire protocol retain their versions. A 1.3.3 binary needs private YAML for
+these routes. The old [v1 link](#profile-uri-v1-sharing-and-parser-boundary)
+has a separate, unchanged grammar.
+
+In a private directory, first check the client you intend to transfer.
+Use a new filename for each output.
+
+```sh
+maverick check-config --kind client -c client.generated.yaml --explain --privacy --check-local &&
+maverick config-uri export --client client.generated.yaml --portable \
+  --credential-file client.credential --output client.uri
+```
+
+An export without `--credential-file` creates a preview only. For a QR
+instead, replace `--output client.uri` with `--qr`. Use a new
+credential filename. Scan locally and save the single decoded line as
+`client.uri`, or use `--clipboard` in place of `--uri - < client.uri`.
+Do not send the QR to an online decoder. A terminal must display the full
+code without line wrapping. Use a file for large profiles.
+
+- The link and QR contain the endpoint, path, credential ID, TLS settings
+  and any certificate pins. Treat these as private metadata. They never
+  contain the credential secret, local CA paths or local listener settings.
+  The legacy `--include-secret` flag is unavailable with `--portable`.
+- Send the credential file separately over a trusted, confidential channel.
+  It contains a SHA-256 digest of the exact link and the **plaintext secret**.
+  Each export has a fresh identifier. Files from two exports cannot be mixed,
+  even at the same address. This detects mismatches. The file is neither
+  encrypted nor signed. Confirm its source independently.
+- Transfer any required CA files through a trusted channel. Their SHA-256
+  digests cover the exact file bytes. Supply matching local paths with
+  `--ca-cert` for the outer connection and `--origin-ca` for the protected
+  origin. Relative paths refer to the working directory at each invocation.
+  The link cannot select a path on the receiving computer.
+
+On the receiver, preview first. The first command needs only the link.
+Include any required CA options in both credential-bearing commands.
+
+```sh
+maverick config-uri import --uri - --dry-run < client.uri &&
+maverick config-uri import --uri - --credential-file client.credential \
+  --output client.yaml --dry-run < client.uri &&
+maverick config-uri import --uri - --credential-file client.credential \
+  --output client.yaml < client.uri &&
+maverick check-config --kind client -c client.yaml --check-local --explain --privacy
+```
+
+To preview a QR from the clipboard without saving a link, run
+`maverick config-uri import --clipboard --dry-run`. Add the credential file
+and output to validate the intended write. A successful write attempts to
+clear the clipboard. Failed imports and previews leave it intact.
+
+The portable reader requires a single literal `maverick://profile/v2?`
+link of at most 16 KiB. Duplicate, unknown, malformed or conflicting fields
+fail. The receiver verifies the matching credential, selected route, UDP
+policy, TLS fingerprint, key exchange, channel binding, pins, CA files and
+build support before writing. No server is contacted. The resulting file
+uses starter listeners. Export rejects nonrepresentable source settings,
+including custom listeners, rotation schedules, auth v2 and nondefault
+resource limits. Use the original private YAML for those configurations.
+
+On Unix all new files are owner-only. Keep the transferred credential private
+with `chmod 600 client.credential`. Use an empty destination. Separate writes
+can fail independently. If export fails, keep any partial files private and
+repeat the whole export with fresh names. Never reuse an unmatched half.
 
 ## Validation
+
+For the ordinary client and SDK connector, `connect_timeout_ms` is one
+remote TCP setup budget after the local request has been parsed. It covers
+carrier selection, the proxy connection, authentication and remote target
+admission. On first reuse of an idle H2 connection, the handshake can use
+half the remaining budget, leaving room for the existing single recovery
+attempt if the connection is unshared. Local request parsing and an
+established flow's idle timeout remain separate. The server's
+`tcp_connect_timeout_ms` covers target resolution and TCP connection together.
 
 ```sh
 maverick check-config --kind client -c client.yaml
@@ -1390,7 +1544,8 @@ This semantic contract does not imply that deferred capabilities exist:
 - T014 is the boundary for read-only observed diagnostics for the actual TLS
   version and group, actual carrier, binding status, and observed name privacy.
 - T015 is the boundary for PQ and KEX policy plus downgrade tests.
-- T011 is the boundary for Profile URI v2.
+- The [portable v2 link](#portable-client-handoff) transfers version 1
+  starter settings independently of this Config v2 design.
 - Future H3 and UDP work is the boundary for making `h3` an executable carrier
   choice and defining its data-plane behavior.
 
@@ -1752,8 +1907,9 @@ during deserialization before that status is available.
 
 ## Profile URI v1 sharing and parser boundary
 
-A v1 URI is an endpoint/credential profile, not a full configuration backup.
-Export rejects H3, custom CA paths, nondefault channel binding, enabled auth v2,
+A v1 URI carries a limited endpoint and credential profile.
+Export rejects automatic selection, fixed H3, explicit UDP policy, protected
+H2, custom CA paths, nondefault key exchange or channel binding, enabled auth v2,
 credential-rotation settings, enabled fronting/WebSocket routing, and a TLS
 fingerprint different from this build's import default. These connection,
 authentication and trust settings cannot be represented by v1; silently dropping
@@ -1849,7 +2005,7 @@ Link parsing errors omit untrusted fields and credentials. Passing a link that
 appears to contain credentials on the command line triggers the argv
 warning even for some malformed inputs. Prefer stdin or the clipboard.
 
-Profile URI v2 is still unimplemented and `/v2` remains rejected. A future v2
-codec should be unified in core while remaining a separate compatibility
-boundary from the stored-profile schema; this v1 tightening does not implement
-migration, a complete config v2, or a runtime consumer.
+Through release 1.3.3 the CLI accepts only v1 links. The development CLI
+dispatches [portable v2 links](#portable-client-handoff) to a separate reader.
+Both readers write version 1 client YAML. Neither changes the stored SDK
+profile schema, wire protocol or experimental Config v2 policy.

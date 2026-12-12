@@ -13,6 +13,34 @@ Select `aarch64-apple-darwin` for Apple Silicon macOS or
 `x86_64-unknown-linux-gnu` for Linux x86_64. The `pilot` segment in the
 filename is retained for compatibility.
 
+### Check downloaded files before extraction
+
+Use a development checkout you obtained and verified separately. It needs
+the corresponding local Git tag, the versioned manifest in `docs/releases/`
+and the tagged commit. Place the three unmodified downloads for one platform
+in a separate directory. From the checkout, pass the archive path to the
+offline verifier. This example uses a sibling downloads directory.
+
+```sh
+./scripts/verify-download.sh ../downloads/maverick-1.3.3-pilot-aarch64-apple-darwin.tar.gz
+```
+
+The verifier accepts 1.3.2 and 1.3.3 for Apple Silicon macOS and Linux
+x86_64. It requires Bash, Git, jq, tar, gzip, file, strings and a SHA-256
+tool. Linux packages also require GNU `readelf` or `greadelf`. The command
+compares the archive, checksum file and SBOM against the checkout, checks
+the archive structure, source identity and binary format, and validates
+the SBOM offline. It does not execute the downloaded program. Add `--full`
+before the filename to also check the runtime dependency graph against
+the tagged source with Cargo and locally cached dependencies.
+
+Stop on any mismatch. Never copy a replacement manifest from the downloads
+folder. A separately trusted checkout detects a changed archive even if its
+checksum file changed with it. The records are unsigned and cannot establish
+the publisher's identity independently. [Trust limits](../SECURITY.md#download-verification).
+
+### Extract the checked archive
+
 For example, on Linux run the following in the download directory. Extract
 into an empty directory after the first check succeeds.
 

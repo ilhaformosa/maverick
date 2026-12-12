@@ -1,6 +1,7 @@
 //! Explicit H3 frame-channel entry points. The default transport selector and
 //! the retired config-v1 H3 flag do not activate this module.
 
+use crate::diagnostics::OpenFailure;
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use maverick_core::auth::TlsChannelBinding;
@@ -8,7 +9,7 @@ use maverick_core::h3_channel::{self, FrameChannel, FrameReceiver, FrameSender};
 use maverick_core::padding::{RuntimeBatcher, RuntimeCoverTraffic, RuntimePadding};
 use maverick_core::{ClientConfig, Frame, FrameType};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -65,7 +66,9 @@ pub async fn open(
         Ok::<_, anyhow::Error>((validate_negotiated_max_frame_size(maximum)?, features))
     })
     .await
-    .context("H3 authentication timed out")??;
+    .context(OpenFailure::HandshakeTimeout)
+    .context("H3 authentication timed out")?
+    .context(OpenFailure::Handshake)?;
     Ok(ClientTunnel::H3(Box::new(H3ClientTunnel {
         udp_sessions: features & maverick_core::auth::FEATURE_UDP_SESSION != 0,
         receiver: channel.inbound,
@@ -95,8 +98,9 @@ pub async fn proxy_socks_connection(
         .await
         .context("SOCKS request timed out")??;
     let opened = async {
+        let deadline = tokio::time::Instant::now() + budget;
         let tunnel = open(config, channel, binding).await?;
-        crate::session::open_tcp_on_tunnel(tunnel, request.target, request.port).await
+        crate::session::open_tcp_on_tunnel(tunnel, request.target, request.port, deadline).await
     }
     .await;
     let tunnel = match opened {
@@ -166,27 +170,23 @@ impl H3ClientTunnel {
         let max = sender.max_frame_size;
         let (activity, mut progress) = tokio::sync::watch::channel(());
         let upload = async {
-            let mut bytes = vec![0; (16 * 1024).min(max)];
+            // Keep each upload burst small enough for the shared server
+            // listener. Shaping keeps its original read granularity.
+            let chunk = if cfg!(target_os = "macos") && !sender.padding.is_enabled() {
+                20 * 1024
+            } else {
+                16 * 1024
+            };
+            let mut bytes = vec![0; chunk.min(max)];
             loop {
                 // Watch only while uploading: the driver also closes this
                 // sender after our FIN, while the response may still be live.
-                let count = tokio::select! {
+                let (frames, fin) = tokio::select! {
                     _ = sender.channel.closed() => bail!("H3 request transport closed"),
-                    count = read.read(&mut bytes) => count?,
+                    batch = crate::session::read_tcp_batch(&mut read, &mut bytes, &mut sender.batcher, flow_id, &activity) => batch?,
                 };
-                activity.send_replace(());
-                let frame = if count == 0 {
-                    Frame::new(FrameType::TcpFin, 0, flow_id, Bytes::new())
-                } else {
-                    Frame::new(
-                        FrameType::TcpData,
-                        0,
-                        flow_id,
-                        Bytes::copy_from_slice(&bytes[..count]),
-                    )
-                };
-                sender.send_frame(frame, count == 0).await?;
-                if count == 0 {
+                sender.send_batch(frames, fin).await?;
+                if fin {
                     return Ok::<_, anyhow::Error>(());
                 }
             }
@@ -248,7 +248,8 @@ impl H3ClientTunnel {
             tokio::select! {
                 result = &mut relay => return result,
                 changed = timeout(idle, progress.changed()) => {
-                    changed.context("H3 relay idle timeout")??;
+                    changed.map_err(|_| crate::diagnostics::TcpIdleTimeout)
+                        .context("H3 relay idle timeout")??;
                 }
             }
         }
@@ -259,6 +260,10 @@ impl H3Sender {
     pub(crate) async fn send_frame(&mut self, frame: Frame, end: bool) -> Result<()> {
         self.flow_id = frame.flow_id;
         let frames = prepare_outgoing_frames(frame, &mut self.batcher, &self.padding).await;
+        self.send_batch(frames, end).await
+    }
+
+    async fn send_batch(&mut self, frames: Vec<Frame>, end: bool) -> Result<()> {
         let last = frames.len().saturating_sub(1);
         timeout(self.stall_timeout, async {
             for (index, frame) in frames.into_iter().enumerate() {
@@ -356,21 +361,13 @@ impl NativeUdpAssociation {
         .encode()?;
         let frame = Frame::new(FrameType::OpenUdp, 1, sender.flow_id, payload);
         sender.send_frame(frame, false).await?;
-        let ack = h3_channel::read_frame(&mut receiver, sender.max_frame_size)
-            .await?
-            .context("native UDP admission closed")?;
-        anyhow::ensure!(
-            ack.frame_type == FrameType::WindowUpdate
-                && ack.flags == 1
-                && ack.flow_id == sender.flow_id
-                && ack.payload.len() == 2,
-            "native UDP admission rejected"
-        );
-        let max_payload = usize::from(u16::from_be_bytes([ack.payload[0], ack.payload[1]]));
-        anyhow::ensure!(
-            max_payload > 0 && max_payload <= h3_channel::MAX_NATIVE_UDP_PAYLOAD,
-            "invalid native UDP payload limit"
-        );
+        let ack = h3_channel::read_frame(&mut receiver, sender.max_frame_size).await?;
+        let max_payload = crate::udp_session::admitted_payload(
+            ack,
+            1,
+            sender.flow_id,
+            h3_channel::MAX_NATIVE_UDP_PAYLOAD,
+        )?;
         datagrams.enable();
         Ok(Self {
             sender,
@@ -427,6 +424,7 @@ mod tests {
     };
     use maverick_core::SecretString;
     use std::task::Poll;
+    use tokio::io::AsyncReadExt;
 
     fn tunnel(channel: FrameChannel) -> H3ClientTunnel {
         let shaping = ShapingConfig::default();
@@ -838,11 +836,9 @@ mod tests {
             assert_eq!(&reply, b"x");
         }
         tokio::time::advance(Duration::from_secs(3)).await;
-        assert!(task
-            .await?
-            .unwrap_err()
-            .to_string()
-            .contains("idle timeout"));
+        let error = task.await?.unwrap_err();
+        assert!(error.is::<crate::diagnostics::TcpIdleTimeout>());
+        assert!(error.to_string().contains("idle timeout"));
         Ok(())
     }
 }

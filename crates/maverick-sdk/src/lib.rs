@@ -1,4 +1,15 @@
 //! Embedded Maverick runtime API.
+//!
+//! The supported connector surface starts with [client_config_from_yaml]
+//! and [ProxyConnector]. For TCP, inspect [TcpSession::carrier] and hand
+//! caller-owned I/O to [TcpSession::relay]. For persistent UDP, set an
+//! explicit [UdpPolicy] and use [ProxyConnector::open_udp]. A queued send
+//! does not establish delivery. Use [OpenFailure::classify] for session
+//! setup errors and [ProxyConnector::connection_snapshot] for observations.
+//! [TcpIdleTimeout] identifies local idle expiration during a TCP relay.
+//! Close sessions before [ProxyConnector::close] when stopping an application.
+//! Packet runtime, platform helpers and experimental features have separate
+//! support boundaries. Pin the same source revision as the application CLI.
 
 #![forbid(unsafe_code)]
 
@@ -37,6 +48,9 @@ pub use maverick_client::connector::{
     Bytes, ProxyConnector, TargetAddr, TcpSession, UdpCapabilityUnsupported, UdpCarrier,
     UdpPacketPayload, UdpSession,
 };
+pub use maverick_client::diagnostics::{
+    ConnectionSnapshot, OpenFailure, SocksUdpSnapshot, TcpIdleTimeout,
+};
 pub use maverick_client::transport::TransportKind;
 pub use maverick_core::config::UdpPolicy;
 
@@ -66,6 +80,12 @@ impl MaverickClient {
 
     pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
         self.handle.as_ref().map(|handle| handle.local_addr)
+    }
+
+    pub fn connection_snapshot(&self) -> Option<ConnectionSnapshot> {
+        self.handle
+            .as_ref()
+            .map(|handle| handle.connection_snapshot())
     }
 
     #[cfg(feature = "tun-runtime")]
@@ -147,6 +167,13 @@ impl GuiClientRuntime {
 
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.client.as_ref().and_then(MaverickClient::local_addr)
+    }
+
+    /// Runtime observations are separate from listener lifecycle and configuration.
+    pub fn connection_snapshot(&self) -> Option<ConnectionSnapshot> {
+        self.client
+            .as_ref()
+            .and_then(MaverickClient::connection_snapshot)
     }
 
     pub fn diagnostics(&self) -> GuiDiagnosticsSnapshot {

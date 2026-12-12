@@ -7,6 +7,34 @@ interoperability on real networks remains unverified for 1.3.3.
 
 ## Use the Rust SDK
 
+### Connector compatibility boundary
+
+For new integrations, depend only on `maverick_sdk` for Maverick types.
+The following is the supported Rust source surface for the development
+line. Preserve these call patterns across patch changes. Pin a reviewed
+revision and compile the application with its own lockfile before upgrading.
+
+| Task | Supported calls and types |
+|---|---|
+| Read the operator's v1 YAML | `client_config_from_yaml` returning `ClientConfig` |
+| Reuse one connection pool | `ProxyConnector::new` inside Tokio, then `close` to stop new opens |
+| Relay one TCP connection | `connect_tcp(TargetAddr, port)`, `TcpSession::carrier` and `relay` |
+| Open a fixed-target UDP session | Set `UdpPolicy`, call `open_udp(TargetAddr, port)`, then `carrier`, `max_payload`, `send(Bytes)`, `recv` and `close` on `UdpSession` |
+| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. Development builds provide `as_str()` for both. |
+| Classify and count | Development builds provide `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
+
+Keep a wildcard when matching non-exhaustive error categories. Read the
+snapshot fields you need. It can gain fields. Use safe labels for reporting.
+Limit handling, retries and user messages are application decisions. Never
+automatically resend application data because the caller missed a reply.
+
+This boundary covers Rust source calls. It does not freeze a binary ABI,
+error prose, the shape of configuration struct literals, internal connection
+pool counters, helper IPC, experimental packet adapters or OS credential
+backends. Existing public entry points remain available. Changes to the
+supported calls need a documented migration and consumer check. The
+development additions above are absent from the 1.3.3 tag.
+
 ### Run a complete consumer first
 
 From a checkout containing the integration companion, run the
@@ -131,15 +159,21 @@ where S: AsyncRead + AsyncWrite + Unpin {
 
 The caller owns I/O and task scheduling. `TcpSession::carrier()` reports the
 actual chosen transport without implying remote application health. `TcpSession::relay` preserves both
-half-close directions and returns I/O errors and remote resets. Configured idle
-expiry follows the existing relay close policy; a successful return is not an
-application delivery acknowledgment. Drop its future to cancel
+half-close directions and returns I/O errors and remote resets. Successful
+return alone cannot establish application delivery. Drop its future to cancel
 the flow; drop an unopened session to release it. Open cancellation, rejection
 and drop release the connector's shared `max_concurrent_flows` permit.
 `close()` rejects new opens and releases idle H2 pool ownership. Already
 returned sessions remain caller-owned; close does not terminate them. Cancel
 their relay futures or drop them when the embedding application shuts down.
 Opens already in progress remain caller-owned too.
+
+**Upgrade note for development builds.** In 1.3.3 a local idle timeout
+could end an H2 or WebSocket relay with `Ok(())`. It now returns a
+typed error on all three transports. Test `error.is::<maverick_sdk::TcpIdleTimeout>()`
+on a relay error to distinguish idle expiry from an ordinary close. The
+client also increments `tcp_idle_timeouts`. This counts local idle timers
+only. A peer close or a blocked socket write can end the relay earlier.
 
 For persistent UDP, set `config.advanced.udp_policy` to
 `Some(UdpPolicy::NativeRequired)` or `Some(UdpPolicy::AllowReliable)` and call
@@ -219,6 +253,39 @@ Errors use `anyhow::Error`; `UdpCapabilityUnsupported` supports downcasting.
 Other display strings are diagnostic text, not a stable classification API.
 Do not infer retry/security decisions by matching those strings. Keep secrets,
 private endpoint details and entire configurations out of UI telemetry/logs.
+
+### Connection observations
+
+Development SDK builds expose `connection_snapshot()` on `ProxyConnector`,
+`MaverickClient` and `GuiClientRuntime`. The latter two return an option
+when no runtime is held. Read it before shutdown/close. Keep the local
+listener state separate from these cumulative observations. For one
+particular flow use the session's `carrier()`. A successful TCP admission
+counts even when the peer sends no reply. The first successful write of
+target data to the caller's stream increments `tcp_with_reply` once.
+SOCKS-specific packet counters do not measure caller-owned SDK packets.
+Local capacity denials and cancelled futures are outside the completed
+remote open counts. The low-level configuration debug helper describes
+preference only.
+
+Use `OpenFailure::classify(&error)` to classify an open failure without
+parsing or sharing error strings. The enum is non-exhaustive.
+
+| Label | Interpretation |
+|---|---|
+| `config`, `unsupported` | Check local policy and compiled or authenticated peer capabilities. |
+| `local_capacity`, `remote_capacity` | Local slots are occupied or the peer reported its flow limit. |
+| `closed` | The connector has stopped accepting new opens. Existing sessions remain caller-owned. |
+| `network`, `tls`, `handshake` | Transport failed, TLS setup or verification failed, or the proxy handshake did not complete. A handshake failure alone does not identify a bad password. |
+| `proxy_timeout` | The client exhausted the TCP setup budget while selecting or acquiring the transport. |
+| `handshake_timeout` | The transport was available but opening and authenticating the tunnel did not finish in time. This can include waiting for stream capacity. |
+| `target_timeout` | The authenticated tunnel was ready. The client did not receive target admission within the time left. |
+| `target_connect` | The peer reported that the target connection failed. This can include name resolution and policy decisions. |
+| `protocol`, `other` | Invalid response, or no more precise classification available. |
+
+The local HTTP adapter returns 504 for setup timeouts and 503 for reported
+capacity failures. Other remote open failures return 502. SOCKS reports a
+general proxy failure when no actual destination refusal is known.
 
 ## Implement the wire protocol independently
 

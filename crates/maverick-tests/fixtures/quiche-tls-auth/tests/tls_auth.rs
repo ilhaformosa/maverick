@@ -18,6 +18,8 @@ use maverick_core::auth::{
 use maverick_core::{Mode, SecretString};
 use quiche::h3::{self, Header};
 
+#[path = "support/raw_stream.rs"]
+mod raw_stream;
 #[path = "../src/tls.rs"]
 mod tls;
 use tls::{binding, pair, Peer};

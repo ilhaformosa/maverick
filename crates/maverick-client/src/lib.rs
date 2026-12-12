@@ -6,6 +6,7 @@
 mod browser_tls;
 pub mod connection_manager;
 pub mod connector;
+pub mod diagnostics;
 pub mod dns;
 pub mod h2_transport;
 #[cfg(feature = "experimental-h3")]
@@ -179,6 +180,11 @@ pub struct ClientHandle {
 }
 
 impl ClientHandle {
+    /// Cumulative observations since this client started, without private endpoints.
+    pub fn connection_snapshot(&self) -> diagnostics::ConnectionSnapshot {
+        *self.tunnel_pool.stats.counters()
+    }
+
     pub fn h2_connection_pool_snapshot(&self) -> H2ConnectionPoolSnapshot {
         self.tunnel_pool.h2_snapshot()
     }
@@ -223,7 +229,12 @@ impl ClientHandle {
         Ok(())
     }
 
-    pub async fn shutdown(mut self) -> Result<()> {
+    pub async fn shutdown(self) -> Result<()> {
+        self.shutdown_with_snapshot().await.map(|_| ())
+    }
+
+    /// Stop the listeners and collect counters after their workers exit.
+    pub async fn shutdown_with_snapshot(mut self) -> Result<diagnostics::ConnectionSnapshot> {
         for tx in self.shutdowns.drain(..) {
             let _ = tx.send(());
         }
@@ -262,22 +273,30 @@ impl ClientHandle {
         tun_result?;
         #[cfg(feature = "tun-runtime")]
         connector_result?;
-        join_result
+        join_result?;
+        let snapshot = *self.tunnel_pool.stats.counters();
+        Ok(snapshot)
     }
+}
+
+/// Check the listener runtime's compiled capabilities after validating the
+/// policy. This does not open files, sockets or packet devices.
+pub fn check_runtime_support(config: &ClientConfig) -> Result<()> {
+    anyhow::ensure!(
+        cfg!(feature = "experimental-h3")
+            || (!config.advanced.quiche_h3 && !config.advanced.auto_h3),
+        "advanced.quiche_h3 requires the experimental-h3 build feature"
+    );
+    anyhow::ensure!(
+        cfg!(feature = "tun-runtime") || !config.advanced.experimental_tun,
+        "advanced.experimental_tun requires the tun-runtime build feature"
+    );
+    Ok(())
 }
 
 pub async fn start_client(config: ClientConfig) -> Result<ClientHandle> {
     config.validate().map_err(anyhow::Error::from)?;
-    #[cfg(not(feature = "experimental-h3"))]
-    anyhow::ensure!(
-        !config.advanced.quiche_h3 && !config.advanced.auto_h3,
-        "advanced.quiche_h3 requires the experimental-h3 build feature"
-    );
-    #[cfg(not(feature = "tun-runtime"))]
-    anyhow::ensure!(
-        !config.advanced.experimental_tun,
-        "advanced.experimental_tun requires the tun-runtime build feature"
-    );
+    check_runtime_support(&config)?;
     let listener = TcpListener::bind(config.local.socks5.listen)
         .await
         .context("bind local.socks5.listen")?;
@@ -405,6 +424,26 @@ pub async fn start_client(config: ClientConfig) -> Result<ClientHandle> {
 }
 
 pub async fn run_client(config: ClientConfig) -> Result<()> {
+    run_client_with_snapshot(config).await.map(|_| ())
+}
+
+/// Standalone process entry point. Embedded callers own their signal policy.
+pub async fn run_client_with_snapshot(
+    config: ClientConfig,
+) -> Result<diagnostics::ConnectionSnapshot> {
+    #[cfg(unix)]
+    let stopping = {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        async move {
+            tokio::select! { _ = terminate.recv() => {}, _ = interrupt.recv() => {} }
+        }
+    };
+    #[cfg(not(unix))]
+    let stopping = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
     let handle = start_client(config).await?;
     info!(listen = %handle.local_addr, "Maverick SOCKS5 client listening");
     if let Some(dns_addr) = handle.dns_addr {
@@ -413,8 +452,8 @@ pub async fn run_client(config: ClientConfig) -> Result<()> {
     if let Some(http_addr) = handle.http_connect_addr {
         info!(listen = %http_addr, "Maverick HTTP CONNECT client listening");
     }
-    tokio::signal::ctrl_c().await?;
-    handle.shutdown().await
+    stopping.await;
+    handle.shutdown_with_snapshot().await
 }
 
 async fn serve_socks(

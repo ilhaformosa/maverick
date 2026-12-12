@@ -6,6 +6,7 @@ use crate::relay;
 #[derive(Debug, Default)]
 pub(crate) struct ServerRuntimeMetrics {
     pub(crate) authenticated_sessions: AtomicU64,
+    pub(crate) rejected_client_hellos: AtomicU64,
     pub(crate) unauthenticated_rejections: AtomicU64,
     pub(crate) fallback_requests: AtomicU64,
     pub(crate) fallback_overload_rejections: AtomicU64,
@@ -19,6 +20,7 @@ pub(crate) struct ServerRuntimeMetrics {
     target_connect_latency: relay::CumulativeLatencyMetric,
     h2_stream_resets: AtomicU64,
     h2_send_stalls: AtomicU64,
+    pub(crate) h3_packet_queue_drops: Arc<AtomicU64>,
     pub(crate) active_flows: AtomicU64,
     pub(crate) flow_limit_rejections: AtomicU64,
     pub(crate) active_connections: AtomicU64,
@@ -171,6 +173,7 @@ impl ServerRuntimeMetrics {
                 "{}",
                 "\"h2_stream_resets\":{},",
                 "\"h2_send_stalls\":{},",
+                "\"h3_packet_queue_drops\":{},",
                 "\"active_flows\":{},",
                 "\"flow_limit_rejections\":{},",
                 "\"active_connections\":{},",
@@ -199,6 +202,7 @@ impl ServerRuntimeMetrics {
             target_latency_fields,
             self.h2_stream_resets.load(Ordering::Relaxed),
             self.h2_send_stalls.load(Ordering::Relaxed),
+            self.h3_packet_queue_drops.load(Ordering::Relaxed),
             self.active_flows.load(Ordering::Relaxed),
             self.flow_limit_rejections.load(Ordering::Relaxed),
             self.active_connections.load(Ordering::Relaxed),
@@ -233,6 +237,7 @@ mod tests {
             .store(2, Ordering::Relaxed);
         metrics.target_connect_timeouts.store(3, Ordering::Relaxed);
         metrics.target_connect_failures.store(4, Ordering::Relaxed);
+        metrics.h3_packet_queue_drops.store(5, Ordering::Relaxed);
         metrics
             .target_resolution_latency
             .record(Duration::from_millis(25));
@@ -245,6 +250,7 @@ mod tests {
         assert!(snapshot.contains("\"target_resolution_failures\":2"));
         assert!(snapshot.contains("\"target_connect_timeouts\":3"));
         assert!(snapshot.contains("\"target_connect_failures\":4"));
+        assert!(snapshot.contains("\"h3_packet_queue_drops\":5"));
         assert!(snapshot.contains("\"target_resolution_duration_ms_count\":1"));
         assert!(snapshot.contains("\"target_resolution_duration_ms_sum\":25"));
         assert!(snapshot.contains("\"target_resolution_duration_ms_le_10\":0"));

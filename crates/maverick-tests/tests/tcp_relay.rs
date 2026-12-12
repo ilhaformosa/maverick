@@ -2180,6 +2180,90 @@ async fn h2_pool_capacity_timeout_keeps_healthy_connection() -> Result<()> {
 }
 
 #[tokio::test]
+async fn shared_h2_authentication_stall_has_one_category_across_tcp_entry_points() -> Result<()> {
+    use maverick_client::{
+        connector::{ProxyConnector, TargetAddr},
+        diagnostics::OpenFailure,
+    };
+    let fixture = MaverickHarness::start_with_features(None, false, true).await?;
+    let target = start_hold_open_server().await?;
+    let mut config = fixture.client_config();
+    config.advanced.connect_timeout_ms = 350;
+    let (proxy, stall, stalled) =
+        start_stallable_first_connection_proxy(fixture.server.local_addr).await?;
+    config.server.address = proxy.to_string();
+    let client = maverick_client::start_client(config.clone()).await?;
+    // One real admitted stream keeps this generation shared. Only an
+    // unshared stale connection is eligible for a retry.
+    let held = socks_connect(client.local_addr, target).await?;
+    stall.send(true)?;
+    timeout(Duration::from_secs(2), stalled.notified()).await?;
+    let mut socks = TcpStream::connect(client.local_addr).await?;
+    timeout(Duration::from_secs(2), async {
+        socks.write_all(&[5, 1, 0]).await?;
+        let mut greeting = [0; 2];
+        socks.read_exact(&mut greeting).await?;
+        assert_eq!(greeting, [5, 0]);
+        let mut req = vec![5, 1, 0, 1, 127, 0, 0, 1];
+        req.extend_from_slice(&target.port().to_be_bytes());
+        socks.write_all(&req).await?;
+        let mut reply = [0; 10];
+        socks.read_exact(&mut reply).await?;
+        assert_eq!(&reply[..4], &[5, 1, 0, 1]);
+        assert_eq!(
+            client.connection_snapshot().last_tcp_failure,
+            Some(OpenFailure::HandshakeTimeout)
+        );
+        // Open the local HTTP connection only when ready to send its header.
+        let mut http =
+            TcpStream::connect(client.http_connect_addr.context("HTTP listener")?).await?;
+        http.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+            .await?;
+        let mut response = Vec::new();
+        (&mut http).take(1024).read_to_end(&mut response).await?;
+        assert!(response.starts_with(b"HTTP/1.1 504 "));
+        let snapshot = client.connection_snapshot();
+        assert_eq!(snapshot.tcp_h2, 1);
+        assert_eq!(snapshot.tcp_open_failures, 2);
+        assert_eq!(
+            snapshot.last_tcp_failure,
+            Some(OpenFailure::HandshakeTimeout)
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("SOCKS or HTTP exceeded setup budget")??;
+    drop(held);
+    client.shutdown().await?;
+
+    let (proxy, stall, stalled) =
+        start_stallable_first_connection_proxy(fixture.server.local_addr).await?;
+    config.server.address = proxy.to_string();
+    let sdk = ProxyConnector::new(config)?;
+    let open = || {
+        sdk.connect_tcp(
+            TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+            target.port(),
+        )
+    };
+    let active = open().await?;
+    stall.send(true)?;
+    timeout(Duration::from_secs(2), stalled.notified()).await?;
+    let error = timeout(Duration::from_secs(2), open())
+        .await?
+        .err()
+        .context("SDK open succeeded during stall")?;
+    assert_eq!(OpenFailure::classify(&error), OpenFailure::HandshakeTimeout);
+    assert_eq!(
+        sdk.connection_snapshot().last_tcp_failure,
+        Some(OpenFailure::HandshakeTimeout)
+    );
+    drop(active);
+    sdk.close();
+    fixture.shutdown().await
+}
+
+#[tokio::test]
 async fn h2_pool_recovers_once_after_unshared_tunnel_handshake_timeout() -> Result<()> {
     let fixture = MaverickHarness::start().await?;
     let (proxy_addr, stall_tx, first_stalled) =

@@ -96,6 +96,10 @@ pub struct RuntimePadding {
 }
 
 impl RuntimePadding {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn disabled() -> Self {
         Self {
             enabled: false,
@@ -286,6 +290,13 @@ impl RuntimeBatcher {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Maximum additional data that still fits with its frame header.
+    pub fn remaining_payload(&self) -> usize {
+        self.bounds
+            .max_batch_bytes
+            .saturating_sub(self.pending_bytes + FRAME_HEADER_LEN)
     }
 
     pub fn flush_delay(&self) -> Option<Duration> {

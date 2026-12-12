@@ -1,10 +1,92 @@
 # Maverick Status
 
-Date: 2026-12-11
+Date: 2026-12-12
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
+
+## Local development after 1.3.3
+
+**Temporary validation limit, effective 2026-12-12.** Routine endurance
+work has one hour in total. Every verification task must finish within
+one hour, including all its stages, repeated attempts and cleanup.
+Count elapsed time and shorten or stop work as needed. Do not reset
+the clock by splitting or restarting tasks. This remains in force until
+the owner explicitly changes it. Runs over two hours can be reconsidered
+only when an independent device and real-network conditions exist.
+No 24–72 hour tests are scheduled.
+
+The [matched transfer study](docs/LOCAL_VALIDATION.md#matched-file-transfers)
+compares the earlier runtime with `c7f913a`. H2 now builds the frame and
+gRPC envelope in one buffer. H3 avoids copying the connection identifier
+on established routes and reads HTTP bodies into bounded frame storage.
+macOS can send several ready QUIC packets together. Packet and receive
+window limits stay unchanged. Linux keeps its existing UDP send path.
+The local results favor fixed H2 for repeated TCP work. Automatic mode
+still tries H3 first and native UDP still needs H3.
+
+The [combined local pass](docs/LOCAL_VALIDATION.md#sustained-traffic-on-the-changed-runtime)
+completed all modes, mixed TCP/UDP, three fault cycles and idle reconnection.
+The applications received 539,992 of 540,000 UDP replies. Eight requests
+were discarded by a local queue on the H2 path. H3 delivered all application
+replies here but its server packet queues still overflowed in mixed traffic.
+
+The earlier runtime `18b1b68` passed all four groups at `389d577`.
+The subsequent duration guards were checked separately.
+All eight earlier validation groups stopped at the owner's request.
+Existing results were retained. The
+longest run had already reached about 2 hours 45 minutes. The unfinished
+cycles do not qualify as passes. [Results in Chinese](docs/LOCAL_RESULTS.zh-CN.md)
+and [measurements and stop record](docs/LOCAL_VALIDATION.md#owner-requested-stop).
+
+The development CLI compares matched direct and SOCKS workloads. The smoke
+test checks that the server rejected a client hello. The QUIC receive window
+can grow to 2 MiB per stream and 4 MiB per connection. Initial credit is
+unchanged. See the [window comparison](docs/LOCAL_VALIDATION.md#choosing-the-final-receive-window).
+The server can hold up to 256 QUIC packets per connection and processes
+up to 64 per turn. Its optional
+[local metrics](CONFIG.md#metrics) count queue overflow.
+Opt-in H2 and H3 TCP uploads collect frames until the batch fills,
+the first frame's deadline arrives, or the application
+closes its upload. Shaping stays off by default.
+
+The server skips redundant replay-cache scans at the same expiry cutoff.
+Timestamp, duplicate and capacity checks still run for every admission.
+
+The dual listener can select another OS-assigned port if its first TCP
+port is occupied on UDP. Explicit ports still fail on a conflict.
+
+The client applies one deadline through TCP target admission. Server DNS
+lookup and target TCP connect share a timeout. Local preflight rejects
+SDK-only packet runtime requests. The packet adapter rejects explicit UDP
+policies before starting. The CLI can explain privacy boundaries and write
+an optional local report. The SDK exposes admission and reply counts
+separately from startup. [Diagnostics](CONFIG.md#local-connection-report).
+The [connector compatibility boundary](docs/INTEGRATION.md#connector-compatibility-boundary)
+covers the Rust calls used to open, observe and close TCP and UDP sessions.
+Closed connectors and full local flow slots have distinct error categories.
+TCP timeouts distinguish transport setup, tunnel handshake, target admission
+and local relay inactivity. SDK callers should handle the new typed
+[idle timeout](docs/INTEGRATION.md#configure-and-own-the-connector) on established flows.
+
+Shorter version 1 templates retain the previous settings in seven generated
+cases. [Portable handoff](CONFIG.md#portable-client-handoff) supports automatic,
+fixed H2, fixed H3 and protected H2 starters. It uses a secret-free link
+or QR and a separately transferred matching credential. Local CLI tests
+use imported configurations for TCP and UDP. On this host the four QR
+variants also passed software decoding, import and offline pairing.
+No physical scanner or device transfer was tested.
+
+The development checkout can [verify the three downloads for one platform](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+against the local Git tag and a separately retained manifest for 1.3.2
+or 1.3.3. Both platforms passed full inventory and static archive checks.
+The manifests are unsigned. The disposable-key signature trial on 1.3.3
+does not authorize or sign a release.
+
+[Local evidence and limits](docs/LOCAL_VALIDATION.md). These changes are
+experimental and have no release tag. Hardware sleep, actual network transitions,
+real-network performance and field recovery remain unverified.
 
 ## Maverick 1.3.3
 

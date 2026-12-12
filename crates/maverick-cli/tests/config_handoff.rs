@@ -11,6 +11,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+#[path = "support/portable_profile.rs"]
+mod portable_profile;
+
 async fn cli(directory: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
     cli_with_path(directory, args, input, None).await
 }
@@ -143,6 +146,69 @@ async fn expect_check_error(work: &Path, args: &[&str], message: &str) -> Result
         output.stderr == format!("Error: {message}\n").as_bytes(),
         "expected only the fixed check-config error"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn privacy_scope_and_report_destination_are_checked_offline() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let secret = SecretString::generate();
+    private_file(&tmp.path().join("client.yaml"), &client_yaml(&secret))?;
+    let output = cli(
+        tmp.path(),
+        &[
+            "check-config",
+            "--kind",
+            "client",
+            "-c",
+            "client.yaml",
+            "--privacy",
+        ],
+        None,
+    )
+    .await?;
+    ensure!(output.status.success() && output.stderr.is_empty());
+    let scope = std::str::from_utf8(&output.stdout)?;
+    ensure!(scope.contains("local UDP DNS relay configured: false"));
+    ensure!(scope.contains("actual application DNS path: unverified"));
+    ensure!(scope.contains("system-wide routing and DNS: unchanged"));
+    ensure!(!scope.contains("private") && !scope.contains(secret.expose_secret()));
+    private_file(&tmp.path().join("report.json"), "original")?;
+    expect_check_error(
+        tmp.path(),
+        &["client", "-c", "client.yaml", "--report", "report.json"],
+        "diagnostic report already exists, choose a new file",
+    )
+    .await?;
+    ensure!(fs::read_to_string(tmp.path().join("report.json"))? == "original");
+    expect_check_error(
+        tmp.path(),
+        &[
+            "client",
+            "-c",
+            "client.yaml",
+            "--report",
+            "absent/report.json",
+        ],
+        "output parent must be an existing directory",
+    )
+    .await?;
+    ensure!(!tmp.path().join("absent").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_preflight_rejects_sdk_only_packet_runtime_before_listening() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let yaml = client_yaml(&SecretString::generate()) + "advanced:\n  experimental_tun: true\n";
+    private_file(&tmp.path().join("client.yaml"), &yaml)?;
+    let reason = "advanced.experimental_tun requires an SDK host with packet I/O and is unavailable in the CLI";
+    for extra in [None, Some("--check-local"), Some("--explain")] {
+        let mut args = vec!["check-config", "--kind", "client", "-c", "client.yaml"];
+        args.extend(extra);
+        expect_check_error(tmp.path(), &args, reason).await?;
+    }
+    expect_check_error(tmp.path(), &["client", "-c", "client.yaml"], reason).await?;
     Ok(())
 }
 
@@ -426,6 +492,9 @@ fn generated_pair(directory: &Path, h3: bool) -> Result<()> {
         directory.join("server.generated.yaml"),
     )?)
     .map_err(|_| anyhow::anyhow!("generated server configuration is invalid"))?;
+    ensure!(client.version == 1 && server.version == 1 && maverick_core::PROTOCOL_VERSION == 1);
+    ensure!(client.local.dns.is_none() && !client.advanced.experimental_tun);
+    ensure!(!server.advanced.egress.allow_loopback && !server.advanced.egress.allow_private);
     ensure!(
         client.advanced.quiche_h3 == h3,
         "generated client selected the wrong carrier"
@@ -1239,6 +1308,19 @@ async fn offline_pair_checks_shared_policy_and_the_selected_credential() -> Resu
             "TLS key exchange policies: client=prefer_hybrid, server=prefer_hybrid",
             "negotiated TLS group: unverified (offline)",
         ],
+    )
+    .await?;
+    let dns = c.replacen(
+        "local:\n",
+        "local:\n  dns:\n    enabled: true\n    listen: '127.0.0.1:0'\n",
+        1,
+    );
+    compare_pair(&dns, &s, false, &["configured DNS relay: mismatch"]).await?;
+    compare_pair(
+        &dns,
+        &format!("{s}dns:\n  upstream: '127.0.0.1:53'\n"),
+        true,
+        &["configured DNS relay: match"],
     )
     .await?;
     for (client_policy, server_policy) in [

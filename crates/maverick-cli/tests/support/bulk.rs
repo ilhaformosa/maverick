@@ -1,0 +1,285 @@
+//! Matched manual transfers. Only the actual CLI processes count toward proxy CPU.
+use super::*;
+use serde_json::json;
+use tokio::task::JoinSet;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+const MIB: usize = 1024 * 1024;
+const BLOCK: usize = 64 * 1024;
+
+struct Tls(TlsConnector, TlsAcceptor);
+
+fn identity() -> Result<Tls> {
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    let leaf = cert.cert.der().clone();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+    let server = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.clone()], key.into())?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(leaf)?;
+    let mut client =
+        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    client.resumption = rustls::client::Resumption::disabled();
+    Ok(Tls(Arc::new(client).into(), Arc::new(server).into()))
+}
+
+async fn local_pair() -> Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (a, (b, _)) = tokio::try_join!(
+        TcpStream::connect(listener.local_addr()?),
+        listener.accept()
+    )?;
+    Ok((a, b))
+}
+
+async fn forward<S>(mut local: TcpStream, mut middle: S) -> Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    tokio::io::copy_bidirectional_with_sizes(&mut local, &mut middle, BLOCK, BLOCK).await?;
+    Ok(())
+}
+
+// Controls have the same three socket pairs as SOCKS / H2. Neither control
+// authenticates a Maverick user or encodes frames. TLS uses fresh TLS 1.3.
+async fn open(
+    route: &str,
+    socks: Option<SocketAddr>,
+    tls: &Tls,
+    tasks: &mut JoinSet<Result<()>>,
+) -> Result<(TcpStream, TcpStream)> {
+    if let Some(proxy) = socks {
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let (a, status) = socks_connect(proxy, target.local_addr()?).await?;
+        ensure!(status == 0, "local benchmark admission rejected");
+        return Ok((a, target.accept().await?.0));
+    }
+    let (a, b) = local_pair().await?;
+    if route == "direct" {
+        return Ok((a, b));
+    }
+    let (c, d) = local_pair().await?;
+    let (e, f) = local_pair().await?;
+    if route == "tls" {
+        let name = rustls::pki_types::ServerName::try_from("localhost")?;
+        let (client, server) = tokio::try_join!(tls.0.connect(name, c), tls.1.accept(d))?;
+        tasks.spawn(forward(b, client));
+        tasks.spawn(forward(e, server));
+    } else {
+        ensure!(route == "plain");
+        tasks.spawn(forward(b, c));
+        tasks.spawn(forward(e, d));
+    }
+    Ok((a, f))
+}
+
+async fn endpoint(
+    stream: TcpStream,
+    send: usize,
+    receive: usize,
+    mbps: u64,
+    started: Instant,
+    sender: u8,
+) -> Result<()> {
+    let (mut reader, mut writer) = stream.into_split();
+    let tx = async {
+        let mut block = vec![sender; BLOCK];
+        for offset in (0..send).step_by(BLOCK) {
+            let n = BLOCK.min(send - offset);
+            block[..8].copy_from_slice(&(offset as u64).to_be_bytes());
+            if mbps > 0 {
+                let due = Duration::from_secs_f64((offset + n) as f64 * 8.0 / (mbps as f64 * 1e6));
+                if started.elapsed() < due {
+                    tokio::time::sleep_until((started + due).into()).await;
+                }
+            }
+            writer.write_all(&block[..n]).await?;
+        }
+        writer.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let rx = async {
+        let mut block = vec![0; BLOCK];
+        let mut expected = vec![!sender; BLOCK];
+        for offset in (0..receive).step_by(BLOCK) {
+            let n = BLOCK.min(receive - offset);
+            expected[..8].copy_from_slice(&(offset as u64).to_be_bytes());
+            reader.read_exact(&mut block[..n]).await?;
+            ensure!(block[..n] == expected[..n], "wrong payload or order");
+        }
+        ensure!(reader.read(&mut [0]).await? == 0, "unexpected extra data");
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(tx, rx)?;
+    Ok(())
+}
+
+async fn trial(
+    route: &str,
+    socks: Option<SocketAddr>,
+    tls: &Tls,
+    upload: usize,
+    download: usize,
+    rate: u64,
+) -> Result<(f64, f64)> {
+    let mut relays = JoinSet::new();
+    let started = Instant::now();
+    let (a, b) = open(route, socks, tls, &mut relays).await?;
+    let setup_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let data = Instant::now();
+    tokio::try_join!(
+        endpoint(a, upload, download, rate, data, 0xa5),
+        endpoint(b, download, upload, rate, data, 0x5a)
+    )?;
+    let seconds = data.elapsed().as_secs_f64();
+    while let Some(r) = relays.join_next().await {
+        r??;
+    }
+    Ok((setup_ms, seconds))
+}
+
+fn cpu(pair: &soak::ObservedPair) -> Result<[f64; 2]> {
+    let seconds = |pid| {
+        soak::process_usage(pid)?["cpu_seconds"]
+            .as_f64()
+            .context("missing CPU time")
+    };
+    Ok([
+        seconds(pair.client.child.id())?,
+        seconds(pair.server.child.id())?,
+    ])
+}
+
+async fn measure(route: &str, tls: &Tls, paced: bool) -> Result<()> {
+    use soak::LoadRoute;
+    let carrier = match route {
+        "h2" => Some(LoadRoute::H2),
+        "h2-rustls" => Some(LoadRoute::H2Rustls),
+        "h3" => Some(LoadRoute::H3),
+        "auto" => Some(LoadRoute::Auto),
+        "direct" | "plain" | "tls" => None,
+        _ => bail!("unknown measurement route"),
+    };
+    let h3 = carrier.is_some_and(LoadRoute::uses_h3);
+    let fixture = carrier
+        .map(|mode| Fixture::for_transport(mode.uses_h3(), 16))
+        .transpose()?;
+    let pair = if let (Some(mode), Some(fixture)) = (carrier, &fixture) {
+        Some(soak::start_observed_pair(fixture, mode, true).await?)
+    } else {
+        None
+    };
+    let socks = pair.as_ref().map(|p| p.socks);
+    // First transfer uses fresh processes/pool. Every subsequent trial opens
+    // a new end-to-end stream. Only H2 can reuse its outer TLS connection.
+    let (cold, seconds) = timeout(
+        Duration::from_secs(25),
+        trial(route, socks, tls, 0, 32 * MIB, 0),
+    )
+    .await??;
+    println!(
+        "bulk_cold {}",
+        json!({"route":route,"paced":paced,"mib":32,"setup_ms":cold,
+        "mbit_s":(32*MIB) as f64 * 8.0 / 1e6 / seconds})
+    );
+    let mut count = 1;
+    let before = pair.as_ref().map(cpu).transpose()?;
+    let mut total = 0;
+    let rates: &[u64] = if paced { &[100, 500, 1000, 2500] } else { &[0] };
+    let sizes: &[usize] = if paced { &[32] } else { &[8, 32, 128, 256] };
+    for repeat in 0..3 {
+        for &rate in rates {
+            for &size in sizes {
+                let n = size * MIB;
+                for (direction, up, down) in
+                    [("download", 0, n), ("upload", n, 0), ("duplex", n, n)]
+                {
+                    if paced && up > 0 {
+                        continue;
+                    }
+                    let (setup_ms, seconds) = timeout(
+                        Duration::from_secs(25),
+                        trial(route, socks, tls, up, down, rate),
+                    )
+                    .await
+                    .context("bulk flow timed out")??;
+                    count += 1;
+                    total += up + down;
+                    println!(
+                        "bulk {}",
+                        json!({
+                            "route":route,"mib":size,"direction":direction,"rate":rate,
+                            "repeat":repeat,"setup_ms":setup_ms,"seconds":seconds,
+                            "mbit_s":(up+down) as f64*8.0/1e6/seconds,
+                            "total_mbit_s":(up+down) as f64*8.0/1e6/(seconds+setup_ms/1000.)
+                        })
+                    );
+                }
+            }
+        }
+    }
+    if let (Some(mut p), Some(before)) = (pair, before) {
+        let after = cpu(&p)?;
+        soak::wait_for_drained(p.metrics, h3).await?;
+        let drops = soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone();
+        p.client.stop("-TERM").await?;
+        let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
+            fixture
+                .as_ref()
+                .context("missing fixture")?
+                .directory
+                .path()
+                .join("stats.json"),
+        )?)?;
+        let reused = p
+            .client
+            .reader
+            .take()
+            .context("missing pool reader")?
+            .join()
+            .map_err(|_| anyhow::anyhow!("pool reader failed"))?
+            .context("missing H2 shutdown count")?;
+        ensure!(
+            reused == if !h3 { count - 1 } else { 0 },
+            "unexpected H2 reuse count {reused}"
+        );
+        ensure!(
+            report["tcp"]["open_failures"] == 0
+                && report["tcp"][if !h3 { "h2_admitted" } else { "h3_admitted" }] == count
+        );
+        let gib = total as f64 / 1024.0 / 1024.0 / 1024.0;
+        println!(
+            "bulk_cpu {}",
+            json!({
+                "route":route,"paced":paced,"gib":gib,"cold_ms":cold,
+                "client_cpu_s_per_gib":(after[0]-before[0])/gib,
+                "server_cpu_s_per_gib":(after[1]-before[1])/gib,
+                "h3_packet_queue_drops":drops,"streams_reused":reused
+            })
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual release-mode speed, source rate and endpoint CPU comparison"]
+async fn transfer_matrix() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "requires --release");
+    let routes = std::env::var("MAVERICK_BULK_ROUTES")
+        .unwrap_or_else(|_| "direct,plain,tls,h2-rustls,h2,h3,auto".to_owned());
+    let tls = identity()?;
+    timeout(Duration::from_secs(600), async {
+        for route in routes.split(',') {
+            measure(route, &tls, false).await?;
+            if std::env::var_os("MAVERICK_BULK_UNCAPPED_ONLY").is_none() {
+                measure(route, &tls, true).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("bulk matrix exceeded ten minutes")?
+}

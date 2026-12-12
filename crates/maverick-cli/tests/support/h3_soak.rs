@@ -5,14 +5,20 @@ use tokio::time::{interval, sleep, sleep_until, Instant as Deadline, MissedTickB
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LoadRoute {
     H2,
+    H2Rustls,
     H3,
     Auto,
 }
 
 impl LoadRoute {
+    pub(super) fn uses_h3(self) -> bool {
+        matches!(self, Self::H3 | Self::Auto)
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::H2 => "h2",
+            Self::H2Rustls => "h2-rustls",
             Self::H3 => "h3",
             Self::Auto => "auto",
         }
@@ -45,14 +51,14 @@ pub(super) async fn start_observed_pair(
     let mut server = Cli::start(dir, "server", "server.yaml")?;
     let address = server
         .ready(match route {
-            LoadRoute::H2 => H2_SERVER_READY,
+            LoadRoute::H2 | LoadRoute::H2Rustls => H2_SERVER_READY,
             LoadRoute::H3 => SERVER_READY,
             LoadRoute::Auto => DUAL_SERVER_READY,
         })
         .await?;
     let metrics = server.ready(METRICS_READY).await?;
     fixture.client_config("client.yaml", address, true, Fault::None)?;
-    if report || route == LoadRoute::Auto {
+    if report || matches!(route, LoadRoute::Auto | LoadRoute::H2Rustls) {
         let path = dir.join("client.yaml");
         let mut yaml = std::fs::read_to_string(&path)?;
         if route == LoadRoute::Auto {
@@ -61,6 +67,13 @@ pub(super) async fn start_observed_pair(
                 yaml.contains("  auto_h3: true"),
                 "missing automatic test policy"
             );
+        }
+        if route == LoadRoute::H2Rustls {
+            yaml = yaml.replace(
+                "tls_fingerprint: browser_mimic",
+                "tls_fingerprint: rustls_default",
+            );
+            ensure!(yaml.contains("tls_fingerprint: rustls_default"));
         }
         yaml.push_str("  udp_policy: allow_reliable\n");
         std::fs::write(&path, yaml)?;
@@ -283,7 +296,7 @@ async fn exercise(
     resources: bool,
 ) -> Result<()> {
     // Keep room for short flows while all sustained H3 connections are active.
-    let h3 = route != LoadRoute::H2;
+    let h3 = route.uses_h3();
     let fixture = Fixture::for_transport(h3, concurrency.max(16) * 2)?;
     let ObservedPair {
         server,
@@ -523,6 +536,25 @@ fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
     Ok((seconds, concurrency, budget))
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "part of scripts/check.sh load, requires release mode, ps and lsof"]
+async fn priority_load() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(1_860), async {
+        for (route, seconds) in [
+            (LoadRoute::H3, 720),
+            (LoadRoute::Auto, 600),
+            (LoadRoute::H2, 360),
+        ] {
+            exercise(route, seconds, 1, 16, 64 * 1024, true).await?;
+            println!("load_complete {}", route.label());
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("sustained load exceeded its allowance")?
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual release-mode automatic path endurance test with ps and lsof"]
 async fn long_running_automatic() -> Result<()> {
@@ -541,6 +573,7 @@ async fn long_running_carrier_resources() -> Result<()> {
     // Three H2 thirds and three H3 phases share a single deadline.
     let (seconds, concurrency, budget) = soak_parameters(4)?;
     timeout(budget, async {
+        exercise(LoadRoute::H3, seconds, 3, concurrency, 64 * 1024, true).await?;
         exercise(
             LoadRoute::H2,
             (seconds / 3).max(1),
@@ -550,7 +583,6 @@ async fn long_running_carrier_resources() -> Result<()> {
             true,
         )
         .await?;
-        exercise(LoadRoute::H3, seconds, 3, concurrency, 64 * 1024, true).await?;
         Ok::<_, anyhow::Error>(())
     })
     .await

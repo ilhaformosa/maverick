@@ -13,6 +13,13 @@ pub(crate) enum Peer {
 }
 
 pub(crate) fn pair(peer: Peer) -> Result<loopback::Pair> {
+    pair_with(peer, |_| {})
+}
+
+pub(crate) fn pair_with(
+    peer: Peer,
+    configure: impl Fn(&mut quiche::Config),
+) -> Result<loopback::Pair> {
     let fixture = TempDir::new()?;
     let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let cert_path = fixture.path().join("cert.pem");
@@ -43,12 +50,14 @@ pub(crate) fn pair(peer: Peer) -> Result<loopback::Pair> {
     server.set_max_proto_version(Some(SslVersion::TLS1_3))?;
     server.set_certificate_chain_file(&cert_path)?;
     server.set_private_key_file(&key_path, SslFiletype::PEM)?;
-    let client_config = loopback::configure_transport(
+    let mut client_config = loopback::configure_transport(
         quiche::Config::with_boring_ssl_ctx_builder(quiche::PROTOCOL_VERSION, client)?,
     )?;
-    let server_config = loopback::configure_transport(
+    let mut server_config = loopback::configure_transport(
         quiche::Config::with_boring_ssl_ctx_builder(quiche::PROTOCOL_VERSION, server)?,
     )?;
+    configure(&mut client_config);
+    configure(&mut server_config);
     let hostname = if peer == Peer::WrongHostname {
         "wrong.localhost"
     } else {

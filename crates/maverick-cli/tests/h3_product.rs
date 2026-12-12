@@ -28,6 +28,8 @@ const METRICS_READY: &str = "Maverick local metrics listening";
 // The current validation budget covers all stages of one run together.
 const VALIDATION_LIMIT: Duration = Duration::from_secs(3_600);
 
+#[path = "support/bulk.rs"]
+mod bulk;
 #[path = "support/client_report.rs"]
 mod client_report;
 #[path = "support/delayed_path.rs"]
@@ -55,7 +57,7 @@ fn tested_cli() -> std::ffi::OsString {
 struct Cli {
     child: Child,
     readiness: mpsc::Receiver<(&'static str, SocketAddr)>,
-    reader: Option<JoinHandle<()>>,
+    reader: Option<JoinHandle<Option<u64>>>,
 }
 
 impl Cli {
@@ -100,9 +102,15 @@ impl Cli {
         };
         let pid = process.child.id();
         process.reader = Some(std::thread::spawn(move || {
-            // Never retain raw logs: emit only known static failure labels and
-            // readiness addresses, without credentials, paths or peer details.
+            // Keep only known events, a numeric pool counter and readiness
+            // addresses, without credentials, paths or peer details.
+            let mut reused = None;
             for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
+                if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
+                    reused = summary
+                        .split_whitespace()
+                        .find_map(|field| field.strip_prefix("streams_reused=")?.parse().ok());
+                }
                 if let (Some(events), Some((_, event))) =
                     (&events, line.split_once("SOCKS UDP session="))
                 {
@@ -149,12 +157,13 @@ impl Cli {
                             .collect();
                         if let Ok(address) = address.parse() {
                             if send.blocking_send((marker, address)).is_err() {
-                                return;
+                                return reused;
                             }
                         }
                     }
                 }
             }
+            reused
         }));
         Ok(process)
     }

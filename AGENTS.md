@@ -41,6 +41,10 @@ Test the behavior that changed.
   Use `./scripts/check.sh quick` for feedback while editing. Use the
   manual `load` check only when the changed behavior calls for it.
   Follow the current total time limit in STATUS.md.
+- When dependencies or target features change, also run
+  `./scripts/security-dependency-inventory.sh --offline` and
+  `./scripts/test-cyclonedx-sbom.sh` with the pinned tools on the commit
+  to be pushed. Review each platform's component and dependency changes.
 
 ## Delivery to main
 

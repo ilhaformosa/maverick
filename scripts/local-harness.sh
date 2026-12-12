@@ -122,6 +122,8 @@ active_docs=(
   docs/END_TO_END_PROTECTION.md
   docs/INTEGRATION.md
   docs/LOCAL_VALIDATION.md
+  docs/releases/v1.3.2.manifest
+  docs/releases/v1.3.3.manifest
   docs/DEPLOYMENT.md
   docs/NATIVE_UDP_AND_SELECTION.md
   docs/TEST_SERVER_PREPARATION.md
@@ -144,7 +146,8 @@ rg -q "$active_privacy_pattern" \
   docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/DEPLOYMENT.md deploy/maverick.service \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \
-  scripts/build-pilot.sh scripts/generate-cyclonedx-sbom.sh \
+  scripts/build-pilot.sh scripts/verify-download.sh scripts/generate-cyclonedx-sbom.sh \
+  docs/releases/v1.3.2.manifest docs/releases/v1.3.3.manifest \
   scripts/prepare-test-server.sh scripts/test-cyclonedx-sbom.sh \
   scripts/test-prepare-test-server.sh scripts/verify-pilot-artifact.sh \
   scripts/verify-cyclonedx-sbom.sh scripts/verify-release-tag.sh \

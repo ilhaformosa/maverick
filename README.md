@@ -12,6 +12,10 @@ Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.
 
+With a separately trusted development checkout, [check a downloaded
+release](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+against the source tag and recorded file digests before extracting it.
+
 The maintainer deferred pre-release field testing for 1.3.3. Real-network
 interoperability, operational rollback and the planned 72-hour soak remain
 unverified for this version. See the [current release status](STATUS.md).

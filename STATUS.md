@@ -29,6 +29,12 @@ use imported configurations for TCP and UDP. On this host the four QR
 variants also passed software decoding, import and offline pairing.
 No physical scanner or device transfer was tested.
 
+The development checkout can [verify the three downloads for one platform](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+against the local Git tag and a separately retained manifest for 1.3.2
+or 1.3.3. Both platforms passed full inventory and static archive checks.
+The manifests are unsigned. The disposable-key signature trial on 1.3.3
+does not authorize or sign a release.
+
 [Local evidence and limits](docs/LOCAL_VALIDATION.md). This work is
 experimental and unpublished. Hardware sleep, actual network transitions,
 real-network performance and field recovery remain unverified.

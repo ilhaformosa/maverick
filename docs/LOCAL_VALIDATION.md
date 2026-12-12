@@ -508,6 +508,22 @@ This checks that the example works with a separate dependency graph. It
 does not demonstrate integration into a third-party product. The long-lived
 contract is limited to the [connector surface](INTEGRATION.md#connector-compatibility-boundary).
 
+### Starting both listeners on one port
+
+The automatic SDK example exited before completing a full check on
+`7773240`. The captured summary lacked the error text, so the cause of that
+particular exit is unknown. In isolation 240 starts passed. With 64
+loopback UDP sockets held on OS-assigned ports, two of 600 automatic
+starts reported address-in-use before any TCP or UDP admission. All
+150 interleaved fixed H3 runs passed. The OS can choose a TCP port
+already occupied on UDP.
+
+With the bounded [port-zero behavior](../CONFIG.md#transport), all
+600 automatic and 150 fixed H3 runs passed under the same load. A
+deterministic test occupies the first UDP port. Separate checks cover
+the four-attempt limit, immediate failure on permission errors and
+release of TCP after an explicit UDP port conflict.
+
 ## Timeout checks
 
 One accepted local TCP request gets one remote setup deadline. In a test

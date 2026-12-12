@@ -413,15 +413,35 @@ pub(super) async fn start(config: ServerConfig) -> Result<ServerHandle> {
     })
 }
 
+async fn bind_dual(
+    listen: SocketAddr,
+    mut bind_udp: impl AsyncFnMut(SocketAddr) -> std::io::Result<tokio::net::UdpSocket>,
+) -> Result<(TcpListener, tokio::net::UdpSocket, SocketAddr)> {
+    // Port zero asks the OS to pick a port. A free TCP port can already
+    // be in use for UDP. Only that case can try another OS-assigned pair.
+    let mut attempts = if listen.port() == 0 { 4 } else { 1 };
+    loop {
+        let tcp = TcpListener::bind(listen)
+            .await
+            .context("bind dual TCP listener")?;
+        let address = tcp.local_addr()?;
+        attempts -= 1;
+        match bind_udp(address).await {
+            Ok(udp) => return Ok((tcp, udp, address)),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && attempts > 0 => {}
+            Err(error) => return Err(error).context("bind dual UDP listener"),
+        }
+    }
+}
+
 /// Bind both carriers before publishing readiness. They share authentication,
 /// replay, connection and per-user admission state.
 pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
     let acceptor = h2_acceptor::acceptor(&config)?;
     let tls = tls_context(&config)?;
     let state = server_state(config)?;
-    let tcp = TcpListener::bind(state.config.listen).await?;
-    let local_addr = tcp.local_addr()?;
-    let udp = tokio::net::UdpSocket::bind(local_addr).await?;
+    let (tcp, udp, local_addr) =
+        bind_dual(state.config.listen, tokio::net::UdpSocket::bind).await?;
     let metrics = bind_metrics_listener(&state.config).await?;
     let metrics_addr = metrics.as_ref().map(TcpListener::local_addr).transpose()?;
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
@@ -708,6 +728,43 @@ mod tests {
     use maverick_core::{frame::TargetAddr, Mode};
     use std::task::Poll;
     use tokio::time::{advance, Instant};
+
+    #[tokio::test]
+    async fn dual_port_zero_recovers_from_a_busy_udp_port() -> Result<()> {
+        let mut attempts = 0;
+        let (tcp, udp, selected) = bind_dual("127.0.0.1:0".parse()?, async |address| {
+            attempts += 1;
+            let _occupied = if attempts == 1 {
+                Some(tokio::net::UdpSocket::bind(address).await?)
+            } else {
+                None
+            };
+            tokio::net::UdpSocket::bind(address).await
+        })
+        .await?;
+        assert!(attempts >= 2);
+        assert_ne!(selected.port(), 0);
+        assert_eq!(tcp.local_addr()?, selected);
+        assert_eq!(udp.local_addr()?, selected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dual_port_zero_limits_reselection_to_udp_conflicts() -> Result<()> {
+        use std::io::ErrorKind;
+        for (kind, expected) in [(ErrorKind::AddrInUse, 4), (ErrorKind::PermissionDenied, 1)] {
+            let mut attempts = 0;
+            let error = bind_dual("127.0.0.1:0".parse()?, async |_| {
+                attempts += 1;
+                Err(kind.into())
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(attempts, expected);
+            assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), kind);
+        }
+        Ok(())
+    }
 
     fn relay_policy() -> relay::TunnelRelayPolicy {
         relay::TunnelRelayPolicy {

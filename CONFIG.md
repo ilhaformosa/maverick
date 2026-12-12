@@ -339,10 +339,13 @@ advanced:
 ```
 
 When absent, both flags retain false for compatibility and conflict with `quiche_h3: true`. Dual mode binds
-TCP/H2 and UDP/H3 on the same `listen` port, including the same OS-assigned port
-when zero is requested. Authentication, replay, connection/user limits and
-metrics are shared; startup bind failure releases both endpoints, and shutdown
-stops both. Dual mode and auto mode reject fronting, WebSocket and `end_to_end`.
+TCP/H2 and UDP/H3 on the same `listen` port. With port zero the operating
+system selects a TCP port. If the UDP port is already occupied, the
+development server releases TCP and selects again, up to four pairs in total.
+An explicit port is never changed. Other errors stop startup immediately.
+Authentication, replay, connection/user limits and metrics are shared.
+Startup failure and shutdown release both listeners. Dual mode and auto
+mode reject fronting, WebSocket and `end_to_end`.
 Use protected H2 configurations separately for TLS-terminating intermediaries.
 
 For each new TCP flow, the client prefers H3 within at most one second or half

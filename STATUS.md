@@ -22,6 +22,9 @@ closes its upload. Shaping stays off by default.
 The server skips redundant replay-cache scans at the same expiry cutoff.
 Timestamp, duplicate and capacity checks still run for every admission.
 
+The dual listener can select another OS-assigned port if its first TCP
+port is occupied on UDP. Explicit ports still fail on a conflict.
+
 The client applies one deadline through TCP target admission. Server DNS
 lookup and target TCP connect share a timeout. Local preflight rejects
 SDK-only packet runtime requests. The packet adapter rejects explicit UDP

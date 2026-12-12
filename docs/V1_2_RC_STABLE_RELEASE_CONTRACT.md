@@ -9,6 +9,21 @@ independently reviewing and testing Stable tooling before field qualification,
 while freezing protocol/SDK scope. This does not move the publication decision
 or authorize a release tag, deployment or GitHub Release.
 
+## Preview after 1.3.3
+
+On December 12 the owner delegated assessment and publication of a new
+version at a meaningful milestone. The selected release is
+`v1.4.0-beta.1`, a prerelease for local evaluation. Keep `v1.3.3` as
+Latest. Verify the full H2/H3 profile, both native archives, locked
+inventories, dependency audits, upgrades and rollback on the reviewed
+main revision. Use the annotated tag workflow to publish those six files
+and compare the public downloads with the qualified artifacts.
+
+This decision does not promote a stable release, change the stable
+approval requirement, authorize deployment or lift the field and test
+duration limits. The v1.2 channel table below describes its original
+release series.
+
 ## Owner decision for patch 1.3.3
 
 On December 11 the owner authorized a patch release after native offline and

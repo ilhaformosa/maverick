@@ -122,6 +122,11 @@ or proof that the release workflow itself was trustworthy. Never execute
 verification code from an untrusted package to establish its own origin.
 No production signing key is managed here.
 
+The [1.4.0-beta.1 preview check](docs/DEPLOYMENT.md#check-the-140-beta1-preview)
+uses the annotated source tag, archive checks and software inventory.
+This beta has no separately recorded stable manifest. A checksum shipped
+with an archive alone cannot prove its origin.
+
 ## Archived Material
 
 Former audit packages, release gates, incident playbooks, evidence ledgers, and

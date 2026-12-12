@@ -3,10 +3,17 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.3.3
-packages include H3. Source builds require the `experimental-h3` feature for
+and detailed compatibility contracts follow the runtime reference. The 1.3.3 and
+1.4.0-beta.1 packages include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
+
+On Apple Silicon macOS, the 1.4.0-beta.1 CLI defaults to two Tokio
+workers for `client` and one for `server`. An explicit positive
+`TOKIO_WORKER_THREADS` value takes precedence for that process. Linux
+keeps Tokio's defaults. SDK hosts continue to supply their own runtime.
+The [local measurements](docs/LOCAL_VALIDATION.md#preview-transport-results)
+cover a single machine.
 
 ## Client
 
@@ -214,7 +221,7 @@ checking and startup before TLS files are loaded or listeners are opened.
   switch shaping on by itself. The peer can use a different mode.
 
 Use [the visibility table](README.md#who-can-see-what) to check the trust
-boundary. In development builds, [the local report](#local-connection-report)
+boundary. In the preview, [the local report](#local-connection-report)
 shows actual admissions and replies separately from configured choices.
 
 On a separately prepared Linux server, the server-sent half of all three
@@ -351,7 +358,7 @@ advanced:
 When absent, both flags retain false for compatibility and conflict with `quiche_h3: true`. Dual mode binds
 TCP/H2 and UDP/H3 on the same `listen` port. With port zero the operating
 system selects a TCP port. If the UDP port is already occupied, the
-development server releases TCP and selects again, up to four pairs in total.
+preview server releases TCP and selects again, up to four pairs in total.
 An explicit port is never changed. Other errors stop startup immediately.
 Authentication, replay, connection/user limits and metrics are shared.
 Startup failure and shutdown release both listeners. Dual mode and auto
@@ -490,7 +497,7 @@ simultaneous streaming in both directions. HTTP-body boundaries are irrelevant
 to the inner TLS byte stream. This path is H2-only: combining it with H3 or
 WebSocket is rejected. H3 remains direct. Protected intermediary configurations
 stay on H2. Profile URI v1 and Config v2 policy projection reject protection
-they cannot preserve. Use private YAML or the development
+they cannot preserve. Use private YAML or the preview's
 [portable handoff](#portable-client-handoff) for supported starters.
 Rust callers constructing advanced-settings struct literals must supply the
 new field or use `..Default::default()`; omitted YAML fields remain compatible.
@@ -599,7 +606,7 @@ session number.
 
 ## Local connection report
 
-Development builds support the following optional client diagnostics.
+The 1.4.0-beta.1 preview supports these optional client diagnostics.
 
 ```sh
 maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
@@ -997,14 +1004,14 @@ this is not a transaction across filesystem failures or concurrent generators.
 
 The starter files use version 1 YAML. Set the server address, certificate
 name and TLS certificate/key paths before use. Keep the shared credential
-private. The development generator omits settings such as disabled experiments
+private. The preview generator omits settings such as disabled experiments
 and default timers. Explicit per-user limits and the disabled intermediary's
 H2 setting are retained. The local SOCKS listener is the only active client
 listener. HTTP CONNECT and the local DNS relay start disabled.
 
 ## Portable client handoff
 
-Use this with **development builds at both ends**. Profile URI v2 is a
+Use this with **1.4.0-beta.1 at both ends**. Profile URI v2 is a
 handoff format for the four starter routes. The running configuration and
 wire protocol retain their versions. A 1.3.3 binary needs private YAML for
 these routes. The old [v1 link](#profile-uri-v1-sharing-and-parser-boundary)
@@ -1949,7 +1956,7 @@ represented, transfer the private YAML instead.
 In 1.2.4, inspect a link read from stdin with
 `maverick config-uri import --uri - --dry-run`. A secret-free link is enough
 for this local preview. Published 1.3.3 shows the endpoint, credential ID
-and any configured certificate pin. The development CLI reports only
+and any configured certificate pin. The preview CLI reports only
 the presence of the credential ID, secret and pin. It still displays the
 endpoint, tunnel path and any requested output path. Keep the preview
 private. To check a planned file import, also pass
@@ -2027,7 +2034,7 @@ Link parsing errors omit untrusted fields and credentials. Passing a link that
 appears to contain credentials on the command line triggers the argv
 warning even for some malformed inputs. Prefer stdin or the clipboard.
 
-Through release 1.3.3 the CLI accepts only v1 links. The development CLI
+Through release 1.3.3 the CLI accepts only v1 links. The preview CLI
 dispatches [portable v2 links](#portable-client-handoff) to a separate reader.
 Both readers write version 1 client YAML. Neither changes the stored SDK
 profile schema, wire protocol or experimental Config v2 policy.

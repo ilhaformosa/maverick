@@ -8,18 +8,19 @@ browser-equivalence claim.
 
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
 for your platform from [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
-Select `v1.3.3` to inspect the outer certificate pin and the protected H2
-origin pin separately. [Release notes](docs/releases/v1.3.3.md).
+Choose [v1.3.3](docs/releases/v1.3.3.md) for the stable download or
+[v1.4.0-beta.1](docs/releases/v1.4.0-beta.1.md) for local evaluation of
+portable starter profiles, diagnostics and transfer improvements.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.
 
-With a separately trusted development checkout, [check a downloaded
-release](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-against the source tag and recorded file digests before extracting it.
+Before extracting, use a separately trusted checkout to
+[check stable downloads](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+or [verify the preview](docs/DEPLOYMENT.md#check-the-140-beta1-preview).
 
-The maintainer deferred pre-release field testing for 1.3.3. Real-network
-interoperability and operational rollback remain unverified for this version.
+Real-network interoperability and operational rollback remain unverified
+for both versions.
 Extended field runs are on hold. See the [current release status](STATUS.md).
 
 ## Which version do I have?
@@ -27,7 +28,7 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 | Source | What you can rely on |
 |---|---|
 | Published `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
-| Development checkout | A local build can still display 1.3.3. Record the Git revision as well. Portable starter links, the connection report and the latest transfer changes are development features. |
+| Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt). Check the revision as well as the version when comparing a local build with an archive. |
 | Earlier releases | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8 and 1.3.0–1.3.3. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) has manifests for 1.3.2 and 1.3.3. |
 
 The recovery matrix tests specific combinations. It makes no commitment
@@ -79,7 +80,7 @@ Before handing off a pair of files, use `maverick check-pair --client client.yam
 Version 1.2.3 also checks the staged server certificate and key, or a protected
 H2 client's public origin chain, before restart. [Offline checks](CONFIG.md#validation).
 
-Development builds write shorter starter templates with the same settings.
+The preview writes shorter starter templates with the same settings.
 Use [portable handoff](CONFIG.md#portable-client-handoff) for automatic,
 fixed H2/H3 and origin-protected starters. Export a secret-free link or QR
 and a separate, matching private credential file. Keep both private.
@@ -91,7 +92,7 @@ For a running client, use `maverick client --diagnose-udp -c client.yaml` in
 1.2.1 to see which SOCKS UDP carrier was admitted and whether
 the client received a reply from the target. [Read the diagnostic fields](CONFIG.md#observe-socks-udp-sessions).
 
-In a development build, inspect the scope of protection with
+In the preview, inspect the scope of protection with
 `maverick check-config --kind client -c client.yaml --privacy --explain`.
 For connection troubleshooting, add `--diagnose-tcp` or
 `--report summary.json` to the client command. Stop cleanly to write the
@@ -146,7 +147,7 @@ not replayed. Target silence is not a tunnel reachability failure.
 Protected intermediaries use H2 only. H3 fronting, local DNS/TUN and rustls
 selection remain unsupported. Profile URI v1 rejects new transport and UDP
 policies it cannot preserve. Keep custom settings in private YAML or stored
-SDK profiles. Development builds can also transfer generated starters with
+SDK profiles. The preview can also transfer generated starters with
 [portable v2 links](CONFIG.md#portable-client-handoff).
 See [CONFIG.md](CONFIG.md#transport).
 
@@ -238,7 +239,7 @@ shortcut for iteration. All required checks remain in place.
 | All four groups above | `./scripts/check.sh` |
 | Local dependency policy using cached advisories | `./scripts/security-dependency-inventory.sh --offline` |
 | Platform dependency inventories after changing dependencies or features | `./scripts/test-cyclonedx-sbom.sh` with the [pinned tools](scripts/install-security-tools.sh) |
-| Transfer speed and CPU cost | [Matched release-mode transfers](docs/LOCAL_VALIDATION.md#matched-file-transfers) |
+| Transfer speed and CPU cost | [Preview results](docs/LOCAL_VALIDATION.md#preview-transport-results) and [matched transfers](docs/LOCAL_VALIDATION.md#matched-file-transfers) |
 | One combined local acceptance run | `./scripts/check.sh load` |
 
 Use the complete entry for changes spanning those paths. The product

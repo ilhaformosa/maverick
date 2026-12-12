@@ -11,16 +11,16 @@ Maverick 仍是实验性隐私代理。这里的自检、导入和离线检查�
 | 手上的程序 | 可用范围 |
 |---|---|
 | 已发布的 1.3.3 | H2、H3、自动选择、受保护 H2、私有 YAML、旧版链接和本机自检 |
-| 本次开发版 | 保留上述功能，新增精简模板、便携链接与二维码、隐私范围说明、连接报告 |
+| [1.4.0-beta.1 预发布版](releases/v1.4.0-beta.1.md) | 新增精简模板、便携链接与二维码、隐私范围说明和连接报告，改进传输和 UDP 启动排队 |
 | 仅支持 H2 的源码构建 | 生成配置时加 `--h2`，跳过需要 H3 的命令 |
 
-开发版沿用源码中的版本号。仅凭 `version` 显示的数字无法区分两者。先看 `config-uri export --help` 是否出现 `--portable`，再核对程序对应的源码提交。下载的安装包应在解压前按[文件核对指南](DEPLOYMENT.md#check-downloaded-files-before-extraction)检查。
+希望保留现有安装，继续用 1.3.3 即可。想体验新功能，请在单独的空目录试用预发布版。解压前，分别按[正式版校验](DEPLOYMENT.md#check-downloaded-files-before-extraction)或[预发布版校验](DEPLOYMENT.md#check-the-140-beta1-preview)核对下载文件。解压后用 `./maverick version` 查看版本，再核对 `SOURCE.txt` 中的源码提交。
 
 旧版升级和回退测试覆盖 1.2.0 至 1.2.8、1.3.0 至 1.3.3。测试通过只说明相应组合经过验证，不代表这 13 个版本都会继续收到修复。回退时请使用当初配套保存的程序和私有配置。
 
 ## 第一步，在本机验证程序
 
-已有可信的开发版程序时，在程序所在目录打开终端，执行下面这行。
+已有可信的预发布版程序时，在程序所在目录打开终端，执行下面这行。
 
 ```sh
 cli="$PWD/maverick"
@@ -44,7 +44,7 @@ cli="$PWD/target/release/maverick"
 
 | 输出 | 证明了什么 |
 |---|---|
-| `wrong_credential_rejected` | 开发版观察到了错误凭据被服务端拒绝 |
+| `wrong_credential_rejected` | 预发布版观察到了错误凭据被服务端拒绝 |
 | `correct_credential_roundtrip` | 正确凭据能让 TCP 测试数据完整返回 |
 | `udp_session_roundtrip` | UDP 会话完成了收发，目标能独立回复 |
 
@@ -78,7 +78,7 @@ cd "$HOME/maverick-practice" &&
 
 ## 第三步，练习交接和恢复
 
-两边都使用开发版时，可以在刚才的练习目录里完成一次交接。导出产生一份链接和一份私有凭据。先模拟导入，确认通过后再写文件。
+两边都使用预发布版时，可以在刚才的练习目录里完成一次交接。导出产生一份链接和一份私有凭据。先模拟导入，确认通过后再写文件。
 
 ```sh
 "$cli" config-uri export --portable --client client.generated.yaml \
@@ -95,7 +95,7 @@ cd "$HOME/maverick-practice" &&
 - 需要二维码时，将导出命令中的 `--output transfer.uri` 换成 `--qr`，同时换一个新的凭据文件名。请用可信的本地工具扫码，不要上传给在线解码网站。
 - 自定义证书信任文件需要单独交付。已修改本地监听、超时、连接上限、凭据轮换等高级设置时，保留原始私有 YAML。详见[便携交接规则](../CONFIG.md#portable-client-handoff)。
 
-预览旧版 v1 链接时，开发版会隐藏凭据编号、密钥和证书指纹。服务器地址和路径仍会显示，请勿公开预览截图。
+预览旧版 v1 链接时，预发布版会隐藏凭据编号、密钥和证书指纹。服务器地址和路径仍会显示，请勿公开预览截图。
 
 ## 如何判断一次连接是否成功
 
@@ -117,7 +117,7 @@ cd "$HOME/maverick-practice" &&
 | `target_timeout` | 代理握手已完成，但在剩余时间内没有收到目标连接确认。 |
 | `tcp.idle_timeouts` 增长 | 已接通的连接在设定时间内没有收发进展，由本机结束。 |
 | `tcp.*_admitted` 增长 | 已连上远端目标。再看 `flows_with_reply` 是否有返回数据。只上传的应用可能没有回复。 |
-| UDP 已排队但应用没有回应 | 依次看 `oversize`、`queue_full`、`session_limit`、`target_replies`、`delivered_to_socket`。排队成功只说明本机接受了数据。 |
+| UDP 已排队但应用没有回应 | 看 `ingress_queue_full` 判断本机入口是否已满，用 `session_queue_full` 查看隧道队列。两者之和为 `queue_full`。再查 `oversize`、`session_limit`、`target_replies`、`delivered_to_socket`。排队成功只说明本机接受了数据。 |
 | 换版本后失败 | 保留当前材料，使用另一个目录恢复同一套旧程序、旧配置和匹配的信任文件。再次检查配对和新连接。 |
 
 报告只用固定类别、计数和时间，分享前仍要检查使用量和时间信息。不要分享普通日志、二维码、完整配置、私有凭据或证书私钥。更多说明见[诊断字段](../CONFIG.md#local-connection-report)、[部署与恢复](DEPLOYMENT.md)和[本机验证数据](LOCAL_VALIDATION.md)。

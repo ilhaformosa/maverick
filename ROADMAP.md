@@ -1,9 +1,25 @@
 # Maverick Roadmap
 
-Date: 2026-12-11
+Date: 2026-12-12
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## Current order for local work after 1.3.3
+
+1. Measure equivalent workloads, delayed paths and shaping with the same
+   verified payloads. Keep the baseline binary separate from development.
+2. Address observed performance limits and inconsistent timeout, error,
+   diagnostic and configuration behavior. Keep selection rules predictable.
+3. Exercise local failures, recovery, sustained traffic and upgrade/restore
+   with isolated processes. Record the boundaries in [local validation](docs/LOCAL_VALIDATION.md).
+   Other devices and real-network qualification are unavailable.
+4. Simplify configuration handoff and local diagnosis, document the supported
+   SDK surface, and improve the repeatability of local development checks.
+
+Defer long-term product direction until the owner reviews these results.
+No deployment, public release, host networking changes, background scoring
+or live session migration are part of this work.
 
 ## Pin inventory and recovery after 1.3.2
 

@@ -372,14 +372,14 @@ fn transport_config(tls: SslContextBuilder, limits: Limits) -> Result<quiche::Co
     config.set_max_recv_udp_payload_size(MAX_UDP);
     config.set_max_send_udp_payload_size(MAX_UDP);
     config.enable_dgram(true, h3_channel::DATAGRAM_QUEUE, h3_channel::DATAGRAM_QUEUE);
-    // One default Maverick frame of stream credit avoids the measured 8 KiB
-    // flow-control bottleneck. Keep total receive credit bounded at 128 KiB.
+    // Keep the initial credit small. Let quiche grow it on active streams:
+    // a fixed 64 KiB cap stalls bulk transfers on delayed paths.
     config.set_initial_max_data(131_072);
     config.set_initial_max_stream_data_bidi_local(65_536);
     config.set_initial_max_stream_data_bidi_remote(65_536);
     config.set_initial_max_stream_data_uni(4_096);
-    config.set_max_connection_window(131_072);
-    config.set_max_stream_window(65_536);
+    config.set_max_connection_window(2 * 1024 * 1024);
+    config.set_max_stream_window(1024 * 1024);
     config.set_initial_max_streams_bidi(1);
     config.set_initial_max_streams_uni(3);
     config.set_disable_active_migration(true);

@@ -1,25 +1,23 @@
 #![forbid(unsafe_code)]
 
 mod check_config;
+mod local;
 
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use clap::{Parser, Subcommand};
-use maverick_client::{run_client, start_client};
-use maverick_core::config::ShapingConfig;
+use maverick_client::run_client;
 use maverick_core::config::{
-    ClientAdvancedConfig, ClientServerConfig, FallbackConfig, LocalConfig, LogConfig,
-    MaverickServerConfig, ServerAdvancedConfig, Socks5Config, TlsConfig, TlsFingerprintMode,
-    UserConfig,
+    ClientAdvancedConfig, ClientServerConfig, LocalConfig, LogConfig, Socks5Config,
+    TlsFingerprintMode,
 };
 use maverick_core::util::redact_id;
 use maverick_core::{
@@ -27,15 +25,13 @@ use maverick_core::{
     Mode, SecretString, ServerConfig, TunApplySafetyContext, TunApplySafetyDecision, TunRoute,
     TunRoutePlan, TunRuntimeAction, TunRuntimePlan, TunRuntimeRollbackAction,
 };
-use maverick_server::{run_server, start_server};
+use maverick_server::run_server;
 use qrcode::render::unicode;
 use qrcode::QrCode;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -225,18 +221,7 @@ enum Commands {
     /// Print version information.
     Version,
     /// Run a loopback-only direct TCP vs Maverick SOCKS relay micro-benchmark.
-    BenchLocal {
-        #[arg(long, default_value_t = 1024 * 1024)]
-        bytes: usize,
-        #[arg(long, default_value_t = 1)]
-        concurrency: usize,
-        #[arg(long, value_parser = ["auto", "stable", "private"], default_value = "auto")]
-        mode: String,
-        #[arg(long)]
-        client_shaping: bool,
-        #[arg(long)]
-        server_shaping: bool,
-    },
+    BenchLocal(local::Bench),
     /// Prove the real product path locally with correct and wrong credentials.
     UserSmoke {
         /// Test opt-in H3 TCP; requires a build with experimental-h3.
@@ -514,27 +499,8 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
-        Commands::BenchLocal {
-            bytes,
-            concurrency,
-            mode,
-            client_shaping,
-            server_shaping,
-        } => {
-            bench_local(
-                bytes,
-                concurrency,
-                parse_mode(&mode)?,
-                client_shaping,
-                server_shaping,
-                false,
-                false,
-            )
-            .await
-        }
-        Commands::UserSmoke { quiche_h3 } => {
-            bench_local(4096, 1, Mode::Auto, false, false, true, quiche_h3).await
-        }
+        Commands::BenchLocal(options) => local::run(options, false).await,
+        Commands::UserSmoke { quiche_h3 } => local::smoke(quiche_h3).await,
     }
 }
 
@@ -3254,320 +3220,10 @@ advanced:
     )
 }
 
-async fn check_udp_session(mut config: ClientConfig) -> Result<()> {
-    use maverick_client::connector::{Bytes, ProxyConnector, TargetAddr};
-    use maverick_core::config::UdpPolicy;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        config.advanced.udp_policy = Some(if config.advanced.quiche_h3 {
-            UdpPolicy::NativeRequired
-        } else {
-            UdpPolicy::AllowReliable
-        });
-        let connector = ProxyConnector::new(config)?;
-        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
-        let mut session = connector
-            .open_udp(
-                TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
-                target.local_addr()?.port(),
-            )
-            .await?;
-        let mut data = [0; 64];
-        let mut peer = None;
-        for _ in 0..2 {
-            anyhow::ensure!(
-                session.send(Bytes::from_static(b"udp-session-smoke"))?,
-                "UDP smoke packet not queued"
-            );
-            let (size, source) = target.recv_from(&mut data).await?;
-            anyhow::ensure!(
-                &data[..size] == b"udp-session-smoke",
-                "UDP smoke upload mismatch"
-            );
-            if let Some(peer) = peer {
-                anyhow::ensure!(peer == source, "UDP source port changed");
-            }
-            peer = Some(source);
-        }
-        for _ in 0..2 {
-            target
-                .send_to(
-                    b"independent-reply",
-                    peer.context("missing UDP smoke source")?,
-                )
-                .await?;
-            anyhow::ensure!(
-                session.recv().await?.as_ref() == b"independent-reply",
-                "UDP smoke response mismatch"
-            );
-        }
-        session.close().await?;
-        connector.close();
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("UDP session smoke timed out")?
-}
-
-async fn bench_local(
-    bytes: usize,
-    concurrency: usize,
-    mode: Mode,
-    client_shaping: bool,
-    server_shaping: bool,
-    verify_wrong_credential: bool,
-    quiche_h3: bool,
-) -> Result<()> {
-    anyhow::ensure!(
-        (1..=128).contains(&concurrency),
-        "concurrency must be between 1 and 128"
-    );
-    anyhow::ensure!(
-        !quiche_h3 || cfg!(feature = "experimental-h3"),
-        "--quiche-h3 requires a build with --features experimental-h3"
-    );
-    init_tracing("warn", false, false);
-    let echo_addr = start_echo_server().await?;
-    let direct = time_echo_roundtrip(echo_addr, bytes).await?;
-
-    let tmp = tempfile::tempdir()?;
-    let cert_path = tmp.path().join("cert.pem");
-    let key_path = tmp.path().join("key.pem");
-    let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
-    fs::write(&cert_path, certified.cert.pem())?;
-    write_private_file(&key_path, certified.signing_key.serialize_pem())?;
-    let public_dir = tmp.path().join("public");
-    fs::create_dir(&public_dir)?;
-    fs::write(
-        public_dir.join("index.html"),
-        "<html><body>Maverick</body></html>",
-    )?;
-
-    let secret = SecretString::generate();
-    let mut server_advanced = ServerAdvancedConfig {
-        quiche_h3,
-        ..ServerAdvancedConfig::default()
-    };
-    server_advanced.egress.allow_loopback = true;
-    if server_shaping {
-        server_advanced.shaping = ShapingConfig {
-            enabled: true,
-            ..ShapingConfig::default()
-        };
-    }
-    let server = start_server(ServerConfig {
-        version: 1,
-        listen: "127.0.0.1:0".parse()?,
-        tls: TlsConfig {
-            cert_path: cert_path.clone(),
-            key_path,
-        },
-        maverick: MaverickServerConfig {
-            tunnel_path: "/assets/upload".into(),
-            mode_default: mode,
-            replay_window_secs: 120,
-            replay_cache_entries_per_credential: 16_384,
-            replay_cache_max_credentials_per_shard: 1_024,
-            max_concurrent_flows_per_user: 128,
-        },
-        users: vec![UserConfig {
-            id: "u_bench".into(),
-            name: Some("bench".into()),
-            secret: secret.clone(),
-            enabled: true,
-            rate_limit: None,
-            max_concurrent_flows: None,
-            rotation: None,
-        }],
-        fallback: FallbackConfig::Static {
-            static_dir: public_dir,
-            index: "index.html".into(),
-        },
-        auth: Default::default(),
-        dns: None,
-        metrics: None,
-        log: LogConfig::default(),
-        advanced: server_advanced,
-    })
-    .await?;
-    let mut client_advanced = ClientAdvancedConfig {
-        quiche_h3,
-        ..ClientAdvancedConfig::default()
-    };
-    if client_shaping {
-        client_advanced.shaping = ShapingConfig {
-            enabled: true,
-            ..ShapingConfig::default()
-        };
-    }
-    let client_config = |credential: SecretString, advanced: ClientAdvancedConfig| ClientConfig {
-        version: 1,
-        mode,
-        local: LocalConfig {
-            socks5: Socks5Config {
-                listen: "127.0.0.1:0".parse().expect("valid loopback address"),
-            },
-            dns: None,
-            http_connect: None,
-        },
-        server: ClientServerConfig {
-            address: server.local_addr.to_string(),
-            server_name: "localhost".into(),
-            tunnel_path: "/assets/upload".into(),
-            credential_id: "u_bench".into(),
-            secret: credential,
-            ca_cert: Some(cert_path.clone()),
-            cert_pin: None,
-        },
-        auth: Default::default(),
-        log: LogConfig::default(),
-        advanced,
-    };
-
-    if verify_wrong_credential {
-        let wrong_client = start_client(client_config(
-            SecretString::generate(),
-            client_advanced.clone(),
-        ))
-        .await?;
-        let wrong_result = tokio::time::timeout(
-            Duration::from_secs(15),
-            time_socks_echo_roundtrip(wrong_client.local_addr, echo_addr, 32),
-        )
-        .await
-        .context("wrong-credential check timed out")?;
-        anyhow::ensure!(
-            wrong_result.is_err(),
-            "wrong credential unexpectedly established a proxy flow"
-        );
-        wrong_client.shutdown().await?;
-        println!("wrong_credential_rejected: PASS");
-    }
-
-    let tls_fingerprint = client_advanced.stealth.tls_fingerprint;
-    let udp_check_config = client_config(secret.clone(), client_advanced.clone());
-    let client = start_client(client_config(secret, client_advanced)).await?;
-
-    let proxied =
-        time_concurrent_socks_echo_roundtrips(client.local_addr, echo_addr, bytes, concurrency)
-            .await?;
-    println!("payload_bytes: {bytes}");
-    println!("concurrency: {concurrency}");
-    println!("mode: {}", mode_name(mode));
-    println!("client_shaping: {client_shaping}");
-    println!("server_shaping: {server_shaping}");
-    if !quiche_h3 {
-        println!("tls_fingerprint: {}", tls_fingerprint_name(tls_fingerprint));
-    }
-    println!(
-        "direct_tcp_roundtrip_ms: {:.3}",
-        direct.as_secs_f64() * 1000.0
-    );
-    println!(
-        "maverick_socks_roundtrip_ms: {:.3}",
-        proxied.as_secs_f64() * 1000.0
-    );
-    println!(
-        "overhead_ratio: {:.3}",
-        proxied.as_secs_f64() / direct.as_secs_f64().max(0.000_001)
-    );
-    println!(
-        "maverick_socks_avg_per_flow_ms: {:.3}",
-        (proxied.as_secs_f64() * 1000.0) / concurrency as f64
-    );
-    if verify_wrong_credential {
-        println!("carrier: {}", if quiche_h3 { "h3" } else { "h2" });
-        println!("correct_credential_roundtrip: PASS");
-        check_udp_session(udp_check_config).await?;
-        println!("udp_session_roundtrip: PASS");
-    }
-
-    client.shutdown().await?;
-    server.shutdown().await?;
-    Ok(())
-}
-
-async fn time_echo_roundtrip(addr: SocketAddr, bytes: usize) -> Result<std::time::Duration> {
-    time_echo_payload(TcpStream::connect(addr).await?, bytes).await
-}
-
-async fn time_socks_echo_roundtrip(
-    socks_addr: SocketAddr,
-    target_addr: SocketAddr,
-    bytes: usize,
-) -> Result<std::time::Duration> {
-    let mut stream = TcpStream::connect(socks_addr).await?;
-    stream.write_all(&[0x05, 1, 0x00]).await?;
-    let mut method_reply = [0u8; 2];
-    stream.read_exact(&mut method_reply).await?;
-    anyhow::ensure!(method_reply == [0x05, 0x00], "SOCKS method rejected");
-    let mut connect = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
-    connect.extend_from_slice(&target_addr.port().to_be_bytes());
-    stream.write_all(&connect).await?;
-    let mut connect_reply = [0u8; 10];
-    stream.read_exact(&mut connect_reply).await?;
-    anyhow::ensure!(connect_reply[1] == 0x00, "SOCKS connect failed");
-
-    time_echo_payload(stream, bytes).await
-}
-
-async fn time_echo_payload(mut stream: TcpStream, bytes: usize) -> Result<Duration> {
-    let payload = deterministic_payload(bytes);
-    let mut echoed = vec![0u8; bytes];
-    let (mut reader, mut writer) = stream.split();
-    let start = Instant::now();
-    tokio::try_join!(writer.write_all(&payload), reader.read_exact(&mut echoed))?;
-    anyhow::ensure!(echoed == payload, "echo mismatch");
-    Ok(start.elapsed())
-}
-
-async fn time_concurrent_socks_echo_roundtrips(
-    socks_addr: SocketAddr,
-    target_addr: SocketAddr,
-    bytes: usize,
-    concurrency: usize,
-) -> Result<std::time::Duration> {
-    let start = Instant::now();
-    let mut tasks = tokio::task::JoinSet::new();
-    for _ in 0..concurrency {
-        tasks.spawn(time_socks_echo_roundtrip(socks_addr, target_addr, bytes));
-    }
-    while let Some(result) = tasks.join_next().await {
-        result??;
-    }
-    Ok(start.elapsed())
-}
-
-fn deterministic_payload(bytes: usize) -> Vec<u8> {
-    (0..bytes).map(|idx| (idx % 251) as u8).collect()
-}
-
 fn cert_pin_from_pem(input: &[u8]) -> Result<String> {
     let cert = CertificateDer::from_pem_slice(input).context("parse certificate PEM")?;
     let digest = Sha256::digest(cert.as_ref());
     Ok(format!("sha256/{}", URL_SAFE_NO_PAD.encode(digest)))
-}
-
-async fn start_echo_server() -> Result<SocketAddr> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buf = [0u8; 16 * 1024];
-                loop {
-                    match stream.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            if stream.write_all(&buf[..n]).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-    Ok(addr)
 }
 
 #[cfg(test)]
@@ -3628,39 +3284,6 @@ mod tests {
         assert_eq!(config.version, 1);
         assert_eq!(maverick_core::PROTOCOL_VERSION, 1);
         assert!(config.local.dns.is_none());
-    }
-
-    #[test]
-    fn bench_local_parses_shaping_scenario_flags() {
-        let cli = Cli::try_parse_from([
-            "maverick",
-            "bench-local",
-            "--bytes",
-            "256",
-            "--concurrency",
-            "2",
-            "--mode",
-            "private",
-            "--client-shaping",
-            "--server-shaping",
-        ])
-        .unwrap();
-        match cli.command {
-            Commands::BenchLocal {
-                bytes,
-                concurrency,
-                mode,
-                client_shaping,
-                server_shaping,
-            } => {
-                assert_eq!(bytes, 256);
-                assert_eq!(concurrency, 2);
-                assert_eq!(mode, "private");
-                assert!(client_shaping);
-                assert!(server_shaping);
-            }
-            _ => panic!("expected bench-local command"),
-        }
     }
 
     #[test]

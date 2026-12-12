@@ -1,10 +1,22 @@
 # Maverick Status
 
-Date: 2026-12-11
+Date: 2026-12-12
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
+
+## Local development after 1.3.3
+
+The development CLI compares matched direct and SOCKS workloads. The smoke
+test checks that the server rejected a client hello. The QUIC receive window
+can grow on active connections. Opt-in H2 and H3 TCP uploads collect frames
+until the batch fills, the first frame's deadline arrives, or the application
+closes its upload. Shaping stays off by default.
+
+[Local evidence and limits](docs/LOCAL_VALIDATION.md). This work is
+experimental and unpublished. Hardware sleep, actual network transitions,
+real-network performance and field recovery remain unverified.
 
 ## Maverick 1.3.3
 

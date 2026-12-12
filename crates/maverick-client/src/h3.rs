@@ -8,7 +8,7 @@ use maverick_core::h3_channel::{self, FrameChannel, FrameReceiver, FrameSender};
 use maverick_core::padding::{RuntimeBatcher, RuntimeCoverTraffic, RuntimePadding};
 use maverick_core::{ClientConfig, Frame, FrameType};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -170,23 +170,12 @@ impl H3ClientTunnel {
             loop {
                 // Watch only while uploading: the driver also closes this
                 // sender after our FIN, while the response may still be live.
-                let count = tokio::select! {
+                let (frames, fin) = tokio::select! {
                     _ = sender.channel.closed() => bail!("H3 request transport closed"),
-                    count = read.read(&mut bytes) => count?,
+                    batch = crate::session::read_tcp_batch(&mut read, &mut bytes, &mut sender.batcher, flow_id, &activity) => batch?,
                 };
-                activity.send_replace(());
-                let frame = if count == 0 {
-                    Frame::new(FrameType::TcpFin, 0, flow_id, Bytes::new())
-                } else {
-                    Frame::new(
-                        FrameType::TcpData,
-                        0,
-                        flow_id,
-                        Bytes::copy_from_slice(&bytes[..count]),
-                    )
-                };
-                sender.send_frame(frame, count == 0).await?;
-                if count == 0 {
+                sender.send_batch(frames, fin).await?;
+                if fin {
                     return Ok::<_, anyhow::Error>(());
                 }
             }
@@ -259,6 +248,10 @@ impl H3Sender {
     pub(crate) async fn send_frame(&mut self, frame: Frame, end: bool) -> Result<()> {
         self.flow_id = frame.flow_id;
         let frames = prepare_outgoing_frames(frame, &mut self.batcher, &self.padding).await;
+        self.send_batch(frames, end).await
+    }
+
+    async fn send_batch(&mut self, frames: Vec<Frame>, end: bool) -> Result<()> {
         let last = frames.len().saturating_sub(1);
         timeout(self.stall_timeout, async {
             for (index, frame) in frames.into_iter().enumerate() {
@@ -427,6 +420,7 @@ mod tests {
     };
     use maverick_core::SecretString;
     use std::task::Poll;
+    use tokio::io::AsyncReadExt;
 
     fn tunnel(channel: FrameChannel) -> H3ClientTunnel {
         let shaping = ShapingConfig::default();

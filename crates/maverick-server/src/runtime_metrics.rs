@@ -6,6 +6,7 @@ use crate::relay;
 #[derive(Debug, Default)]
 pub(crate) struct ServerRuntimeMetrics {
     pub(crate) authenticated_sessions: AtomicU64,
+    pub(crate) rejected_client_hellos: AtomicU64,
     pub(crate) unauthenticated_rejections: AtomicU64,
     pub(crate) fallback_requests: AtomicU64,
     pub(crate) fallback_overload_rejections: AtomicU64,

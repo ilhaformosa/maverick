@@ -45,7 +45,7 @@ pub struct H2ClientTunnel {
     pub max_frame_size: usize,
     padding: RuntimePadding,
     cover_traffic: RuntimeCoverTraffic,
-    batcher: RuntimeBatcher,
+    pub(crate) batcher: RuntimeBatcher,
     send_stall_timeout: Duration,
     connection_lease: Option<crate::connection_manager::H2ConnectionLease>,
 }
@@ -113,8 +113,12 @@ impl H2Sender<'_> {
     }
 
     pub(crate) async fn send_frame(&mut self, frame: Frame, end_stream: bool) -> Result<()> {
+        let frames = prepare_outgoing_frames(frame, self.batcher, &self.padding).await;
+        self.send_batch(frames, end_stream).await
+    }
+
+    pub(crate) async fn send_batch(&mut self, frames: Vec<Frame>, end_stream: bool) -> Result<()> {
         let result = async {
-            let frames = prepare_outgoing_frames(frame, self.batcher, &self.padding).await;
             if let Some(activity) = self.activity {
                 activity.send_replace(());
             }

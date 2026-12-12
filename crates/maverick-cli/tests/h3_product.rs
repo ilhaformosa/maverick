@@ -26,6 +26,8 @@ const SOCKS_READY: &str = "Maverick SOCKS5 client listening";
 const HTTP_READY: &str = "Maverick HTTP CONNECT client listening";
 const METRICS_READY: &str = "Maverick local metrics listening";
 
+#[path = "support/delayed_path.rs"]
+mod delayed_path;
 #[path = "support/h3_generated_config.rs"]
 mod generated_config;
 #[path = "support/host_context.rs"]
@@ -937,10 +939,12 @@ async fn measured_flow(
             transfer(stream, upload, download)
                 .await
                 .context("proxy transfer")?;
-            Ok::<_, anyhow::Error>((connect_ms, data_started.elapsed().as_secs_f64()))
+            Ok::<_, anyhow::Error>((connect_ms, data_started))
         };
-        let (_, sample) = tokio::try_join!(origin, request)?;
-        Ok(sample)
+        // An upload can finish writing into local buffers before the origin
+        // receives its last byte. Include verification at both ends.
+        let (_, (connect_ms, data_started)) = tokio::try_join!(origin, request)?;
+        Ok((connect_ms, data_started.elapsed().as_secs_f64()))
     })
     .await
     .context("measured flow timed out")?

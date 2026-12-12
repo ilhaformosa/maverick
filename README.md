@@ -159,7 +159,13 @@ payload exchange and wrong-credential rejection. The result identifies
 `carrier: h2` or `carrier: h3`. Bare `user-smoke` and the default-build shell
 wrapper keep H2; a build without H3 rejects an explicit H3 request. Neither
 check uses a deployment configuration or establishes real-network usability.
-Printed timings are diagnostic, not performance pass criteria.
+The negative control requires a complete SOCKS failure reply and a rejection
+recorded at server authentication. A broken connection alone fails the check.
+
+Use `maverick bench-local --bytes 1048576 --concurrency 4 --rounds 5` to
+compare equal direct and proxied echo workloads. Add `--quiche-h3` for
+fixed H3 in a full build. See [timing definitions, delay experiments and
+local results](docs/LOCAL_VALIDATION.md).
 
 For normal development:
 

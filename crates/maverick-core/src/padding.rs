@@ -288,6 +288,13 @@ impl RuntimeBatcher {
         self.enabled
     }
 
+    /// Maximum additional data that still fits with its frame header.
+    pub fn remaining_payload(&self) -> usize {
+        self.bounds
+            .max_batch_bytes
+            .saturating_sub(self.pending_bytes + FRAME_HEADER_LEN)
+    }
+
     pub fn flush_delay(&self) -> Option<Duration> {
         (self.enabled && !self.pending.is_empty())
             .then(|| Duration::from_millis(self.bounds.max_delay_ms))

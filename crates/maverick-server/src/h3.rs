@@ -396,6 +396,7 @@ pub(super) async fn start(config: ServerConfig) -> Result<ServerHandle> {
         .map(TcpListener::local_addr)
         .transpose()?;
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let counters = Arc::clone(&server.state.metrics);
     let join = tokio::spawn(serve_listener(
         socket,
         tls,
@@ -406,6 +407,7 @@ pub(super) async fn start(config: ServerConfig) -> Result<ServerHandle> {
     Ok(ServerHandle {
         local_addr,
         metrics_addr,
+        counters,
         shutdown: Some(shutdown_tx),
         join,
     })
@@ -425,6 +427,7 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let (h2_stop, h2_rx) = oneshot::channel();
     let (h3_stop, h3_rx) = oneshot::channel();
+    let counters = Arc::clone(&state.metrics);
     let join = tokio::spawn(async move {
         let h3 = serve_listener(
             udp,
@@ -461,6 +464,7 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
     Ok(ServerHandle {
         local_addr,
         metrics_addr,
+        counters,
         shutdown: Some(shutdown_tx),
         join,
     })

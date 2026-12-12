@@ -77,10 +77,7 @@ pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -
         "h2_legacy_admitted":stats.udp_h2_legacy,
         "h2_reliable_admitted":stats.udp_h2_reliable,
         "h3_native_admitted":stats.udp_h3_native,
-        "last_session_carrier":stats.last_udp_carrier.map(|v|match v {
-            UdpCarrier::H2Reliable => "h2_reliable",
-            UdpCarrier::H3Native => "h3_native",
-        }),
+        "last_session_carrier":stats.last_udp_carrier.map(UdpCarrier::as_str),
         "open_failures":stats.udp_open_failures,
         "last_failure":stats.last_udp_failure.map(OpenFailure::as_str),
         "received":udp.received, "queued":udp.queued,

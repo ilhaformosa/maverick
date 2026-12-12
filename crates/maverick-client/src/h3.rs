@@ -352,24 +352,13 @@ impl NativeUdpAssociation {
         .encode()?;
         let frame = Frame::new(FrameType::OpenUdp, 1, sender.flow_id, payload);
         sender.send_frame(frame, false).await?;
-        let ack = h3_channel::read_frame(&mut receiver, sender.max_frame_size)
-            .await?
-            .context("native UDP admission closed")?;
-        if ack.frame_type == FrameType::Error {
-            return Err(OpenFailure::remote(&ack.payload).into());
-        }
-        anyhow::ensure!(
-            ack.frame_type == FrameType::WindowUpdate
-                && ack.flags == 1
-                && ack.flow_id == sender.flow_id
-                && ack.payload.len() == 2,
-            "native UDP admission rejected"
-        );
-        let max_payload = usize::from(u16::from_be_bytes([ack.payload[0], ack.payload[1]]));
-        anyhow::ensure!(
-            max_payload > 0 && max_payload <= h3_channel::MAX_NATIVE_UDP_PAYLOAD,
-            "invalid native UDP payload limit"
-        );
+        let ack = h3_channel::read_frame(&mut receiver, sender.max_frame_size).await?;
+        let max_payload = crate::udp_session::admitted_payload(
+            ack,
+            1,
+            sender.flow_id,
+            h3_channel::MAX_NATIVE_UDP_PAYLOAD,
+        )?;
         datagrams.enable();
         Ok(Self {
             sender,

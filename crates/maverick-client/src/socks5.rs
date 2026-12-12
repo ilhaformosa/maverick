@@ -15,7 +15,6 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::transport::{TransportKind, UdpRoute};
-use crate::udp_session::UdpCarrier;
 use crate::ClientTunnelPool;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -470,10 +469,7 @@ async fn serve_session_udp_associate(
                             )
                             .await
                             .inspect_err(|_| observation.open_failed())?;
-                            observation.admitted(match association.carrier() {
-                                UdpCarrier::H2Reliable => "h2_reliable",
-                                UdpCarrier::H3Native => "h3_native",
-                            });
+                            observation.admitted(association.carrier().as_str());
                             loop {
                                 tokio::select! {
                                     packet = incoming.recv() => {

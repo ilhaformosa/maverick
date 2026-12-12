@@ -25,16 +25,14 @@ pub struct ProxyConnector {
 impl ProxyConnector {
     pub fn new(config: ClientConfig) -> Result<Self> {
         config.validate()?;
-        tokio::runtime::Handle::try_current().context("ProxyConnector requires a Tokio runtime")?;
-        #[cfg(not(feature = "experimental-h3"))]
-        anyhow::ensure!(
-            !config.advanced.quiche_h3 && !config.advanced.auto_h3,
-            "H3 requires the experimental-h3 client build feature"
-        );
-        anyhow::ensure!(
-            !config.advanced.experimental_tun,
-            "ProxyConnector does not start TUN"
-        );
+        tokio::runtime::Handle::try_current()
+            .context(OpenFailure::Config)
+            .context("ProxyConnector requires a Tokio runtime")?;
+        if config.advanced.experimental_tun {
+            return Err(anyhow::Error::new(OpenFailure::Unsupported)
+                .context("ProxyConnector does not start TUN"));
+        }
+        crate::check_runtime_support(&config).context(OpenFailure::Unsupported)?;
         Ok(Self {
             flows: Arc::new(Semaphore::new(
                 config.advanced.max_concurrent_flows as usize,
@@ -44,10 +42,16 @@ impl ProxyConnector {
     }
 
     fn permit(&self) -> Result<OwnedSemaphorePermit> {
+        use tokio::sync::TryAcquireError;
         Arc::clone(&self.flows)
             .try_acquire_owned()
-            .context(OpenFailure::LocalCapacity)
-            .context("connector closed or flow limit reached")
+            .map_err(|e| match e {
+                TryAcquireError::Closed => {
+                    anyhow::Error::new(OpenFailure::Closed).context("connector closed")
+                }
+                TryAcquireError::NoPermits => anyhow::Error::new(OpenFailure::LocalCapacity)
+                    .context("connector flow limit reached"),
+            })
     }
 
     /// Verifies TLS/authentication and waits for remote target admission before returning.

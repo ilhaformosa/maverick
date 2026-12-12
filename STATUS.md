@@ -23,6 +23,9 @@ SDK-only packet runtime requests. The packet adapter rejects explicit UDP
 policies before starting. The CLI can explain privacy boundaries and write
 an optional local report. The SDK exposes admission and reply counts
 separately from startup. [Diagnostics](CONFIG.md#local-connection-report).
+The [connector compatibility boundary](docs/INTEGRATION.md#connector-compatibility-boundary)
+covers the Rust calls used to open, observe and close TCP and UDP sessions.
+Closed connectors and full local flow slots have distinct error categories.
 
 Shorter version 1 templates retain the previous settings in seven generated
 cases. [Portable handoff](CONFIG.md#portable-client-handoff) supports automatic,

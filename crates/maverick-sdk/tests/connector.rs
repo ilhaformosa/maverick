@@ -206,13 +206,15 @@ async fn tcp_matrix(protected: bool, carrier: u8) -> Result<()> {
             )
             .await?;
         connector.close();
-        ensure!(connector
+        let closed = connector
             .connect_tcp(
                 TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
-                target.local_addr()?.port()
+                target.local_addr()?.port(),
             )
             .await
-            .is_err());
+            .err()
+            .context("session admitted after close")?;
+        ensure!(OpenFailure::classify(&closed) == OpenFailure::Closed);
         transfer(session, &target, false).await?;
         fixture.server.shutdown().await?;
         Ok::<_, anyhow::Error>(())
@@ -353,6 +355,31 @@ fn connector_requires_runtime_without_spawning_or_binding() -> Result<()> {
         .err()
         .context("connector unexpectedly constructed without runtime")?;
     ensure!(error.to_string().contains("Tokio runtime"));
+    ensure!(OpenFailure::classify(&error) == OpenFailure::Config);
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_udp_policy_is_a_local_configuration_error() -> Result<()> {
+    let unused = TcpListener::bind("127.0.0.1:0").await?;
+    let config = client_config_builder()
+        .server_address(unused.local_addr()?.to_string())
+        .server_name("localhost")
+        .credential("sdk-test", SecretString::generate())
+        .build()?;
+    let proxy = ProxyConnector::new(config)?;
+    let error = proxy
+        .open_udp(
+            TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+            unused.local_addr()?.port(),
+        )
+        .await
+        .err()
+        .context("missing policy was accepted")?;
+    ensure!(OpenFailure::classify(&error) == OpenFailure::Config);
+    ensure!(proxy.connection_snapshot() == ConnectionSnapshot::default());
+    ensure!(proxy.h2_pool_snapshot().connections_created == 0);
+    proxy.close();
     Ok(())
 }
 

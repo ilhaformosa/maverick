@@ -4,7 +4,8 @@ use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use maverick_sdk::{
     client_config_builder, server_config_builder, Bytes, ClientAdvancedConfig, ClientAuthConfig,
-    MaverickServer, ProxyConnector, SecretString, ServerAdvancedConfig, TargetAddr, UdpPolicy,
+    MaverickServer, OpenFailure, ProxyConnector, SecretString, ServerAdvancedConfig, TargetAddr,
+    UdpPolicy,
 };
 use sha2::{Digest, Sha256};
 use std::{net::Ipv4Addr, time::Duration};
@@ -99,11 +100,18 @@ async fn main() -> Result<()> {
     .await
     .context("loopback example timed out")
     .and_then(|result| result);
+    let stats = proxy.connection_snapshot();
     // Sessions/futures belong to the consumer and have ended before this close.
     proxy.close();
     let stopped = server.shutdown().await;
     result?;
     stopped?;
+    ensure!(stats.tcp_with_reply == 1 && stats.udp_h2_reliable + stats.udp_h3_native == 1);
+    println!(
+        "TCP flows with reply: {}, persistent UDP sessions: {}",
+        stats.tcp_with_reply,
+        stats.udp_h2_reliable + stats.udp_h3_native
+    );
     println!("SDK loopback OK ({carrier}, {policy:?}); no field connectivity claim");
     Ok(())
 }
@@ -115,8 +123,9 @@ async fn tcp(proxy: &ProxyConnector) -> Result<()> {
             TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
             target.local_addr()?.port(),
         )
-        .await?;
-    println!("TCP admitted via {:?}", session.carrier());
+        .await
+        .map_err(|err| OpenFailure::classify(&err))?;
+    println!("TCP admitted via {}", session.carrier().as_str());
     // The caller can supply any AsyncRead + AsyncWrite stream. A duplex pair
     // stands in for the embedding application's accepted connection here.
     let (mut app, input) = tokio::io::duplex(64);
@@ -148,10 +157,11 @@ async fn udp(proxy: &ProxyConnector) -> Result<()> {
             TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
             target.local_addr()?.port(),
         )
-        .await?;
+        .await
+        .map_err(|err| OpenFailure::classify(&err))?;
     println!(
-        "UDP admitted via {:?}, payload limit {} bytes",
-        session.carrier(),
+        "UDP admitted via {}, payload limit {} bytes",
+        session.carrier().as_str(),
         session.max_payload()
     );
     // Queue two messages without waiting for replies. true means queued only.

@@ -7,6 +7,34 @@ interoperability on real networks remains unverified for 1.3.3.
 
 ## Use the Rust SDK
 
+### Connector compatibility boundary
+
+For new integrations, depend only on `maverick_sdk` for Maverick types.
+The following is the supported Rust source surface for the development
+line. Preserve these call patterns across patch changes. Pin a reviewed
+revision and compile the application with its own lockfile before upgrading.
+
+| Task | Supported calls and types |
+|---|---|
+| Read the operator's v1 YAML | `client_config_from_yaml` returning `ClientConfig` |
+| Reuse one connection pool | `ProxyConnector::new` inside Tokio, then `close` to stop new opens |
+| Relay one TCP connection | `connect_tcp(TargetAddr, port)`, `TcpSession::carrier` and `relay` |
+| Open a fixed-target UDP session | Set `UdpPolicy`, call `open_udp(TargetAddr, port)`, then `carrier`, `max_payload`, `send(Bytes)`, `recv` and `close` on `UdpSession` |
+| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. Development builds provide `as_str()` for both. |
+| Classify and count | Development builds provide `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
+
+Keep a wildcard when matching non-exhaustive error categories. Read the
+snapshot fields you need. It can gain fields. Use safe labels for reporting.
+Limit handling, retries and user messages are application decisions. Never
+automatically resend application data because the caller missed a reply.
+
+This boundary covers Rust source calls. It does not freeze a binary ABI,
+error prose, the shape of configuration struct literals, internal connection
+pool counters, helper IPC, experimental packet adapters or OS credential
+backends. Existing public entry points remain available. Changes to the
+supported calls need a documented migration and consumer check. The
+development additions above are absent from the 1.3.3 tag.
+
 ### Run a complete consumer first
 
 From a checkout containing the integration companion, run the
@@ -240,7 +268,8 @@ parsing or sharing error strings. The enum is non-exhaustive.
 | Label | Interpretation |
 |---|---|
 | `config`, `unsupported` | Check local policy and compiled or authenticated peer capabilities. |
-| `local_capacity`, `remote_capacity` | The connector is closed or local slots are occupied, or the peer reported its flow limit. |
+| `local_capacity`, `remote_capacity` | Local slots are occupied or the peer reported its flow limit. |
+| `closed` | The connector has stopped accepting new opens. Existing sessions remain caller-owned. |
 | `network`, `tls`, `handshake` | Transport failed, TLS setup or verification failed, or the proxy handshake did not complete. A handshake failure alone does not identify a bad password. |
 | `proxy_timeout`, `target_timeout` | Setup budget expired before tunnel establishment or while waiting for TCP target admission. |
 | `target_connect` | The peer reported that the target connection failed. This can include name resolution and policy decisions. |

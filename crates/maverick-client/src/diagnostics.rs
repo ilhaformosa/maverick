@@ -15,6 +15,7 @@ use maverick_core::frame::ErrorCode;
 pub enum OpenFailure {
     Config,
     LocalCapacity,
+    Closed,
     Network,
     Tls,
     Handshake,
@@ -62,6 +63,7 @@ impl OpenFailure {
         match self {
             Self::Config => "config",
             Self::LocalCapacity => "local_capacity",
+            Self::Closed => "closed",
             Self::Network => "network",
             Self::Tls => "tls",
             Self::Handshake => "handshake",

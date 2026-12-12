@@ -1,4 +1,14 @@
 //! Embedded Maverick runtime API.
+//!
+//! The supported connector surface starts with [client_config_from_yaml]
+//! and [ProxyConnector]. For TCP, inspect [TcpSession::carrier] and hand
+//! caller-owned I/O to [TcpSession::relay]. For persistent UDP, set an
+//! explicit [UdpPolicy] and use [ProxyConnector::open_udp]. A queued send
+//! does not establish delivery. Use [OpenFailure::classify] for session
+//! setup errors and [ProxyConnector::connection_snapshot] for observations.
+//! Close sessions before [ProxyConnector::close] when stopping an application.
+//! Packet runtime, platform helpers and experimental features have separate
+//! support boundaries. Pin the same source revision as the application CLI.
 
 #![forbid(unsafe_code)]
 

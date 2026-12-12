@@ -288,3 +288,23 @@ the first insert median was 22.2 µs before and 20.8 µs after. The window,
 per-credential limits, per-shard limits and duplicate checks are unchanged.
 Small differences at low rates can reflect timer granularity. These bursts
 do not measure real arrival rates, TLS or complete connection latency.
+
+## Independent SDK consumer
+
+A separate Cargo workspace used the source of
+[`connector_loopback`](../crates/maverick-sdk/examples/connector_loopback.rs)
+as its application. Its only direct Maverick dependency was the SDK path.
+It had its own lockfile, with all dependency versions drawn from the source
+lockfile. Seven offline runs completed TCP and UDP transfers, including a
+reply after upload shutdown and multiple UDP replies. Each observed one
+TCP flow with reply and one persistent UDP session before shutdown.
+
+| Build | Cases |
+|---|---|
+| No default features | H2 with reliable UDP |
+| Browser TLS | H2 with reliable UDP |
+| Full H3 | H2 with reliable UDP, fixed H3 with each policy, automatic with each policy |
+
+This checks that the example works with a separate dependency graph. It
+does not demonstrate integration into a third-party product. The long-lived
+contract is limited to the [connector surface](INTEGRATION.md#connector-compatibility-boundary).

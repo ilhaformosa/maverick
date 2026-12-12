@@ -197,25 +197,27 @@ mod tests {
     #[test]
     fn repeated_cutoff_preserves_replay_and_capacity_checks() {
         let mut cache = ReplayCache::new(10, 2, 1);
-        cache.check_and_insert("a", [1; 32], 90, 100).unwrap();
-        assert!(cache.check_and_insert("a", [1; 32], 100, 100).is_err());
-        cache.check_and_insert("a", [2; 32], 110, 100).unwrap();
-        assert!(cache.check_and_insert("a", [3; 32], 100, 100).is_err());
-        assert!(cache.check_and_insert("b", [3; 32], 100, 100).is_err());
-        cache.check_and_insert("a", [3; 32], 101, 101).unwrap();
+        let [oldest, newest, next, other]: [[u8; 32]; 4] = rand::random();
+        cache.check_and_insert("a", oldest, 90, 100).unwrap();
+        assert!(cache.check_and_insert("a", oldest, 100, 100).is_err());
+        cache.check_and_insert("a", newest, 110, 100).unwrap();
+        assert!(cache.check_and_insert("a", next, 100, 100).is_err());
+        assert!(cache.check_and_insert("b", next, 100, 100).is_err());
+        cache.check_and_insert("a", next, 101, 101).unwrap();
         assert_eq!(cache.len(), 2);
-        cache.check_and_insert("b", [4; 32], 121, 121).unwrap();
+        cache.check_and_insert("b", other, 121, 121).unwrap();
         assert_eq!(cache.len(), 1);
     }
 
     #[test]
     fn earlier_clock_can_admit_an_older_timestamp_until_the_clock_returns() {
         let mut cache = ReplayCache::new(10, 2, 1);
-        cache.check_and_insert("a", [1; 32], 100, 100).unwrap();
-        cache.check_and_insert("a", [2; 32], 89, 99).unwrap();
+        let [current, earlier, next]: [[u8; 32]; 3] = rand::random();
+        cache.check_and_insert("a", current, 100, 100).unwrap();
+        cache.check_and_insert("a", earlier, 89, 99).unwrap();
         cache.cleanup(100);
         assert_eq!(cache.len(), 1);
-        assert!(cache.check_and_insert("a", [1; 32], 100, 100).is_err());
-        cache.check_and_insert("a", [3; 32], 100, 100).unwrap();
+        assert!(cache.check_and_insert("a", current, 100, 100).is_err());
+        cache.check_and_insert("a", next, 100, 100).unwrap();
     }
 }

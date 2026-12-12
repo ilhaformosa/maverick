@@ -2,6 +2,7 @@
 //! Time is synthetic and bursts are back to back. No network or real secrets.
 use anyhow::{ensure, Result};
 use maverick_core::replay::ReplayCache;
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Instant};
 use tokio::{sync::Mutex, task::JoinSet};
 
@@ -31,9 +32,12 @@ async fn replay_shard_cost() -> Result<()> {
                 tasks.spawn(async move {
                     let mut samples = Vec::with_capacity(per_second / workers);
                     for index in (worker..per_second).step_by(workers) {
-                        let mut nonce = [0u8; 32];
-                        nonce[..8].copy_from_slice(&second.to_le_bytes());
-                        nonce[8..16].copy_from_slice(&(index as u64).to_le_bytes());
+                        // Derive a distinct synthetic key outside the timed region.
+                        let nonce = Sha256::new()
+                            .chain_update(second.to_le_bytes())
+                            .chain_update((index as u64).to_le_bytes())
+                            .finalize()
+                            .into();
                         let before = Instant::now();
                         let mut guard = shared.lock().await;
                         let got = Instant::now();

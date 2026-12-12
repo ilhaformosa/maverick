@@ -470,22 +470,14 @@ fn print_config_uri_import_summary(profile: &ProfileUri, output: Option<&Path>) 
     println!("server_name: {}", profile.server_name);
     println!("tunnel_path: {}", profile.tunnel_path);
     println!("mode: {}", mode_name(profile.mode));
-    println!(
-        "credential_id: {}",
-        profile.credential_id.as_deref().unwrap_or("[MISSING]")
-    );
-    println!(
-        "secret: {}",
-        if profile.secret.is_some() {
-            "[REDACTED]"
-        } else {
-            "[MISSING]"
-        }
-    );
-    println!(
-        "cert_pin: {}",
-        profile.cert_pin.as_deref().unwrap_or("[MISSING]")
-    );
+    for (field, present) in [
+        ("credential_id", profile.credential_id.is_some()),
+        ("secret", profile.secret.is_some()),
+        ("cert_pin", profile.cert_pin.is_some()),
+    ] {
+        let status = if present { "[REDACTED]" } else { "[MISSING]" };
+        println!("{field}: {status}");
+    }
     println!("experimental_h3: {}", profile.experimental_h3);
     println!("experimental_ech: {}", profile.experimental_ech);
     println!("experimental_tun: {}", profile.experimental_tun);

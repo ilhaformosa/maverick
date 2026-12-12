@@ -1780,17 +1780,23 @@ async fn profile_import_preview_checks_the_requested_output() -> Result<()> {
     let work = dir.path();
     let base = "maverick://profile/v1?server=example.invalid%3A443&name=example.invalid&path=%2Fexample&mode=auto";
     let secret = SecretString::generate();
+    let pin = "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let complete = format!(
-        "{base}&credential_id=test-user&secret={}",
+        "{base}&credential_id=test-user&secret={}&cert_pin={pin}",
         secret.expose_secret()
     );
     let no_secret = format!("{base}&credential_id=test-user");
     let no_id = format!("{base}&secret={}", secret.expose_secret());
     let args = ["config-uri", "import", "--uri", "-"];
     let inspect = cli(work, &args, Some(no_secret.as_bytes())).await?;
+    let summary = String::from_utf8(inspect.stdout)?;
     ensure!(
         inspect.status.success()
-            && String::from_utf8(inspect.stdout)?.contains("secret: [MISSING]")
+            && inspect.stderr.is_empty()
+            && summary.contains("credential_id: [REDACTED]")
+            && summary.contains("secret: [MISSING]")
+            && summary.contains("cert_pin: [MISSING]")
+            && !summary.contains("test-user")
     );
     private_file(&work.join("occupied.yaml"), "keep")?;
     #[cfg(unix)]
@@ -1823,6 +1829,11 @@ async fn profile_import_preview_checks_the_requested_output() -> Result<()> {
     ensure!(out.status.success() && out.stderr.is_empty() && !work.join("new.yaml").exists());
     ensure!(
         report.contains("configuration: valid for import")
+            && report.contains("credential_id: [REDACTED]")
+            && report.contains("secret: [REDACTED]")
+            && report.contains("cert_pin: [REDACTED]")
+            && !report.contains("test-user")
+            && !report.contains(pin)
             && !report.contains(secret.expose_secret())
     );
     preview.pop();
@@ -1832,6 +1843,7 @@ async fn profile_import_preview_checks_the_requested_output() -> Result<()> {
         .success());
     let cfg = ClientConfig::from_yaml_str(&fs::read_to_string(work.join("new.yaml"))?)?;
     ensure!(cfg.server.secret == secret);
+    ensure!(cfg.server.credential_id == "test-user" && cfg.server.cert_pin.as_deref() == Some(pin));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

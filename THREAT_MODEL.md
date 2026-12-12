@@ -38,9 +38,9 @@ On the direct path, Maverick is intended to provide:
 An authorized Cloudflare-fronted evaluation may run only with Cloudflare Full
 (strict), or equivalent origin-authenticated TLS, and H2-to-origin. It then uses
 one encrypted connection from the client to Cloudflare and another from
-Cloudflare to the origin. It is not end-to-end encrypted against Cloudflare:
-the provider can observe Maverick authentication and tunnel payload before
-forwarding it.
+Cloudflare to the origin. With only these two TLS connections the provider
+can observe Maverick authentication and tunnel payloads. The optional
+inner TLS layer described below changes this trust boundary.
 
 The quiche H3 TCP/native UDP source path uses the same credential and target
 policy, verified certificates and TLS exporter binding. The 1.2.0 packages
@@ -90,10 +90,12 @@ The client trusts the local user, the configured server, and its configured TLS
 roots or certificate pin. The server trusts its local certificate/key files,
 configured users, fallback content, and egress policy.
 
-For an authorized owner-only provider-fronted evaluation, Cloudflare becomes a
-trusted party that can observe Maverick authentication and tunnel payload. The
-owner's exact acceptance period and operational boundary are recorded in
-`STATUS.md`; this threat model does not create or extend that authorization.
+In the legacy provider-terminated configuration, the provider can observe
+Maverick authentication and tunnel payloads. With [origin-pinned inner
+TLS](#origin-pinned-intermediary-protection), the provider still sees
+connection metadata and can interrupt service. See [who can see
+what](README.md#who-can-see-what). Any provider evaluation requires
+separate owner authorization as described in [STATUS.md](STATUS.md).
 
 ## Safety Boundary
 

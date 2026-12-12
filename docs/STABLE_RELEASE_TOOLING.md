@@ -5,6 +5,29 @@ This task prepares and independently reviews release tooling with local/CI
 verification. It does not authorize field use, deployment, a release tag, a
 GitHub Release, or setting a publication approval.
 
+## Offline development after 1.3.3
+
+Keep new local builds with the same version string out of the download
+directory. Set `MAVERICK_PILOT_DIST_DIR` to an absolute path for a new
+private staging directory when running `scripts/build-pilot.sh`. The default
+remains `dist/`. Identify each build by its full Git revision, target and
+archive hash. Never treat a local rebuild as a published archive.
+
+The [download check](DEPLOYMENT.md#check-downloaded-files-before-extraction)
+and the native recovery matrix share the archive digests for 1.3.2 and
+1.3.3. To prepare a new record, compare all six published files to the
+qualified run first. Verify the two archives and locked inventories.
+Generate the matching unsigned manifest with
+`scripts/pq-release-manifest.sh create "$version" "$commit" "$assets"`.
+Review it separately before adding that release to the recovery matrix.
+
+The next full native matrix contains thirteen published baselines from
+1.2.0 to 1.2.8 and 1.3.0 to 1.3.3, thirty cases per baseline and platform.
+The latest baseline additionally checks starter settings for parity.
+Use `scripts/test-stable-patch-interop.sh OLD_ARCHIVE NEW_ARCHIVE` for
+one local pair. The `--all-published` option downloads historical packages.
+An individual local comparison is a subset of the release checks.
+
 ## Stable patch 1.2.3
 
 Both native jobs run the CLI configuration tests against the executable

@@ -34,6 +34,55 @@ pub enum TransportKind {
     H3,
 }
 
+impl TransportKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::H2 => "h2",
+            Self::H3 => "h3",
+            Self::CloudflareWs => "websocket",
+        }
+    }
+}
+
+/// Permitted UDP carriers for a validated client, before any network I/O.
+/// This is independent of the carrier a particular session eventually uses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UdpRoute {
+    Unsupported,
+    H2Legacy,
+    H2Reliable,
+    H3Native,
+    PreferNative,
+}
+
+impl UdpRoute {
+    pub fn configured(config: &ClientConfig) -> Self {
+        use maverick_core::config::UdpPolicy;
+        let advanced = &config.advanced;
+        match default_transport_kind(config) {
+            TransportKind::CloudflareWs => Self::Unsupported,
+            TransportKind::H2 if advanced.udp_policy.is_none() => Self::H2Legacy,
+            TransportKind::H2 => Self::H2Reliable,
+            TransportKind::H3
+                if advanced.auto_h3 && advanced.udp_policy == Some(UdpPolicy::AllowReliable) =>
+            {
+                Self::PreferNative
+            }
+            TransportKind::H3 => Self::H3Native,
+        }
+    }
+
+    pub fn allowed(self) -> &'static str {
+        match self {
+            Self::Unsupported => "none",
+            Self::H2Legacy => "h2_legacy",
+            Self::H2Reliable => "h2_reliable",
+            Self::H3Native => "h3_native",
+            Self::PreferNative => "h3_native,h2_reliable",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DefaultTransportProvenance {
     ProjectedV2Policy,
@@ -120,6 +169,8 @@ fn legacy_default_transport_kind(config: &ClientConfig) -> TransportKind {
     TransportKind::H2
 }
 
+/// Compatibility view of the configured preference only. For actual
+/// admissions and replies use ClientHandle::connection_snapshot.
 pub fn transport_debug_snapshot(config: &ClientConfig) -> GuiTransportDebugSnapshot {
     if config.version == 1 && config.advanced.experimental_h3 {
         return GuiTransportDebugSnapshot::new(GuiTransportCarrier::H2, false, false);

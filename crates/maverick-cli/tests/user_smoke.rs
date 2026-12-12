@@ -53,6 +53,63 @@ async fn default_user_smoke_remains_h2() -> Result<()> {
     assert_success(user_smoke(&[]).await?, "carrier: h2")
 }
 
+#[tokio::test]
+async fn bench_compares_matched_verified_flows() -> Result<()> {
+    for (bytes, h3) in [("1", false), ("16385", cfg!(feature = "experimental-h3"))] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_maverick"));
+        command.args([
+            "bench-local",
+            "--rounds",
+            "2",
+            "--concurrency",
+            "3",
+            "--bytes",
+            bytes,
+        ]);
+        if h3 {
+            command.arg("--quiche-h3");
+        }
+        let output = timeout(
+            Duration::from_secs(30),
+            command.env_remove("RUST_LOG").kill_on_drop(true).output(),
+        )
+        .await??;
+        ensure!(
+            output.status.success(),
+            "benchmark failed: {}",
+            output.status
+        );
+        let report = String::from_utf8(output.stdout)?;
+        ensure!(report.contains(if h3 { "carrier: h3" } else { "carrier: h2" }));
+        for path in ["direct", "socks"] {
+            ensure!(report.contains(&format!("{path}_successful_flows: 6")));
+            ensure!(report.contains(&format!("{path}_failed_flows: 0")));
+            for statistic in ["connect", "first_byte", "transfer", "total"] {
+                let prefix = format!("{path}_{statistic}_ms: ");
+                let row = report
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&prefix))
+                    .context("missing distribution")?;
+                let mut fields = row.split_whitespace();
+                let mut value = |name: &str| -> Result<f64> {
+                    let ms = fields
+                        .next()
+                        .and_then(|f| f.strip_prefix(name))
+                        .context("missing field")?
+                        .parse::<f64>()?;
+                    ensure!(ms.is_finite() && ms >= 0.0);
+                    Ok(ms)
+                };
+                value("mean=")?;
+                let (p50, p95, p99) = (value("p50=")?, value("p95=")?, value("p99=")?);
+                ensure!(p50 <= p95 && p95 <= p99);
+            }
+        }
+        ensure!(!report.contains("overhead_ratio") && !report.contains("avg_per_flow"));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "experimental-h3")]
 #[tokio::test]
 async fn explicit_user_smoke_uses_h3() -> Result<()> {

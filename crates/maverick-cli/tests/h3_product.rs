@@ -25,11 +25,21 @@ const H2_SERVER_READY: &str = "Maverick server listening";
 const SOCKS_READY: &str = "Maverick SOCKS5 client listening";
 const HTTP_READY: &str = "Maverick HTTP CONNECT client listening";
 const METRICS_READY: &str = "Maverick local metrics listening";
+// The current validation budget covers all stages of one run together.
+const VALIDATION_LIMIT: Duration = Duration::from_secs(3_600);
 
+#[path = "support/bulk.rs"]
+mod bulk;
+#[path = "support/client_report.rs"]
+mod client_report;
+#[path = "support/delayed_path.rs"]
+mod delayed_path;
 #[path = "support/h3_generated_config.rs"]
 mod generated_config;
 #[path = "support/host_context.rs"]
 mod host_context;
+#[path = "support/mixed_load.rs"]
+mod mixed_load;
 #[path = "../../maverick-tests/tests/support/port_guard.rs"]
 mod port_guard;
 #[path = "support/h3_resilience.rs"]
@@ -47,7 +57,7 @@ fn tested_cli() -> std::ffi::OsString {
 struct Cli {
     child: Child,
     readiness: mpsc::Receiver<(&'static str, SocketAddr)>,
-    reader: Option<JoinHandle<()>>,
+    reader: Option<JoinHandle<Option<u64>>>,
 }
 
 impl Cli {
@@ -92,9 +102,15 @@ impl Cli {
         };
         let pid = process.child.id();
         process.reader = Some(std::thread::spawn(move || {
-            // Never retain raw logs: emit only known static failure labels and
-            // readiness addresses, without credentials, paths or peer details.
+            // Keep only known events, a numeric pool counter and readiness
+            // addresses, without credentials, paths or peer details.
+            let mut reused = None;
             for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
+                if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
+                    reused = summary
+                        .split_whitespace()
+                        .find_map(|field| field.strip_prefix("streams_reused=")?.parse().ok());
+                }
                 if let (Some(events), Some((_, event))) =
                     (&events, line.split_once("SOCKS UDP session="))
                 {
@@ -141,21 +157,27 @@ impl Cli {
                             .collect();
                         if let Ok(address) = address.parse() {
                             if send.blocking_send((marker, address)).is_err() {
-                                return;
+                                return reused;
                             }
                         }
                     }
                 }
             }
+            reused
         }));
         Ok(process)
     }
 
-    async fn stop(&mut self, signal: &str) -> Result<()> {
+    fn signal(&self, signal: &str) -> Result<()> {
         let sent = Command::new("kill")
             .args([signal, &self.child.id().to_string()])
             .status()?;
         ensure!(sent.success(), "failed to signal owned CLI process");
+        Ok(())
+    }
+
+    async fn stop(&mut self, signal: &str) -> Result<()> {
+        self.signal(signal)?;
         timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(status) = self.child.try_wait()? {
@@ -937,10 +959,12 @@ async fn measured_flow(
             transfer(stream, upload, download)
                 .await
                 .context("proxy transfer")?;
-            Ok::<_, anyhow::Error>((connect_ms, data_started.elapsed().as_secs_f64()))
+            Ok::<_, anyhow::Error>((connect_ms, data_started))
         };
-        let (_, sample) = tokio::try_join!(origin, request)?;
-        Ok(sample)
+        // An upload can finish writing into local buffers before the origin
+        // receives its last byte. Include verification at both ends.
+        let (_, (connect_ms, data_started)) = tokio::try_join!(origin, request)?;
+        Ok((connect_ms, data_started.elapsed().as_secs_f64()))
     })
     .await
     .context("measured flow timed out")?

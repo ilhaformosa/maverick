@@ -313,7 +313,17 @@ where
         }
     };
     let downstream = async {
-        let mut buf = vec![0; (16 * 1024).min(max)];
+        // Fill native send batches on the download path without changing
+        // the byte budget per paced or padded read.
+        let chunk = if cfg!(target_os = "macos")
+            && !policy.padding.is_enabled()
+            && policy.rate_limiter.is_none()
+        {
+            64 * 1024
+        } else {
+            16 * 1024
+        };
+        let mut buf = vec![0; chunk.min(max)];
         loop {
             // Once our response FIN is sent, this direction is done and the
             // remaining upload must survive the driver's normal sender closure.
@@ -396,6 +406,7 @@ pub(super) async fn start(config: ServerConfig) -> Result<ServerHandle> {
         .map(TcpListener::local_addr)
         .transpose()?;
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let counters = Arc::clone(&server.state.metrics);
     let join = tokio::spawn(serve_listener(
         socket,
         tls,
@@ -406,9 +417,31 @@ pub(super) async fn start(config: ServerConfig) -> Result<ServerHandle> {
     Ok(ServerHandle {
         local_addr,
         metrics_addr,
+        counters,
         shutdown: Some(shutdown_tx),
         join,
     })
+}
+
+async fn bind_dual(
+    listen: SocketAddr,
+    mut bind_udp: impl AsyncFnMut(SocketAddr) -> std::io::Result<tokio::net::UdpSocket>,
+) -> Result<(TcpListener, tokio::net::UdpSocket, SocketAddr)> {
+    // Port zero asks the OS to pick a port. A free TCP port can already
+    // be in use for UDP. Only that case can try another OS-assigned pair.
+    let mut attempts = if listen.port() == 0 { 4 } else { 1 };
+    loop {
+        let tcp = TcpListener::bind(listen)
+            .await
+            .context("bind dual TCP listener")?;
+        let address = tcp.local_addr()?;
+        attempts -= 1;
+        match bind_udp(address).await {
+            Ok(udp) => return Ok((tcp, udp, address)),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && attempts > 0 => {}
+            Err(error) => return Err(error).context("bind dual UDP listener"),
+        }
+    }
 }
 
 /// Bind both carriers before publishing readiness. They share authentication,
@@ -417,14 +450,14 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
     let acceptor = h2_acceptor::acceptor(&config)?;
     let tls = tls_context(&config)?;
     let state = server_state(config)?;
-    let tcp = TcpListener::bind(state.config.listen).await?;
-    let local_addr = tcp.local_addr()?;
-    let udp = tokio::net::UdpSocket::bind(local_addr).await?;
+    let (tcp, udp, local_addr) =
+        bind_dual(state.config.listen, tokio::net::UdpSocket::bind).await?;
     let metrics = bind_metrics_listener(&state.config).await?;
     let metrics_addr = metrics.as_ref().map(TcpListener::local_addr).transpose()?;
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let (h2_stop, h2_rx) = oneshot::channel();
     let (h3_stop, h3_rx) = oneshot::channel();
+    let counters = Arc::clone(&state.metrics);
     let join = tokio::spawn(async move {
         let h3 = serve_listener(
             udp,
@@ -461,6 +494,7 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
     Ok(ServerHandle {
         local_addr,
         metrics_addr,
+        counters,
         shutdown: Some(shutdown_tx),
         join,
     })
@@ -484,6 +518,7 @@ async fn serve_listener(
         max_connections: config.advanced.max_concurrent_connections as usize,
         max_connections_per_source: config.advanced.max_concurrent_connections_per_source as usize,
         admission: Arc::clone(&server.state.pre_auth_admission),
+        packet_queue_drops: Arc::clone(&server.state.metrics.h3_packet_queue_drops),
     };
     let (accepted, mut connections) = tokio::sync::mpsc::channel(1);
     let (stop_tx, stop_rx) = oneshot::channel();
@@ -703,6 +738,43 @@ mod tests {
     use maverick_core::{frame::TargetAddr, Mode};
     use std::task::Poll;
     use tokio::time::{advance, Instant};
+
+    #[tokio::test]
+    async fn dual_port_zero_recovers_from_a_busy_udp_port() -> Result<()> {
+        let mut attempts = 0;
+        let (tcp, udp, selected) = bind_dual("127.0.0.1:0".parse()?, async |address| {
+            attempts += 1;
+            let _occupied = if attempts == 1 {
+                Some(tokio::net::UdpSocket::bind(address).await?)
+            } else {
+                None
+            };
+            tokio::net::UdpSocket::bind(address).await
+        })
+        .await?;
+        assert!(attempts >= 2);
+        assert_ne!(selected.port(), 0);
+        assert_eq!(tcp.local_addr()?, selected);
+        assert_eq!(udp.local_addr()?, selected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dual_port_zero_limits_reselection_to_udp_conflicts() -> Result<()> {
+        use std::io::ErrorKind;
+        for (kind, expected) in [(ErrorKind::AddrInUse, 4), (ErrorKind::PermissionDenied, 1)] {
+            let mut attempts = 0;
+            let error = bind_dual("127.0.0.1:0".parse()?, async |_| {
+                attempts += 1;
+                Err(kind.into())
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(attempts, expected);
+            assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), kind);
+        }
+        Ok(())
+    }
 
     fn relay_policy() -> relay::TunnelRelayPolicy {
         relay::TunnelRelayPolicy {

@@ -99,6 +99,29 @@ Before publishing a binary or accepting a security-sensitive change, run:
 Review the actual Rust diff and dependency output. A passing tool is supporting
 evidence, not a security sign-off.
 
+For local development without network access use
+`./scripts/security-dependency-inventory.sh --offline`. It checks the same
+four lockfiles and three dependency policies with cached advisory data.
+An offline result covers the available local database. Refresh before
+release. The release audit always fetches a fresh database and refuses
+the offline switch.
+
+## Download verification
+
+The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+uses unsigned [1.3.3](docs/releases/v1.3.3.manifest) and
+[1.3.2](docs/releases/v1.3.2.manifest) records in the same format as the
+signature trial. Each set was generated from retained release downloads
+after comparing all six files byte-for-byte with the retained qualified
+builds. Both platform archives passed static inspection. The inventories
+matched the locked runtime dependencies at their respective Git tags.
+
+These records give a second comparison point when this checkout is already
+trusted. They do not provide a signature, an independent builder attestation
+or proof that the release workflow itself was trustworthy. Never execute
+verification code from an untrusted package to establish its own origin.
+No production signing key is managed here.
+
 ## Archived Material
 
 Former audit packages, release gates, incident playbooks, evidence ledgers, and

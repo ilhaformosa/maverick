@@ -1374,6 +1374,7 @@ dependencies = [
  "log",
  "maverick-core",
  "quiche 0.30.1",
+ "quinn-udp",
  "rand",
  "socket2",
  "tokio",
@@ -1781,6 +1782,19 @@ name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
+
+[[package]]
+name = "quinn-udp"
+version = "0.5.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
+dependencies = [
+ "cfg_aliases",
+ "libc",
+ "once_cell",
+ "socket2",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "quote"

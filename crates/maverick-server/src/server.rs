@@ -186,11 +186,18 @@ impl Drop for UserFlowPermit {
 pub struct ServerHandle {
     pub local_addr: std::net::SocketAddr,
     pub metrics_addr: Option<std::net::SocketAddr>,
+    counters: Arc<ServerRuntimeMetrics>,
     shutdown: Option<oneshot::Sender<()>>,
     join: tokio::task::JoinHandle<Result<()>>,
 }
 
 impl ServerHandle {
+    /// Local evidence that a client hello reached authentication and was rejected.
+    /// Transport failures and missing hellos do not count.
+    pub fn rejected_client_hellos(&self) -> u64 {
+        self.counters.rejected_client_hellos.load(Ordering::Relaxed)
+    }
+
     pub async fn shutdown(mut self) -> Result<()> {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
@@ -243,12 +250,14 @@ pub async fn start_server(config: ServerConfig) -> Result<ServerHandle> {
         None => None,
     };
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let counters = Arc::clone(&state.metrics);
     let join = tokio::spawn(async move {
         serve(listener, metrics_listener, acceptor, state, shutdown_rx).await
     });
     Ok(ServerHandle {
         local_addr,
         metrics_addr,
+        counters,
         shutdown: Some(shutdown_tx),
         join,
     })
@@ -944,8 +953,15 @@ async fn authenticate_tunnel_frame<'a>(
     if frame.frame_type != FrameType::ClientHello {
         return None;
     }
-    let authenticated =
-        authenticate_client_hello(&frame.payload, state, now_unix, channel_binding)?;
+    let Some(authenticated) =
+        authenticate_client_hello(&frame.payload, state, now_unix, channel_binding)
+    else {
+        state
+            .metrics
+            .rejected_client_hellos
+            .fetch_add(1, Ordering::Relaxed);
+        return None;
+    };
     replay_shard(state, &authenticated.replay_key)
         .lock()
         .await

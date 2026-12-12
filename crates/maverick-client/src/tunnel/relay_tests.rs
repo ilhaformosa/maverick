@@ -88,6 +88,35 @@ fn send_response_fin(response: &mut h2::SendStream<Bytes>) -> Result<()> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn target_wait_uses_only_the_unspent_connection_budget() -> Result<()> {
+    let (tunnel, mut request, _response, _drivers) =
+        h2_pair(65535, Duration::from_secs(10)).await?;
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_millis(100);
+    tokio::time::advance(Duration::from_millis(65)).await;
+    let target = maverick_core::frame::TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST);
+    let open = crate::session::open_tcp_on_tunnel(tunnel, target, 1, deadline);
+    let observe = async {
+        let frame = request_frame(&mut request, &mut BytesMut::new()).await?;
+        assert_eq!(frame.frame_type, FrameType::OpenTcp);
+        Ok::<_, anyhow::Error>(())
+    };
+    let (result, observed) = tokio::join!(open, observe);
+    observed?;
+    let error = result
+        .err()
+        .context("unexpected admission without a reply")?;
+    assert_eq!(OpenFailure::classify(&error), OpenFailure::TargetTimeout);
+    assert!((Duration::from_millis(100)..=Duration::from_millis(102)).contains(&start.elapsed()));
+    // No additional data follows a cancelled attempt.
+    assert!(!matches!(
+        timeout(Duration::from_millis(10), request.data()).await?,
+        Some(Ok(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn blocked_h2_upload_still_receives_data_and_reset() -> Result<()> {
     timeout(Duration::from_secs(2), async {
         let (tunnel, _request, mut response, _drivers) =

@@ -24,10 +24,12 @@ require_cargo_subcommand() {
   fi
 }
 
+offline=false
 case "$#:${1:-}" in
   0:) release_audit=false ;;
+  1:--offline) release_audit=false; offline=true ;;
   1:--release-audit) release_audit=true ;;
-  *) echo "usage: $0 [--release-audit]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--offline|--release-audit]" >&2; exit 2 ;;
 esac
 require_cargo_subcommand audit
 
@@ -51,17 +53,22 @@ fi
 
 require_cargo_subcommand deny
 echo "==> dependency advisories: cargo audit"
-"$cargo_bin" audit --file "${locks[0]}"
+if [[ "$offline" == true ]]; then
+  echo "Offline development inventory using cached advisories only. Refresh before release."
+  "$cargo_bin" audit --no-fetch --file "${locks[0]}"
+else
+  "$cargo_bin" audit --file "${locks[0]}"
+fi
 for lock in "${locks[@]:1}"; do
   "$cargo_bin" audit --no-fetch --file "$lock"
 done
 
 echo "==> dependency policy: cargo deny check advisories bans licenses sources"
-"$cargo_bin" deny check advisories bans licenses sources
-"$cargo_bin" deny --manifest-path "$fixture/Cargo.toml" \
-  check advisories bans licenses sources
-"$cargo_bin" deny --manifest-path fuzz/Cargo.toml \
-  check advisories bans licenses sources
+deny=("$cargo_bin" deny)
+if [[ "$offline" == true ]]; then deny+=(--frozen); fi
+"${deny[@]}" check advisories bans licenses sources
+"${deny[@]}" --manifest-path "$fixture/Cargo.toml" check advisories bans licenses sources
+"${deny[@]}" --manifest-path fuzz/Cargo.toml check advisories bans licenses sources
 
 echo "==> first-party unsafe-code inventory"
 unsafe_pattern='(^|[^[:alnum:]_])unsafe[[:space:]]*(\{|fn|impl|trait|extern)'

@@ -1,0 +1,350 @@
+use super::*;
+
+fn generated_cases() -> Vec<Vec<&'static str>> {
+    let mut cases = vec![
+        vec!["--h2"],
+        vec![
+            "--relay",
+            "--origin-name",
+            "localhost",
+            "--origin-cert",
+            "origin.pem",
+        ],
+        vec![
+            "--relay",
+            "--origin-name",
+            "localhost",
+            "--origin-cert",
+            "origin.pem",
+            "--origin-ca",
+            "origin.pem",
+        ],
+    ];
+    if cfg!(feature = "experimental-h3") {
+        cases.extend([
+            vec![],
+            vec!["--auto-h3", "--udp-policy", "native_required"],
+            vec!["--quiche-h3"],
+            vec!["--quiche-h3", "--udp-policy", "allow_reliable"],
+        ]);
+    }
+    cases
+}
+
+#[tokio::test]
+#[ignore = "provide the previous trusted full CLI with MAVERICK_BASELINE_CLI"]
+async fn starter_settings_match_full_templates() -> Result<()> {
+    let previous = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline CLI")?;
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?
+        .cert
+        .pem();
+    for flags in generated_cases() {
+        let mut args = vec!["gen-config"];
+        args.extend(flags);
+        let mut original = None;
+        for old in [true, false] {
+            let dir = TempDir::new()?;
+            fs::write(dir.path().join("origin.pem"), &cert)?;
+            let output = if old {
+                run_cli(&previous, dir.path(), &args, None, None).await?
+            } else {
+                cli(dir.path(), &args, None).await?
+            };
+            ensure!(output.status.success(), "template generation failed");
+            let read = |name| fs::read_to_string(dir.path().join(name));
+            let client = ClientConfig::from_yaml_str(&read("client.generated.yaml")?)
+                .map_err(|_| anyhow::anyhow!("client template rejected"))?;
+            let server = ServerConfig::from_yaml_str(&read("server.generated.yaml")?)
+                .map_err(|_| anyhow::anyhow!("server template rejected"))?;
+            ensure!(client.server.secret == server.users[0].secret);
+            // Serialized secrets are always redacted. Compare settings without
+            // printing either configuration, including on a failed assertion.
+            let settings = serde_json::to_value((client, server))?;
+            if old {
+                original = Some(settings);
+            } else {
+                ensure!(
+                    original.as_ref() == Some(&settings),
+                    "starter changed effective settings"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn generate(flags: &[&str]) -> Result<TempDir> {
+    let dir = TempDir::new()?;
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?
+        .cert
+        .pem();
+    fs::write(dir.path().join("origin.pem"), cert)?;
+    let mut args = vec!["gen-config"];
+    args.extend_from_slice(flags);
+    ensure!(cli(dir.path(), &args, None).await?.status.success());
+    Ok(dir)
+}
+
+async fn export(dir: &Path, file: &str) -> Result<Vec<u8>> {
+    let result = cli(
+        dir,
+        &[
+            "config-uri",
+            "export",
+            "--portable",
+            "--client",
+            "client.generated.yaml",
+            "--credential-file",
+            file,
+        ],
+        None,
+    )
+    .await?;
+    ensure!(result.status.success(), "portable export failed");
+    ensure!(result.stdout.starts_with(b"maverick://profile/v2?"));
+    ensure!(result.stderr.is_empty());
+    Ok(result.stdout)
+}
+
+async fn import(dir: &Path, link: &[u8], extra: &[&str]) -> Result<Output> {
+    let mut args = vec!["config-uri", "import", "--uri", "-"];
+    args.extend_from_slice(extra);
+    cli(dir, &args, Some(link)).await
+}
+
+#[tokio::test]
+async fn different_credentials_at_the_same_address_cannot_be_mixed() -> Result<()> {
+    let first = generate(&["--h2"]).await?;
+    let second = generate(&["--h2"]).await?;
+    let original = export(first.path(), "old.credential").await?;
+    let replacement = export(second.path(), "new.credential").await?;
+    let args = [
+        "--credential-file",
+        "old.credential",
+        "--output",
+        "new.yaml",
+    ];
+    let wrong = import(first.path(), &replacement, &args).await?;
+    ensure!(
+        !wrong.status.success(),
+        "the previous credential matched a new export"
+    );
+    ensure!(!first.path().join("new.yaml").exists());
+    ensure!(import(first.path(), &original, &args)
+        .await?
+        .status
+        .success());
+    Ok(())
+}
+
+fn client(dir: &Path, name: &str) -> Result<ClientConfig> {
+    ClientConfig::from_yaml_str(&fs::read_to_string(dir.join(name))?)
+        .map_err(|_| anyhow::anyhow!("invalid test client"))
+}
+
+#[tokio::test]
+async fn all_starters_round_trip_through_private_files_and_secret_free_links() -> Result<()> {
+    for flags in generated_cases() {
+        let tmp = generate(&flags).await?;
+        let dir = tmp.path();
+        let original = client(dir, "client.generated.yaml")?;
+        let link = export(dir, "pair.key").await?;
+        let text = std::str::from_utf8(&link)?;
+        ensure!(
+            !text.contains("secret=") && !text.contains(original.server.secret.expose_secret())
+        );
+        ensure!(!text.contains("origin.pem") && !text.contains("127.0.0.1"));
+        let preview = import(dir, &link, &["--dry-run"]).await?;
+        ensure!(preview.status.success());
+        for private in [
+            "example.com",
+            "u_example",
+            "localhost",
+            original.server.secret.expose_secret(),
+        ] {
+            ensure!(!String::from_utf8_lossy(&preview.stdout).contains(private));
+        }
+        let mut args = vec!["--credential-file", "pair.key", "--output", "imported.yaml"];
+        if flags.contains(&"--origin-ca") {
+            let fail = import(dir, &link, &args).await?;
+            ensure!(!fail.status.success() && !dir.join("imported.yaml").exists());
+            args.extend(["--origin-ca", "origin.pem"]);
+        }
+        args.push("--dry-run");
+        ensure!(import(dir, &link, &args).await?.status.success());
+        ensure!(!dir.join("imported.yaml").exists());
+        args.pop();
+        let written = import(dir, &link, &args).await?;
+        ensure!(written.status.success(), "valid private pair was rejected");
+        let restored = client(dir, "imported.yaml")?;
+        ensure!(original.server.secret == restored.server.secret);
+        ensure!(serde_json::to_value(original)? == serde_json::to_value(restored)?);
+        let pair = cli(
+            dir,
+            &[
+                "check-pair",
+                "--client",
+                "imported.yaml",
+                "--server",
+                "server.generated.yaml",
+            ],
+            None,
+        )
+        .await?;
+        ensure!(
+            pair.status.success(),
+            "restored policy does not match its server"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in ["pair.key", "imported.yaml"] {
+                ensure!(dir.join(file).metadata()?.permissions().mode() & 0o077 == 0);
+            }
+        }
+        let again = import(dir, &link, &args).await?;
+        ensure!(!again.status.success());
+        let qr = cli(
+            dir,
+            &[
+                "config-uri",
+                "export",
+                "--portable",
+                "--client",
+                "client.generated.yaml",
+                "--qr",
+                "--credential-file",
+                "qr.key",
+            ],
+            None,
+        )
+        .await?;
+        let rendered = std::str::from_utf8(&qr.stdout)?;
+        ensure!(
+            qr.status.success()
+                && rendered.contains('█')
+                && !rendered.contains("maverick://")
+                && !rendered.contains(SecretString::PREFIX)
+                && dir.join("qr.key").is_file()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn portable_requires_matching_ca_and_preserves_strict_tls_policy() -> Result<()> {
+    let tmp = generate(&["--h2"]).await?;
+    let dir = tmp.path();
+    let pin = cli(dir, &["pin-cert", "--cert", "origin.pem"], None).await?;
+    ensure!(pin.status.success());
+    let source = dir.join("client.generated.yaml");
+    let yaml = fs::read_to_string(&source)?.replace("ca_cert: null","ca_cert: origin.pem")
+        .replace("cert_pin: null", &format!("cert_pin: '{}'", std::str::from_utf8(&pin.stdout)?.trim()))
+        .replace("advanced:\n","auth:\n  channel_binding:\n    require: true\nadvanced:\n  tls_key_exchange: require_hybrid\n");
+    fs::write(source, yaml)?;
+    let link = export(dir, "pair.key").await?;
+    let args = [
+        "--credential-file",
+        "pair.key",
+        "--output",
+        "imported.yaml",
+        "--ca-cert",
+        "copy.pem",
+    ];
+    fs::write(dir.join("copy.pem"), "different")?;
+    ensure!(!import(dir, &link, &args).await?.status.success());
+    ensure!(!dir.join("imported.yaml").exists());
+    fs::copy(dir.join("origin.pem"), dir.join("copy.pem"))?;
+    ensure!(import(dir, &link, &args).await?.status.success());
+    let restored = client(dir, "imported.yaml")?;
+    ensure!(restored.server.ca_cert.as_deref() == Some(Path::new("copy.pem")));
+    ensure!(restored.server.cert_pin.is_some() && restored.auth.channel_binding.require);
+    ensure!(!restored.advanced.tls_key_exchange.is_preferred());
+    Ok(())
+}
+
+#[tokio::test]
+async fn portable_rejects_changed_or_ambiguous_profiles_and_unsafe_output() -> Result<()> {
+    let tmp = generate(&["--h2"]).await?;
+    let dir = tmp.path();
+    let args = [
+        "config-uri",
+        "export",
+        "--portable",
+        "--client",
+        "client.generated.yaml",
+    ];
+    let run = async |extra: &[&str]| -> Result<Output> {
+        cli(dir, &[args.as_slice(), extra].concat(), None).await
+    };
+    let generated = run(&["--credential-file", "pair.key", "--output", "pair.uri"]).await?;
+    ensure!(
+        generated.status.success() && generated.stdout.is_empty() && generated.stderr.is_empty()
+    );
+    let link = fs::read_to_string(dir.join("pair.uri"))?;
+    let link = link.trim();
+    let with_files = ["--credential-file", "pair.key", "--output", "new.yaml"];
+    ensure!(!import(dir, link.as_bytes(), &["--output", "new.yaml"])
+        .await?
+        .status
+        .success());
+    let changed = link.replace("example.com", "changed.invalid");
+    for bad in [
+        changed,
+        format!("{link}&secret=private-sentinel"),
+        format!("{link}&carrier=h3"),
+        format!("{link}&%63arrier=h3"),
+        format!("{link}&ca_cert=private-sentinel"),
+        format!("{link}&origin_name=private-sentinel"),
+        format!("{link}#private-sentinel"),
+        format!("{link}\n{link}"),
+        link.replace("carrier=h2", "carrier=protected_h2"),
+        link.replace("mode=auto", "mode=%FE"),
+        link.replace("mode=auto", "mode=%00"),
+        link.replace("mode=auto", "mode=%g0"),
+        link.replace("udp=allow_reliable", "udp=native_required"),
+        format!("{link}&{}", "x".repeat(16384)),
+    ] {
+        let result = import(dir, bad.as_bytes(), &with_files).await?;
+        ensure!(
+            !result.status.success() && result.stdout.is_empty() && !dir.join("new.yaml").exists()
+        );
+        for s in [
+            "example.com",
+            "private-sentinel",
+            "changed.invalid",
+            "maverick://",
+        ] {
+            ensure!(!String::from_utf8_lossy(&result.stderr).contains(s));
+        }
+    }
+    let before = fs::read(dir.join("pair.key"))?;
+    for extra in [
+        vec!["--include-secret"],
+        vec!["--qr", "--include-secret"],
+        vec!["--output", "pair.uri", "--credential-file", "new.key"],
+        vec!["--output", "new.key", "--credential-file", "new.key"],
+        vec!["--credential-file", "pair.key"],
+    ] {
+        let result = run(&extra).await?;
+        ensure!(!result.status.success() && result.stdout.is_empty());
+        ensure!(!dir.join("new.key").exists() && fs::read(dir.join("pair.key"))? == before);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.join("pair.key"), fs::Permissions::from_mode(0o640))?;
+        ensure!(!import(dir, link.as_bytes(), &with_files)
+            .await?
+            .status
+            .success());
+        ensure!(!dir.join("new.yaml").exists());
+    }
+    let source = dir.join("client.generated.yaml");
+    let custom = fs::read_to_string(&source)?
+        .replace("max_concurrent_flows: 256", "max_concurrent_flows: 64");
+    fs::write(source, custom)?;
+    let result = run(&["--credential-file", "new.key"]).await?;
+    ensure!(!result.status.success() && result.stdout.is_empty() && !dir.join("new.key").exists());
+    Ok(())
+}

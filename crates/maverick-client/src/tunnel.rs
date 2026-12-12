@@ -1,3 +1,4 @@
+use crate::diagnostics::OpenFailure;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -45,7 +46,7 @@ pub struct H2ClientTunnel {
     pub max_frame_size: usize,
     padding: RuntimePadding,
     cover_traffic: RuntimeCoverTraffic,
-    batcher: RuntimeBatcher,
+    pub(crate) batcher: RuntimeBatcher,
     send_stall_timeout: Duration,
     connection_lease: Option<crate::connection_manager::H2ConnectionLease>,
 }
@@ -70,6 +71,10 @@ pub(crate) struct H2Receiver<'a> {
 }
 
 impl H2ClientTunnel {
+    pub(crate) fn tcp_read_size(&self) -> usize {
+        maverick_core::grpc::tcp_read_size(self.max_frame_size, self.padding.is_enabled())
+    }
+
     pub(crate) fn split<'a>(
         &'a mut self,
         activity: Option<&'a tokio::sync::watch::Sender<()>>,
@@ -113,8 +118,12 @@ impl H2Sender<'_> {
     }
 
     pub(crate) async fn send_frame(&mut self, frame: Frame, end_stream: bool) -> Result<()> {
+        let frames = prepare_outgoing_frames(frame, self.batcher, &self.padding).await;
+        self.send_batch(frames, end_stream).await
+    }
+
+    pub(crate) async fn send_batch(&mut self, frames: Vec<Frame>, end_stream: bool) -> Result<()> {
         let result = async {
-            let frames = prepare_outgoing_frames(frame, self.batcher, &self.padding).await;
             if let Some(activity) = self.activity {
                 activity.send_replace(());
             }
@@ -335,15 +344,22 @@ fn record_h2_runtime_failure<T>(
 }
 
 pub async fn open(config: &ClientConfig) -> Result<ClientTunnel> {
-    match transport::connect(config).await? {
+    open_connected(config, transport::connect(config).await?).await
+}
+
+pub(crate) async fn open_connected(
+    config: &ClientConfig,
+    carrier: TunnelRequestSender,
+) -> Result<ClientTunnel> {
+    match carrier {
         #[cfg(feature = "experimental-h3")]
         TunnelRequestSender::H3(connection) => {
             crate::h3::open(config, connection.channel, connection.binding).await
         }
         TunnelRequestSender::H2(sender) => open_h2(config, sender, None).await,
-        TunnelRequestSender::CloudflareWs(connection) => {
-            open_cloudflare_ws(config, *connection).await
-        }
+        TunnelRequestSender::CloudflareWs(connection) => open_cloudflare_ws(config, *connection)
+            .await
+            .context(OpenFailure::Handshake),
     }
 }
 

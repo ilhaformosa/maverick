@@ -1,8 +1,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
-use maverick_core::{config::UdpPolicy, ClientConfig};
-
-use crate::transport::{default_transport_kind, TransportKind};
+use crate::transport::UdpRoute;
+use maverick_core::ClientConfig;
 
 const TARGET: &str = "maverick::socks_udp";
 
@@ -13,6 +13,7 @@ pub(super) struct UdpObservation {
     allowed: &'static str,
     carrier: &'static str,
     saw_reply: bool,
+    started: Instant,
     end_stage: &'static str,
 }
 
@@ -20,18 +21,7 @@ impl UdpObservation {
     pub(super) fn opening(config: &ClientConfig) -> Self {
         static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
         let (session, allowed) = if tracing::enabled!(target: TARGET, tracing::Level::DEBUG) {
-            let policy = config.advanced.udp_policy;
-            let allowed = match default_transport_kind(config) {
-                TransportKind::H3
-                    if config.advanced.auto_h3 && policy == Some(UdpPolicy::AllowReliable) =>
-                {
-                    "h3_native,h2_reliable"
-                }
-                TransportKind::H3 => "h3_native",
-                TransportKind::H2 if policy.is_some() => "h2_reliable",
-                TransportKind::H2 => "h2_legacy",
-                TransportKind::CloudflareWs => "none",
-            };
+            let allowed = UdpRoute::configured(config).allowed();
             (NEXT_SESSION.fetch_add(1, Ordering::Relaxed), allowed)
         } else {
             (0, "")
@@ -41,6 +31,7 @@ impl UdpObservation {
             allowed,
             carrier: "unknown",
             saw_reply: false,
+            started: Instant::now(),
             end_stage: "ended",
         };
         observation.report("opening");
@@ -56,7 +47,14 @@ impl UdpObservation {
         self.end_stage = "open_failed";
     }
 
-    pub(super) fn received_reply(&mut self) {
+    pub(super) fn received_reply(&mut self, observations: &crate::diagnostics::Observations) {
+        {
+            let mut stats = observations.counters();
+            stats.socks_udp.target_replies += 1;
+            if !self.saw_reply {
+                stats.socks_udp.last_first_reply = Some(self.started.elapsed());
+            }
+        }
         if !self.saw_reply {
             self.saw_reply = true;
             self.report("first_reply");

@@ -3,7 +3,12 @@ set -euo pipefail
 export LC_ALL=C
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-output_dir="$repo_root/dist/maverick-pilot"
+dist_dir="${MAVERICK_PILOT_DIST_DIR:-$repo_root/dist}"
+if [[ "$dist_dir" != /* ]]; then
+  echo "MAVERICK_PILOT_DIST_DIR must be absolute" >&2
+  exit 1
+fi
+output_dir="$dist_dir/maverick-pilot"
 cargo_bin="${CARGO_BIN:-}"
 rustc_bin="${RUSTC_BIN:-}"
 
@@ -61,11 +66,11 @@ if [[ ! "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || "$target" == *..* ]]; then
   exit 1
 fi
 archive_name="maverick-${version}-pilot-${target}.tar.gz"
-archive_path="$repo_root/dist/$archive_name"
+archive_path="$dist_dir/$archive_name"
 build_dir="${MAVERICK_PILOT_BUILD_DIR:-$repo_root/target/pilot-artifact}"
 
 if [[ -e "$output_dir" || -e "$archive_path" || -e "$archive_path.sha256" ]]; then
-  echo "refusing to overwrite an existing pilot artifact under dist/" >&2
+  echo "refusing to overwrite an existing pilot artifact" >&2
   exit 1
 fi
 
@@ -263,7 +268,7 @@ if grep -qi 'bsdtar' <<<"$tar_version"; then
     --no-fflags \
     --no-xattrs \
     -czf "$archive_path" \
-    -C "$repo_root/dist" \
+    -C "$dist_dir" \
     "$(basename "$output_dir")"
 elif grep -qi 'GNU tar' <<<"$tar_version"; then
   tar \
@@ -272,7 +277,7 @@ elif grep -qi 'GNU tar' <<<"$tar_version"; then
     --group=0 \
     --numeric-owner \
     -czf "$archive_path" \
-    -C "$repo_root/dist" \
+    -C "$dist_dir" \
     "$(basename "$output_dir")"
 else
   echo "unsupported tar implementation; expected bsdtar or GNU tar" >&2
@@ -280,7 +285,7 @@ else
 fi
 
 (
-  cd "$repo_root/dist"
+  cd "$dist_dir"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$archive_name" >"$archive_name.sha256"
   else
@@ -289,5 +294,4 @@ fi
 )
 chmod 0644 "$archive_path.sha256"
 
-echo "pilot folder: dist/maverick-pilot"
-echo "shareable pilot archive: dist/$archive_name"
+echo "created pilot archive: $archive_name"

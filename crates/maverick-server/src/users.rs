@@ -220,12 +220,14 @@ mod tests {
     }
 
     #[test]
-    fn previous_credential_is_rejected_outside_window() {
+    fn previous_credential_window_includes_start_and_excludes_expiry() {
         let old = previous(
             "u_abc_2026_06",
             "2026-06-01T00:00:00Z",
             "2026-07-15T00:00:00Z",
         );
+        let start = 1_780_272_000; // 2026-06-01 00:00:00 UTC
+        let end = 1_784_073_600; // 2026-07-15 00:00:00 UTC
         let active_user = user(
             "u_abc",
             true,
@@ -236,12 +238,21 @@ mod tests {
         );
         let store = UserStore::new(&[active_user]).unwrap();
 
-        assert!(store
-            .lookup_credential("u_abc_2026_06", 1_780_000_000)
-            .is_none());
-        assert!(store
-            .lookup_credential("u_abc_2026_06", 1_784_073_600)
-            .is_none());
+        for (now, valid) in [
+            (1_780_000_000, false),
+            (start - 1, false),
+            (start, true),
+            (end - 1, true),
+            (end, false),
+            (end + 1, false),
+            (end + 86_400, false),
+        ] {
+            assert_eq!(
+                store.lookup_credential("u_abc_2026_06", now).is_some(),
+                valid
+            );
+            assert_eq!(store.lookup_secret("u_abc_2026_06", now).is_some(), valid);
+        }
     }
 
     #[test]

@@ -309,9 +309,23 @@ impl ClientConfig {
         if self.advanced.quiche_h3 && self.advanced.auto_h3 {
             return Err(Error::Config("choose either quiche_h3 or auto_h3".into()));
         }
+        if self.advanced.experimental_tun && self.advanced.udp_policy.is_some() {
+            return Err(Error::Config(
+                "advanced.experimental_tun does not support explicit advanced.udp_policy sessions"
+                    .into(),
+            ));
+        }
         if self.advanced.udp_policy.is_some() && self.advanced.cloudflare_ws_enabled() {
             return Err(Error::Config(
                 "UDP session policy requires H2 or H3, not WebSocket".into(),
+            ));
+        }
+        if self.advanced.cloudflare_ws_enabled()
+            && (self.advanced.experimental_tun
+                || self.local.dns.as_ref().is_some_and(|dns| dns.enabled))
+        {
+            return Err(Error::Config(
+                "the WebSocket carrier does not support local DNS or experimental_tun".into(),
             ));
         }
         if self.advanced.udp_policy.is_some()
@@ -3370,6 +3384,19 @@ server:
     }
 
     #[test]
+    fn tun_rejects_explicit_udp_sessions_before_start() {
+        let mut cfg =
+            client_config_with_server(client_server_config("u_abc123", SecretString::generate()));
+        cfg.advanced.experimental_tun = true;
+        cfg.validate().unwrap();
+        for policy in [UdpPolicy::AllowReliable, UdpPolicy::NativeRequired] {
+            cfg.advanced.udp_policy = Some(policy);
+            let message = cfg.validate().unwrap_err().to_string();
+            assert!(message.contains("experimental_tun") && message.contains("udp_policy"));
+        }
+    }
+
+    #[test]
     fn client_tun_runtime_is_default_off_and_stable_mode_rejects_it() {
         let secret = SecretString::generate();
         let mut cfg = client_config_with_server(client_server_config("u_abc123", secret));
@@ -3611,7 +3638,7 @@ auth:
     }
 
     #[test]
-    fn client_credential_selector_switches_after_not_before() {
+    fn client_credential_selector_switches_at_not_before() {
         let active_secret = SecretString::generate();
         let next_secret = SecretString::generate();
         let server = client_server_config("u_active", active_secret);
@@ -3625,15 +3652,14 @@ auth:
             }),
             ..ClientCredentialRotationConfig::default()
         };
-        let now = parse_rfc3339("test.now", "2026-07-15T00:00:01Z")
-            .unwrap()
-            .unix_timestamp();
+        let switch = 1_784_073_600; // 2026-07-15 00:00:00 UTC
 
-        let selected = select_client_credential_at_unix(&server, &rotation, now).unwrap();
-
-        assert_eq!(selected.id, "u_next");
-        assert_eq!(selected.secret, &next_secret);
-        assert_eq!(selected.selection, ClientCredentialSelection::Next);
+        for now in [switch, switch + 1, switch + 86_400] {
+            let selected = select_client_credential_at_unix(&server, &rotation, now).unwrap();
+            assert_eq!(selected.id, "u_next");
+            assert_eq!(selected.secret, &next_secret);
+            assert_eq!(selected.selection, ClientCredentialSelection::Next);
+        }
     }
 
     #[test]

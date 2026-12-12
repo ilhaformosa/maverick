@@ -20,6 +20,9 @@ use tokio::time::timeout;
 mod origin_rotation;
 #[path = "support/package_interop.rs"]
 mod package_interop;
+#[cfg(feature = "experimental-h3")]
+#[path = "support/route_comparison.rs"]
+mod route_comparison;
 #[allow(dead_code)]
 mod support;
 use support::{socks_connect, HarnessOptions, MaverickHarness};
@@ -44,6 +47,10 @@ impl Drop for Relay {
 
 impl Relay {
     async fn start(origin: ClientConfig) -> Result<Self> {
+        Self::with_capture(origin, true).await
+    }
+
+    async fn with_capture(origin: ClientConfig, capture_payload: bool) -> Result<Self> {
         let files = tempfile::TempDir::new()?;
         let edge = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let edge_ca = files.path().join("edge.pem");
@@ -111,7 +118,7 @@ impl Relay {
                                         loop {
                                             let n = read.read(&mut buffer).await?;
                                             if n == 0 { upstream_write.shutdown().await?; break; }
-                                            {
+                                            if capture_payload {
                                                 let mut capture = captured.lock().unwrap();
                                                 ensure!(capture.len() + n <= 4 * 1024 * 1024, "capture limit exceeded");
                                                 capture.extend_from_slice(&buffer[..n]);
@@ -126,7 +133,7 @@ impl Relay {
                                         loop {
                                             let n = upstream_read.read(&mut buffer).await?;
                                             if n == 0 { break; }
-                                            {
+                                            if capture_payload {
                                                 let mut capture = responses.lock().unwrap();
                                                 ensure!(capture.len() + n <= 4 * 1024 * 1024, "capture limit exceeded");
                                                 capture.extend_from_slice(&buffer[..n]);

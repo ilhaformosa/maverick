@@ -537,6 +537,18 @@ fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "short H2 CPU comparison at the same fixed load as priority_load"]
+async fn paced_h2_reference() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(
+        Duration::from_secs(75),
+        exercise(LoadRoute::H2, 30, 1, 16, 64 * 1024, true),
+    )
+    .await
+    .context("paced H2 comparison timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "part of scripts/check.sh load, requires release mode, ps and lsof"]
 async fn priority_load() -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");

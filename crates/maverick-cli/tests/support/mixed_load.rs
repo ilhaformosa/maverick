@@ -9,7 +9,16 @@ use tokio::time::{interval, sleep, MissedTickBehavior};
 const BURST: usize = 10;
 const BURSTS_PER_SECOND: usize = 100;
 
-async fn datagrams(proxy: SocketAddr, count: usize) -> Result<(usize, usize, f64)> {
+struct DatagramSample {
+    uploads: usize,
+    replies: usize,
+    send_seconds: f64,
+    first_target_ms: f64,
+    first_missing: Option<usize>,
+    last_missing: Option<usize>,
+}
+
+async fn datagrams(proxy: SocketAddr, count: usize) -> Result<DatagramSample> {
     let (control, app) = socks_udp(proxy).await?;
     let destination = UdpSocket::bind("127.0.0.1:0").await?;
     let addr = destination.local_addr()?;
@@ -17,10 +26,11 @@ async fn datagrams(proxy: SocketAddr, count: usize) -> Result<(usize, usize, f64
     let mut local = [0; 128];
     let mut uploads = vec![false; count];
     let mut replies = vec![false; count];
+    let mut first_target = None;
+    let started = Instant::now();
     let send = async {
         let mut ticks = interval(Duration::from_millis(1000 / BURSTS_PER_SECOND as u64));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let started = Instant::now();
         for first in (0..count).step_by(BURST) {
             ticks.tick().await;
             for seq in first..first + BURST {
@@ -40,6 +50,7 @@ async fn datagrams(proxy: SocketAddr, count: usize) -> Result<(usize, usize, f64
                 ensure!(n == 4, "changed UDP upload");
                 let seq = u32::from_be_bytes(target[..4].try_into()?) as usize;
                 ensure!(seq < count && !uploads[seq], "invalid or duplicate upload");
+                first_target.get_or_insert_with(|| started.elapsed());
                 uploads[seq] = true;
                 destination.send_to(&target[..n], peer).await?;
             }
@@ -55,7 +66,14 @@ async fn datagrams(proxy: SocketAddr, count: usize) -> Result<(usize, usize, f64
     drop(control);
     let delivered = replies.iter().filter(|&&v| v).count();
     ensure!(delivered > 0, "all datagrams lost");
-    Ok((uploads.iter().filter(|&&v| v).count(), delivered, elapsed))
+    Ok(DatagramSample {
+        uploads: uploads.iter().filter(|&&v| v).count(),
+        replies: delivered,
+        send_seconds: elapsed,
+        first_target_ms: first_target.context("no target receipt")?.as_secs_f64() * 1000.0,
+        first_missing: uploads.iter().position(|seen| !seen),
+        last_missing: uploads.iter().rposition(|seen| !seen),
+    })
 }
 
 async fn parallel_tcp(socks: SocketAddr, http: SocketAddr, seconds: usize) -> Result<()> {
@@ -110,7 +128,7 @@ async fn concurrent_applications() -> Result<()> {
             let dir = fixture.directory.path();
             let ObservedPair {server: _server, mut client, socks, http, metrics} =
                 soak::start_observed_pair(&fixture, route, true).await?;
-            let ((uploads, replies, seconds), (), external) = tokio::try_join!(
+            let (sample, (), external) = tokio::try_join!(
                 datagrams(socks, count), parallel_tcp(socks, http, duration),
                 application_bursts(socks, http, duration)
             )?;
@@ -125,11 +143,14 @@ async fn concurrent_applications() -> Result<()> {
             ensure!(udp[if h3 { "h3_native_admitted" } else { "h2_reliable_admitted" }] == 1);
             ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });
             println!("mixed_load {}", serde_json::json!({
-                "configured":route.label(), "external_replies":external, "carrier":udp["last_session_carrier"], "tcp_replies":stats["tcp"]["flows_with_reply"], "sent":count, "send_seconds":seconds,
+                "configured":route.label(), "external_replies":external, "carrier":udp["last_session_carrier"],
+                "tcp_replies":stats["tcp"]["flows_with_reply"], "sent":count, "send_seconds":sample.send_seconds,
+                "first_target_ms":sample.first_target_ms, "first_missing_upload":sample.first_missing,
+                "last_missing_upload":sample.last_missing,
                 "local_received":udp["received"], "queued":udp["queued"], "queue_full":udp["queue_full"],
                 "h3_packet_queue_drops":state["h3_packet_queue_drops"],
-                "target_received":uploads, "returned":udp["target_replies"],
-                "local_sent":udp["delivered_to_socket"], "app_received":replies
+                "target_received":sample.uploads, "returned":udp["target_replies"],
+                "local_sent":udp["delivered_to_socket"], "app_received":sample.replies
             }));
         }
         Ok::<_, anyhow::Error>(())

@@ -3,8 +3,9 @@
 use super::*;
 use crate::stream::{Action, Request};
 use std::future::poll_fn;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::AtomicUsize;
 use std::task::Poll;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 const NO_ERROR: u64 = 0x100;
@@ -18,14 +19,20 @@ type Open = oneshot::Sender<Result<Reused>>;
 #[derive(Clone)]
 pub struct Requester {
     offers: mpsc::Sender<Open>,
-    active: Arc<AtomicUsize>,
+    state: Arc<ConnectionState>,
+    stop: Arc<Notify>,
+}
+
+pub(super) struct ConnectionState {
+    active: AtomicUsize,
+    received: AtomicUsize,
 }
 
 /// The stream is new, even when its underlying connection is reused.
 pub struct Reused {
     pub channel: FrameChannel,
     pub binding: TlsChannelBinding,
-    pub response_seen: Arc<AtomicBool>,
+    pub received_at_open: usize,
 }
 
 impl Requester {
@@ -38,7 +45,18 @@ impl Requester {
     }
 
     pub fn active(&self) -> usize {
-        self.active.load(Ordering::Acquire)
+        self.state.active.load(Ordering::Acquire)
+    }
+
+    pub fn received(&self) -> usize {
+        self.state.received.load(Ordering::Acquire)
+    }
+
+    /// Listener shutdown owns the sessions and may stop their packet driver.
+    /// An SDK pool instead drops the requester and lets retained sessions drain.
+    pub async fn stop(self) {
+        self.stop.notify_one();
+        self.offers.closed().await;
     }
 
     /// None means the driver stopped before supplying an application channel.
@@ -59,7 +77,7 @@ pub(super) enum Role {
         authority: String,
         binding: TlsChannelBinding,
         opens: mpsc::Receiver<Open>,
-        active: Arc<AtomicUsize>,
+        state: Arc<ConnectionState>,
     },
     Server {
         accepted: mpsc::Sender<Connected>,
@@ -73,6 +91,7 @@ impl Role {
         conn: &quiche::Connection,
         authority: &str,
         binding: TlsChannelBinding,
+        stop: Arc<Notify>,
     ) -> (Self, Option<Requester>) {
         // The authenticated transport parameters of pre-pool Maverick peers
         // advertise just one bidirectional stream. Never probe them with a second.
@@ -83,15 +102,22 @@ impl Role {
             return (Self::Single { server: false }, None);
         }
         let (offers, opens) = mpsc::channel(1);
-        let active = Arc::new(AtomicUsize::new(1));
+        let state = Arc::new(ConnectionState {
+            active: AtomicUsize::new(1),
+            received: AtomicUsize::new(0),
+        });
         (
             Self::Client {
                 authority: authority.to_owned(),
                 binding,
                 opens,
-                active: active.clone(),
+                state: state.clone(),
             },
-            Some(Requester { offers, active }),
+            Some(Requester {
+                offers,
+                state,
+                stop,
+            }),
         )
     }
 
@@ -103,8 +129,8 @@ impl Role {
     }
 
     fn active(&self, n: usize) {
-        if let Self::Client { active, .. } = self {
-            active.store(n, Ordering::Release);
+        if let Self::Client { state, .. } = self {
+            state.active.store(n, Ordering::Release);
         }
     }
 
@@ -186,7 +212,10 @@ fn open_request(
     streams: &mut Vec<Request>,
 ) {
     let Role::Client {
-        authority, binding, ..
+        authority,
+        binding,
+        state,
+        ..
     } = role
     else {
         return;
@@ -207,15 +236,13 @@ fn open_request(
         }
     };
     let (channel, app) = h3_channel::channel();
-    let response_seen = Arc::new(AtomicBool::new(false));
     let mut stream = Request::new(id, app, false);
-    stream.responded = Some(response_seen.clone());
     role.active(streams.len() + 1);
     if reply
         .send(Ok(Reused {
             channel,
             binding: *binding,
-            response_seen,
+            received_at_open: state.received.load(Ordering::Acquire),
         }))
         .is_err()
     {
@@ -271,7 +298,7 @@ fn poll_events(
                 };
                 let accepted = server
                     && id != 0
-                    && id % 4 == 0
+                    && id.is_multiple_of(4)
                     && streams.len() < MAX_REQUESTS
                     && valid_headers(list, true, path);
                 let Some(stream) = accepted.then(|| role.incoming(id, peer)).flatten() else {
@@ -283,9 +310,6 @@ fn poll_events(
             }
         };
         let stream = &mut streams[index];
-        if let Some(signal) = stream.responded.take() {
-            signal.store(true, Ordering::Release);
-        }
         match event {
             h3::Event::Headers { list, .. } => {
                 stream.on_headers(server, valid_headers(&list, server, path));
@@ -312,52 +336,6 @@ fn next_action(
         }
     }
     Poll::Pending
-}
-
-// Native datagrams remain associated with the original request until the
-// session layer opts into pooled datagram routing.
-fn datagrams(
-    streams: &mut [Request],
-    conn: &mut quiche::Connection,
-    h3: &h3::Connection,
-    validated: usize,
-) -> Result<()> {
-    let Some(stream) = streams.iter_mut().find(|r| r.id == 0) else {
-        return Ok(());
-    };
-    if h3.dgram_enabled_by_peer(conn) {
-        let capacity = conn.dgram_max_writable_len().map(|n| {
-            n.saturating_sub(1)
-                .min(validated.saturating_sub(64))
-                .min(h3_channel::MAX_NATIVE_UDP_PAYLOAD)
-        });
-        stream.app.datagrams.available.send_if_modified(|previous| {
-            if *previous == capacity {
-                return false;
-            }
-            *previous = capacity;
-            true
-        });
-    }
-    for _ in 0..h3_channel::DATAGRAM_QUEUE {
-        match conn.dgram_recv_buf() {
-            Ok(packet) => {
-                if !stream.peer_fin && stream.app.datagrams.enabled.load(Ordering::Acquire) {
-                    if let Some(payload) = http_datagram_payload(&packet) {
-                        let offset = packet.len() - payload.len();
-                        let _ = stream
-                            .app
-                            .datagrams
-                            .inbound
-                            .try_send(Bytes::from(packet).slice(offset..));
-                    }
-                }
-            }
-            Err(quiche::Error::Done) => break,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
 }
 
 impl Driver {
@@ -410,7 +388,11 @@ impl Driver {
                     validated = pmtu;
                 }
             }
-            datagrams(&mut streams, &mut self.conn, &self.h3, validated)?;
+            if let Err(error) = datagram::update(&mut streams, &mut self.conn, &self.h3, validated)
+            {
+                self.io.flush(&mut self.conn).await?;
+                return Err(error);
+            }
             let mut progress = false;
             let count = streams.len();
             streams.retain_mut(|stream| {
@@ -465,20 +447,17 @@ impl Driver {
                         self.role = Role::Single { server: false };
                     }
                 }
-                received = self.io.recv(&mut self.conn), if !closing => received?,
+                received = self.io.recv(&mut self.conn), if !closing => {
+                    received?;
+                    if let Role::Client { state, .. } = &self.role {
+                        state.received.fetch_add(1, Ordering::Release);
+                    }
+                }
                 _ = tokio::time::sleep(wait) => on_timeout(&mut self.conn),
                 (index, action) = poll_fn(|cx| next_action(&mut streams, &mut cursor, server, cx)) => {
                     let stream = &mut streams[index];
                     match stream.action(action, server, self.max_frame_size) {
-                        Ok(Some(packet)) if stream.id == 0 && self.h3.dgram_enabled_by_peer(&self.conn) => {
-                            let mut wire = Vec::with_capacity(packet.len() + 1);
-                            wire.push(0);
-                            wire.extend_from_slice(&packet);
-                            match self.conn.dgram_send_buf(wire) {
-                                Ok(()) | Err(quiche::Error::Done | quiche::Error::BufferTooShort) => {}
-                                Err(error) => return Err(error.into()),
-                            }
-                        }
+                        Ok(Some(packet)) => datagram::send(&mut self.conn, stream, &packet)?,
                         Err(_) => stream.reset = true,
                         _ => {}
                     }

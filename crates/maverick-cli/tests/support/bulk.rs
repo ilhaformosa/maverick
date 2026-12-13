@@ -4,6 +4,9 @@ use serde_json::json;
 use tokio::task::JoinSet;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+#[path = "installed.rs"]
+mod installed;
+
 const MIB: usize = 1024 * 1024;
 const BLOCK: usize = 64 * 1024;
 

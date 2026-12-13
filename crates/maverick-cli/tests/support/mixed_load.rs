@@ -149,6 +149,7 @@ async fn concurrent_applications() -> Result<()> {
                 "last_missing_upload":sample.last_missing,
                 "local_received":udp["received"], "queued":udp["queued"], "queue_full":udp["queue_full"],
                 "ingress_queue_full":udp["ingress_queue_full"], "session_queue_full":udp["session_queue_full"],
+                "h3_pool":stats["h3_pool"],
                 "h3_packet_queue_drops":state["h3_packet_queue_drops"],
                 "target_received":sample.uploads, "returned":udp["target_replies"],
                 "local_sent":udp["delivered_to_socket"], "app_received":sample.replies

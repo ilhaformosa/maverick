@@ -619,7 +619,7 @@ async fn serve_native_udp(
         .await;
     };
     let setup = async {
-        let capacity = datagrams.ready().await?;
+        datagrams.ready().await?;
         let address = relay::first_allowed_addr(
             &target.target.to_authority(target.port),
             state.config.advanced.tcp_connect_timeout_ms,
@@ -628,13 +628,13 @@ async fn serve_native_udp(
         .await?;
         let socket = relay::bind_udp_for_target(address).await?;
         socket.connect(address).await?;
-        Ok::<_, anyhow::Error>((socket, capacity))
+        Ok::<_, anyhow::Error>(socket)
     };
     let opened = tokio::select! {
         _ = outbound.closed() => return Ok(()),
         result = timeout(Duration::from_millis(state.config.advanced.handshake_timeout_ms), setup) => result,
     };
-    let (socket, capacity) = match opened {
+    let socket = match opened {
         Ok(Ok(value)) => value,
         _ => {
             return send(
@@ -647,8 +647,9 @@ async fn serve_native_udp(
             .await
         }
     };
-    let capacity = capacity.min(h3_channel::MAX_NATIVE_UDP_PAYLOAD);
-    anyhow::ensure!(capacity > 0, "native datagrams unavailable");
+    // This is the application receive ceiling. The validated sending
+    // path is independently enforced by each endpoint and can change.
+    let capacity = h3_channel::MAX_NATIVE_UDP_PAYLOAD;
     datagrams.enable();
     send(
         &outbound,
@@ -679,10 +680,20 @@ async fn serve_native_udp(
     };
     let download = async {
         let mut buffer = [0; h3_channel::MAX_NATIVE_UDP_PAYLOAD + 1];
+        let mut first = true;
         loop {
             let count = socket.recv(&mut buffer).await?;
             if count > capacity {
                 continue;
+            }
+            if first {
+                first = false;
+                h3_channel::wait_for_initial_capacity(
+                    &datagrams.available,
+                    count,
+                    Duration::from_millis(state.config.advanced.udp_idle_timeout_ms),
+                )
+                .await;
             }
             if let Some(rate) = &policy.rate_limiter {
                 rate.throttle(count).await;

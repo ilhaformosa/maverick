@@ -6,8 +6,7 @@ use crate::ClientTunnelPool;
 use anyhow::{ensure, Context, Result};
 use maverick_core::{auth::TlsChannelBinding, h3_channel::FrameChannel};
 use maverick_quiche::Requester;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
 
@@ -23,7 +22,7 @@ pub(crate) struct Pool {
 struct Checkout {
     channel: FrameChannel,
     binding: TlsChannelBinding,
-    idle: Option<(Requester, Arc<AtomicBool>)>,
+    reused: Option<(Requester, usize)>,
 }
 
 impl Pool {
@@ -41,6 +40,18 @@ impl Pool {
     pub(crate) fn shutdown(&self) {
         // Dropping the last requester retires the driver after existing flows.
         self.entries().take();
+    }
+
+    pub(crate) async fn stop_listeners(&self) -> Result<()> {
+        let drivers = self.entries().take().unwrap_or_default();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            for driver in drivers {
+                driver.stop().await;
+            }
+        })
+        .await
+        .context("H3 driver shutdown timed out")?;
+        Ok(())
     }
 
     fn choose(&self, size: usize) -> Result<Option<Requester>> {
@@ -66,13 +77,12 @@ impl Pool {
             None
         };
         while let Some(entry) = self.choose(size)? {
-            let idle = entry.active() == 0;
             if let Some(open) = entry.open().await? {
                 owner.stats.counters().h3_streams_reused += 1;
                 return Ok(Some(Checkout {
                     channel: open.channel,
                     binding: open.binding,
-                    idle: idle.then_some((entry, open.response_seen)),
+                    reused: Some((entry, open.received_at_open)),
                 }));
             }
             // The driver retired before handing out a channel. No ClientHello
@@ -101,14 +111,18 @@ impl Pool {
         Ok(Some(Checkout {
             channel: connection.channel,
             binding: connection.binding,
-            idle: None,
+            reused: None,
         }))
     }
 
-    fn retire(&self, entry: &Requester) {
-        if let Some(entries) = self.entries().as_mut() {
-            entries.retain(|other| !entry.same_connection(other));
-        }
+    fn retire(&self, entry: &Requester) -> bool {
+        let mut state = self.entries();
+        let Some(entries) = state.as_mut() else {
+            return false;
+        };
+        let before = entries.len();
+        entries.retain(|other| !entry.same_connection(other));
+        before != entries.len()
     }
 
     pub(crate) async fn open(
@@ -128,7 +142,7 @@ impl Pool {
             };
             let handshake = crate::h3::open(owner.config(), stream.channel, stream.binding);
             tokio::pin!(handshake);
-            if let Some((entry, seen)) = stream.idle.filter(|_| !retry) {
+            if let Some((entry, received)) = stream.reused.filter(|_| !retry) {
                 // A silent server restart leaves no peer at this connection ID.
                 // Reserve part of the same deadline for one new H3 handshake.
                 // Never retry a response, authentication failure, or target open.
@@ -137,9 +151,13 @@ impl Pool {
                 if let Ok(result) = tokio::time::timeout(budget, &mut handshake).await {
                     return result.map(Some);
                 }
-                if !seen.load(Ordering::Acquire) {
-                    self.retire(&entry);
-                    owner.stats.counters().h3_idle_replacements += 1;
+                // Concurrent opens can all land on the same expired ID.
+                // Any inbound activity keeps the current connection. All
+                // callers share a single retirement and the creation gate.
+                if entry.received() == received {
+                    if self.retire(&entry) {
+                        owner.stats.counters().h3_idle_replacements += 1;
+                    }
                     retry = true;
                     continue;
                 }

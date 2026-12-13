@@ -47,6 +47,26 @@ pub(super) async fn start_with_pool(
     report: bool,
     pool_size: Option<u8>,
 ) -> Result<ObservedPair> {
+    let exe = tested_cli();
+    start_programs(
+        fixture,
+        route,
+        report,
+        pool_size,
+        Command::new(&exe),
+        Command::new(&exe),
+    )
+    .await
+}
+
+pub(super) async fn start_programs(
+    fixture: &Fixture,
+    route: LoadRoute,
+    report: bool,
+    pool_size: Option<u8>,
+    client: Command,
+    server: Command,
+) -> Result<ObservedPair> {
     let dir = fixture.directory.path();
     fixture.server_config_with_metrics(true)?;
     if route == LoadRoute::Auto {
@@ -57,7 +77,7 @@ pub(super) async fn start_with_pool(
             yaml.replace("  quiche_h3: true", "  dual_h2_h3: true"),
         )?;
     }
-    let mut server = Cli::start(dir, "server", "server.yaml")?;
+    let mut server = Cli::spawn_command(server, dir, "server", "server.yaml", &[], None)?;
     let address = server
         .ready(match route {
             LoadRoute::H2 | LoadRoute::H2Rustls => H2_SERVER_READY,
@@ -90,17 +110,12 @@ pub(super) async fn start_with_pool(
         yaml.push_str("  udp_policy: allow_reliable\n");
         std::fs::write(&path, yaml)?;
     }
-    let mut client = if report {
-        Cli::spawn(
-            dir,
-            "client",
-            "client.yaml",
-            &["--report", "stats.json"],
-            None,
-        )?
+    let flags: &[&str] = if report {
+        &["--report", "stats.json"]
     } else {
-        Cli::start(dir, "client", "client.yaml")?
+        &[]
     };
+    let mut client = Cli::spawn_command(client, dir, "client", "client.yaml", flags, None)?;
     let socks = client.ready(SOCKS_READY).await?;
     let http = client.ready(HTTP_READY).await?;
     Ok(ObservedPair {
@@ -142,7 +157,7 @@ pub(super) async fn wait_for_drained(
 
 pub(super) async fn wait_for_idle(
     address: SocketAddr,
-    pooled_h2_layers: Option<u64>,
+    permits_per_connection: Option<u64>,
 ) -> Result<()> {
     let mut last_observed = None;
     timeout(Duration::from_secs(3), async {
@@ -157,8 +172,9 @@ pub(super) async fn wait_for_idle(
             last_observed = Some((state["active_flows"].clone(), connections, admission));
             // A protected H2 connection holds an outer and an inner permit
             // while pooled. Every request permit must still be released.
-            let admission_released = match pooled_h2_layers {
+            let admission_released = match permits_per_connection {
                 None => connections == 0 && admission == 0,
+                Some(0) => connections <= 1 && admission == 0,
                 Some(layers) => admission == layers * connections,
             };
             if state["active_flows"] == 0 && admission_released {

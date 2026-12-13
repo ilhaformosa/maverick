@@ -77,6 +77,12 @@ test_baseline() {
   # Run the handoff suite once per native candidate, using the same installed
   # executable as the current-stable upgrade drill.
   if [[ "$baseline_version" == "$latest" ]]; then
+    # Reuse these verified native executables. Keep rate and CPU as evidence
+    # only. Corruption, bad admissions or failed cross-version exchanges fail CI.
+    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
+      --test h3_product -- bulk::installed:: --ignored --test-threads=1 --nocapture |
+      tee "$scratch/installed"
+    grep -Fq 'test result: ok. 2 passed; 0 failed;' "$scratch/installed"
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test config_handoff portable_profile::starter_settings_match_full_templates -- --exact --ignored |

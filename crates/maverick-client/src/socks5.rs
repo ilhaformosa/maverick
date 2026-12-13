@@ -493,13 +493,14 @@ async fn serve_session_udp_associate(
                     let child_pool = Arc::clone(&pool);
                     let local = Arc::clone(&socket);
                     let child_key = key.clone();
+                    let first_size = packet.data.len();
                     tasks.spawn(async move {
                         let _extra = extra;
                         let config = child_pool.config();
                         let mut observation = UdpObservation::opening(config);
                         let result = async {
-                            let mut association = crate::udp_session::DatagramSession::open_for_socks(
-                                &child_pool, child_key.0.clone(), child_key.1,
+                            let mut association = crate::udp_session::DatagramSession::open_for_relay(
+                                &child_pool, child_key.0.clone(), child_key.1, first_size,
                             )
                             .await
                             .inspect_err(|_| observation.open_failed())?;

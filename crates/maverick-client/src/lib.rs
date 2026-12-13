@@ -252,8 +252,7 @@ impl ClientHandle {
             Some(connector) => connector.shutdown().await,
             None => Ok(()),
         };
-        self.tunnel_pool.shutdown();
-        let mut join_result = Ok(());
+        let mut join_result = self.tunnel_pool.stop_listeners().await;
         for join in self.joins {
             let result = match join.await {
                 Ok(result) => result,

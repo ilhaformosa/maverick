@@ -2,7 +2,6 @@
 //! request. A stalled consumer must not block the connection's packet loop.
 use super::*;
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
 use std::task::{Context as TaskContext, Poll};
 
 type Wake = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -10,11 +9,11 @@ type Wake = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub(super) struct Request {
     pub id: u64,
     pub app: TransportChannel,
-    pub responded: Option<Arc<AtomicBool>>,
     pub headers: bool,
     pub readable: bool,
     pub peer_fin: bool,
     pub reset: bool,
+    pub datagram_limit: Option<usize>,
     response_pending: bool,
     can_send: bool,
     wire_in: BytesMut,
@@ -41,11 +40,11 @@ impl Request {
         Self {
             id,
             app,
-            responded: None,
             headers: false,
             readable: false,
             peer_fin: false,
             reset: false,
+            datagram_limit: None,
             response_pending: false,
             can_send: !server,
             wire_in: BytesMut::new(),

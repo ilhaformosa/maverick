@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 mod batch;
+mod datagram;
 mod driver;
 mod stream;
 
@@ -200,7 +201,8 @@ pub async fn connect_checked(
     let peer_certificate_der = conn.peer_cert().map(<[u8]>::to_vec);
     let mut h3 = h3_connection(&mut conn)?;
     let stream = driver::request(&mut h3, &mut conn, server_name, path)?;
-    let (role, requester) = Role::client(&conn, server_name, binding);
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let (role, requester) = Role::client(&conn, server_name, binding, stop.clone());
     ensure!(stream == 0, "unexpected first H3 stream");
     let (channel, app) = h3_channel::channel();
     tokio::spawn(
@@ -214,7 +216,7 @@ pub async fn connect_checked(
             path: path.to_owned(),
             max_frame_size: limits.max_frame_size,
         }
-        .run(std::future::pending()),
+        .run(stop.notified_owned()),
     );
     Ok(Connected {
         channel,
@@ -603,18 +605,8 @@ fn on_timeout(conn: &mut quiche::Connection) {
     }
 }
 
-fn http_datagram_payload(packet: &[u8]) -> Option<&[u8]> {
-    let first = *packet.first()?;
-    let length = 1usize << (first >> 6);
-    if first & 0x3f != 0 || packet.len() < length || packet[1..length].iter().any(|b| *b != 0) {
-        return None;
-    }
-    let payload = &packet[length..];
-    (payload.len() <= h3_channel::MAX_NATIVE_UDP_PAYLOAD).then_some(payload)
-}
-
 #[cfg(test)]
-mod datagram_tests {
+mod transport_tests {
     use super::*;
 
     #[test]
@@ -636,36 +628,6 @@ mod datagram_tests {
         drop(incoming);
         route.enqueue(b"late", &drops);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn only_request_zero_datagrams_fit_the_native_envelope() {
-        assert_eq!(http_datagram_payload(&[0]), Some(&[][..]));
-        for prefix in [
-            vec![0],
-            vec![0x40, 0],
-            vec![0x80, 0, 0, 0],
-            vec![0xc0, 0, 0, 0, 0, 0, 0, 0],
-        ] {
-            let mut wire = prefix;
-            wire.extend_from_slice(&[5; h3_channel::MAX_NATIVE_UDP_PAYLOAD]);
-            assert_eq!(
-                http_datagram_payload(&wire).unwrap().len(),
-                h3_channel::MAX_NATIVE_UDP_PAYLOAD
-            );
-            wire.push(5);
-            assert!(http_datagram_payload(&wire).is_none());
-        }
-        for invalid in [
-            &[][..],
-            &[1, 9],
-            &[0x40],
-            &[0x40, 1],
-            &[0x80, 0, 0],
-            &[0xc0, 0, 0, 0, 0, 0, 0, 1],
-        ] {
-            assert!(http_datagram_payload(invalid).is_none());
-        }
     }
 
     #[test]

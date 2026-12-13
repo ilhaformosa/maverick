@@ -323,22 +323,45 @@ impl NativeUdpAssociation {
             Duration::from_millis(config.advanced.connect_timeout_ms),
             async {
                 let connected = crate::h3_transport::connect(config).await?;
-                Self::from_connected(config, connected, target, port, false).await
+                let tunnel = open(config, connected.channel, connected.binding).await?;
+                Self::from_tunnel(tunnel, target, port, false).await
             },
         )
         .await
         .context("native UDP setup timed out")?
     }
 
-    pub(crate) async fn from_connected(
-        config: &ClientConfig,
-        connected: maverick_quiche::Connected,
+    pub(crate) async fn open_pooled(
+        pool: &crate::ClientTunnelPool,
+        target: maverick_core::frame::TargetAddr,
+        port: u16,
+    ) -> Result<Self> {
+        let config = pool.config();
+        anyhow::ensure!(
+            config.advanced.quiche_h3 || config.advanced.auto_h3,
+            "native UDP requires explicit H3"
+        );
+        let deadline = pool.setup_deadline();
+        tokio::time::timeout_at(deadline, async {
+            // Explicit native API and legacy native SOCKS sessions never select H2.
+            let tunnel = pool
+                .h3
+                .open(pool, deadline, false)
+                .await?
+                .context("native H3 unavailable")?;
+            Self::from_tunnel(tunnel, target, port, false).await
+        })
+        .await
+        .context("native UDP setup timed out")?
+    }
+
+    pub(crate) async fn from_tunnel(
+        tunnel: ClientTunnel,
         target: maverick_core::frame::TargetAddr,
         port: u16,
         require_capability: bool,
     ) -> Result<Self> {
-        let ClientTunnel::H3(tunnel) = open(config, connected.channel, connected.binding).await?
-        else {
+        let ClientTunnel::H3(tunnel) = tunnel else {
             bail!("native UDP requires H3");
         };
         anyhow::ensure!(
@@ -351,7 +374,7 @@ impl NativeUdpAssociation {
             mut receiver,
             mut datagrams,
         } = *tunnel;
-        let capacity = datagrams.ready().await?;
+        datagrams.ready().await?;
         let payload = maverick_core::frame::OpenTcpPayload {
             target,
             port,
@@ -372,16 +395,28 @@ impl NativeUdpAssociation {
             sender,
             receiver,
             datagrams,
-            max_payload: max_payload.min(capacity),
+            max_payload,
         })
+    }
+
+    pub(crate) async fn prepare_first(&self, size: usize, deadline: tokio::time::Instant) {
+        if size <= self.max_payload {
+            h3_channel::wait_for_initial_capacity(
+                &self.datagrams.available,
+                size,
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+            )
+            .await;
+        }
     }
 
     pub fn max_payload(&self) -> usize {
         self.max_payload
+            .min(self.datagrams.available.borrow().unwrap_or(0))
     }
 
     pub fn send(&self, payload: Bytes) -> Result<bool> {
-        if payload.len() > self.max_payload {
+        if payload.len() > self.max_payload() {
             return Ok(false);
         }
         match self.datagrams.outbound.try_send(payload) {

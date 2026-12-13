@@ -241,6 +241,13 @@ impl ClientTunnelPool {
         }
     }
 
+    pub(crate) async fn stop_listeners(&self) -> Result<()> {
+        self.h2.shutdown();
+        #[cfg(feature = "experimental-h3")]
+        self.h3.stop_listeners().await?;
+        Ok(())
+    }
+
     pub(crate) fn shutdown(&self) {
         self.h2.shutdown();
         #[cfg(feature = "experimental-h3")]

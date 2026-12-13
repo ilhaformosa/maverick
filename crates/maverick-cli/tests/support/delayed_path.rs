@@ -466,3 +466,99 @@ async fn congestion_and_recovery() -> Result<()> {
         result = relay => { result?; bail!("congestion relay stopped") }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_datagram_capacity_on_smaller_paths() -> Result<()> {
+    use maverick_client::connector::{Bytes, ProxyConnector, TargetAddr};
+    use maverick_core::config::UdpPolicy;
+    for limit in [1200, 1350, 1472] {
+        let fixture = Fixture::new()?;
+        let server = maverick_server::start_server(selection::server_config(&fixture)?).await?;
+        let relay = UdpSocket::bind("127.0.0.1:0").await?;
+        let mut config = selection::client_config(&fixture, relay.local_addr()?, Fault::None, 0)?;
+        config.advanced.udp_policy = Some(UdpPolicy::NativeRequired);
+        config.advanced.auto_h3 = false;
+        config.advanced.quiche_h3 = true;
+        let connector = ProxyConnector::new(config)?;
+        let packets = delay_quic(relay, server.local_addr, |_, len| {
+            (len <= limit).then_some(Duration::from_millis(1))
+        });
+        let exchange = async {
+            let target = UdpSocket::bind("127.0.0.1:0").await?;
+            let mut session = connector
+                .open_udp(
+                    TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+                    target.local_addr()?.port(),
+                )
+                .await?;
+            let mut buf = [0; 1200];
+            let start = session.max_payload();
+            for i in 0..36 {
+                // The two directions validate independently. Exercise the
+                // growing ceiling without requiring both ACKs on the same tick.
+                let payload = Bytes::from(vec![i; start.min(1100)]);
+                ensure!(session.send(payload.clone())?);
+                let (size, peer) = target.recv_from(&mut buf).await?;
+                ensure!(payload[..] == buf[..size]);
+                target.send_to(&buf[..size], peer).await?;
+                ensure!(session.recv().await? == payload);
+            }
+            if limit == 1200 {
+                ensure!(session.max_payload() < 1200);
+                ensure!(!session.send(Bytes::from(vec![1; 1200]))?);
+            } else {
+                ensure!(
+                    session.max_payload() == 1200,
+                    "path discovery did not raise UDP capacity"
+                );
+            }
+            println!(
+                "native_ceiling {}",
+                serde_json::json!({
+                    "path":limit, "on_open":start, "after":session.max_payload()
+                })
+            );
+            session.close().await
+        };
+        tokio::select! {
+            result = timeout(Duration::from_secs(6), exchange) =>
+                result.with_context(|| format!("native datagram path {limit} timed out"))??,
+            result = packets => { result?; bail!("native relay closed") }
+        }
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_native_datagram_survives_large_probe_loss() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.server_config_with_metrics(true)?;
+    let (_server, addr, _metrics) = resilience::start_server(&fixture).await?;
+    let relay = UdpSocket::bind("127.0.0.1:0").await?;
+    let (_client, socks, _) = resilience::start_client(&fixture, relay.local_addr()?).await?;
+    let packets = delay_quic(relay, addr, |_, len| {
+        (len <= 1350).then_some(Duration::from_millis(1))
+    });
+    let exchange = async {
+        let (_control, socket) = native_udp::socks_udp(socks).await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let payload = vec![9; 1200];
+        let input = native_udp::packet(target.local_addr()?, &payload);
+        let mut buf = [0; 1250];
+        socket.send(&input).await?;
+        let (n, from) = target.recv_from(&mut buf).await?;
+        ensure!(buf[..n] == payload);
+        target.send_to(&payload, from).await?;
+        let count = socket.recv(&mut buf).await?;
+        ensure!(buf[..count] == input);
+        ensure!(timeout(Duration::from_millis(60), target.recv(&mut buf))
+            .await
+            .is_err());
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result = timeout(Duration::from_secs(5), exchange) => result.context("first native datagram lost during path discovery")?,
+        result = packets => result,
+    }
+}

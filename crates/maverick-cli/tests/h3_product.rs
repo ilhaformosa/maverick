@@ -85,7 +85,25 @@ impl Cli {
         flags: &[&str],
         events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
-        let mut child = Command::new(executable)
+        Self::spawn_command(
+            Command::new(executable),
+            directory,
+            command,
+            config,
+            flags,
+            events,
+        )
+    }
+
+    fn spawn_command(
+        mut program: Command,
+        directory: &Path,
+        command: &str,
+        config: &str,
+        flags: &[&str],
+        events: Option<mpsc::UnboundedSender<String>>,
+    ) -> Result<Self> {
+        let mut child = program
             .args([command, "-c", config])
             .args(flags)
             .current_dir(directory)
@@ -442,8 +460,13 @@ async fn checked_stage(result: Result<()>, metrics: SocketAddr, stage: &str) -> 
 }
 
 async fn successful_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAddr) -> Result<()> {
-    // TCP EOF does not promise that server session guards have been released.
-    // Check cleanup before requiring both of this fixture's two slots again.
+    pooled_flows(socks, http, metrics).await?;
+    soak::wait_for_drained(metrics, true).await
+}
+
+async fn pooled_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAddr) -> Result<()> {
+    // Each request releases flow and pre-auth capacity. While the client
+    // is alive its one default QUIC connection may stay ready for reuse.
     for (proxy, is_http) in [(socks, false), (http, true)] {
         let target = TcpListener::bind("127.0.0.1:0").await?;
         let address = target.local_addr()?;
@@ -452,7 +475,7 @@ async fn successful_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAd
                 async { echo(target.accept().await?.0).await },
                 exchange(proxy, address, is_http, b"sequential configured H3 flow")
             )?;
-            soak::wait_for_drained(metrics, true)
+            soak::wait_for_idle(metrics, Some(0))
                 .await
                 .context("server admission cleanup")
         }
@@ -482,7 +505,7 @@ async fn successful_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAd
             exchange(socks, address, false, b"concurrent SOCKS flow"),
             exchange(http, address, true, b"concurrent HTTP CONNECT flow")
         )?;
-        soak::wait_for_drained(metrics, true)
+        soak::wait_for_idle(metrics, Some(0))
             .await
             .context("server admission cleanup")
     }

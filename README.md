@@ -11,7 +11,9 @@ for your platform from [GitHub Releases](https://github.com/ilhaformosa/maverick
 Choose [v1.4.0](docs/releases/v1.4.0.md) for the stable download.
 H3 can now reuse one encrypted connection for multiple TCP and UDP targets.
 Each request still authenticates and passes its own target and capacity checks.
-[核心传输优化与验证](docs/CORE_TRANSPORT_1_4.zh-CN.md) covers the local results.
+See the [installed-package comparison](docs/LOCAL_VALIDATION.md#installed-packages-on-both-platforms)
+for both platforms and [核心传输优化与验证](docs/CORE_TRANSPORT_1_4.zh-CN.md)
+for the results in Chinese.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.
@@ -30,7 +32,7 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 | Stable `v1.4.0` | Follow [START_HERE.txt](docs/STABLE_START_HERE.txt) and keep your previous private YAML for rollback. |
 | Previous `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
 | Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt). Check the revision as well as the version when comparing a local build with an archive. |
-| Earlier releases | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8 and 1.3.0–1.3.3. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
+| Recovery baselines | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8, 1.3.0–1.3.3 and 1.4.0. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
 
 The recovery matrix tests specific combinations. It makes no commitment
 to maintain every old version or backport future fixes. Keep the matching

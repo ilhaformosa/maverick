@@ -17,9 +17,18 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-The owner approved [stable qualification](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
-of [1.4.0](docs/releases/v1.4.0.md) and its publication after the
-required checks. Verify the tag and downloads on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
+[1.4.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.4.0)
+was published as Stable and Latest from `8a84fae` under the
+[stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
+The [qualified main run](https://github.com/ilhaformosa/maverick/actions/runs/49099792428)
+passed 390 historical cases per platform, including mixed roles, upgrades
+and rollback. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/49102850749)
+checked all four locks at RustSec `9af89d8`. Each of the six downloads
+matched the qualified bytes. Both inventories matched the tagged runtime
+graphs. The [unsigned manifest](docs/releases/v1.4.0.manifest) records
+the exact digests for [offline verification](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
+The one-commit approval was retired after publication.
+
 Maverick remains experimental. Field tests, independent installations
 and multi-day endurance are outside routine qualification. These limits
 alone do not require a prerelease. No deployment or host network changes
@@ -42,6 +51,9 @@ source. The mixed pass received 540,000 of 540,000 UDP replies with
 zero server packet queue drops. Uncapped direct TCP was still much
 faster. Memory increased in some cases, and paced H2 CPU in the
 sustained check was higher than in the earlier preview run.
+The separate [Linux package comparison](docs/LOCAL_VALIDATION.md#installed-packages-on-both-platforms)
+recorded server queue drops at saturation. A one-worker override on
+both ends helped one dedicated pair. General Linux defaults are unchanged.
 
 See [local measurements and scope](docs/LOCAL_VALIDATION.md#stable-140-measurements),
 [六项核对与性能结果](docs/CORE_TRANSPORT_1_4.zh-CN.md) and

@@ -252,6 +252,51 @@ and `MAVERICK_RTT_MS=50,100,200` for the delayed single flows. The
 purpose and its own single elapsed-time budget. Retain the
 [one-hour limit](#one-hour-validation-limit) including setup and cleanup.
 
+### Installed packages on both platforms
+
+The [qualified main run](https://github.com/ilhaformosa/maverick/actions/runs/49099792428)
+used the installed 1.3.3 and 1.4.0 programs on each hosted machine.
+Each row used a cold transfer followed by three 64 MiB downloads,
+uploads and duplex exchanges. Rates are medians in Gbit/s excluding
+setup. CPU adds the two CLI processes across the nine timed exchanges.
+The test then ran eight concurrent short exchanges. Each platform
+also checked 390 upgrade and recovery cases covering thirteen earlier
+stable packages, direct H3 in both mixed directions, credential
+rollover and the separate Beta.4 rollback.
+
+| Platform and transport | Download, 1.3.3 → 1.4.0 | Upload | Duplex total | CPU s/GiB |
+|---|---:|---:|---:|---:|
+| Ubuntu x86_64 H2 | 8.53 → 11.04 | 7.53 → 10.61 | 7.97 → 11.34 | 2.32 → 1.69 |
+| Ubuntu x86_64 H3 | 1.20 → 9.91 | 1.15 → 8.47 | 1.59 → 10.29 | 15.59 → 2.17 |
+| macOS arm64 H2 | 4.85 → 6.63 | 3.81 → 5.97 | 4.95 → 6.88 | 3.12 → 1.93 |
+| macOS arm64 H3 | 0.50 → 4.01 | 0.56 → 4.19 | 0.75 → 4.05 | 16.63 → 2.47 |
+
+These are separate machines from the local 256 MiB study above.
+Even with identical source trees, host variation matters. For example,
+on macOS the eight H2 exchanges took 17.28 → 22.05 ms in the PR run
+and 8.84 → 8.13 ms on main. Treat rates as observations for each pair.
+
+For Linux H3, compare [the PR job](https://github.com/ilhaformosa/maverick/actions/runs/49098107835/job/151029745509)
+and [the main job](https://github.com/ilhaformosa/maverick/actions/runs/49099792428/job/151035085434).
+Both processes used the same worker override. Queue counts include
+the burst and exclude losses before the listening socket.
+
+| Workers per process | Download Gbit/s, PR / main | CPU s/GiB, PR / main | Eight exchanges ms, PR / main | Server queue drops, PR / main |
+|---|---:|---:|---:|---:|
+| Platform default | 9.30 / 9.91 | 2.16 / 2.17 | 5.39 / 5.98 | 0 / 76 |
+| 1 | 11.02 / 11.05 | 1.45 / 1.47 | 4.69 / 4.91 | 0 / 0 |
+| 2 | 10.15 / 8.88 | 1.92 / 2.08 | 5.15 / 5.80 | 8 / 0 |
+| 4 | 9.53 / 9.53 | 2.15 / 2.13 | 5.54 / 5.65 | 37 / 40 |
+
+Both runs favored one worker for this single-client H3 workload. To try
+that on a dedicated pair, set `TOKIO_WORKER_THREADS=1` for each Maverick
+process. Remove the override to restore the default. These observations
+do not isolate client and server effects or cover many simultaneous
+clients. Keep the system's default parallelism for general Linux use.
+All TCP bytes arrived even with local packet drops. Native UDP can lose
+data under pressure. The separate mixed-load result below covers one
+Apple Silicon machine only.
+
 ### Stable 1.4.0 acceptance
 
 The [combined check](#combined-local-acceptance) used a locally built

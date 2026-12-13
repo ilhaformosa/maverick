@@ -4,7 +4,7 @@ use futures_util::{stream::FuturesUnordered, StreamExt};
 use http::{HeaderMap, HeaderValue};
 use maverick_core::config::ServerEgressPolicyConfig;
 use maverick_core::frame::{ErrorCode, Frame, FrameType, OpenTcpPayload, UdpPacketPayload};
-use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame};
+use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame, H2_RESPONSE_PART};
 use maverick_core::padding::{RuntimeCoverTraffic, RuntimePadding};
 use std::collections::VecDeque;
 use std::error::Error as StdError;
@@ -410,10 +410,13 @@ where
     let flow_id = flow.id;
     let mut target_write = Some(target_write);
     let mut pending_target_write: Option<Pin<Box<dyn Future<Output = Result<W>> + Send>>> = None;
-    let chunk_size = maverick_core::grpc::tcp_read_size(
-        max_frame_size,
-        policy.padding.is_enabled() || policy.rate_limiter.is_some(),
-    );
+    let paced = policy.padding.is_enabled() || policy.rate_limiter.is_some();
+    let split_data = !paced && !policy.cover_traffic.is_enabled();
+    let chunk_size = if split_data {
+        max_frame_size.min(maverick_core::grpc::H2_RESPONSE_READ)
+    } else {
+        maverick_core::grpc::tcp_read_size(max_frame_size, paced)
+    };
     let mut target_buf = BytesMut::new();
     let mut client_eof = false;
     let mut target_eof = false;
@@ -462,7 +465,12 @@ where
                 }
                 let pending = pending_send.as_mut().expect("pending H2 send");
                 let front = pending.prefix.front_mut().unwrap_or(&mut pending.data);
-                let chunk = front.split_to(capacity.min(front.len()));
+                let mut chunk = front.split_to(capacity.min(front.len()));
+                // All parts fit the capacity already granted. Leave shaped
+                // traffic and its padding schedule alone.
+                while split_data && chunk.len() > H2_RESPONSE_PART {
+                    send_stream.send_data(chunk.split_to(H2_RESPONSE_PART), false)?;
+                }
                 send_stream.send_data(chunk, false)?;
                 if front.is_empty() && !pending.prefix.is_empty() {
                     pending.prefix.pop_front();

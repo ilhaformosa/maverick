@@ -16,6 +16,13 @@ pub fn tcp_read_size(max_frame_size: usize, paced: bool) -> usize {
     max_frame_size.min(limit)
 }
 
+// Include the nine-byte HTTP/2 header in a 16 KiB TLS record. Otherwise
+// each full DATA frame at the default peer limit can spill a few bytes
+// into a second record. Preserve one target read for four frames.
+pub const H2_RESPONSE_PART: usize = 16 * 1024 - 9;
+pub const H2_RESPONSE_READ: usize =
+    4 * H2_RESPONSE_PART - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN;
+
 pub fn encode_grpc_message(message: Bytes) -> Bytes {
     let mut out = BytesMut::with_capacity(GRPC_MESSAGE_HEADER_LEN + message.len());
     out.put_u8(0);
@@ -104,6 +111,15 @@ pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Resu
 mod tests {
     use super::*;
     use crate::frame::FrameType;
+
+    #[test]
+    fn response_read_fits_four_parts_including_both_headers() {
+        let n = H2_RESPONSE_READ;
+        let frame = Frame::new(FrameType::TcpData, 0, 1, vec![3; n]);
+        let wire = encode_grpc_frame(frame, 65_536).unwrap();
+        assert_eq!(wire.len(), 4 * H2_RESPONSE_PART);
+        assert_eq!(H2_RESPONSE_PART + 9, 16 * 1024);
+    }
 
     #[test]
     fn combined_encoding_preserves_wire_bytes_and_payload_limit() {

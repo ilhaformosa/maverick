@@ -297,6 +297,17 @@ pub fn check_runtime_support(config: &ClientConfig) -> Result<()> {
 pub async fn start_client(config: ClientConfig) -> Result<ClientHandle> {
     config.validate().map_err(anyhow::Error::from)?;
     check_runtime_support(&config)?;
+    if !config.advanced.quiche_h3
+        && config.advanced.stealth.tls_fingerprint
+            == maverick_core::config::TlsFingerprintMode::RustlsDefault
+    {
+        // Trigger one-time entropy initialization before serving local requests.
+        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .crypto_provider()
+            .secure_random
+            .fill(&mut [0u8; 1])
+            .map_err(|_| anyhow::anyhow!("TLS random source unavailable"))?;
+    }
     let listener = TcpListener::bind(config.local.socks5.listen)
         .await
         .context("bind local.socks5.listen")?;

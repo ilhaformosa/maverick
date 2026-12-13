@@ -15,7 +15,7 @@ async fn delay_quic(
 ) -> Result<()> {
     let mut client = None;
     let mut pending: VecDeque<(Deadline, SocketAddr, Vec<u8>)> = VecDeque::new();
-    let mut packet = [0; 2048];
+    let mut packet = [0; 8193];
     let mut sequence = 0usize;
     loop {
         // Each packet gets its own deadline. Preserve order when delay
@@ -334,6 +334,63 @@ async fn compare_delayed_duplex() -> Result<()> {
         timeout(Duration::from_secs(120), duplex(concurrency))
             .await
             .context("delayed duplex test timed out")??;
+    }
+    Ok(())
+}
+
+// A real path can reject every large discovery probe, or shrink while
+// the same connection is carrying data. Only drop entire UDP datagrams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn constrained_datagrams() -> Result<()> {
+    for initial in [1200, 1350, 8192] {
+        let fixture = Fixture::new()?;
+        fixture.server_config_with_metrics(true)?;
+        let (_server, address, metrics) = resilience::start_server(&fixture).await?;
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        let limit = AtomicUsize::new(initial);
+        let losses = AtomicUsize::new(0);
+        let relay = delay_quic(socket, address, |_, len| {
+            if len > limit.load(Ordering::Relaxed) {
+                losses.fetch_add(1, Ordering::Relaxed);
+                None
+            } else {
+                Some(Duration::from_millis(1))
+            }
+        });
+        let exercise = async {
+            let (_client, socks, _) = resilience::start_client(&fixture, addr).await?;
+            let target = TcpListener::bind("127.0.0.1:0").await?;
+            let (mut local, status) = socks_connect(socks, target.local_addr()?).await?;
+            ensure!(status == 0, "MTU test setup failed");
+            let (mut remote, _) = target.accept().await?;
+            let data = vec![19; 128 * 1024];
+            let mut bytes = vec![0; data.len()];
+            tokio::try_join!(local.write_all(&data), remote.read_exact(&mut bytes))?;
+            ensure!(data == bytes);
+            limit.fetch_min(1350, Ordering::Relaxed);
+            tokio::try_join!(
+                transfer(local, 512 * 1024, 512 * 1024),
+                transfer(remote, 512 * 1024, 512 * 1024)
+            )?;
+            soak::wait_for_drained(metrics, true).await?;
+            let stats = soak::metrics(metrics).await?;
+            ensure!(stats["tcp_flows"] == 1);
+            println!(
+                "path_ceiling {}",
+                serde_json::json!({
+                    "initial":initial,"final":limit.load(Ordering::Relaxed),
+                    "oversize":losses.load(Ordering::Relaxed),
+                    "h3_packet_queue_drops":stats["h3_packet_queue_drops"],
+                })
+            );
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = timeout(Duration::from_secs(20), exercise) =>
+                result.with_context(|| format!("MTU test timed out at {initial}"))??,
+            result = relay => { result?; bail!("constrained path relay exited") }
+        }
     }
     Ok(())
 }

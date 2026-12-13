@@ -315,21 +315,21 @@ where
     let downstream = async {
         // Fill native send batches on the download path without changing
         // the byte budget per paced or padded read.
-        let chunk = if cfg!(target_os = "macos")
-            && !policy.padding.is_enabled()
-            && policy.rate_limiter.is_none()
-        {
+        let chunk = if !policy.padding.is_enabled() && policy.rate_limiter.is_none() {
             64 * 1024
         } else {
             16 * 1024
         };
-        let mut buf = vec![0; chunk.min(max)];
+        let chunk = chunk.min(max);
+        let mut buf = bytes::BytesMut::new();
         loop {
+            buf.reserve(chunk);
+            let mut dst = bytes::BufMut::limit(&mut buf, chunk);
             // Once our response FIN is sent, this direction is done and the
             // remaining upload must survive the driver's normal sender closure.
             let count = tokio::select! {
                 _ = outbound.closed() => anyhow::bail!("H3 response transport closed"),
-                count = read.read(&mut buf) => count?,
+                count = read.read_buf(&mut dst) => count?,
             };
             activity.send_replace(());
             if count == 0 {
@@ -348,12 +348,7 @@ where
             }
             send(
                 &outbound,
-                Frame::new(
-                    FrameType::TcpData,
-                    0,
-                    flow_id,
-                    Bytes::copy_from_slice(&buf[..count]),
-                ),
+                Frame::new(FrameType::TcpData, 0, flow_id, buf.split().freeze()),
                 false,
                 max,
                 &policy,
@@ -468,7 +463,12 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
             None,
             h3_rx,
         );
-        let h2 = super::serve(tcp, metrics, acceptor, state, h2_rx);
+        // A dual listener can serve H3 while H2's provider initializes.
+        let h2 = async move {
+            let acceptor =
+                tokio::task::spawn_blocking(move || h2_acceptor::prepare(acceptor)).await??;
+            super::serve(tcp, metrics, acceptor, state, h2_rx).await
+        };
         tokio::pin!(h2, h3);
         enum End {
             Stop,

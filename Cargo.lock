@@ -1371,6 +1371,7 @@ dependencies = [
  "anyhow",
  "boring",
  "bytes",
+ "libc",
  "log",
  "maverick-core",
  "quiche 0.30.1",

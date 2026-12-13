@@ -240,7 +240,7 @@ pub async fn start_server(config: ServerConfig) -> Result<ServerHandle> {
     if config.advanced.quiche_h3 {
         return h3::start(config).await;
     }
-    let acceptor = h2_acceptor::acceptor(&config)?;
+    let acceptor = h2_acceptor::prepare(h2_acceptor::acceptor(&config)?)?;
     let state = server_state(config)?;
     let listener = TcpListener::bind(state.config.listen).await?;
     let local_addr = listener.local_addr()?;
@@ -656,8 +656,9 @@ where
                 .max_local_error_reset_streams(Some(
                     state.config.advanced.h2_max_local_error_reset_streams as usize,
                 ))
-                .initial_window_size(1024 * 1024)
-                .initial_connection_window_size(4 * 1024 * 1024)
+                .max_frame_size(64 * 1024)
+                .initial_window_size(4 * 1024 * 1024)
+                .initial_connection_window_size(8 * 1024 * 1024)
                 .handshake(tls),
         )
         .await

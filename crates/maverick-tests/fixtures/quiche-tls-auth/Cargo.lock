@@ -876,6 +876,7 @@ dependencies = [
  "anyhow",
  "boring",
  "bytes",
+ "libc",
  "log",
  "maverick-core",
  "quiche",

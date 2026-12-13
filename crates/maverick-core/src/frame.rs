@@ -97,11 +97,27 @@ impl Frame {
     }
 
     pub(crate) fn encode_into(&self, out: &mut BytesMut) {
-        out.put_u8(self.frame_type as u8);
-        out.put_u8(self.flags);
-        out.put_u64(self.flow_id);
-        out.put_u32(self.payload.len() as u32);
+        Self::put_header(
+            out,
+            self.frame_type,
+            self.flags,
+            self.flow_id,
+            self.payload.len(),
+        );
         out.extend_from_slice(&self.payload);
+    }
+
+    pub(crate) fn put_header(
+        out: &mut impl BufMut,
+        kind: FrameType,
+        flags: u8,
+        flow_id: u64,
+        len: usize,
+    ) {
+        out.put_u8(kind as u8);
+        out.put_u8(flags);
+        out.put_u64(flow_id);
+        out.put_u32(len as u32);
     }
 
     pub fn decode_from(buf: &mut BytesMut, max_frame_size: usize) -> Result<Option<Self>> {
@@ -122,12 +138,11 @@ impl Frame {
             return Ok(None);
         }
         let frame_type = FrameType::try_from(buf[0])?;
-        let mut header = buf.split_to(FRAME_HEADER_LEN);
-        header.advance(1);
-        let flags = header.get_u8();
-        let flow_id = header.get_u64();
-        let payload_len = header.get_u32() as usize;
-        let payload = buf.split_to(payload_len).freeze();
+        buf.advance(1);
+        let flags = buf.get_u8();
+        let flow_id = buf.get_u64();
+        buf.advance(4);
+        let payload = buf.split_to(length).freeze();
         Ok(Some(Self {
             frame_type,
             flags,

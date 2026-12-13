@@ -170,20 +170,19 @@ impl H3ClientTunnel {
         let max = sender.max_frame_size;
         let (activity, mut progress) = tokio::sync::watch::channel(());
         let upload = async {
-            // Keep each upload burst small enough for the shared server
-            // listener. Shaping keeps its original read granularity.
-            let chunk = if cfg!(target_os = "macos") && !sender.padding.is_enabled() {
-                20 * 1024
+            // Unshaped uploads can fill a batch on either native platform.
+            let chunk = if !sender.padding.is_enabled() {
+                64 * 1024
             } else {
                 16 * 1024
             };
-            let mut bytes = vec![0; chunk.min(max)];
+            let mut bytes = bytes::BytesMut::new();
             loop {
                 // Watch only while uploading: the driver also closes this
                 // sender after our FIN, while the response may still be live.
                 let (frames, fin) = tokio::select! {
                     _ = sender.channel.closed() => bail!("H3 request transport closed"),
-                    batch = crate::session::read_tcp_batch(&mut read, &mut bytes, &mut sender.batcher, flow_id, &activity) => batch?,
+                    batch = crate::session::read_tcp_batch(&mut read, &mut bytes, chunk.min(max), &mut sender.batcher, flow_id, &activity) => batch?,
                 };
                 sender.send_batch(frames, fin).await?;
                 if fin {

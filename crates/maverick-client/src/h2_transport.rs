@@ -196,17 +196,15 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
         builder
             .set_ca_file(path)
             .with_context(|| format!("open CA cert {}", path.display()))?;
-    } else {
-        builder
-            .set_default_verify_paths()
-            .context("load platform default CA roots")?;
     }
+    // SslConnector::builder already loads the platform default roots.
     let connector = builder.build();
     let connect_config = connector
         .configure()
         .context("configure browser TLS connector")?;
     connect_config.set_enable_ech_grease(true);
-    let tls = tokio_boring::connect(connect_config, &config.server.server_name, tcp)
+    let buffered = tokio::io::BufReader::with_capacity(64 * 1024, tcp);
+    let tls = tokio_boring::connect(connect_config, &config.server.server_name, buffered)
         .await
         .context(OpenFailure::Tls)
         .context("browser TLS handshake failed")?;
@@ -297,8 +295,9 @@ where
     match profile {
         H2FingerprintProfile::MaverickDefault => {
             builder
-                .initial_window_size(1024 * 1024)
-                .initial_connection_window_size(4 * 1024 * 1024);
+                .max_frame_size(64 * 1024)
+                .initial_window_size(4 * 1024 * 1024)
+                .initial_connection_window_size(8 * 1024 * 1024);
         }
         #[cfg(feature = "browser-tls")]
         H2FingerprintProfile::ChromeReference => {

@@ -264,6 +264,143 @@ async fn measure(route: &str, tls: &Tls, paced: bool) -> Result<()> {
     Ok(())
 }
 
+// Include setup on both sides. First-use initialization can move between
+// process startup and the first handshake without reducing total latency.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual cold process starts and warm requests"]
+async fn startup_and_first_request() -> Result<()> {
+    use soak::LoadRoute;
+    ensure!(!cfg!(debug_assertions), "use --release");
+    let tls = identity()?;
+    timeout(Duration::from_secs(90), async {
+        for sample in 0..9 {
+            for route in [LoadRoute::H2, LoadRoute::H2Rustls, LoadRoute::H3, LoadRoute::Auto] {
+                let fixture = Fixture::for_transport(route.uses_h3(), 8)?;
+                let start = Instant::now();
+                let mut p = soak::start_observed_pair(&fixture, route, false).await?;
+                let launch = start.elapsed().as_secs_f64() * 1000.0;
+                let (first, _) = trial(route.label(), Some(p.socks), &tls, BLOCK, BLOCK, 0).await?;
+                let completed = start.elapsed().as_secs_f64() * 1000.0;
+                let (warm, _) = trial(route.label(), Some(p.socks), &tls, BLOCK, BLOCK, 0).await?;
+                println!("startup {}", json!({
+                    "route":route.label(), "sample":sample, "both_ready_ms":launch,
+                    "first_open_ms":first, "through_first_transfer_ms":completed, "next_open_ms":warm
+                }));
+                p.client.stop("-TERM").await?;
+            }
+        }
+        Ok::<_,anyhow::Error>(())
+    }).await.context("startup measurements timed out")?
+}
+
+// Keep the historical Tokio pacing unchanged. At 2.5 Gbit/s a 64 KiB
+// block is due every 210 us. Compare it with absolute deadlines on a
+// separate writer thread and with deliberate sixteen-block trains.
+async fn cadence(
+    mut source: TcpStream,
+    mode: &'static str,
+    size: usize,
+    start: Instant,
+) -> Result<Vec<u64>> {
+    const BPS: f64 = 2.5e9;
+    let due = move |offset: usize| start + Duration::from_secs_f64(offset as f64 * 8.0 / BPS);
+    let mut sent = Vec::with_capacity(size / BLOCK);
+    let mut block = vec![0x5a; BLOCK];
+    if matches!(mode, "steady" | "burst") {
+        return tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(async {
+                let group = if mode == "steady" { 1 } else { 16 };
+                for offset in (0..size).step_by(BLOCK) {
+                    if offset % (BLOCK * group) == 0 {
+                        let at = due(offset + BLOCK * group);
+                        let remaining = at.saturating_duration_since(Instant::now());
+                        std::thread::sleep(remaining.saturating_sub(Duration::from_micros(65)));
+                        while Instant::now() < at {
+                            std::hint::spin_loop();
+                        }
+                    }
+                    block[..8].copy_from_slice(&(offset as u64).to_be_bytes());
+                    sent.push(start.elapsed().as_nanos() as u64);
+                    source.write_all(&block).await?;
+                }
+                source.shutdown().await?;
+                ensure!(source.read(&mut [0]).await? == 0);
+                Ok::<_, anyhow::Error>(())
+            })?;
+            Ok::<_, anyhow::Error>(sent)
+        })
+        .await?;
+    }
+    for offset in (0..size).step_by(BLOCK) {
+        block[..8].copy_from_slice(&(offset as u64).to_be_bytes());
+        if mode == "tokio" && Instant::now() < due(offset + BLOCK) {
+            tokio::time::sleep_until(due(offset + BLOCK).into()).await;
+        }
+        sent.push(start.elapsed().as_nanos() as u64);
+        source.write_all(&block).await?;
+    }
+    source.shutdown().await?;
+    ensure!(source.read(&mut [0]).await? == 0);
+    Ok(sent)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual release-mode 2.5 Gbit/s source timing control"]
+async fn compare_source_pacing() -> Result<()> {
+    use soak::LoadRoute;
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(120), async {
+        let tls = identity()?;
+        for mode in [
+            None,
+            Some(LoadRoute::H2),
+            Some(LoadRoute::H3),
+            Some(LoadRoute::Auto),
+        ] {
+            let route = mode.map_or("direct", LoadRoute::label);
+            let fixture = Fixture::for_transport(mode.is_some_and(LoadRoute::uses_h3), 16)?;
+            let pair = match mode {
+                Some(r) => Some(soak::start_observed_pair(&fixture, r, false).await?),
+                None => None,
+            };
+            let socks = pair.as_ref().map(|p| p.socks);
+            for repeat in 0..3 {
+                for pacing in ["tokio", "steady", "burst", "saturated"] {
+                    let mut tasks = JoinSet::new();
+                    let (sink, source) = open(route, socks, &tls, &mut tasks).await?;
+                    let size = 64 * MIB;
+                    let start = Instant::now();
+                    let (sent, ()) = tokio::try_join!(
+                        cadence(source, pacing, size, start),
+                        endpoint(sink, 0, size, 0, start, 0xa5)
+                    )?;
+                    let seconds = start.elapsed().as_secs_f64();
+                    ensure!(sent.len() == size / BLOCK);
+                    let mut gaps: Vec<_> = sent.windows(2).map(|pair| pair[1] - pair[0]).collect();
+                    gaps.sort_unstable();
+                    println!(
+                        "cadence {}",
+                        json!({
+                            "route":route, "pacing":pacing, "repeat":repeat, "bytes":size,
+                            "mbit_s":size as f64 * 8.0 / 1e6 / seconds,
+                            "gap_p50_us":gaps[gaps.len()/2] as f64/1e3,
+                            "gap_p95_us":gaps[95*gaps.len()/100] as f64/1e3,
+                            "under_100us":gaps.partition_point(|n| *n < 100_000),
+                            "intervals":gaps.len()
+                        })
+                    );
+                }
+            }
+            if let Some(p) = pair {
+                soak::wait_for_drained(p.metrics, mode.unwrap().uses_h3()).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("source pacing comparison timed out")?
+}
+
 // Isolate the upload, download and duplex bursts seen with mixed applications.
 // Keep 64 fresh flows per direction. Each target belongs to exactly one flow.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

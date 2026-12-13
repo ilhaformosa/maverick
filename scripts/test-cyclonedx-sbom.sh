@@ -307,7 +307,7 @@ linux_components="$(jq '.components | length' "$linux_first")"
 mac_components="$(jq '.components | length' "$mac_first")"
 # Counts include the four Maverick library crates. Full verification above also
 # compares every component and dependency edge with locked Cargo metadata.
-if [[ "$linux_components" != 179 || "$mac_components" != 178 ]]; then
+if [[ "$linux_components" != 180 || "$mac_components" != 178 ]]; then
   echo "Unexpected component counts (Linux $linux_components, macOS $mac_components)" >&2
   fail
 fi
@@ -318,8 +318,11 @@ jq -r '.components[] | "\(.name)@\(.version)"' "$mac_first" | sort -u \
 linux_only="$(comm -23 "$private_tmp/linux-components" "$private_tmp/mac-components")"
 mac_only="$(comm -13 "$private_tmp/linux-components" "$private_tmp/mac-components")"
 [[ "$linux_only" == $'core_detect@1.0.0\nlinux-raw-sys@0.12.1' ]] || fail
-# Only the macOS QUIC sender uses the native UDP batching helper.
-[[ "$mac_only" == 'quinn-udp@0.5.16' ]] || fail
+# Both native transports use the same bounded UDP batching helper.
+[[ -z "$mac_only" ]] || fail
+for platform in linux mac; do
+  grep -Fxq 'quinn-udp@0.5.16' "$private_tmp/$platform-components" || fail
+done
 
 fixture_path=""
 make_fixture() {

@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{lookup_host, TcpStream, UdpSocket};
 use tokio::sync::Mutex;
 use tokio::time::{sleep_until, timeout, Duration, Instant};
@@ -414,7 +414,7 @@ where
         max_frame_size,
         policy.padding.is_enabled() || policy.rate_limiter.is_some(),
     );
-    let mut target_buf = vec![0u8; chunk_size];
+    let mut target_buf = BytesMut::new();
     let mut client_eof = false;
     let mut target_eof = false;
     let mut response_ended = false;
@@ -426,7 +426,7 @@ where
         }
         let desired_capacity = pending_send
             .as_ref()
-            .and_then(|pending| pending.frames.front())
+            .map(|pending| pending.prefix.front().unwrap_or(&pending.data))
             .map_or(0, Bytes::len);
         let sending = pending_send.is_some();
         let receive_paused = client_eof || pending_target_write.is_some();
@@ -461,14 +461,13 @@ where
                     continue;
                 }
                 let pending = pending_send.as_mut().expect("pending H2 send");
-                let front = pending.frames.front_mut().expect("pending H2 frame");
+                let front = pending.prefix.front_mut().unwrap_or(&mut pending.data);
                 let chunk = front.split_to(capacity.min(front.len()));
-                let frame_finished = front.is_empty();
                 send_stream.send_data(chunk, false)?;
-                if frame_finished {
-                    pending.frames.pop_front();
+                if front.is_empty() && !pending.prefix.is_empty() {
+                    pending.prefix.pop_front();
                 }
-                if pending.frames.is_empty() {
+                if pending.data.is_empty() {
                     let completed = pending_send.take().expect("completed H2 send");
                     policy.record_padding(completed.emission);
                     if completed.end_stream {
@@ -481,28 +480,19 @@ where
                 }
             }
 
-            target_read_result = target_read.read(&mut target_buf),
+            target_read_result = maverick_core::grpc::read_tcp_message(
+                &mut target_read, &mut target_buf, flow_id, chunk_size
+            ),
                 if pending_send.is_none() && !target_eof =>
             {
-                let n = target_read_result?;
+                let (data, n) = target_read_result?;
                 if n == 0 {
                     target_eof = true;
-                    pending_send = Some(prepare_frame_with_padding(
-                        Frame::new(FrameType::TcpFin, 0, flow_id, Bytes::new()),
-                        max_frame_size,
-                        true,
-                        &policy.padding,
-                        &policy.cover_traffic,
-                    )?);
-                    continue;
-                }
-                if let Some(limiter) = &policy.rate_limiter {
+                } else if let Some(limiter) = &policy.rate_limiter {
                     limiter.throttle(n).await;
                 }
                 pending_send = Some(prepare_frame_with_padding(
-                    Frame::new(FrameType::TcpData, 0, flow_id, Bytes::copy_from_slice(&target_buf[..n])),
-                    max_frame_size,
-                    false,
+                    data, n, max_frame_size,
                     &policy.padding,
                     &policy.cover_traffic,
                 )?);
@@ -591,37 +581,40 @@ where
 }
 
 struct PendingH2Send {
-    frames: VecDeque<Bytes>,
+    prefix: VecDeque<Bytes>,
+    data: Bytes,
     end_stream: bool,
     emission: PaddingEmission,
 }
 
 fn prepare_frame_with_padding(
-    frame: Frame,
+    data: Bytes,
+    n: usize,
     max_frame_size: usize,
-    end_stream: bool,
     padding: &RuntimePadding,
     cover_traffic: &RuntimeCoverTraffic,
 ) -> Result<PendingH2Send> {
+    let end_stream = n == 0;
+    let kind = if end_stream {
+        FrameType::TcpFin
+    } else {
+        FrameType::TcpData
+    };
     let mut frames = VecDeque::new();
     let mut emission = PaddingEmission::default();
-    if let Some(padding_frame) =
-        padding.padding_frame(frame.frame_type, frame.payload.len(), max_frame_size)
-    {
+    if let Some(padding_frame) = padding.padding_frame(kind, n, max_frame_size) {
         emission.padding_frames += 1;
         emission.padding_bytes += padding_frame.payload.len();
         frames.push_back(encode_grpc_frame(padding_frame, max_frame_size)?);
     }
-    for cover_frame in
-        cover_traffic.padding_frames(frame.frame_type, frame.payload.len(), max_frame_size)
-    {
+    for cover_frame in cover_traffic.padding_frames(kind, n, max_frame_size) {
         emission.cover_traffic_padding_frames += 1;
         emission.cover_traffic_padding_bytes += cover_frame.payload.len();
         frames.push_back(encode_grpc_frame(cover_frame, max_frame_size)?);
     }
-    frames.push_back(encode_grpc_frame(frame, max_frame_size)?);
     Ok(PendingH2Send {
-        frames,
+        prefix: frames,
+        data,
         end_stream,
         emission,
     })

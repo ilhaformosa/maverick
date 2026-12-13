@@ -328,35 +328,34 @@ where
 // pending data first. Each relay owns exactly one bounded batch.
 pub(crate) async fn read_tcp_batch<R: AsyncRead + Unpin>(
     read: &mut R,
-    bytes: &mut [u8],
+    bytes: &mut bytes::BytesMut,
+    chunk: usize,
     batcher: &mut RuntimeBatcher,
     flow_id: u64,
     activity: &tokio::sync::watch::Sender<()>,
 ) -> Result<(Vec<Frame>, bool)> {
     let mut deadline = None;
     loop {
+        bytes.reserve(chunk);
         let n = if let Some(at) = deadline {
-            let available = batcher.remaining_payload().min(bytes.len());
+            let available = batcher.remaining_payload().min(chunk);
             if available == 0 || tokio::time::Instant::now() >= at {
                 return Ok((batcher.flush(), false));
             }
-            match tokio::time::timeout_at(at, read.read(&mut bytes[..available])).await {
+            let mut dst = bytes::BufMut::limit(&mut *bytes, available);
+            match tokio::time::timeout_at(at, read.read_buf(&mut dst)).await {
                 Ok(result) => result?,
                 Err(_) => return Ok((batcher.flush(), false)),
             }
         } else {
-            read.read(bytes).await?
+            let mut dst = bytes::BufMut::limit(&mut *bytes, chunk);
+            read.read_buf(&mut dst).await?
         };
         activity.send_replace(());
         let frame = if n == 0 {
             Frame::new(FrameType::TcpFin, 0, flow_id, Bytes::new())
         } else {
-            Frame::new(
-                FrameType::TcpData,
-                0,
-                flow_id,
-                Bytes::copy_from_slice(&bytes[..n]),
-            )
+            Frame::new(FrameType::TcpData, 0, flow_id, bytes.split().freeze())
         };
         let ready = batcher.push(frame);
         if !ready.is_empty() {
@@ -385,10 +384,26 @@ where
     let (mut sender, mut receiver) = tunnel.split(Some(&activity));
     let completion: Result<(RelayClose, bool)> = {
         let upload = async {
-            let mut bytes = vec![0; chunk_size];
+            if !batcher.is_enabled() && sender.unshaped() {
+                let mut buf = bytes::BytesMut::new();
+                loop {
+                    let (data, count) = tokio::select! {
+                        read = maverick_core::grpc::read_tcp_message(
+                            &mut local_read, &mut buf, FLOW_ID, chunk_size
+                        ) => read?,
+                        reset = sender.wait_for_reset() => return reset,
+                    };
+                    activity.send_replace(());
+                    sender.send_tcp_message(data, count == 0).await?;
+                    if count == 0 {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+            }
+            let mut bytes = bytes::BytesMut::new();
             loop {
                 let (frames, fin) = tokio::select! {
-                    batch = read_tcp_batch(&mut local_read, &mut bytes, &mut batcher, FLOW_ID, &activity) => batch?,
+                    batch = read_tcp_batch(&mut local_read, &mut bytes, chunk_size, &mut batcher, FLOW_ID, &activity) => batch?,
                     reset = sender.wait_for_reset() => return reset,
                 };
                 sender.send_batch(frames, fin).await?;
@@ -580,13 +595,13 @@ mod tests {
         let mut batcher = upload_batcher(512);
         app.write_all(b"first").await?;
         let started = tokio::time::Instant::now();
-        let mut buf = [0; 32];
+        let mut buf = bytes::BytesMut::new();
         let additional = async {
             tokio::time::sleep(Duration::from_millis(12)).await;
             app.write_all(b"second").await
         };
         let (batch, sent) = tokio::join!(
-            read_tcp_batch(&mut read, &mut buf, &mut batcher, 1, &activity),
+            read_tcp_batch(&mut read, &mut buf, 32, &mut batcher, 1, &activity),
             additional
         );
         let (frames, fin) = batch?;
@@ -610,14 +625,16 @@ mod tests {
         let mut batcher = upload_batcher(34);
         app.write_all(b"abcdefgh").await?;
         app.shutdown().await?;
-        let mut buf = [0; 4];
+        let mut buf = bytes::BytesMut::new();
         let start = tokio::time::Instant::now();
-        let (data, fin) = read_tcp_batch(&mut read, &mut buf, &mut batcher, 1, &activity).await?;
+        let (data, fin) =
+            read_tcp_batch(&mut read, &mut buf, 4, &mut batcher, 1, &activity).await?;
         assert!(!fin);
         assert_eq!(data.len(), 2);
         assert_eq!(&data[0].payload[..], b"abcd");
         assert_eq!(&data[1].payload[..], b"ef");
-        let (tail, fin) = read_tcp_batch(&mut read, &mut buf, &mut batcher, 1, &activity).await?;
+        let (tail, fin) =
+            read_tcp_batch(&mut read, &mut buf, 4, &mut batcher, 1, &activity).await?;
         assert!(fin);
         assert_eq!(&tail[0].payload[..], b"gh");
         assert_eq!(tail[1].frame_type, FrameType::TcpFin);

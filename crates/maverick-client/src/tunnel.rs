@@ -102,6 +102,19 @@ impl H2ClientTunnel {
 }
 
 impl H2Sender<'_> {
+    pub(crate) fn unshaped(&self) -> bool {
+        !self.padding.is_enabled() && !self.cover_traffic.is_enabled()
+    }
+
+    pub(crate) async fn send_tcp_message(&mut self, bytes: Bytes, fin: bool) -> Result<()> {
+        debug_assert!(self.unshaped());
+        let result =
+            send_h2_bytes_with_capacity(self.stream, bytes, fin, self.stall_timeout, self.activity)
+                .await;
+        record_h2_runtime_failure(self.lease, &result);
+        result
+    }
+
     pub(crate) async fn wait_for_reset(&mut self) -> Result<()> {
         let result = match poll_fn(|cx| self.stream.poll_reset(cx)).await {
             Ok(reason) => {

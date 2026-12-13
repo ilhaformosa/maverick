@@ -1,4 +1,4 @@
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::error::{Error, Result};
 use crate::frame::{Frame, FRAME_HEADER_LEN};
@@ -33,6 +33,38 @@ pub fn encode_grpc_frame(frame: Frame, max_frame_size: usize) -> Result<Bytes> {
     Ok(out.freeze())
 }
 
+/// Reserve both headers, then read directly into the final HTTP/2 payload.
+/// The caller retains the scratch buffer if a competing select! branch wins.
+/// The returned count excludes headers and is zero only for a TCP FIN.
+#[cfg(feature = "h2-io")]
+pub async fn read_tcp_message<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    scratch: &mut BytesMut,
+    flow_id: u64,
+    limit: usize,
+) -> Result<(Bytes, usize)> {
+    use crate::frame::FrameType;
+    use tokio::io::AsyncReadExt;
+    const PREFIX: usize = GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN;
+    if limit == 0 || limit > 64 * 1024 {
+        return Err(Error::MalformedFrame("invalid TCP read limit"));
+    }
+    scratch.clear();
+    scratch.reserve(PREFIX + limit);
+    scratch.resize(PREFIX, 0);
+    let n = reader.read_buf(&mut (&mut *scratch).limit(limit)).await?;
+    let kind = if n == 0 {
+        FrameType::TcpFin
+    } else {
+        FrameType::TcpData
+    };
+    let mut header = &mut scratch[..PREFIX];
+    header.put_u8(0);
+    header.put_u32((FRAME_HEADER_LEN + n) as u32);
+    Frame::put_header(&mut header, kind, 0, flow_id, n);
+    Ok((std::mem::take(scratch).freeze(), n))
+}
+
 pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Result<Option<Frame>> {
     if buf.len() < GRPC_MESSAGE_HEADER_LEN {
         return Ok(None);
@@ -55,7 +87,7 @@ pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Resu
         return Ok(None);
     }
 
-    let _header = buf.split_to(GRPC_MESSAGE_HEADER_LEN);
+    buf.advance(GRPC_MESSAGE_HEADER_LEN);
     let mut message = buf.split_to(message_len);
     let frame = Frame::decode_from(&mut message, max_frame_size)?.ok_or(Error::MalformedFrame(
         "grpc message did not contain a complete frame",
@@ -92,6 +124,29 @@ mod tests {
             encode_grpc_frame(large, limit),
             Err(Error::FrameTooLarge { .. })
         ));
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[tokio::test]
+    async fn direct_tcp_reads_match_the_codec_and_obey_smaller_limits() {
+        let mut buf = BytesMut::with_capacity(128 * 1024);
+        for limit in [1, 100, 16 * 1024, tcp_read_size(65_536, false)] {
+            let source = vec![17; limit + 1];
+            let mut reader = &source[..];
+            for expected in [limit, 1, 0] {
+                let (encoded, n) = read_tcp_message(&mut reader, &mut buf, 93, limit)
+                    .await
+                    .unwrap();
+                assert_eq!(n, expected);
+                let kind = if n == 0 {
+                    FrameType::TcpFin
+                } else {
+                    FrameType::TcpData
+                };
+                let frame = Frame::new(kind, 0, 93, vec![17; n]);
+                assert_eq!(encoded, encode_grpc_frame(frame, limit).unwrap());
+            }
+        }
     }
 
     #[test]

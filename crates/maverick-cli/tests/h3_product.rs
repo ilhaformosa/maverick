@@ -40,6 +40,8 @@ mod generated_config;
 mod host_context;
 #[path = "support/mixed_load.rs"]
 mod mixed_load;
+#[path = "support/pooled.rs"]
+mod pooled;
 #[path = "../../maverick-tests/tests/support/port_guard.rs"]
 mod port_guard;
 #[path = "support/h3_resilience.rs"]
@@ -83,7 +85,25 @@ impl Cli {
         flags: &[&str],
         events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
-        let mut child = Command::new(executable)
+        Self::spawn_command(
+            Command::new(executable),
+            directory,
+            command,
+            config,
+            flags,
+            events,
+        )
+    }
+
+    fn spawn_command(
+        mut program: Command,
+        directory: &Path,
+        command: &str,
+        config: &str,
+        flags: &[&str],
+        events: Option<mpsc::UnboundedSender<String>>,
+    ) -> Result<Self> {
+        let mut child = program
             .args([command, "-c", config])
             .args(flags)
             .current_dir(directory)
@@ -101,6 +121,7 @@ impl Cli {
             reader: None,
         };
         let pid = process.child.id();
+        let observe_selection = flags.contains(&"--diagnose-tcp");
         process.reader = Some(std::thread::spawn(move || {
             // Keep only known events, a numeric pool counter and readiness
             // addresses, without credentials, paths or peer details.
@@ -120,6 +141,13 @@ impl Cli {
                     (&events, line.split_once("TLS handshake leg="))
                 {
                     let _ = events.send(event.to_owned());
+                }
+                if let (true, Some(events)) = (observe_selection, &events) {
+                    if line.contains("automatic selection chose H3 for new TCP connection") {
+                        let _ = events.send("h3".to_owned());
+                    } else if line.contains("automatic selection chose H2 for new TCP connection") {
+                        let _ = events.send("h2".to_owned());
+                    }
                 }
                 if line.contains("SOCKS connection ended") {
                     for reason in [
@@ -440,8 +468,13 @@ async fn checked_stage(result: Result<()>, metrics: SocketAddr, stage: &str) -> 
 }
 
 async fn successful_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAddr) -> Result<()> {
-    // TCP EOF does not promise that server session guards have been released.
-    // Check cleanup before requiring both of this fixture's two slots again.
+    pooled_flows(socks, http, metrics).await?;
+    soak::wait_for_drained(metrics, true).await
+}
+
+async fn pooled_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAddr) -> Result<()> {
+    // Each request releases flow and pre-auth capacity. While the client
+    // is alive its one default QUIC connection may stay ready for reuse.
     for (proxy, is_http) in [(socks, false), (http, true)] {
         let target = TcpListener::bind("127.0.0.1:0").await?;
         let address = target.local_addr()?;
@@ -450,7 +483,7 @@ async fn successful_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAd
                 async { echo(target.accept().await?.0).await },
                 exchange(proxy, address, is_http, b"sequential configured H3 flow")
             )?;
-            soak::wait_for_drained(metrics, true)
+            soak::wait_for_idle(metrics, Some(0))
                 .await
                 .context("server admission cleanup")
         }
@@ -480,7 +513,7 @@ async fn successful_flows(socks: SocketAddr, http: SocketAddr, metrics: SocketAd
             exchange(socks, address, false, b"concurrent SOCKS flow"),
             exchange(http, address, true, b"concurrent HTTP CONNECT flow")
         )?;
-        soak::wait_for_drained(metrics, true)
+        soak::wait_for_idle(metrics, Some(0))
             .await
             .context("server admission cleanup")
     }

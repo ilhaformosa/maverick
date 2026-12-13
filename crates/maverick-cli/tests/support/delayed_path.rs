@@ -15,7 +15,7 @@ async fn delay_quic(
 ) -> Result<()> {
     let mut client = None;
     let mut pending: VecDeque<(Deadline, SocketAddr, Vec<u8>)> = VecDeque::new();
-    let mut packet = [0; 2048];
+    let mut packet = [0; 8193];
     let mut sequence = 0usize;
     loop {
         // Each packet gets its own deadline. Preserve order when delay
@@ -338,6 +338,63 @@ async fn compare_delayed_duplex() -> Result<()> {
     Ok(())
 }
 
+// A real path can reject every large discovery probe, or shrink while
+// the same connection is carrying data. Only drop entire UDP datagrams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn constrained_datagrams() -> Result<()> {
+    for initial in [1200, 1350, 8192] {
+        let fixture = Fixture::new()?;
+        fixture.server_config_with_metrics(true)?;
+        let (_server, address, metrics) = resilience::start_server(&fixture).await?;
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        let limit = AtomicUsize::new(initial);
+        let losses = AtomicUsize::new(0);
+        let relay = delay_quic(socket, address, |_, len| {
+            if len > limit.load(Ordering::Relaxed) {
+                losses.fetch_add(1, Ordering::Relaxed);
+                None
+            } else {
+                Some(Duration::from_millis(1))
+            }
+        });
+        let exercise = async {
+            let (_client, socks, _) = resilience::start_client(&fixture, addr).await?;
+            let target = TcpListener::bind("127.0.0.1:0").await?;
+            let (mut local, status) = socks_connect(socks, target.local_addr()?).await?;
+            ensure!(status == 0, "MTU test setup failed");
+            let (mut remote, _) = target.accept().await?;
+            let data = vec![19; 128 * 1024];
+            let mut bytes = vec![0; data.len()];
+            tokio::try_join!(local.write_all(&data), remote.read_exact(&mut bytes))?;
+            ensure!(data == bytes);
+            limit.fetch_min(1350, Ordering::Relaxed);
+            tokio::try_join!(
+                transfer(local, 512 * 1024, 512 * 1024),
+                transfer(remote, 512 * 1024, 512 * 1024)
+            )?;
+            soak::wait_for_drained(metrics, true).await?;
+            let stats = soak::metrics(metrics).await?;
+            ensure!(stats["tcp_flows"] == 1);
+            println!(
+                "path_ceiling {}",
+                serde_json::json!({
+                    "initial":initial,"final":limit.load(Ordering::Relaxed),
+                    "oversize":losses.load(Ordering::Relaxed),
+                    "h3_packet_queue_drops":stats["h3_packet_queue_drops"],
+                })
+            );
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = timeout(Duration::from_secs(20), exercise) =>
+                result.with_context(|| format!("MTU test timed out at {initial}"))??,
+            result = relay => { result?; bail!("constrained path relay exited") }
+        }
+    }
+    Ok(())
+}
+
 // Share one bottleneck between directions. Limit the queue by service
 // time, vary the rate and introduce deterministic loss during slow periods.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -407,5 +464,101 @@ async fn congestion_and_recovery() -> Result<()> {
     tokio::select! {
         result = timeout(Duration::from_secs(60), exercise) => result.context("congestion test timed out")?,
         result = relay => { result?; bail!("congestion relay stopped") }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_datagram_capacity_on_smaller_paths() -> Result<()> {
+    use maverick_client::connector::{Bytes, ProxyConnector, TargetAddr};
+    use maverick_core::config::UdpPolicy;
+    for limit in [1200, 1350, 1472] {
+        let fixture = Fixture::new()?;
+        let server = maverick_server::start_server(selection::server_config(&fixture)?).await?;
+        let relay = UdpSocket::bind("127.0.0.1:0").await?;
+        let mut config = selection::client_config(&fixture, relay.local_addr()?, Fault::None, 0)?;
+        config.advanced.udp_policy = Some(UdpPolicy::NativeRequired);
+        config.advanced.auto_h3 = false;
+        config.advanced.quiche_h3 = true;
+        let connector = ProxyConnector::new(config)?;
+        let packets = delay_quic(relay, server.local_addr, |_, len| {
+            (len <= limit).then_some(Duration::from_millis(1))
+        });
+        let exchange = async {
+            let target = UdpSocket::bind("127.0.0.1:0").await?;
+            let mut session = connector
+                .open_udp(
+                    TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+                    target.local_addr()?.port(),
+                )
+                .await?;
+            let mut buf = [0; 1200];
+            let start = session.max_payload();
+            for i in 0..36 {
+                // The two directions validate independently. Exercise the
+                // growing ceiling without requiring both ACKs on the same tick.
+                let payload = Bytes::from(vec![i; start.min(1100)]);
+                ensure!(session.send(payload.clone())?);
+                let (size, peer) = target.recv_from(&mut buf).await?;
+                ensure!(payload[..] == buf[..size]);
+                target.send_to(&buf[..size], peer).await?;
+                ensure!(session.recv().await? == payload);
+            }
+            if limit == 1200 {
+                ensure!(session.max_payload() < 1200);
+                ensure!(!session.send(Bytes::from(vec![1; 1200]))?);
+            } else {
+                ensure!(
+                    session.max_payload() == 1200,
+                    "path discovery did not raise UDP capacity"
+                );
+            }
+            println!(
+                "native_ceiling {}",
+                serde_json::json!({
+                    "path":limit, "on_open":start, "after":session.max_payload()
+                })
+            );
+            session.close().await
+        };
+        tokio::select! {
+            result = timeout(Duration::from_secs(6), exchange) =>
+                result.with_context(|| format!("native datagram path {limit} timed out"))??,
+            result = packets => { result?; bail!("native relay closed") }
+        }
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_native_datagram_survives_large_probe_loss() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.server_config_with_metrics(true)?;
+    let (_server, addr, _metrics) = resilience::start_server(&fixture).await?;
+    let relay = UdpSocket::bind("127.0.0.1:0").await?;
+    let (_client, socks, _) = resilience::start_client(&fixture, relay.local_addr()?).await?;
+    let packets = delay_quic(relay, addr, |_, len| {
+        (len <= 1350).then_some(Duration::from_millis(1))
+    });
+    let exchange = async {
+        let (_control, socket) = native_udp::socks_udp(socks).await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let payload = vec![9; 1200];
+        let input = native_udp::packet(target.local_addr()?, &payload);
+        let mut buf = [0; 1250];
+        socket.send(&input).await?;
+        let (n, from) = target.recv_from(&mut buf).await?;
+        ensure!(buf[..n] == payload);
+        target.send_to(&payload, from).await?;
+        let count = socket.recv(&mut buf).await?;
+        ensure!(buf[..count] == input);
+        ensure!(timeout(Duration::from_millis(60), target.recv(&mut buf))
+            .await
+            .is_err());
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result = timeout(Duration::from_secs(5), exchange) => result.context("first native datagram lost during path discovery")?,
+        result = packets => result,
     }
 }

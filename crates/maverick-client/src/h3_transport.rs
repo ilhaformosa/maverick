@@ -1,4 +1,7 @@
 //! Explicit quiche dialer for the existing TCP tunnel/session path.
+mod pool;
+pub(crate) use pool::Pool;
+
 use crate::diagnostics::OpenFailure;
 use anyhow::{Context, Result};
 use boring::ssl::{SslContext, SslContextBuilder, SslMethod, SslVersion};

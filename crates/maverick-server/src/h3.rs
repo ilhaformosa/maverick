@@ -315,21 +315,21 @@ where
     let downstream = async {
         // Fill native send batches on the download path without changing
         // the byte budget per paced or padded read.
-        let chunk = if cfg!(target_os = "macos")
-            && !policy.padding.is_enabled()
-            && policy.rate_limiter.is_none()
-        {
+        let chunk = if !policy.padding.is_enabled() && policy.rate_limiter.is_none() {
             64 * 1024
         } else {
             16 * 1024
         };
-        let mut buf = vec![0; chunk.min(max)];
+        let chunk = chunk.min(max);
+        let mut buf = bytes::BytesMut::new();
         loop {
+            buf.reserve(chunk);
+            let mut dst = bytes::BufMut::limit(&mut buf, chunk);
             // Once our response FIN is sent, this direction is done and the
             // remaining upload must survive the driver's normal sender closure.
             let count = tokio::select! {
                 _ = outbound.closed() => anyhow::bail!("H3 response transport closed"),
-                count = read.read(&mut buf) => count?,
+                count = read.read_buf(&mut dst) => count?,
             };
             activity.send_replace(());
             if count == 0 {
@@ -348,12 +348,7 @@ where
             }
             send(
                 &outbound,
-                Frame::new(
-                    FrameType::TcpData,
-                    0,
-                    flow_id,
-                    Bytes::copy_from_slice(&buf[..count]),
-                ),
+                Frame::new(FrameType::TcpData, 0, flow_id, buf.split().freeze()),
                 false,
                 max,
                 &policy,
@@ -468,7 +463,12 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
             None,
             h3_rx,
         );
-        let h2 = super::serve(tcp, metrics, acceptor, state, h2_rx);
+        // A dual listener can serve H3 while H2's provider initializes.
+        let h2 = async move {
+            let acceptor =
+                tokio::task::spawn_blocking(move || h2_acceptor::prepare(acceptor)).await??;
+            super::serve(tcp, metrics, acceptor, state, h2_rx).await
+        };
         tokio::pin!(h2, h3);
         enum End {
             Stop,
@@ -520,7 +520,7 @@ async fn serve_listener(
         admission: Arc::clone(&server.state.pre_auth_admission),
         packet_queue_drops: Arc::clone(&server.state.metrics.h3_packet_queue_drops),
     };
-    let (accepted, mut connections) = tokio::sync::mpsc::channel(1);
+    let (accepted, mut connections) = tokio::sync::mpsc::channel(maverick_quiche::MAX_REQUESTS);
     let (stop_tx, stop_rx) = oneshot::channel();
     let driver =
         maverick_quiche::serve_with_admission(socket, tls, options, accepted, stop_rx, |peer| {
@@ -619,7 +619,7 @@ async fn serve_native_udp(
         .await;
     };
     let setup = async {
-        let capacity = datagrams.ready().await?;
+        datagrams.ready().await?;
         let address = relay::first_allowed_addr(
             &target.target.to_authority(target.port),
             state.config.advanced.tcp_connect_timeout_ms,
@@ -628,13 +628,13 @@ async fn serve_native_udp(
         .await?;
         let socket = relay::bind_udp_for_target(address).await?;
         socket.connect(address).await?;
-        Ok::<_, anyhow::Error>((socket, capacity))
+        Ok::<_, anyhow::Error>(socket)
     };
     let opened = tokio::select! {
         _ = outbound.closed() => return Ok(()),
         result = timeout(Duration::from_millis(state.config.advanced.handshake_timeout_ms), setup) => result,
     };
-    let (socket, capacity) = match opened {
+    let socket = match opened {
         Ok(Ok(value)) => value,
         _ => {
             return send(
@@ -647,8 +647,9 @@ async fn serve_native_udp(
             .await
         }
     };
-    let capacity = capacity.min(h3_channel::MAX_NATIVE_UDP_PAYLOAD);
-    anyhow::ensure!(capacity > 0, "native datagrams unavailable");
+    // This is the application receive ceiling. The validated sending
+    // path is independently enforced by each endpoint and can change.
+    let capacity = h3_channel::MAX_NATIVE_UDP_PAYLOAD;
     datagrams.enable();
     send(
         &outbound,
@@ -679,10 +680,20 @@ async fn serve_native_udp(
     };
     let download = async {
         let mut buffer = [0; h3_channel::MAX_NATIVE_UDP_PAYLOAD + 1];
+        let mut first = true;
         loop {
             let count = socket.recv(&mut buffer).await?;
             if count > capacity {
                 continue;
+            }
+            if first {
+                first = false;
+                h3_channel::wait_for_initial_capacity(
+                    &datagrams.available,
+                    count,
+                    Duration::from_millis(state.config.advanced.udp_idle_timeout_ms),
+                )
+                .await;
             }
             if let Some(rate) = &policy.rate_limiter {
                 rate.throttle(count).await;

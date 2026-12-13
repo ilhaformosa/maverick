@@ -36,12 +36,13 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
                 1,
             );
             std::fs::write(&path, yaml)?;
+            let (events, mut selection) = mpsc::unbounded_channel();
             let mut client = Cli::spawn(
                 dir,
                 "client",
                 "client.yaml",
                 &["--report", "report.json", "--diagnose-tcp"],
-                None,
+                Some(events),
             )?;
             let proxy = client.ready(SOCKS_READY).await?;
             client.ready(HTTP_READY).await?;
@@ -111,6 +112,13 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
                     && report["configured"]["application_dns_path"] == "unverified"
             );
             ensure!(tcp["last_admitted_carrier"] == if h3 { "h3" } else { "h2" });
+            // The package upgrade check uses this fixed label even for peers
+            // that predate JSON reports. Check it against actual admission.
+            drop(client);
+            let chosen = selection
+                .try_recv()
+                .context("missing automatic TCP selection")?;
+            ensure!(tcp["last_admitted_carrier"] == chosen && selection.try_recv().is_err());
             ensure!(tcp["flows_with_reply"] == 1 && tcp["open_failures"] == 0);
             ensure!(tcp["idle_timeouts"] == 0);
             ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });

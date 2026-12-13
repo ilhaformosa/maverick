@@ -18,7 +18,7 @@ readonly TEST_RELEASE_NOTE_VERSION="1.2.0-beta.3"
 readonly TEST_REVISION="1111111111111111111111111111111111111111"
 readonly TEST_MARKER="SYNTH_PRIVATE_MARKER_DO_NOT_ECHO"
 readonly FEATURES_LINE="features: tls13,h2,browser-tls-default,cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke"
-readonly PILOT_RELEASE_WORKFLOW_SHA256="afb52e8e9cad2df1ba53ae2614feafe181791987743233fe477b2414f523310b"
+readonly PILOT_RELEASE_WORKFLOW_SHA256="19c38f1f8dd89926367c5a536843fd0f7d742591358f1c0e2662506c55604024"
 readonly PILOT_RELEASE_PUBLISH_STEP_SHA256="0e45d06ca05f55900189324ecd492ec149ed69b2f206db90d0829291476a0ae5"
 
 cleanup() {
@@ -148,7 +148,7 @@ pack_payload() {
 # Keep fixture expectations independent of the production classifier.
 fixture_has_full_profile() {
   case "$1" in
-    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1) return 0 ;;
+    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -273,6 +273,8 @@ make_payload() {
   elif [[ "$version" == 1.3.2 ]]; then
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.2.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.3.3 ]]; then
+    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.3.txt" "$root/START_HERE.txt"
+  elif [[ "$version" == 1.4.0 ]]; then
     cp "$repo_root/docs/STABLE_START_HERE.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.4.0-beta.1 ]]; then
     cp "$repo_root/docs/releases/v1.4.0-beta.1-START_HERE.txt" "$root/START_HERE.txt"
@@ -822,6 +824,9 @@ notes_file_line="$(exact_line_in "$release_workflow" "$notes_file_pattern")"
 [[ "$(grep -Fc '            --verification-level full' \
   "$release_workflow")" -eq 2 ]] || fail_test
 workflow_contract_matches "$release_workflow" || fail_test
+grep -Fxq '  security-events: read' "$release_workflow" || fail_test
+# shellcheck disable=SC2016
+grep -Fxq '        run: ./scripts/check-code-scanning.sh "$GITHUB_SHA"' "$release_workflow" || fail_test
 publish_block="$test_root/publish-workflow-block"
 sed -n "${publish_step_line},\$p" "$release_workflow" >"$publish_block"
 [[ -s "$publish_block" ]] || fail_test
@@ -1047,7 +1052,10 @@ publication_case 1.3.4 "$TEST_REVISION" denied
 publication_case 1.4.0-beta.1 '' prerelease
 publication_case 1.4.0-beta.1 "$TEST_REVISION" prerelease
 publication_case 1.4.0-beta.2 "$TEST_REVISION" denied
-publication_case 1.4.0 "$TEST_REVISION" denied
+publication_case 1.4.0 '' denied
+publication_case 1.4.0 2222222222222222222222222222222222222222 denied
+publication_case 1.4.0 "$TEST_REVISION" stable
+publication_case 1.4.1 "$TEST_REVISION" denied
 publication_case 1.2.9 "$TEST_REVISION" denied
 publication_case 1.2.0+build "$TEST_REVISION" denied
 
@@ -1231,7 +1239,7 @@ expect_artifact_pass positive-native "$current_archive" "$current_target" native
 
 for supported_version in \
   "$TEST_BETA_ONE_VERSION" "$TEST_BETA_MULTIDIGIT_VERSION" \
-  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1"; do
+  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0"; do
   supported_binary="$test_root/native-maverick-$supported_version"
   compile_fixture_binary "$supported_binary" 0 "" "$supported_version"
   new_artifact_case "supported-$supported_version" "$supported_binary" \
@@ -1244,7 +1252,7 @@ for supported_version in \
   fi
 done
 
-for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1; do
+for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0; do
   for full_candidate_mode in 7 8 9; do
     full_candidate_label="full-candidate-$full_candidate_version-$full_candidate_mode"
     full_candidate_binary="$test_root/$full_candidate_label"
@@ -1267,7 +1275,7 @@ alpha|1.2.0-alpha.1
 major|2.2.0-beta.1
 minor|1.3.0-beta.1
 unapproved-beta|1.4.0-beta.2
-unapproved-stable|1.4.0
+unapproved-stable|1.4.1
 patch|1.2.1-beta.1
 beta-zero|1.2.0-beta.0
 beta-leading-zero|1.2.0-beta.01
@@ -1807,7 +1815,7 @@ expect_tag_pass annotated-rc-main "$tag_repo" "v$TEST_RC_VERSION" \
   "$second_commit" "$TEST_RC_VERSION" main
 
 for release_version in \
-  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1"; do
+  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0"; do
   git -C "$tag_repo" tag -a "v$release_version" \
     -m "annotated multi-digit fixture" "$second_commit"
   expect_tag_pass "annotated-$release_version" "$tag_repo" \
@@ -1825,7 +1833,7 @@ alpha|1.2.0-alpha.1
 major|2.2.0-beta.1
 minor|1.3.0-beta.1
 unapproved-beta|1.4.0-beta.2
-unapproved-stable|1.4.0
+unapproved-stable|1.4.1
 patch|1.2.1-beta.1
 beta-zero|1.2.0-beta.0
 beta-leading-zero|1.2.0-beta.01

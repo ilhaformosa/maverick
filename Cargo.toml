@@ -12,10 +12,15 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.4.0-beta.1"
+version = "1.4.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/ilhaformosa/maverick"
+
+# Optimize across crate boundaries for distributed builds. Leave the
+# default development and test profiles unchanged.
+[profile.release]
+lto = "thin"
 
 [workspace.dependencies]
 anyhow = "1"

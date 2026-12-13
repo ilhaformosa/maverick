@@ -177,7 +177,7 @@ async fn generated_pair_relays(flag: &str) -> Result<()> {
         let socks = client.ready(SOCKS_READY).await?;
         let http = client.ready(HTTP_READY).await?;
         if h3 {
-            successful_flows(socks, http, metrics)
+            pooled_flows(socks, http, metrics)
                 .await
                 .context("public H3 config forwarding")?;
         } else {
@@ -198,6 +198,8 @@ async fn generated_pair_relays(flag: &str) -> Result<()> {
         drop(control);
         if protected {
             soak::wait_for_idle(metrics, Some(2)).await?;
+        } else if h3 {
+            soak::wait_for_idle(metrics, Some(0)).await?;
         } else {
             soak::wait_for_drained(metrics, h3).await?;
         }
@@ -210,6 +212,10 @@ async fn generated_pair_relays(flag: &str) -> Result<()> {
             stats["udp"]["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" }
         );
         ensure!(stats["udp"]["target_replies"] == 2);
+        if h3 {
+            ensure!(stats["h3_pool"]["connections_created"] == 1);
+            ensure!(stats["h3_pool"]["streams_reused"] == 4);
+        }
         Ok::<_, anyhow::Error>(())
     })
     .await

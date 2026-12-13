@@ -37,6 +37,25 @@ impl DatagramChannel {
     }
 }
 
+/// Only the first packet of a relay can arrive before path discovery
+/// has validated room for it. Keep this wait inside the original setup
+/// budget. Do not delay small packets, retry data or enlarge any queue.
+pub async fn wait_for_initial_capacity(
+    available: &watch::Receiver<Option<usize>>,
+    size: usize,
+    budget: std::time::Duration,
+) {
+    if size > MAX_NATIVE_UDP_PAYLOAD || size <= available.borrow().unwrap_or(0) {
+        return;
+    }
+    let mut current = available.clone();
+    let _ = tokio::time::timeout(
+        budget.min(std::time::Duration::from_secs(2)),
+        current.wait_for(|cap| cap.is_some_and(|n| n >= size)),
+    )
+    .await;
+}
+
 pub struct DatagramTransport {
     pub outbound: mpsc::Receiver<Bytes>,
     pub inbound: mpsc::Sender<Bytes>,

@@ -80,6 +80,9 @@ echo "==> security-tool installer checks"
 echo "==> security inventory failure handling"
 ./scripts/test-security-dependency-inventory.sh
 
+echo "==> code scanning checks (offline fixtures)"
+./scripts/test-code-scanning.sh
+
 echo "==> project-cache inventory checks"
 ./scripts/test-inspect-project-cache.sh
 
@@ -124,6 +127,7 @@ active_docs=(
   docs/INTEGRATION.md
   docs/LOCAL_VALIDATION.md
   docs/LOCAL_RESULTS.zh-CN.md
+  docs/CORE_TRANSPORT_1_4.zh-CN.md
   docs/QUICKSTART.zh-CN.md
   docs/releases/v1.3.2.manifest
   docs/releases/v1.3.3.manifest
@@ -147,7 +151,7 @@ rg -q "$active_privacy_pattern" \
   docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md "$release_note" \
   docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt docs/releases/v1.4.0-beta.1-START_HERE.txt \
   docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/QUICKSTART.zh-CN.md docs/DEPLOYMENT.md deploy/maverick.service \
-  docs/LOCAL_RESULTS.zh-CN.md scripts/check-local-load.sh \
+  docs/LOCAL_RESULTS.zh-CN.md docs/CORE_TRANSPORT_1_4.zh-CN.md scripts/check-local-load.sh \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \
   scripts/build-pilot.sh scripts/verify-download.sh scripts/generate-cyclonedx-sbom.sh \
@@ -155,7 +159,7 @@ rg -q "$active_privacy_pattern" \
   scripts/prepare-test-server.sh scripts/test-cyclonedx-sbom.sh \
   scripts/test-prepare-test-server.sh scripts/verify-pilot-artifact.sh \
   scripts/verify-cyclonedx-sbom.sh scripts/verify-release-tag.sh \
-  scripts/test-release-gates.sh \
+  scripts/test-release-gates.sh scripts/check-code-scanning.sh scripts/test-code-scanning.sh \
   scripts/release-channel.sh scripts/release-publication-flags.sh \
   scripts/test-stable-release-rehearsal.sh \
   crates config .github/workflows 2>/dev/null || active_privacy_status=$?

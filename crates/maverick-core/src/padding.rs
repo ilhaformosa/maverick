@@ -171,6 +171,10 @@ pub struct RuntimeCoverTraffic {
 }
 
 impl RuntimeCoverTraffic {
+    pub fn is_enabled(&self) -> bool {
+        self.mode != Mode::Stable && self.config.enabled && self.config.cover_traffic
+    }
+
     pub fn disabled() -> Self {
         Self {
             mode: Mode::Stable,

@@ -74,13 +74,21 @@ H2 OpenUdp. WindowUpdate with flags=1 acknowledges admission and carries a
 two-byte network-order maximum UDP payload. CloseFlow ends the association.
 Errors never cause fallback to legacy UDP semantics.
 
-HTTP Datagrams use Quarter Stream ID 0 (the sole H3 request), followed by the
-unmodified UDP payload. They are enabled only after association approval.
+A connection can carry concurrent TCP requests and several UDP sessions.
+Each HTTP Datagram starts with the [Quarter Stream ID](https://www.rfc-editor.org/rfc/rfc9297.html#section-2.1),
+a QUIC variable-length integer equal to the request stream ID divided by
+four, then the unmodified payload. This is zero for the first request.
+Deliver only to the matching admitted UDP stream. Do not store traffic
+for future or closed streams. A malformed association prefix is a
+connection error. Cancellation and queue pressure stay local to a stream.
 Receive and send operate independently; target responses do not require a new
 client packet. Queues are bounded, full queues and oversized packets are
 dropped, and lost datagrams are not retransmitted at the application layer.
-The first implementation caps payloads at 1200 bytes and additionally respects
-the negotiated QUIC/path limit. It adds no fragmentation or reassembly.
+Payloads are capped at 1200 bytes and further limited by the peer and
+validated path. Allow room for the association prefix. The first local
+SOCKS packet and the first target reply can wait briefly for path
+discovery. A small path can still exclude a full 1200-byte payload.
+There is no fragmentation or reassembly.
 
 SOCKS UDP owns a bounded set of fixed-target children. Each child keeps one
 connected target socket and its existing user-flow permit; extra local children
@@ -99,6 +107,8 @@ an H3 trust route. Those remain separate configurations.
 
 Automatic selection applies only to new direct connections/sessions. The shared
 client pool prefers H3 with at most one second or half the total setup deadline.
+A silent reused connection may be replaced once on H3 within the original
+deadline, before any target frame, application bytes or peer response.
 Only a typed network-unavailable result before any peer response permits H2
 selection for TCP. UDP additionally requires `allow_reliable`; it may also
 select H2 after authenticated setup establishes that native datagram capability

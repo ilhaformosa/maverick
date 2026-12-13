@@ -6,7 +6,7 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Maverick 1.4.0-beta.1
+## Maverick 1.4.0
 
 **Temporary validation limit, effective 2026-12-12.** Routine endurance
 work has one hour in total. Every verification task must finish within
@@ -17,10 +17,42 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-The [1.4.0-beta.1 preview](docs/releases/v1.4.0-beta.1.md) is for local
-evaluation. Keep 1.3.3 as the stable download. The release decision
-covers only a prerelease of the qualified main revision. It excludes
-deployment, field use and a change to automatic transport selection.
+The owner approved [stable qualification](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+of [1.4.0](docs/releases/v1.4.0.md) and its publication after the
+required checks. Verify the tag and downloads on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
+Maverick remains experimental. Field tests, independent installations
+and multi-day endurance are outside routine qualification. These limits
+alone do not require a prerelease. No deployment or host network changes
+are authorized.
+
+H3 multiplexes separately authenticated TCP and native UDP requests,
+including different targets. The default reuses one connection per client
+profile with compatible peers. The optional [pool limit](CONFIG.md#transport)
+supports 0, 1, 2 and 4. Each target retains its own admission and stream
+lifetime. Connection loss can interrupt all its requests. Automatic
+selection still prefers H3 for new sessions and does not migrate traffic.
+H3 now batches UDP sends and receives on the supported platforms, probes
+path capacity and allows active receive windows to grow to 16 MiB per
+stream and 32 MiB total. The server queue holds at most 128 packets per
+connection. H2 reduces record fragmentation and data copies.
+
+Local 256 MiB download medians were 15.04 Gbit/s for H2 and 7.49
+for H3. H3 and automatic reached over 99% of direct with a 2.5 Gbit/s
+source. The mixed pass received 540,000 of 540,000 UDP replies with
+zero server packet queue drops. Uncapped direct TCP was still much
+faster. Memory increased in some cases, and paced H2 CPU in the
+sustained check was higher than in the earlier preview run.
+
+See [local measurements and scope](docs/LOCAL_VALIDATION.md#stable-140-measurements),
+[六项核对与性能结果](docs/CORE_TRANSPORT_1_4.zh-CN.md) and
+[中文入门](docs/QUICKSTART.zh-CN.md). The required [scanning review](SECURITY.md#code-scanning-review)
+checks both the commit analyzed and outstanding findings. The tag
+workflow also checks the main inventory before publication.
+
+## Historical 1.4.0-beta.1 preview
+
+The [preview](docs/releases/v1.4.0-beta.1.md) retained 1.3.3 as Latest
+at the time. Its original results and scope follow.
 [Package verification](docs/DEPLOYMENT.md#check-the-140-beta1-preview) and
 [Chinese quick start](docs/QUICKSTART.zh-CN.md).
 
@@ -73,7 +105,7 @@ longest run had already reached about 2 hours 45 minutes. The unfinished
 cycles do not qualify as passes. [Results in Chinese](docs/LOCAL_RESULTS.zh-CN.md)
 and [measurements and stop record](docs/LOCAL_VALIDATION.md#owner-requested-stop).
 
-The development CLI compares matched direct and SOCKS workloads. The smoke
+That development CLI compared matched direct and SOCKS workloads. The smoke
 test checks that the server rejected a client hello. The QUIC receive window
 can grow to 2 MiB per stream and 4 MiB per connection. Initial credit is
 unchanged. See the [window comparison](docs/LOCAL_VALIDATION.md#choosing-the-final-receive-window).
@@ -1315,8 +1347,9 @@ All existing checks remain, and no fixed speedup is promised.
 Build with `--features experimental-h3` and set `advanced.quiche_h3: true` on
 both endpoints. Omission keeps H2; the retired `advanced.experimental_h3` flag
 still rejects. Existing endpoint, certificate, credential and timeout fields
-are reused. One QUIC connection and one H3 request carry one TCP flow or one
-fixed-target native UDP association; there is no H3 connection pool.
+are reused. Each authenticated H3 request carries one TCP flow or one
+fixed-target native UDP association. Since 1.4.0, compatible peers can
+share a [bounded H3 pool](CONFIG.md#transport) across these requests.
 `auto_h3` (client) and `dual_h2_h3` (server) stay false when omitted from an old
 configuration; new direct generation explicitly enables them.
 

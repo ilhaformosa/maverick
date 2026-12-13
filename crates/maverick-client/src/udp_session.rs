@@ -88,22 +88,34 @@ impl DatagramSession {
         result
     }
 
-    pub(crate) async fn open_for_socks(
+    pub(crate) async fn open_for_relay(
         pool: &ClientTunnelPool,
         target: TargetAddr,
         port: u16,
+        first_size: usize,
     ) -> Result<Self> {
-        if pool.config().advanced.udp_policy.is_some() {
-            return Self::open(pool, target, port).await;
-        }
         #[cfg(feature = "experimental-h3")]
-        if pool.config().advanced.quiche_h3 || pool.config().advanced.auto_h3 {
-            let opened = crate::h3::NativeUdpAssociation::open(pool.config(), target, port).await;
-            pool.stats
-                .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
-            return Ok(Self::Native(Box::new(opened?)));
+        let deadline = pool.setup_deadline();
+        let association = if pool.config().advanced.udp_policy.is_some() {
+            Self::open(pool, target, port).await?
+        } else {
+            #[cfg(feature = "experimental-h3")]
+            {
+                let opened = crate::h3::NativeUdpAssociation::open_pooled(pool, target, port).await;
+                pool.stats
+                    .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
+                Self::Native(Box::new(opened?))
+            }
+            #[cfg(not(feature = "experimental-h3"))]
+            bail!("legacy H2 UDP uses its request/response path")
+        };
+        #[cfg(feature = "experimental-h3")]
+        if let Self::Native(native) = &association {
+            native.prepare_first(first_size, deadline).await;
         }
-        bail!("legacy H2 UDP uses its request/response path")
+        #[cfg(not(feature = "experimental-h3"))]
+        let _ = first_size;
+        Ok(association)
     }
 
     async fn open_inner(
@@ -116,21 +128,14 @@ impl DatagramSession {
         let route = UdpRoute::configured(config);
         #[cfg(feature = "experimental-h3")]
         if matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative) {
-            let connected = if config.advanced.auto_h3 {
-                pool.connect_auto_h3().await?
-            } else {
-                Some(crate::h3_transport::connect(config).await?)
-            };
-            let native = match connected {
-                Some(connected) => {
-                    crate::h3::NativeUdpAssociation::from_connected(
-                        config,
-                        connected,
-                        target.clone(),
-                        port,
-                        true,
-                    )
-                    .await
+            let tunnel = pool
+                .h3
+                .open(pool, deadline, config.advanced.auto_h3)
+                .await?;
+            let native = match tunnel {
+                Some(tunnel) => {
+                    crate::h3::NativeUdpAssociation::from_tunnel(tunnel, target.clone(), port, true)
+                        .await
                 }
                 None => Err(maverick_quiche::NetworkUnavailable.into()),
             };
@@ -384,7 +389,13 @@ pub(crate) async fn exchange(
     pool: &ClientTunnelPool,
     packet: maverick_core::frame::UdpPacketPayload,
 ) -> Result<maverick_core::frame::UdpPacketPayload> {
-    let mut session = DatagramSession::open(pool, packet.target.clone(), packet.port).await?;
+    let mut session = DatagramSession::open_for_relay(
+        pool,
+        packet.target.clone(),
+        packet.port,
+        packet.data.len(),
+    )
+    .await?;
     anyhow::ensure!(
         session.send(packet.data)?,
         "UDP packet exceeds capacity or queue is full"

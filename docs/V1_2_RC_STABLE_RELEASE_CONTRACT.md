@@ -1,23 +1,51 @@
 # Maverick v1.2 RC/Stable Release Contract
 
-Status: owner-approved release policy; current completion state is in STATUS.md
+The policy below is current. [STATUS.md](../STATUS.md) records completion.
+Earlier decisions describe the specified release series only.
 
-Decision date: 2026-08-12; support scope superseded by owner decision 2026-11-10
+## Stable release policy
 
-Tooling preparation authorized: 2026-11-11. The owner permits implementing,
-independently reviewing and testing Stable tooling before field qualification,
-while freezing protocol/SDK scope. This does not move the publication decision
-or authorize a release tag, deployment or GitHub Release.
+Effective December 13, 2026, use the stable channel for a qualified
+milestone, including 1.4.0. The owner delegated this release decision
+and publication. Keep the existing 1.4.0-beta.1 tag and preview intact.
+This supersedes earlier field requirements for publication. Preserve
+the original historical decisions below.
+
+1. Verify the CLI, SDK, all product variants and changes to transport
+   behavior, performance, mixed load and recovery. Observe the total
+   [one-hour limit](../STATUS.md) per verification including all stages.
+2. Qualify native Apple Silicon macOS and x86_64 Ubuntu LTS archives,
+   historical interoperability, installation, upgrade and rollback.
+3. Review the exact PR and main [scanning results](../SECURITY.md#code-scanning-review).
+   Resolve high and critical risks, audit dependencies with current
+   advisories and validate both locked software inventories.
+4. Approve only the qualified main commit. Verify the annotated tag,
+   reuse both native archives and compare all six public downloads with
+   the qualified artifacts. Record the unsigned manifest separately.
+5. Disclose the actual evidence and remaining limitations in the release.
+   Real networks, independent devices and multi-day runs are outside
+   routine qualification. Their absence alone does not require a preview.
+   Stable describes distribution. Maverick remains experimental.
+
+This policy authorizes no deployment, networking changes, external traffic
+trials or longer tests. Keep separate authorization for those activities.
+
+## Historical scope
+
+The original contract dates to August 12, 2026. The November 10 decision
+changed support scope. The November 11 authorization covered independent
+review and testing of release tooling, with protocol and SDK scope frozen.
+That tooling decision alone granted no publication or deployment authority.
 
 ## Preview after 1.3.3
 
 On December 12 the owner delegated assessment and publication of a new
-version at a meaningful milestone. The selected release is
-`v1.4.0-beta.1`, a prerelease for local evaluation. Keep `v1.3.3` as
-Latest. Verify the full H2/H3 profile, both native archives, locked
-inventories, dependency audits, upgrades and rollback on the reviewed
-main revision. Use the annotated tag workflow to publish those six files
-and compare the public downloads with the qualified artifacts.
+version at a meaningful milestone. The selected release was
+`v1.4.0-beta.1`, a prerelease for local evaluation. The preview left
+`v1.3.3` as Latest. Its qualification covered the full H2/H3 profile,
+both native archives, locked inventories, dependency audits, upgrades
+and rollback. The annotated tag workflow published six files for
+comparison with the qualified artifacts.
 
 This decision does not promote a stable release, change the stable
 approval requirement, authorize deployment or lift the field and test

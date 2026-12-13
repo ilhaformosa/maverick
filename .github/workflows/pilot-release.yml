@@ -12,9 +12,9 @@ concurrency:
 permissions:
   actions: read
   contents: read
+  security-events: read
 
-# The owner deferred field acceptance for v1.2.0. Set only for the reviewed,
-# CI-qualified commit explicitly approved for publication.
+# Stable approval covers only the reviewed, CI-qualified main commit.
 env:
   MAVERICK_STABLE_APPROVED_SHA: ${{ vars.MAVERICK_STABLE_APPROVED_SHA }}
 
@@ -44,6 +44,10 @@ jobs:
             --sha "$GITHUB_SHA" \
             --version "$version" \
             --main-ref origin/main
+      - name: Check current CodeQL analyses and outstanding main risks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/check-code-scanning.sh "$GITHUB_SHA"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0

@@ -535,6 +535,9 @@ jobs:
   public-pr-gate:
     if: always()
     needs: [scope, linux-gate, macos-sbom-gate]
+    permissions:
+      contents: read
+      security-events: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -558,3 +561,29 @@ jobs:
           esac
           printf 'Scope: %s; Linux: %s; macOS: %s\n' \
             "$SCOPE_RESULT" "$LINUX_RESULT" "$MACOS_RESULT" >>"$GITHUB_STEP_SUMMARY"
+      # Run after native qualification, when CodeQL has analyzed the same
+      # revision. A fork's code must never receive alert-reading credentials.
+      - name: Check out the scanning check for trusted code changes
+        if: >-
+          success() && needs.scope.outputs.docs_only == 'false' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/check-code-scanning.sh
+          sparse-checkout-cone-mode: false
+      - name: Check code scanning for this revision
+        if: >-
+          success() && needs.scope.outputs.docs_only == 'false' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ -n "$PR_NUMBER" ]]; then
+            ./scripts/check-code-scanning.sh "$REVIEW_SHA" "$PR_NUMBER"
+          else
+            ./scripts/check-code-scanning.sh "$REVIEW_SHA"
+          fi

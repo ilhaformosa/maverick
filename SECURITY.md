@@ -82,6 +82,36 @@ not change system proxy, DNS, routes, firewall, VPN, interfaces, or network
 services. A real-network pilot requires separately named owner-controlled
 systems and explicit authorization.
 
+## Code scanning review
+
+Before committing, check the source of any new credential bytes, their
+lifetime and all output destinations. Use the existing random generator,
+key derivation and redaction helpers. A zeroed derivation buffer must be
+filled successfully before use. Keep deterministic vectors in clearly
+identified tests. Restrict public certificate fingerprint output to the
+explicitly requested command. Normal logs and reports must stay redacted.
+
+After CodeQL finishes, run these read-only checks with alert-read access
+from a trusted checkout. Use the full pull request head and the actual
+squash commit respectively.
+
+```sh
+./scripts/check-code-scanning.sh "$head_sha" "$pr_number"
+./scripts/check-code-scanning.sh "$main_sha"
+```
+
+Inspect both the Rust and Actions analysis for the specified commit and
+the [open alert inventory](https://docs.github.com/en/rest/code-scanning/code-scanning#list-code-scanning-alerts-for-a-repository)
+for its ref. Review every open ID. CI performs this check for same-repository
+code changes and for stable publication. For forks, use the trusted script
+separately without exposing a token to pull request code. Missing analyses,
+unavailable evidence or open high and critical alerts block qualification.
+A passing workflow alone cannot clear a risk. Fix confirmed issues, rescan
+and check the exact revision again. Dismiss a false positive or a test-only
+finding individually after tracing the data and recording why. Reopen it
+if that evidence changes. Never auto-dismiss alerts, exclude whole test
+directories or turn off a rule to reduce counts.
+
 ## Dependency Gate
 
 The supply-chain workflow checks the workspace, H3 TLS fixture and fuzz

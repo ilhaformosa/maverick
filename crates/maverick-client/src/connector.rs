@@ -74,12 +74,11 @@ impl ProxyConnector {
     pub async fn exchange_udp(&self, packet: UdpPacketPayload) -> Result<UdpPacketPayload> {
         let _permit = self.permit()?;
         let config = self.pool.config();
-        if config.advanced.udp_policy.is_some() {
+        if config.advanced.udp_policy.is_some()
+            || config.advanced.quiche_h3
+            || config.advanced.auto_h3
+        {
             return crate::udp_session::exchange(&self.pool, packet).await;
-        }
-        #[cfg(feature = "experimental-h3")]
-        if config.advanced.quiche_h3 || config.advanced.auto_h3 {
-            return crate::udp::relay_udp_packet(config, packet).await;
         }
         let mut association = timeout(
             Duration::from_millis(config.advanced.connect_timeout_ms),
@@ -96,7 +95,7 @@ impl ProxyConnector {
     #[cfg(feature = "experimental-h3")]
     pub async fn open_native_udp(&self, target: TargetAddr, port: u16) -> Result<NativeUdpSession> {
         let permit = self.permit()?;
-        let opened = crate::h3::NativeUdpAssociation::open(self.pool.config(), target, port).await;
+        let opened = crate::h3::NativeUdpAssociation::open_pooled(&self.pool, target, port).await;
         self.pool
             .stats
             .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
@@ -127,7 +126,7 @@ impl ProxyConnector {
         })
     }
 
-    /// Stops new opens and releases the pool's idle H2 ownership. Already returned
+    /// Stops new opens and releases idle H2 and H3 connections. Already returned
     /// sessions remain owned by the caller; drop them or cancel their relay futures.
     pub fn close(&self) {
         self.flows.close();

@@ -197,9 +197,9 @@ enum ExperimentalCommand {
     List,
 }
 
-// Apple Silicon loopback measurements favor keeping the shared QUIC
-// socket and its drivers on one server worker. Two client workers also
-// leave room for concurrent downloads. Preserve explicit Tokio settings.
+// Apple Silicon loopback measurements favor one server worker and a
+// single worker for the fixed H2 client. Keep two for H3 concurrency
+// and preserve explicit Tokio settings on every platform.
 fn network_runtime(apple_workers: Option<usize>) -> Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if cfg!(all(target_os = "macos", target_arch = "aarch64"))
@@ -230,7 +230,15 @@ fn main() -> Result<()> {
                 .as_ref()
                 .map(|path| client_report::template(path, &cfg))
                 .transpose()?;
-            let snapshot = network_runtime(Some(2))?
+            let workers = match maverick_client::transport::default_transport_kind(&cfg) {
+                maverick_client::transport::TransportKind::H2
+                    if cfg.advanced.end_to_end.is_none() =>
+                {
+                    1
+                }
+                _ => 2,
+            };
+            let snapshot = network_runtime(Some(workers))?
                 .block_on(maverick_client::run_client_with_snapshot(cfg))?;
             if let (Some(path), Some(template)) = (report, summary) {
                 client_report::write(&path, template, snapshot)?;

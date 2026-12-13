@@ -54,6 +54,18 @@ pub fn acceptor(config: &ServerConfig) -> Result<tokio_rustls::TlsAcceptor> {
     )))
 }
 
+/// First access can initialize the crypto provider's entropy source.
+/// Complete this once before handling handshakes, without reusing output.
+pub(super) fn prepare(acceptor: tokio_rustls::TlsAcceptor) -> Result<tokio_rustls::TlsAcceptor> {
+    acceptor
+        .config()
+        .crypto_provider()
+        .secure_random
+        .fill(&mut [0u8; 1])
+        .map_err(|_| anyhow::anyhow!("TLS random source unavailable"))?;
+    Ok(acceptor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

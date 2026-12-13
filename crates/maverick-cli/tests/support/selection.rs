@@ -262,7 +262,7 @@ async fn auto_network_fallback_is_cached_and_existing_h3_flow_is_not_migrated() 
         // silent UDP path, while its existing H3 connection remains usable.
         let relay = tokio::spawn(async move {
             let mut first_peer = None;
-            let mut buffer = [0; 2048];
+            let mut buffer = [0; 8193];
             loop {
                 tokio::select! {
                     _ = &mut stopped => break,
@@ -279,7 +279,11 @@ async fn auto_network_fallback_is_cached_and_existing_h3_flow_is_not_migrated() 
             }
             Ok::<_, anyhow::Error>(())
         });
-        let client = maverick_client::start_client(client_config(&fixture, h2.local_addr, Fault::None, 0)?).await?;
+        let mut config = client_config(&fixture, h2.local_addr, Fault::None, 0)?;
+        // Keep the first request live and require a second physical dial
+        // so the relay can exercise selection and its negative cache.
+        config.advanced.h3_pool_size = Some(2);
+        let client = maverick_client::start_client(config).await?;
         let target = TcpListener::bind("127.0.0.1:0").await?;
         let (mut first, status) = socks_connect(client.local_addr, target.local_addr()?).await?;
         ensure!(status == 0);

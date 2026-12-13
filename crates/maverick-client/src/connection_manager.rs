@@ -64,6 +64,8 @@ pub(crate) struct ClientTunnelPool {
     h2: H2ConnectionManager,
     #[cfg(feature = "experimental-h3")]
     h3_unavailable_until: Mutex<Option<Instant>>,
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) h3: crate::h3_transport::Pool,
 }
 
 impl ClientTunnelPool {
@@ -73,6 +75,8 @@ impl ClientTunnelPool {
             h2: H2ConnectionManager::new(Arc::clone(&config)),
             #[cfg(feature = "experimental-h3")]
             h3_unavailable_until: Mutex::new(None),
+            #[cfg(feature = "experimental-h3")]
+            h3: crate::h3_transport::Pool::new(),
             config,
         }
     }
@@ -93,9 +97,20 @@ impl ClientTunnelPool {
         // Each stage uses the original absolute deadline. A single timer
         // around both stages obscures which one ran out of time.
         #[cfg(feature = "experimental-h3")]
-        if self.config.advanced.auto_h3 {
+        if self.config.advanced.auto_h3 || self.config.advanced.quiche_h3 {
             self.config.validate()?;
-            return self.open_auto(deadline).await;
+            if let Some(tunnel) = self
+                .h3
+                .open(self, deadline, self.config.advanced.auto_h3)
+                .await?
+            {
+                if self.config.advanced.auto_h3 {
+                    debug!("automatic selection chose H3 for new TCP connection");
+                }
+                return Ok(tunnel);
+            }
+            debug!("automatic selection chose H2 for new TCP connection");
+            return self.open_h2(deadline).await;
         }
         match transport::default_transport_kind(&self.config) {
             TransportKind::H2 => self.open_h2(deadline).await,
@@ -139,21 +154,6 @@ impl ClientTunnelPool {
                 Some(Instant::now() + Duration::from_secs(30));
         }
         Ok(connected)
-    }
-
-    #[cfg(feature = "experimental-h3")]
-    async fn open_auto(&self, deadline: Deadline) -> Result<ClientTunnel> {
-        if let Some(connection) = timeout_at(deadline, self.connect_auto_h3())
-            .await
-            .context(OpenFailure::ProxyTimeout)??
-        {
-            debug!("automatic selection chose H3 for new TCP connection");
-            return self
-                .authenticate(transport::TunnelRequestSender::H3(connection), deadline)
-                .await;
-        }
-        debug!("automatic selection chose H2 for new TCP connection");
-        self.open_h2(deadline).await
     }
 
     pub(crate) async fn open_h2(&self, deadline: Deadline) -> Result<ClientTunnel> {
@@ -244,8 +244,17 @@ impl ClientTunnelPool {
         }
     }
 
+    pub(crate) async fn stop_listeners(&self) -> Result<()> {
+        self.h2.shutdown();
+        #[cfg(feature = "experimental-h3")]
+        self.h3.stop_listeners().await?;
+        Ok(())
+    }
+
     pub(crate) fn shutdown(&self) {
         self.h2.shutdown();
+        #[cfg(feature = "experimental-h3")]
+        self.h3.shutdown();
     }
 }
 

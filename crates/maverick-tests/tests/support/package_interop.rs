@@ -389,7 +389,12 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
         running.stop(Signal::TERM).await?;
         if name.starts_with("auto-") {
             let expected = if name == "auto-h2-only" { "H2" } else { "H3" };
-            ensure!(obs.tcp == [expected], "unexpected automatic TCP carrier");
+            ensure!(
+                obs.tcp == [expected],
+                "{name} {phase} expected one {expected} selection, observed {:?}, H2 pool counts {:?}",
+                obs.tcp,
+                obs.pool
+            );
             if expected == "H3" {
                 ensure!(obs.pool == [0], "unexpected pooled H2 connection");
             }

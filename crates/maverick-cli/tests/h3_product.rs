@@ -121,6 +121,7 @@ impl Cli {
             reader: None,
         };
         let pid = process.child.id();
+        let observe_selection = flags.contains(&"--diagnose-tcp");
         process.reader = Some(std::thread::spawn(move || {
             // Keep only known events, a numeric pool counter and readiness
             // addresses, without credentials, paths or peer details.
@@ -140,6 +141,13 @@ impl Cli {
                     (&events, line.split_once("TLS handshake leg="))
                 {
                     let _ = events.send(event.to_owned());
+                }
+                if let (true, Some(events)) = (observe_selection, &events) {
+                    if line.contains("automatic selection chose H3 for new TCP connection") {
+                        let _ = events.send("h3".to_owned());
+                    } else if line.contains("automatic selection chose H2 for new TCP connection") {
+                        let _ = events.send("h2".to_owned());
+                    }
                 }
                 if line.contains("SOCKS connection ended") {
                     for reason in [

@@ -321,6 +321,12 @@ new requests. The combined controller finished in 2,507 seconds.
 Including the final process audit, elapsed time was 2,510 seconds
 (41 min 50 s). No test process remained. The same local CLI bytes
 were used for the final transfer measurements and acceptance.
+The subsequent package check caught a missing automatic H3 debug
+label. The only runtime change after these measurements restored
+that label. The local CLI regression now compares the label to the
+admitted carrier in the shutdown report. Verified 1.2.0 and 1.3.3
+programs each passed all 30 local mixed-version, upgrade and rollback
+cases after the fix.
 The single-flow and build comparison took 1,531 seconds including
 its setup, alternative builds and cleanup. Older interrupted tests
 remain partial.

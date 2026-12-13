@@ -104,6 +104,9 @@ impl ClientTunnelPool {
                 .open(self, deadline, self.config.advanced.auto_h3)
                 .await?
             {
+                if self.config.advanced.auto_h3 {
+                    debug!("automatic selection chose H3 for new TCP connection");
+                }
                 return Ok(tunnel);
             }
             debug!("automatic selection chose H2 for new TCP connection");

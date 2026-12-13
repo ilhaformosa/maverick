@@ -1,10 +1,26 @@
 # Stable release tooling preparation
 
+## Stable 1.4.0
+
+Follow the [stable release policy](V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
+Only a green first-attempt main run for the precise reviewed commit qualifies.
+Verify both CodeQL analyses and the open alert inventory before tagging.
+Confirm the stable approval variable is free, set `MAVERICK_STABLE_APPROVED_SHA`
+to that commit, verify the annotated tag locally and push just that tag.
+The tag workflow repeats the main scanning check, refreshes advisories,
+rechecks the archives and inventories, and publishes with
+`--prerelease=false --latest=true`. Compare every download with that run
+and retire the one-commit approval after confirming it is still yours.
+
+The installed CLI comparison uses the latest verified baseline in the
+same native job. Keep transfer checks mandatory and record throughput
+separately. Shared build machines cannot establish a user speed guarantee.
+The stable installation guide is pinned separately from 1.3.3 and the beta.
+
 ## 1.4.0-beta.1 preview
 
 This preview uses the full H2/H3 package and dependency checks. The
-release channel and package profile are separate. Only `1.4.0-beta.1` is
-enabled in the 1.4 series. The tag workflow must use both archives from
+release channel and package profile are separate. The only approved 1.4 preview is `1.4.0-beta.1`. The tag workflow must use both archives from
 the qualified main commit, verify their inventories and publish with
 `--prerelease --latest=false`. Stable releases still require approval
 for the exact revision. The [preview check](DEPLOYMENT.md#check-the-140-beta1-preview)
@@ -30,7 +46,7 @@ Generate the matching unsigned manifest with
 `scripts/pq-release-manifest.sh create "$version" "$commit" "$assets"`.
 Review it separately before adding that release to the recovery matrix.
 
-The next full native matrix contains thirteen published baselines from
+The 1.4.0 qualification matrix contains thirteen published baselines from
 1.2.0 to 1.2.8 and 1.3.0 to 1.3.3, thirty cases per baseline and platform.
 The latest baseline additionally checks starter settings for parity.
 Use `scripts/test-stable-patch-interop.sh OLD_ARCHIVE NEW_ARCHIVE` for

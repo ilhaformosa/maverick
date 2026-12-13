@@ -46,6 +46,12 @@ Test the behavior that changed.
   `./scripts/test-cyclonedx-sbom.sh` with the pinned tools on the commit
   to be pushed. Review each platform's component and dependency changes.
 
+- Review generated credentials, key derivation, deterministic test vectors,
+  redaction and diagnostic output before committing. Follow the
+  [code scanning review](SECURITY.md#code-scanning-review) on the exact
+  pull request and main revisions. Fix real findings and require another
+  scan. Record evidence for individual false positives.
+
 ## Delivery to main
 
 - The owner authorizes delivery of completed Maverick code changes to
@@ -71,4 +77,7 @@ Test the behavior that changed.
   explicit user authorization.
 - Keep credentials and private infrastructure details out of git. Preserve
   authorized attribution.
-- Preserve the Maverick name and accurate Beta/non-production claims.
+- Preserve the Maverick name, experimental status and accurate release
+  channel. Follow the [stable release rules](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
+  Disclose untested field conditions. Lack of a separate device or real
+  network alone does not require a prerelease.

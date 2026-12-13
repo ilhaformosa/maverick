@@ -309,6 +309,14 @@ impl ClientConfig {
         if self.advanced.quiche_h3 && self.advanced.auto_h3 {
             return Err(Error::Config("choose either quiche_h3 or auto_h3".into()));
         }
+        if let Some(size) = self.advanced.h3_pool_size {
+            if !matches!(size, 0 | 1 | 2 | 4) || !(self.advanced.quiche_h3 || self.advanced.auto_h3)
+            {
+                return Err(Error::Config(
+                    "advanced.h3_pool_size requires H3 or auto and must be 0, 1, 2 or 4".into(),
+                ));
+            }
+        }
         if self.advanced.experimental_tun && self.advanced.udp_policy.is_some() {
             return Err(Error::Config(
                 "advanced.experimental_tun does not support explicit advanced.udp_policy sessions"
@@ -1405,6 +1413,9 @@ pub struct ClientAdvancedConfig {
     pub quiche_h3: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_h3: bool,
+    /// Maximum shared QUIC connections. Zero preserves one connection per flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h3_pool_size: Option<u8>,
     #[serde(default)]
     pub experimental_cloudflare_ws: bool,
     #[serde(default)]
@@ -1434,6 +1445,7 @@ impl Default for ClientAdvancedConfig {
             experimental_h3: false,
             quiche_h3: false,
             auto_h3: false,
+            h3_pool_size: None,
             experimental_cloudflare_ws: false,
             experimental_ech: false,
             experimental_tun: false,
@@ -2422,6 +2434,25 @@ advanced:
 "#,
             secret.expose_secret()
         )
+    }
+
+    #[test]
+    fn quiche_h3_pool_only_accepts_bounded_sizes_on_an_h3_route() {
+        let mut client =
+            client_config_with_server(client_server_config("u_test", SecretString::generate()));
+        client.advanced.h3_pool_size = Some(1);
+        assert!(client.validate().is_err());
+        client.advanced.quiche_h3 = true;
+        client.advanced.stealth.tls_fingerprint = TlsFingerprintMode::BrowserMimic;
+        for size in [0, 1, 2, 3, 4, 5, u8::MAX] {
+            client.advanced.h3_pool_size = Some(size);
+            assert_eq!(
+                client.validate().is_ok(),
+                matches!(size, 0 | 1 | 2 | 4)
+                    && cfg!(feature = "experimental-h3")
+                    && browser_tls_profile_supported()
+            );
+        }
     }
 
     #[test]

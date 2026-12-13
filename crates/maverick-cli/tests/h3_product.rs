@@ -40,6 +40,8 @@ mod generated_config;
 mod host_context;
 #[path = "support/mixed_load.rs"]
 mod mixed_load;
+#[path = "support/pooled.rs"]
+mod pooled;
 #[path = "../../maverick-tests/tests/support/port_guard.rs"]
 mod port_guard;
 #[path = "support/h3_resilience.rs"]

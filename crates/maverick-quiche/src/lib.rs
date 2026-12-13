@@ -1,5 +1,5 @@
-//! Explicit, single-request HTTP/3 transport for Maverick sessions.
-//! Authentication and target policy remain in the client/server session layers.
+//! One QUIC connection carries independent HTTP/3 requests. No tunnel state,
+//! target data, or application authentication is shared across requests.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +22,14 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 mod batch;
+mod driver;
+mod stream;
+
+use driver::{Driver, Role};
+pub use driver::{Requester, Reused};
+
+/// Per-connection cap, in addition to global, per-source and per-user limits.
+pub const MAX_REQUESTS: usize = 128;
 
 const MAX_UDP: usize = 8_192;
 const CONNECTION_ID_LEN: usize = 16;
@@ -82,6 +90,7 @@ pub struct Connected {
     pub peer: SocketAddr,
     pub peer_certificate_der: Option<Vec<u8>>,
     pub admission: Option<OwnedSemaphorePermit>,
+    pub requester: Option<Requester>,
 }
 
 pub struct ServeOptions {
@@ -116,7 +125,10 @@ pub fn spawn_established(endpoint: EstablishedEndpoint) -> Result<(FrameChannel,
         io,
         h3: endpoint.h3,
         app,
-        server: endpoint.server,
+        role: Role::Single {
+            server: endpoint.server,
+        },
+        idle_timeout: Duration::from_secs(10),
         path: endpoint.path,
         max_frame_size: endpoint.max_frame_size,
     };
@@ -187,17 +199,8 @@ pub async fn connect_checked(
     let binding = binding(&mut conn)?;
     let peer_certificate_der = conn.peer_cert().map(<[u8]>::to_vec);
     let mut h3 = h3_connection(&mut conn)?;
-    let stream = h3.send_request(
-        &mut conn,
-        &[
-            Header::new(b":method", b"POST"),
-            Header::new(b":scheme", b"https"),
-            Header::new(b":authority", server_name.as_bytes()),
-            Header::new(b":path", path.as_bytes()),
-            Header::new(b"content-type", b"application/octet-stream"),
-        ],
-        false,
-    )?;
+    let stream = driver::request(&mut h3, &mut conn, server_name, path)?;
+    let (role, requester) = Role::client(&conn, server_name, binding);
     ensure!(stream == 0, "unexpected first H3 stream");
     let (channel, app) = h3_channel::channel();
     tokio::spawn(
@@ -206,7 +209,8 @@ pub async fn connect_checked(
             io,
             h3,
             app,
-            server: false,
+            role,
+            idle_timeout: limits.idle_timeout,
             path: path.to_owned(),
             max_frame_size: limits.max_frame_size,
         }
@@ -218,6 +222,7 @@ pub async fn connect_checked(
         peer,
         peer_certificate_der,
         admission: None,
+        requester,
     })
 }
 
@@ -240,9 +245,9 @@ impl Route {
     }
 }
 
-/// Serve one UDP listener. Each connection owns one request/session and one
-/// bounded packet queue. Normal stop notifies and joins its drivers; dropping
-/// this task aborts them.
+/// Serve one UDP listener. Each QUIC connection has one bounded packet
+/// queue. Each request gets an independent application channel and permit.
+/// Normal stop notifies and joins all connection drivers.
 pub async fn serve(
     socket: UdpSocket,
     tls: SslContextBuilder,
@@ -272,6 +277,7 @@ where
     let socket = Arc::new(socket);
     let sender = batch::Sender::new(&socket)?;
     let mut config = transport_config(tls, options.limits, sender.can_probe())?;
+    config.set_initial_max_streams_bidi(MAX_REQUESTS as u64);
     let mut receiver = batch::Receiver::new(&sender);
     let sender = Arc::new(Mutex::new(sender));
     let mut routes: HashMap<Vec<u8>, Route> = HashMap::new();
@@ -352,6 +358,7 @@ where
                     sender: Arc::clone(&sender), peer_responded: true,
                 };
                 let accepted = accepted.clone();
+                let request_admission = options.admission.clone();
                 let path = options.path.clone();
                 let limits = options.limits;
                 let mut stopped = stopped.clone();
@@ -360,7 +367,7 @@ where
                     let result: Result<()> = async {
                         // Setup may be waiting on TLS or a full acceptance queue.
                         // A stop must cancel either before a driver is running.
-                        let (h3, app) = tokio::select! {
+                        let (h3, app, binding) = tokio::select! {
                             _ = stopped.changed() => return Ok(()),
                             result = async {
                                 handshake(&mut conn, &mut io, limits.handshake_timeout).await?;
@@ -369,13 +376,14 @@ where
                                 let (channel, app) = h3_channel::channel();
                                 let connected = Connected {
                                     channel, binding, peer, peer_certificate_der: None,
-                                    admission: Some(admission),
+                                    admission: Some(admission), requester: None,
                                 };
                                 accepted.send(connected).await.context("H3 session receiver closed")?;
-                                Ok::<_, anyhow::Error>((h3, app))
+                                Ok::<_, anyhow::Error>((h3, app, binding))
                             } => result?,
                         };
-                        Driver { conn, io, h3, app, server: true, path, max_frame_size: limits.max_frame_size }
+                        let role = Role::Server { accepted, admission: request_admission, binding };
+                        Driver { conn, io, h3, app, role, path, max_frame_size: limits.max_frame_size, idle_timeout: limits.idle_timeout }
                             .run(async move { let _ = stopped.changed().await; }).await
                     }.await;
                     // A failed handshake/session is isolated to its own connection.
@@ -592,289 +600,6 @@ fn on_timeout(conn: &mut quiche::Connection) {
     conn.on_timeout();
     if conn.pmtu().is_some_and(|mtu| mtu > 1200) && pto(conn) > before {
         conn.revalidate_pmtu();
-    }
-}
-
-struct Driver {
-    conn: quiche::Connection,
-    io: PacketIo,
-    h3: h3::Connection,
-    app: TransportChannel,
-    server: bool,
-    path: String,
-    max_frame_size: usize,
-}
-
-impl Driver {
-    async fn run(mut self, stop: impl Future<Output = ()>) -> Result<()> {
-        tokio::pin!(stop);
-        let mut wire_in = BytesMut::new();
-        let mut pending_in = None;
-        let mut wire_out = Bytes::new();
-        let mut end_out = false;
-        let mut fin_sent = false;
-        let mut app_finished = false;
-        let mut client_done = None;
-        let mut end_in = false;
-        let mut end_delivered = false;
-        let mut body_readable = false;
-        let mut headers = false;
-        let mut response_pending = false;
-        let mut can_send = !self.server;
-        let mut datagrams_open = true;
-        let mut validated = self.conn.pmtu().unwrap_or(1200);
-        let inbound = self.app.inbound.clone();
-        loop {
-            loop {
-                let (stream, event) = match self.h3.poll(&mut self.conn) {
-                    Ok(event) => event,
-                    Err(h3::Error::Done) => break,
-                    Err(error) => return Err(error.into()),
-                };
-                if matches!(event, h3::Event::GoAway) {
-                    // RFC 9114 section 5.2: server IDs at/below our sole request
-                    // reject it. A higher ID lets stream 0 finish; client IDs
-                    // refer only to pushes, which this carrier never creates.
-                    ensure!(
-                        self.server || stream > 0,
-                        "server rejected H3 request with GOAWAY"
-                    );
-                    continue;
-                }
-                ensure!(stream == 0, "unexpected H3 stream");
-                match event {
-                    h3::Event::Headers { list, .. } => {
-                        ensure!(!headers, "unexpected extra H3 headers");
-                        let value =
-                            |name: &[u8]| list.iter().find(|h| h.name() == name).map(|h| h.value());
-                        if self.server {
-                            if value(b":method") != Some(b"POST".as_slice())
-                                || value(b":path") != Some(self.path.as_bytes())
-                            {
-                                // No application frames have been delivered. This
-                                // connection carries only the rejected request.
-                                let _ = self.conn.close(true, 0x10b, b""); // H3_REQUEST_REJECTED
-                                self.io.flush(&mut self.conn).await?;
-                                bail!("unknown H3 request");
-                            }
-                            response_pending = true;
-                        } else {
-                            ensure!(
-                                value(b":status") == Some(b"200".as_slice()),
-                                "H3 request rejected"
-                            );
-                        }
-                        headers = true;
-                    }
-                    h3::Event::PriorityUpdate => {
-                        ensure!(self.server, "unexpected server priority update");
-                        // There is only one request to schedule. Consume the hint
-                        // without treating it as a Maverick frame or authorization.
-                        self.h3.take_last_priority_update(stream)?;
-                    }
-                    h3::Event::Data => body_readable = true,
-                    h3::Event::Finished => end_in = true,
-                    h3::Event::Reset(_) => return Ok(()),
-                    _ => bail!("unexpected H3 event"),
-                }
-            }
-            if response_pending {
-                match self.h3.send_response(
-                    &mut self.conn,
-                    0,
-                    &[Header::new(b":status", b"200")],
-                    false,
-                ) {
-                    Ok(()) => {
-                        response_pending = false;
-                        can_send = true;
-                    }
-                    Err(h3::Error::StreamBlocked | h3::Error::Done) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            while let Some(event) = self.conn.path_event_next() {
-                if let quiche::PathEvent::PmtuUpdated { pmtu, .. } = event {
-                    validated = pmtu;
-                }
-            }
-            if self.h3.dgram_enabled_by_peer(&self.conn) {
-                let capacity = self
-                    .conn
-                    .dgram_max_writable_len()
-                    // A probe changes quiche's send ceiling before its ACK. Leave
-                    // room for the QUIC header, AEAD tag and DATAGRAM framing.
-                    .map(|n| {
-                        n.saturating_sub(1)
-                            .min(validated.saturating_sub(64))
-                            .min(h3_channel::MAX_NATIVE_UDP_PAYLOAD)
-                    });
-                self.app.datagrams.available.send_if_modified(|current| {
-                    if *current == capacity {
-                        false
-                    } else {
-                        *current = capacity;
-                        true
-                    }
-                });
-            }
-            // Unreliable traffic cannot block reliable control or grow a queue.
-            // The session enables delivery only after authentication/target approval.
-            for _ in 0..h3_channel::DATAGRAM_QUEUE {
-                match self.conn.dgram_recv_buf() {
-                    Ok(packet) => {
-                        if self
-                            .app
-                            .datagrams
-                            .enabled
-                            .load(std::sync::atomic::Ordering::Acquire)
-                        {
-                            if let Some(payload) = http_datagram_payload(&packet) {
-                                let offset = packet.len() - payload.len();
-                                let _ = self
-                                    .app
-                                    .datagrams
-                                    .inbound
-                                    .try_send(Bytes::from(packet).slice(offset..));
-                            }
-                        }
-                    }
-                    Err(quiche::Error::Done) => break,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            if can_send && !wire_out.is_empty() {
-                match self.h3.send_body(&mut self.conn, 0, &wire_out, end_out) {
-                    Ok(written) => {
-                        wire_out.advance(written);
-                        if wire_out.is_empty() && end_out {
-                            fin_sent = true;
-                            self.app.outbound.close();
-                        }
-                    }
-                    Err(h3::Error::Done | h3::Error::StreamBlocked) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            if pending_in.is_none() && !end_delivered {
-                if let Some(frame) = Frame::decode_from(&mut wire_in, self.max_frame_size)? {
-                    pending_in = Some(Some(frame));
-                } else if headers && body_readable {
-                    let capacity =
-                        (64 * 1024).min(self.max_frame_size + FRAME_HEADER_LEN - wire_in.len());
-                    let buf = bytes::BufMut::limit(&mut wire_in, capacity);
-                    match self.h3.recv_body_buf(&mut self.conn, 0, buf) {
-                        Ok(0) | Err(h3::Error::Done) => {
-                            body_readable = false;
-                            continue;
-                        }
-                        Ok(_) => continue,
-                        Err(error) => return Err(error.into()),
-                    }
-                } else if end_in {
-                    ensure!(wire_in.is_empty(), "truncated Maverick frame");
-                    pending_in = Some(None);
-                }
-            }
-            // A peer close can arrive while application delivery is backpressured.
-            // Drain complete buffered frames and the HTTP EOF before dropping them.
-            if (self.conn.is_closed() || self.conn.is_draining())
-                && pending_in.is_none()
-                && !body_readable
-            {
-                ensure!(
-                    wire_in.is_empty(),
-                    "H3 transport closed with an incomplete frame"
-                );
-                return Ok(());
-            }
-            self.io.flush(&mut self.conn).await?;
-            // quiche 0.30 collects an opened bidirectional stream only after its
-            // receive FIN is consumed and all sent bytes are ACKed. Merely
-            // stream_closed()/send_body(fin=true) does not establish delivery.
-            // Put FIN on the final nonempty DATA write so its last byte and FIN
-            // are acknowledged together, then use the public collected-state API.
-            if fin_sent
-                && app_finished
-                && matches!(
-                    self.conn.stream_capacity(0),
-                    Err(quiche::Error::InvalidStreamState(0))
-                )
-            {
-                // The last ACK can be lost during concurrent transfers. Keep
-                // the client able to ACK the server's retransmitted FIN until
-                // its close arrives or a bounded grace period elapses.
-                let now = tokio::time::Instant::now();
-                if self.server
-                    || *client_done.get_or_insert(now + Duration::from_millis(250)) <= now
-                {
-                    let _ = self.conn.close(true, 0x100, b"");
-                    self.io.flush(&mut self.conn).await?;
-                    return Ok(());
-                }
-            }
-            let mut wait = self.conn.timeout().unwrap_or(Duration::from_secs(1));
-            if let Some(deadline) = client_done {
-                wait = wait.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
-            }
-            tokio::select! {
-                _ = &mut stop => {
-                    let _ = self.conn.close(true, 0x100, b"");
-                    self.io.flush(&mut self.conn).await?;
-                    return Ok(());
-                }
-                _ = inbound.closed(), if !app_finished && (!self.server || fin_sent) => {
-                    // The client normally consumes HTTP EOF before dropping its
-                    // receiver. Earlier closure cancels a download, including
-                    // after upload FIN has disabled outbound.recv(None).
-                    if !self.server && !end_in {
-                        let _ = self.conn.close(true, 0x10c, b"");
-                        self.io.flush(&mut self.conn).await?;
-                        return Ok(());
-                    }
-                    app_finished = true;
-                }
-                received = self.io.recv(&mut self.conn) => received?,
-                _ = tokio::time::sleep(wait) => on_timeout(&mut self.conn),
-                frame = self.app.outbound.recv(), if wire_out.is_empty() && !end_out => {
-                    match frame {
-                        Some((frame, end)) => { wire_out = frame.encode(self.max_frame_size)?; end_out = end; }
-                        None => {
-                            let _ = self.conn.close(true, 0x10c, b"");
-                            self.io.flush(&mut self.conn).await?;
-                            return Ok(());
-                        }
-                    }
-                }
-                packet = self.app.datagrams.outbound.recv(), if datagrams_open && can_send => {
-                    match packet {
-                        Some(packet) if packet.len() <= h3_channel::MAX_NATIVE_UDP_PAYLOAD
-                            && self.app.datagrams.enabled.load(std::sync::atomic::Ordering::Acquire)
-                            && self.h3.dgram_enabled_by_peer(&self.conn) => {
-                            let mut wire = Vec::with_capacity(packet.len() + 1);
-                            wire.push(0); // RFC 9297 Quarter Stream ID for request 0.
-                            wire.extend_from_slice(&packet);
-                            match self.conn.dgram_send_buf(wire) {
-                                Ok(()) | Err(quiche::Error::Done | quiche::Error::BufferTooShort) => {}
-                                Err(error) => return Err(error.into()),
-                            }
-                        }
-                        Some(_) => {}
-                        None => datagrams_open = false,
-                    }
-                }
-                permit = inbound.reserve(), if pending_in.is_some() => {
-                    match permit {
-                        Ok(permit) => {
-                            let frame = pending_in.take().expect("pending frame");
-                            end_delivered = frame.is_none();
-                            permit.send(Ok(frame));
-                        }
-                        Err(_) => { pending_in = None; end_delivered = true; }
-                    }
-                }
-            }
-        }
     }
 }
 

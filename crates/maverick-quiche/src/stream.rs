@@ -1,0 +1,210 @@
+//! State for one bidirectional HTTP/3 request. Keep all waits local to the
+//! request. A stalled consumer must not block the connection's packet loop.
+use super::*;
+use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
+use std::task::{Context as TaskContext, Poll};
+
+type Wake = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+pub(super) struct Request {
+    pub id: u64,
+    pub app: TransportChannel,
+    pub responded: Option<Arc<AtomicBool>>,
+    pub headers: bool,
+    pub readable: bool,
+    pub peer_fin: bool,
+    pub reset: bool,
+    response_pending: bool,
+    can_send: bool,
+    wire_in: BytesMut,
+    pending_delivery: Option<Wake>,
+    eof_delivered: bool,
+    receiver_closed: Wake,
+    receiver_done: bool,
+    wire_out: Bytes,
+    end_out: bool,
+    fin_sent: bool,
+    datagrams_open: bool,
+}
+
+pub(super) enum Action {
+    Frame(Option<(Frame, bool)>),
+    Datagram(Option<Bytes>),
+    Delivered,
+    ReceiverClosed,
+}
+
+impl Request {
+    pub fn new(id: u64, app: TransportChannel, server: bool) -> Self {
+        let inbound = app.inbound.clone();
+        Self {
+            id,
+            app,
+            responded: None,
+            headers: false,
+            readable: false,
+            peer_fin: false,
+            reset: false,
+            response_pending: false,
+            can_send: !server,
+            wire_in: BytesMut::new(),
+            pending_delivery: None,
+            eof_delivered: false,
+            receiver_closed: Box::pin(async move { inbound.closed().await }),
+            receiver_done: false,
+            wire_out: Bytes::new(),
+            end_out: false,
+            fin_sent: false,
+            datagrams_open: true,
+        }
+    }
+
+    pub fn on_headers(&mut self, server: bool, accepted: bool) {
+        if self.headers || !accepted {
+            self.reset = true;
+        } else {
+            self.headers = true;
+            self.response_pending = server;
+        }
+    }
+
+    // Keep the closed and backpressure futures registered across select!
+    // iterations. Recreating a pending reservation would lose its wakeup.
+    pub fn poll_app(&mut self, cx: &mut TaskContext<'_>, server: bool) -> Poll<Action> {
+        if !self.receiver_done
+            && (!server || self.fin_sent)
+            && self.receiver_closed.as_mut().poll(cx).is_ready()
+        {
+            return Poll::Ready(Action::ReceiverClosed);
+        }
+        if let Some(pending) = &mut self.pending_delivery {
+            if pending.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Action::Delivered);
+            }
+        }
+        if self.wire_out.is_empty() && !self.end_out {
+            if let Poll::Ready(frame) = self.app.outbound.poll_recv(cx) {
+                return Poll::Ready(Action::Frame(frame));
+            }
+        }
+        if self.datagrams_open && self.can_send && !self.fin_sent {
+            if let Poll::Ready(packet) = self.app.datagrams.outbound.poll_recv(cx) {
+                return Poll::Ready(Action::Datagram(packet));
+            }
+        }
+        Poll::Pending
+    }
+
+    pub fn action(&mut self, action: Action, server: bool, max: usize) -> Result<Option<Bytes>> {
+        match action {
+            Action::Frame(Some((frame, end))) => {
+                self.wire_out = frame.encode(max)?;
+                self.end_out = end;
+            }
+            Action::Frame(None) => self.reset = true,
+            Action::ReceiverClosed => {
+                self.receiver_done = true;
+                // Closing a download before its EOF cancels only this request,
+                // including after the upload FIN disabled outbound.recv().
+                if !server && !self.peer_fin {
+                    self.reset = true;
+                }
+            }
+            Action::Delivered => self.pending_delivery = None,
+            Action::Datagram(None) => self.datagrams_open = false,
+            Action::Datagram(Some(bytes))
+                if bytes.len() <= h3_channel::MAX_NATIVE_UDP_PAYLOAD
+                    && self.app.datagrams.enabled.load(Ordering::Acquire) =>
+            {
+                return Ok(Some(bytes))
+            }
+            Action::Datagram(Some(_)) => {}
+        }
+        Ok(None)
+    }
+
+    fn deliver(&mut self, frame: Option<Frame>) {
+        self.eof_delivered = frame.is_none();
+        match self.app.inbound.try_send(Ok(frame)) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => self.eof_delivered = true,
+            Err(mpsc::error::TrySendError::Full(frame)) => {
+                let sender = self.app.inbound.clone();
+                self.pending_delivery = Some(Box::pin(async move {
+                    let _ = sender.send(frame).await;
+                }));
+            }
+        }
+    }
+
+    /// Advance at most one body chunk in each direction before returning to
+    /// the other streams. A true result asks the driver for another turn.
+    pub fn pump(
+        &mut self,
+        conn: &mut quiche::Connection,
+        h3: &mut h3::Connection,
+        max: usize,
+    ) -> Result<bool> {
+        let mut progress = false;
+        if self.response_pending {
+            match h3.send_response(conn, self.id, &[Header::new(b":status", b"200")], false) {
+                Ok(()) => {
+                    self.response_pending = false;
+                    self.can_send = true;
+                }
+                Err(h3::Error::StreamBlocked | h3::Error::Done) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if self.can_send && !self.wire_out.is_empty() {
+            match h3.send_body(conn, self.id, &self.wire_out, self.end_out) {
+                Ok(written) => {
+                    self.wire_out.advance(written);
+                    if self.wire_out.is_empty() && self.end_out {
+                        self.fin_sent = true;
+                        self.app.outbound.close();
+                    }
+                    progress = written != 0 && !self.wire_out.is_empty();
+                }
+                Err(h3::Error::Done | h3::Error::StreamBlocked) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if self.pending_delivery.is_none() && !self.eof_delivered {
+            if let Some(frame) = Frame::decode_from(&mut self.wire_in, max)? {
+                self.deliver(Some(frame));
+                progress = true;
+            } else if self.headers && self.readable {
+                let capacity = (64 * 1024).min(max + FRAME_HEADER_LEN - self.wire_in.len());
+                let buf = bytes::BufMut::limit(&mut self.wire_in, capacity);
+                match h3.recv_body_buf(conn, self.id, buf) {
+                    Ok(0) | Err(h3::Error::Done) => self.readable = false,
+                    Ok(_) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                progress = true;
+            } else if self.peer_fin {
+                ensure!(self.wire_in.is_empty(), "truncated Maverick frame");
+                self.deliver(None);
+            }
+        }
+        Ok(progress)
+    }
+
+    pub fn drained(&self, conn: &mut quiche::Connection) -> bool {
+        if conn.is_closed() || conn.is_draining() {
+            // Deliver already buffered data before closing the application channel.
+            return self.pending_delivery.is_none()
+                && (self.eof_delivered || (!self.readable && !self.peer_fin));
+        }
+        // quiche collects the bidirectional stream after its receive FIN
+        // is consumed and the final nonempty DATA write + FIN are ACKed.
+        self.fin_sent
+            && self.receiver_done
+            && matches!(
+                conn.stream_capacity(self.id),
+                Err(quiche::Error::InvalidStreamState(_))
+            )
+    }
+}

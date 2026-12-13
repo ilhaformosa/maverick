@@ -174,7 +174,7 @@ async fn measure(route: &str, tls: &Tls, paced: bool) -> Result<()> {
     };
     let socks = pair.as_ref().map(|p| p.socks);
     // First transfer uses fresh processes/pool. Every subsequent trial opens
-    // a new end-to-end stream. Only H2 can reuse its outer TLS connection.
+    // a new end-to-end stream. H2 and H3 can both reuse the outer connection.
     let (cold, seconds) = timeout(
         Duration::from_secs(25),
         trial(route, socks, tls, 0, 32 * MIB, 0),
@@ -257,11 +257,85 @@ async fn measure(route: &str, tls: &Tls, paced: bool) -> Result<()> {
                 "route":route,"paced":paced,"gib":gib,"cold_ms":cold,
                 "client_cpu_s_per_gib":(after[0]-before[0])/gib,
                 "server_cpu_s_per_gib":(after[1]-before[1])/gib,
-                "h3_packet_queue_drops":drops,"streams_reused":reused
+                "h3_packet_queue_drops":drops,"streams_reused":reused,
+                "h3_pool":report["h3_pool"]
             })
         );
     }
     Ok(())
+}
+
+// Each request has its own target. The serial test opens fifty targets
+// without adding a sleep between them. The parallel test uses four waves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual release-mode comparison of per-request QUIC vs bounded pools"]
+async fn connection_reuse() -> Result<()> {
+    use soak::LoadRoute;
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(180), async {
+        for size in [0u8, 1, 2, 4] {
+            for (parallel, waves, bytes) in [(1, 50, 4096), (16, 4, MIB)] {
+                let fixture = Fixture::for_transport(true, 128)?;
+                let mut pair =
+                    soak::start_with_pool(&fixture, LoadRoute::H3, true, Some(size)).await?;
+                let before = cpu(&pair)?;
+                let mut setup = Vec::new();
+                let started = Instant::now();
+                for _ in 0..waves {
+                    let mut tasks = JoinSet::new();
+                    for _ in 0..parallel {
+                        let proxy = pair.socks;
+                        tasks.spawn(async move {
+                            let target = TcpListener::bind("127.0.0.1:0").await?;
+                            measured_flow(proxy, &target, bytes, bytes).await
+                        });
+                    }
+                    while let Some(result) = tasks.join_next().await {
+                        setup.push(result??.0);
+                    }
+                }
+                let seconds = started.elapsed().as_secs_f64();
+                let after = cpu(&pair)?;
+                let client = soak::process_usage(pair.client.child.id())?;
+                let server = soak::process_usage(pair.server.child.id())?;
+                let total = setup.len();
+                ensure!(total == waves * parallel);
+                setup.sort_by(f64::total_cmp);
+                soak::wait_for_drained(pair.metrics, true).await?;
+                let state = soak::metrics(pair.metrics).await?;
+                ensure!(state["authenticated_sessions"] == total && state["tcp_flows"] == total);
+                pair.client.stop("-TERM").await?;
+                let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
+                    fixture.directory.path().join("stats.json"),
+                )?)?;
+                let pool = &report["h3_pool"];
+                let connections = pool["connections_created"]
+                    .as_u64()
+                    .context("connection count")?;
+                let reused = pool["streams_reused"].as_u64().context("reuse count")?;
+                ensure!(connections + reused == total as u64 && pool["idle_replacements"] == 0);
+                if size == 0 {
+                    ensure!(reused == 0, "per-request control reused a connection");
+                } else {
+                    ensure!(connections <= u64::from(size), "connection limit exceeded");
+                }
+                println!(
+                    "reuse {}",
+                    json!({
+                        "limit":size, "parallel":parallel, "requests":total, "pool":pool,
+                        "median_setup_ms":setup[total/2],"p95_setup_ms":setup[total*95/100],
+                        "seconds":seconds,"mbit_s":(total*bytes*2) as f64 * 8.0 / 1e6 / seconds,
+                        "client_cpu_s":after[0]-before[0],"server_cpu_s":after[1]-before[1],
+                        "client_rss_kib":client["rss_kib"],"server_rss_kib":server["rss_kib"],
+                        "queues_dropped":state["h3_packet_queue_drops"]
+                    })
+                );
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("connection pool comparison timed out")?
 }
 
 // Include setup on both sides. First-use initialization can move between

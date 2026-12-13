@@ -38,6 +38,15 @@ pub(super) async fn start_observed_pair(
     route: LoadRoute,
     report: bool,
 ) -> Result<ObservedPair> {
+    start_with_pool(fixture, route, report, None).await
+}
+
+pub(super) async fn start_with_pool(
+    fixture: &Fixture,
+    route: LoadRoute,
+    report: bool,
+    pool_size: Option<u8>,
+) -> Result<ObservedPair> {
     let dir = fixture.directory.path();
     fixture.server_config_with_metrics(true)?;
     if route == LoadRoute::Auto {
@@ -58,7 +67,7 @@ pub(super) async fn start_observed_pair(
         .await?;
     let metrics = server.ready(METRICS_READY).await?;
     fixture.client_config("client.yaml", address, true, Fault::None)?;
-    if report || matches!(route, LoadRoute::Auto | LoadRoute::H2Rustls) {
+    if report || pool_size.is_some() || matches!(route, LoadRoute::Auto | LoadRoute::H2Rustls) {
         let path = dir.join("client.yaml");
         let mut yaml = std::fs::read_to_string(&path)?;
         if route == LoadRoute::Auto {
@@ -74,6 +83,9 @@ pub(super) async fn start_observed_pair(
                 "tls_fingerprint: rustls_default",
             );
             ensure!(yaml.contains("tls_fingerprint: rustls_default"));
+        }
+        if let Some(size) = pool_size {
+            yaml.push_str(&format!("  h3_pool_size: {size}\n"));
         }
         yaml.push_str("  udp_policy: allow_reliable\n");
         std::fs::write(&path, yaml)?;

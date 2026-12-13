@@ -89,6 +89,12 @@ pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -
         "delivered_to_socket":udp.delivered_to_socket, "reply_oversize":udp.reply_oversize,
         "last_first_reply_ms":udp.last_first_reply.map(|d|d.as_millis())
     });
+    report["h3_pool"] = json!({
+        "connections_created":stats.h3_connections,
+        "streams_reused":stats.h3_streams_reused,
+        "single_stream_peers":stats.h3_single_stream_peers,
+        "idle_replacements":stats.h3_idle_replacements,
+    });
     report["automatic_selection"] = json!({
         "h3_unavailable":stats.h3_unavailable,
         "h3_cooldown_skips":stats.h3_cooldown_skips,

@@ -520,7 +520,7 @@ async fn serve_listener(
         admission: Arc::clone(&server.state.pre_auth_admission),
         packet_queue_drops: Arc::clone(&server.state.metrics.h3_packet_queue_drops),
     };
-    let (accepted, mut connections) = tokio::sync::mpsc::channel(1);
+    let (accepted, mut connections) = tokio::sync::mpsc::channel(maverick_quiche::MAX_REQUESTS);
     let (stop_tx, stop_rx) = oneshot::channel();
     let driver =
         maverick_quiche::serve_with_admission(socket, tls, options, accepted, stop_rx, |peer| {

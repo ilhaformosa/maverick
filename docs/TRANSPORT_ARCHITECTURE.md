@@ -71,10 +71,15 @@ It does not enable terminating-relay H3 or turn inner TLS into native Datagram.
 
 ## Explicit H3 TCP and Native UDP Path
 
-An H3-enabled build and `advanced.quiche_h3: true` select the new carrier. Each
-TCP flow or fixed-target native UDP association uses one QUIC connection and
-one H3 request; no H3 pool or provider-fronted H3 is installed. HTTP Datagrams
-carry native UDP separately from reliable control frames. Opt-in dual servers
+An H3-enabled build and `advanced.quiche_h3: true` select direct H3.
+Each TCP flow or fixed-target native UDP association owns an independent
+request. The [client pool](../CONFIG.md#transport) reuses a QUIC
+connection across those requests within a single immutable profile.
+Pre-pool peers can keep using only stream zero. Per-stream authentication,
+replay checks, admission and egress policy still apply. A reset discards
+that stream. A failed connection ends all requests on it. H3 provider
+fronting remains unsupported. HTTP Datagrams identify the owning request
+separately from reliable control frames. Opt-in dual servers
 share admission state; automatic clients select H2 after eligible pre-response
 H3 network unavailability. Explicit UDP policy may additionally use authenticated
 capability absence before data. See the
@@ -108,7 +113,7 @@ serving the H2 fallback.
   policy, and target relay.
 - The CLI owns operator commands and the local product smoke.
 - The optional `maverick-quiche` crate owns UDP/QUIC acceptance, TLS export,
-  single-request H3 framing and connection cleanup. Client/server session layers
+  multiplexed H3 framing, datagram dispatch and connection cleanup. Client/server session layers
   retain authentication and target policy. Existing loopback tests use the same
   driver as the configured product path.
 - Config-v1 Quinn H3 is retired from the product. QRET-2 removes its code,

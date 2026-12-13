@@ -3,16 +3,17 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.3.3 and
-1.4.0-beta.1 packages include H3. Source builds require the `experimental-h3` feature for
+and detailed compatibility contracts follow the runtime reference. The 1.4.0 packages
+include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
 
-On Apple Silicon macOS, the 1.4.0-beta.1 CLI defaults to two Tokio
-workers for `client` and one for `server`. An explicit positive
+On Apple Silicon macOS, the 1.4.0 CLI uses one Tokio worker for the
+server and fixed H2 clients without the inner origin TLS layer. Other
+clients use two workers. An explicit positive
 `TOKIO_WORKER_THREADS` value takes precedence for that process. Linux
 keeps Tokio's defaults. SDK hosts continue to supply their own runtime.
-The [local measurements](docs/LOCAL_VALIDATION.md#preview-transport-results)
+The [local measurements](docs/LOCAL_VALIDATION.md#stable-140-measurements)
 cover a single machine.
 
 ## Client
@@ -221,7 +222,7 @@ checking and startup before TLS files are loaded or listeners are opened.
   switch shaping on by itself. The peer can use a different mode.
 
 Use [the visibility table](README.md#who-can-see-what) to check the trust
-boundary. In the preview, [the local report](#local-connection-report)
+boundary. In 1.4.0, [the local report](#local-connection-report)
 shows actual admissions and replies separately from configured choices.
 
 On a separately prepared Linux server, the server-sent half of all three
@@ -270,9 +271,36 @@ This field defaults to false on both client and server. It requires a binary
 built with `--features experimental-h3`; the ordinary `client -c client.yaml`
 and `server -c server.yaml` commands then use the existing endpoint, certificate,
 credential, and timeout fields. The server uses its configured `listen` address
-for UDP instead of the H2 TCP listener. A client opens one H3 connection per TCP
-flow or fixed-target native UDP association; no H3 connection pool is used.
-The explicit `quiche_h3` selector never falls back.
+for UDP instead of the H2 TCP listener. The explicit `quiche_h3` selector
+never falls back.
+
+**H3 connection reuse.** Each TCP flow and each fixed-target native UDP
+session has its own authenticated HTTP request. A 1.4.0 client can share
+the underlying QUIC connection across these targets. Credentials, trust
+roots, server identity and transport options belong to one immutable
+client configuration. Create a new client when changing them. The normal
+default requires no YAML change.
+
+| Client `advanced.h3_pool_size` | Effect with `quiche_h3` or `auto_h3` |
+|---|---|
+| omitted or `1` | Reuse one connection for concurrent and subsequent requests |
+| `0` | Open a separate connection per request |
+| `2` or `4` | Grow up to this many reusable connections when busy, then prefer the least busy one |
+
+The setting is client-only. Other values or H2-only configurations
+with the field are rejected. The user flow permits are enforced separately. Servers accept up to 128 simultaneous requests per QUIC
+connection, subject to existing admission limits. An idle client connection
+retires after one tenth of the negotiated idle interval, at most ten
+seconds. Older peers advertising only one stream keep one connection per
+request. Save the original YAML before upgrading. Older binaries reject
+the new field and portable starters omit custom settings.
+
+A stream reset or a refused target releases that request. Connection loss
+can affect every stream sharing it. If a reused connection is silent
+through the initial handshake budget, the client can replace it once
+within the original deadline, still on H3, before sending a target or
+application data. A peer response, failed authentication or existing
+target request rules out this recovery. There is no data replay.
 
 For a server name with multiple resolved addresses, H3 tries them in resolver
 order after a network failure before any peer response. TLS/protocol errors
@@ -304,9 +332,8 @@ authentication remain required when configured.
 
 The client and server `tunnel_path` values must match. An H3 request with a
 different path or method is rejected before Maverick authentication or target
-access. The server sends a QUIC close for that request so the client can report
-failure without waiting for its authentication timeout. No fallback response
-or automatic retry is added.
+access. The server resets that request without a fallback response.
+Other requests on the connection may continue.
 
 If the H3 transport ends while the server is opening a target connection, the
 server stops waiting and releases the session's connection and user-flow slots.
@@ -323,7 +350,7 @@ their drivers. Active TCP transfers end during shutdown. Close delivery is
 best effort; forced process exit or lost datagrams still relies on peer failure
 or idle detection.
 
-Field validation of H3 was deferred for 1.3.3. Browser equivalence and
+H3 qualification uses loopback. Browser equivalence and
 real-network performance remain unverified.
 
 ### Native UDP and automatic new connections
@@ -332,7 +359,9 @@ Native UDP uses QUIC DATAGRAM with HTTP request association. Each destination
 has an authenticated fixed-target session with independent send/receive. It
 supports multiple replies per request and empty datagrams. The maximum payload
 is 1200 bytes, further limited by the negotiated peer/path capacity. Oversized
-packets and full queues drop; there is no fragmentation or retransmission.
+packets and full queues can cause drops. The first local packet and
+first target reply can wait for path discovery within a bounded interval.
+No fragmentation or retransmission is added.
 SOCKS has at most 64 target sessions per control connection, additionally limited
 by `max_concurrent_flows` (the control permit covers its first target). Server
 user limits and egress checks apply to every target. `udp_idle_timeout_ms`
@@ -358,7 +387,7 @@ advanced:
 When absent, both flags retain false for compatibility and conflict with `quiche_h3: true`. Dual mode binds
 TCP/H2 and UDP/H3 on the same `listen` port. With port zero the operating
 system selects a TCP port. If the UDP port is already occupied, the
-preview server releases TCP and selects again, up to four pairs in total.
+server releases TCP and selects again, up to four pairs in total.
 An explicit port is never changed. Other errors stop startup immediately.
 Authentication, replay, connection/user limits and metrics are shared.
 Startup failure and shutdown release both listeners. Dual mode and auto
@@ -497,7 +526,7 @@ simultaneous streaming in both directions. HTTP-body boundaries are irrelevant
 to the inner TLS byte stream. This path is H2-only: combining it with H3 or
 WebSocket is rejected. H3 remains direct. Protected intermediary configurations
 stay on H2. Profile URI v1 and Config v2 policy projection reject protection
-they cannot preserve. Use private YAML or the preview's
+they cannot preserve. Use private YAML or the 1.4.0
 [portable handoff](#portable-client-handoff) for supported starters.
 Rust callers constructing advanced-settings struct literals must supply the
 new field or use `..Default::default()`; omitted YAML fields remain compatible.
@@ -606,7 +635,7 @@ session number.
 
 ## Local connection report
 
-The 1.4.0-beta.1 preview supports these optional client diagnostics.
+Version 1.4.0 supports these optional client diagnostics.
 
 ```sh
 maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
@@ -628,6 +657,7 @@ console logs, profiles and credentials private.
 | Field | How to read it |
 |---|---|
 | `configured` | Local choices and limits. Application DNS remains unverified. |
+| `h3_pool` | Counts new QUIC connections, requests assigned to existing connections, single-stream peers and silent connection replacements. Reuse is counted before authentication and does not prove admission. |
 | `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
 | `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |
 | `tcp.idle_timeouts` | The local relay saw no progress in either direction during its idle interval. Open failures, remote closes and blocked writes are separate. |
@@ -1007,14 +1037,14 @@ this is not a transaction across filesystem failures or concurrent generators.
 
 The starter files use version 1 YAML. Set the server address, certificate
 name and TLS certificate/key paths before use. Keep the shared credential
-private. The preview generator omits settings such as disabled experiments
+private. The 1.4.0 generator omits settings such as disabled experiments
 and default timers. Explicit per-user limits and the disabled intermediary's
 H2 setting are retained. The local SOCKS listener is the only active client
 listener. HTTP CONNECT and the local DNS relay start disabled.
 
 ## Portable client handoff
 
-Use this with **1.4.0-beta.1 at both ends**. Profile URI v2 is a
+Use this with **1.4.0 at both ends**. Profile URI v2 is a
 handoff format for the four starter routes. The running configuration and
 wire protocol retain their versions. A 1.3.3 binary needs private YAML for
 these routes. The old [v1 link](#profile-uri-v1-sharing-and-parser-boundary)
@@ -1286,7 +1316,9 @@ Server `advanced.max_concurrent_connections` and
 connections or explicit H3 QUIC connections globally and per source IP.
 H3 reserves this shared capacity before allocating QUIC/TLS connection state
 and retains it until the transport driver finishes, including unfinished
-handshakes. The separate pre-authentication budget remains in force. Server
+handshakes. A reused QUIC connection still consumes this slot while idle.
+Each new H3 request takes its own pre-authentication permit and goes
+through credential, replay, egress and user-flow checks. Server
 `advanced.pre_auth_max_concurrent` limits concurrent unauthenticated handshake
 and tunnel admission across H2, WebSocket and H3. An H2 connection needs at
 least two available slots for admission, or three when origin protection adds
@@ -1330,7 +1362,7 @@ and `auth.v2.enabled=false` without rewriting files or printing secrets.
 
 The SDK provides `ProxyConnector` for applications that own their listeners and
 I/O. It opens authenticated TCP sessions and relays caller-owned streams, shares
-flow limits and H2 pooling, and exposes selected persistent UDP through
+flow limits and H2/H3 pooling, and exposes selected persistent UDP through
 `open_udp`, including `carrier`, `max_payload`, independent `send`/`recv`, and
 `close`. Explicit UDP policies preserve native versus reliable semantics;
 omission retains legacy convenience APIs. SDK `experimental-h3` is default-off; set the existing H3/auto flags
@@ -1959,7 +1991,7 @@ represented, transfer the private YAML instead.
 In 1.2.4, inspect a link read from stdin with
 `maverick config-uri import --uri - --dry-run`. A secret-free link is enough
 for this local preview. Published 1.3.3 shows the endpoint, credential ID
-and any configured certificate pin. The preview CLI reports only
+and any configured certificate pin. The 1.4.0 CLI reports only
 the presence of the credential ID, secret and pin. It still displays the
 endpoint, tunnel path and any requested output path. Keep the preview
 private. To check a planned file import, also pass
@@ -2037,7 +2069,7 @@ Link parsing errors omit untrusted fields and credentials. Passing a link that
 appears to contain credentials on the command line triggers the argv
 warning even for some malformed inputs. Prefer stdin or the clipboard.
 
-Through release 1.3.3 the CLI accepts only v1 links. The preview CLI
+Through release 1.3.3 the CLI accepts only v1 links. The 1.4.0 CLI
 dispatches [portable v2 links](#portable-client-handoff) to a separate reader.
 Both readers write version 1 client YAML. Neither changes the stored SDK
 profile schema, wire protocol or experimental Config v2 policy.

@@ -3,15 +3,14 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.3.3 and the
-1.4.0-beta.1 preview.
+interoperability on real networks remains unverified for 1.4.0.
 
 ## Use the Rust SDK
 
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.4.0-beta.1.
+The following is the supported Rust source surface for 1.4.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
@@ -21,8 +20,8 @@ revision and compile the application with its own lockfile before upgrading.
 | Reuse one connection pool | `ProxyConnector::new` inside Tokio, then `close` to stop new opens |
 | Relay one TCP connection | `connect_tcp(TargetAddr, port)`, `TcpSession::carrier` and `relay` |
 | Open a fixed-target UDP session | Set `UdpPolicy`, call `open_udp(TargetAddr, port)`, then `carrier`, `max_payload`, `send(Bytes)`, `recv` and `close` on `UdpSession` |
-| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. The preview provides `as_str()` for both. |
-| Classify and count | The preview provides `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
+| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. Version 1.4.0 provides `as_str()` for both. |
+| Classify and count | Version 1.4.0 provides `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
 
 Keep a wildcard when matching non-exhaustive error categories. Read the
 snapshot fields you need. It can gain fields. Use safe labels for reporting.
@@ -34,7 +33,7 @@ error prose, the shape of configuration struct literals, internal connection
 pool counters, helper IPC, experimental packet adapters or OS credential
 backends. Existing public entry points remain available. Changes to the
 supported calls need a documented migration and consumer check. The
-preview additions above are absent from the 1.3.3 tag.
+new calls above are absent from the 1.3.3 tag.
 
 ### Run a complete consumer first
 
@@ -80,13 +79,13 @@ anyhow = "1"
 ```
 
 Alternatively, pin the Git dependency to the tag for your package. For a
-1.3.3 stable binary, use this dependency:
+1.4.0 stable binary, use this dependency.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.3.3", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.4.0", features = ["experimental-h3"] }
 ```
 
-For the preview, change the tag to `v1.4.0-beta.1`. The CLI's Apple
+The CLI's Apple
 Silicon worker counts apply only to its client and server commands. An
 embedded connector uses the Tokio runtime supplied by the application.
 
@@ -144,7 +143,10 @@ retains rustls H2; it does not provide H3.
 `ProxyConnector::new(config)` must run inside a Tokio runtime. It validates the
 configuration and creates a reusable pool, without binding local proxy/DNS/TUN
 listeners or contacting the server. Keep one connector per configured endpoint
-instead of creating one per request. YAML, complete builder `auth`/`advanced`
+to reuse idle and active H2 or H3 connections. Never share the connector
+across identities, pins or trust policies. For H3, the optional
+[`advanced.h3_pool_size`](../CONFIG.md#transport) controls only reusable
+connections. The connector's flow cap still applies. YAML, complete builder `auth`/`advanced`
 options, custom `ca_cert`, origin protection and stored-profile restoration all
 use the existing configuration and trust checks.
 
@@ -168,12 +170,12 @@ half-close directions and returns I/O errors and remote resets. Successful
 return alone cannot establish application delivery. Drop its future to cancel
 the flow; drop an unopened session to release it. Open cancellation, rejection
 and drop release the connector's shared `max_concurrent_flows` permit.
-`close()` rejects new opens and releases idle H2 pool ownership. Already
+`close()` rejects new opens and releases idle H2 and H3 pool ownership. Already
 returned sessions remain caller-owned; close does not terminate them. Cancel
 their relay futures or drop them when the embedding application shuts down.
 Opens already in progress remain caller-owned too.
 
-**Upgrade note for 1.4.0-beta.1.** In 1.3.3 a local idle timeout
+**Upgrade note for 1.4.0.** In 1.3.3 a local idle timeout
 could end an H2 or WebSocket relay with `Ok(())`. It now returns a
 typed error on all three transports. Test `error.is::<maverick_sdk::TcpIdleTimeout>()`
 on a relay error to distinguish idle expiry from an ordinary close. The
@@ -261,13 +263,16 @@ private endpoint details and entire configurations out of UI telemetry/logs.
 
 ### Connection observations
 
-The preview SDK exposes `connection_snapshot()` on `ProxyConnector`,
+The 1.4.0 SDK exposes `connection_snapshot()` on `ProxyConnector`,
 `MaverickClient` and `GuiClientRuntime`. The latter two return an option
 when no runtime is held. Read it before shutdown/close. Keep the local
 listener state separate from these cumulative observations. For one
 particular flow use the session's `carrier()`. A successful TCP admission
 counts even when the peer sends no reply. The first successful write of
 target data to the caller's stream increments `tcp_with_reply` once.
+Read `h3_connections`, `h3_streams_reused`, `h3_single_stream_peers`
+and `h3_idle_replacements` separately from admissions. Reuse counts
+assignments, including requests that fail later.
 SOCKS-specific packet counters do not measure caller-owned SDK packets.
 Local capacity denials and cancelled futures are outside the completed
 remote open counts. The low-level configuration debug helper describes
@@ -309,7 +314,7 @@ versions are separate; runnable YAML remains version 1.
 |---|---|---|
 | Direct H2 | TLS ALPN `h2`; POST to configured tunnel path; `content-type: application/grpc`, `te: trailers`; gRPC-enveloped Maverick frames | Verify origin TLS and optional leaf pin before authentication. Multiple requests may share one H2 connection. |
 | Protected intermediary H2 | Outer POST `application/octet-stream`; body is an inner TLS 1.3 byte stream, then inner H2 with the preceding gRPC framing | Inner CA/hostname and mandatory independent leaf pin; bind authentication to the inner exporter. See [protection contract](END_TO_END_PROTECTION.md). |
-| Direct H3 | QUIC TLS ALPN `h3`; POST to configured tunnel path; `content-type: application/octet-stream`; raw Maverick frames in request DATA | One request (stream 0) per QUIC connection, with one target. No gRPC prefix. Verify origin TLS/pin and use that QUIC TLS exporter. |
+| Direct H3 | Negotiate QUIC TLS ALPN `h3`. POST to the configured tunnel path with `content-type: application/octet-stream` and raw Maverick frames in request DATA. | One target per request. Multiple request streams may share the QUIC connection. No gRPC prefix. Verify origin TLS/pin and use that QUIC TLS exporter. |
 
 HTTP DATA boundaries are not frame boundaries. Buffer partial frames and parse
 coalesced frames. H2 responses must complete with successful `grpc-status: 0`
@@ -345,7 +350,9 @@ compression and extra bytes inside a gRPC message are rejected.
    `Padding` (`0x10`) as application data. A reset/error is not graceful EOF.
 5. Consume response completion/trailers and release the stream/session. The
    minimal interoperable model is one target per HTTP request, with fresh
-   authentication per request; H3 does not pool multiple target requests.
+   authentication per request. Use stream zero alone for peers advertising
+   only one bidirectional stream. New peers accept independent client
+   request streams 0, 4, 8 and so on. Respect the advertised credit.
 
 `OpenTcp` payload: address type `0x01` + four IPv4 octets, `0x04` + sixteen IPv6
 octets, or `0x03` + `length:u16` + UTF-8 domain; then `port:u16`,
@@ -357,9 +364,11 @@ WindowUpdate payload.
 Native UDP uses the same address payload with empty initial data. Its admission
 is flags 1 with a two-byte maximum payload, positive and at most 1200. QUIC
 DATAGRAM and peer H3 Datagram settings must be negotiated. HTTP Datagrams carry
-Quarter Stream ID 0 followed by the unmodified UDP payload, with no Maverick
-frame header or gRPC wrapper. For example `0068656c6c6f` carries `hello`, and
-`00` carries an empty datagram. No fragmentation or application retransmission.
+the [request stream ID divided by four](https://www.rfc-editor.org/rfc/rfc9297.html#section-2.1)
+as a QUIC variable-length integer followed by the unmodified UDP payload,
+with no Maverick frame header or gRPC wrapper. For stream zero,
+`0068656c6c6f` carries `hello` and `00` carries an empty datagram.
+For stream four, `01` carries an empty datagram. No fragmentation or application retransmission.
 The checked [open](../conformance/vectors/native_udp_open_domain.json) and
 [admission](../conformance/vectors/native_udp_admission.json) vectors give exact
 control bytes. This is a Maverick extension, not standard CONNECT-UDP.
@@ -432,7 +441,7 @@ non-binding transcript; live exporter behavior is covered by local/CI TLS tests.
 ## Integration acceptance
 
 For an authorized field session, the consuming application supplies the private
-route configuration and a controlled remote target to the 1.3.3 SDK. After
+route configuration and a controlled remote target to the matching SDK. After
 `connect_tcp` returns, read `TcpSession::carrier()` before calling `relay`.
 After `open_udp` returns, read `UdpSession::carrier()` and `max_payload()`.
 The TCP values for the acceptance routes are `H2` and `H3`. The UDP values

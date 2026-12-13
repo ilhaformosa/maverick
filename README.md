@@ -8,9 +8,10 @@ browser-equivalence claim.
 
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
 for your platform from [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
-Choose [v1.3.3](docs/releases/v1.3.3.md) for the stable download or
-[v1.4.0-beta.1](docs/releases/v1.4.0-beta.1.md) for local evaluation of
-portable starter profiles, diagnostics and transfer improvements.
+Choose [v1.4.0](docs/releases/v1.4.0.md) for the stable download.
+H3 can now reuse one encrypted connection for multiple TCP and UDP targets.
+Each request still authenticates and passes its own target and capacity checks.
+[核心传输优化与验证](docs/CORE_TRANSPORT_1_4.zh-CN.md) covers the local results.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.
@@ -19,17 +20,17 @@ Before extracting, use a separately trusted checkout to
 [check stable downloads](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 or [verify the preview](docs/DEPLOYMENT.md#check-the-140-beta1-preview).
 
-Real-network interoperability and operational rollback remain unverified
-for both versions.
+Real-network interoperability, independent devices and field rollback remain unverified.
 Extended field runs are on hold. See the [current release status](STATUS.md).
 
 ## Which version do I have?
 
 | Source | What you can rely on |
 |---|---|
-| Published `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
+| Stable `v1.4.0` | Follow [START_HERE.txt](docs/STABLE_START_HERE.txt) and keep your previous private YAML for rollback. |
+| Previous `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
 | Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt). Check the revision as well as the version when comparing a local build with an archive. |
-| Earlier releases | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8 and 1.3.0–1.3.3. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) has manifests for 1.3.2 and 1.3.3. |
+| Earlier releases | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8 and 1.3.0–1.3.3. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
 
 The recovery matrix tests specific combinations. It makes no commitment
 to maintain every old version or backport future fixes. Keep the matching
@@ -80,7 +81,7 @@ Before handing off a pair of files, use `maverick check-pair --client client.yam
 Version 1.2.3 also checks the staged server certificate and key, or a protected
 H2 client's public origin chain, before restart. [Offline checks](CONFIG.md#validation).
 
-The preview writes shorter starter templates with the same settings.
+Version 1.4.0 writes shorter starter templates with the same settings.
 Use [portable handoff](CONFIG.md#portable-client-handoff) for automatic,
 fixed H2/H3 and origin-protected starters. Export a secret-free link or QR
 and a separate, matching private credential file. Keep both private.
@@ -92,7 +93,7 @@ For a running client, use `maverick client --diagnose-udp -c client.yaml` in
 1.2.1 to see which SOCKS UDP carrier was admitted and whether
 the client received a reply from the target. [Read the diagnostic fields](CONFIG.md#observe-socks-udp-sessions).
 
-In the preview, inspect the scope of protection with
+In 1.4.0, inspect the scope of protection with
 `maverick check-config --kind client -c client.yaml --privacy --explain`.
 For connection troubleshooting, add `--diagnose-tcp` or
 `--report summary.json` to the client command. Stop cleanly to write the
@@ -134,6 +135,12 @@ on a mode name.
 
 ## Choosing a transport
 
+Automatic mode prefers H3 for new connections. For large TCP transfers
+try fixed H2. An H3 client can reuse idle and active connections
+within the same configuration. Set [`advanced.h3_pool_size`](CONFIG.md#transport)
+only if you need separate connections or a larger pool. Connection loss
+affects all its streams. A single stream reset does not close its peers.
+
 H2 and H3 both carry TCP and persistent UDP sessions. H3 provides native
 unreliable datagrams up to 1200 bytes; H2 provides reliable compatibility up to
 65507 bytes, with lower limits possible from SOCKS encapsulation or the path.
@@ -147,7 +154,7 @@ not replayed. Target silence is not a tunnel reachability failure.
 Protected intermediaries use H2 only. H3 fronting, local DNS/TUN and rustls
 selection remain unsupported. Profile URI v1 rejects new transport and UDP
 policies it cannot preserve. Keep custom settings in private YAML or stored
-SDK profiles. The preview can also transfer generated starters with
+SDK profiles. Version 1.4.0 can also transfer generated starters with
 [portable v2 links](CONFIG.md#portable-client-handoff).
 See [CONFIG.md](CONFIG.md#transport).
 
@@ -167,7 +174,7 @@ are excluded from the stable route set.
 ## Integration and Deployment
 
 Proxy cores can use the public SDK's `ProxyConnector` directly with caller-owned
-I/O, without opening a local SOCKS listener. H2 pooling, origin protection,
+I/O, without opening a local SOCKS listener. H2 and H3 pooling, origin protection,
 H3/automatic TCP and UDP selection, and both UDP policies reuse the product paths. See
 [SDK and wire integration](docs/INTEGRATION.md), including checked frame examples.
 
@@ -239,7 +246,7 @@ shortcut for iteration. All required checks remain in place.
 | All four groups above | `./scripts/check.sh` |
 | Local dependency policy using cached advisories | `./scripts/security-dependency-inventory.sh --offline` |
 | Platform dependency inventories after changing dependencies or features | `./scripts/test-cyclonedx-sbom.sh` with the [pinned tools](scripts/install-security-tools.sh) |
-| Transfer speed and CPU cost | [Preview results](docs/LOCAL_VALIDATION.md#preview-transport-results) and [matched transfers](docs/LOCAL_VALIDATION.md#matched-file-transfers) |
+| Transfer speed and CPU cost | [Stable results](docs/LOCAL_VALIDATION.md#stable-140-measurements) and [matched transfers](docs/LOCAL_VALIDATION.md#matched-file-transfers) |
 | One combined local acceptance run | `./scripts/check.sh load` |
 
 Use the complete entry for changes spanning those paths. The product
@@ -334,7 +341,7 @@ Keep this task's builds/profiling separate from timing runs; other projects may
 remain active. Context never skips an assertion or changes a deadline. CPU uses
 counter differences over elapsed time, restarted after a process restart;
 100% represents one core. RSS/descriptor observations are samples, not peaks or
-proof of leak freedom. H2 may retain pooled connections during idle observation.
+proof of leak freedom. H2 and H3 may retain idle pooled connections briefly.
 Both carriers must release connections/admission after client termination,
 within the existing 15-second allowance, before restart. Manual phases retain
 15-second idle observations. There are no CPU/RSS thresholds in CI.

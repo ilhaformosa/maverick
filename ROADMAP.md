@@ -5,7 +5,7 @@ Date: 2026-12-13
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## Current order for local work after 1.3.3
+## Current order for 1.4.0 and subsequent changes
 
 Keep the [earlier partial results](docs/LOCAL_VALIDATION.md#owner-requested-stop).
 Do not resume those runs. For new runtime changes use the
@@ -18,20 +18,23 @@ Earlier proposals for longer trials are inactive.
 
 | Phase | Outcome and remaining decision |
 |---|---|
-| 1. Comparable measurements | First and subsequent streams, endpoint CPU, upload, download, duplex, source pacing and the original 8 MiB workload are recorded. The H3 2.5 Gbit/s source target and the longer-term uncapped target remain open. |
-| 2. Observed product issues | Keep the [measured worker settings](docs/LOCAL_VALIDATION.md#preview-transport-results), bounded UDP queues and H2 wait for capacity. Reassess server parallelism and TCP defaults with representative paths. |
-| 3. Recovery and endurance | See [preview acceptance](docs/LOCAL_VALIDATION.md#preview-acceptance) for all three modes, mixed traffic, idle reconnect and three recovery cycles. Earlier interrupted runs remain partial. Physical devices, network changes and longer endurance remain open. |
-| 4. Delivery | Qualify [1.4.0-beta.1](docs/releases/v1.4.0-beta.1.md) on both native platforms. Verify upgrades, restores and the six public files. Keep 1.3.3 as Latest. An independent user's first installation remains unobserved. |
+| 1. Comparable measurements | Check [bulk and constrained transfers](docs/LOCAL_VALIDATION.md#stable-140-measurements), cold and reused requests, both endpoints' CPU, bursts, pacing and simulated delay against a matched baseline. Keep the uncapped 85% comparison as a research target. |
+| 2. Observed product issues | Preserve per-request authentication and bounded H3 reuse for TCP and UDP. Choose settings using the [four pool sizes and platform comparisons](docs/CORE_TRANSPORT_1_4.zh-CN.md). Keep automatic selection based on availability for new sessions. |
+| 3. Recovery and endurance | Require applicable local mixed load, idle reconnect, restart, timeouts, fault recovery and resource release. Preserve the partial historical runs above. |
+| 4. Delivery | Apply the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy). Check scanning on the PR and main, qualify both native packages, upgrade, restore, verify all six published files and retain their digests. |
 
-Prioritize concrete failures affecting ordinary use. Revisit field work
-only with a named owner-controlled environment, a separate device and
-explicit authorization. Availability of those resources alone does not
-lift the time limit. Do not arrange 24–72 hour tests. Hold phase five
-and all long-term product choices for discussion. Deliver qualified code
-through [the main-branch workflow](AGENTS.md#delivery-to-main). The
-[preview decision](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#preview-after-133)
-only covers prerelease publication. No deployment, host networking changes
-or new protocols are planned.
+The 1.4.0 milestone covers core transport, reliability and necessary
+security and delivery work. [Historical preview](docs/releases/v1.4.0-beta.1.md)
+remains a prerelease. Separate devices, a first independent installation
+and real networks remain unverified. They are outside routine qualification.
+Revisit field work only with a named owner-controlled environment and
+explicit authorization. Availability of those resources alone does not lift
+the time limit. Do not arrange 24–72 hour tests. Hold phase five and all
+long-term product choices for discussion. Deliver qualified code through
+[the main-branch workflow](AGENTS.md#delivery-to-main). No deployment, host
+networking changes or new protocols are planned.
+
+The entries below retain earlier release plans and their original scope.
 
 ## Pin inventory and recovery after 1.3.2
 
@@ -644,10 +647,9 @@ All four development items above have loopback or offline evidence. The
 [matched short-request comparison](STATUS.md#direct-h2-and-h3-on-short-tcp-requests)
 is also complete. Pooled H2 used one underlying connection for 128 fresh TCP
 flows. Direct H3 used 128. When the application reused a single TCP flow,
-both carriers served all 128 exchanges through one connection. A future
-H3 pooling proposal would need a workload that requires independent short
-flows and a compatibility design for peers that accept only stream 0. The
-current results support keeping the existing transport choices.
+both carriers served all 128 exchanges through one connection. This was
+before the [1.4.0 pool comparison](docs/CORE_TRANSPORT_1_4.zh-CN.md) and
+its compatibility check for servers accepting only stream zero.
 
 Reproducible transfer, cancellation, resource-release or upgrade defects take
 priority when observed. The 1.2.1 package results are recorded above. Provider buffering, public-network application behavior
@@ -899,7 +901,7 @@ need a concrete consuming application requirement.
 
 ## Proposed Field Acceptance — Discussion Only
 
-This historical proposal is inactive. The [current limits](#current-order-for-local-work-after-133)
+This historical proposal is inactive. The [current limits](#current-order-for-140-and-subsequent-changes)
 take precedence over every earlier duration or candidate mentioned below.
 
 This is the field plan proposed before the one-release waiver. A future trial

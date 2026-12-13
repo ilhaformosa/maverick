@@ -46,9 +46,13 @@ The quiche H3 TCP/native UDP source path uses the same credential and target
 policy, verified certificates and TLS exporter binding. The 1.2.0 packages
 include H3; new direct configs use dual listeners and automatic selection.
 Omitted settings in existing configs retain their earlier behavior. H3 has local and CI coverage. Its behavior on real networks remains
-unverified for 1.2.0. Unknown H3 requests and failed
-authentication close the connection; H2 fallback-content behavior and browser
-fingerprint observations do not transfer to H3. It does not support provider
+unverified. Each H3 request gets independent authentication, replay
+protection, policy and resource checks. A rejected request is reset
+without H2 fallback content. Reuse groups different targets on one
+observable transport. They share congestion control, connection failure
+and the outer TLS identity. Use separate client configurations for
+separate identities. Browser fingerprint observations do not transfer
+to H3. It does not support provider
 fronting. Native UDP uses authenticated fixed-target datagrams with bounded
 queues and existing egress/user limits. Automatic TCP selection permits H2 only
 after a network failure before any peer response. New UDP sessions additionally

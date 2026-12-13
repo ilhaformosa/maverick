@@ -39,8 +39,8 @@ remains `dist/`. Identify each build by its full Git revision, target and
 archive hash. Never treat a local rebuild as a published archive.
 
 The [download check](DEPLOYMENT.md#check-downloaded-files-before-extraction)
-and the native recovery matrix share the archive digests for 1.3.2 and
-1.3.3. To prepare a new record, compare all six published files to the
+and the native recovery matrix share the archive digests for 1.3.2,
+1.3.3 and 1.4.0. To prepare a new record, compare all six published files to the
 qualified run first. Verify the two archives and locked inventories.
 Generate the matching unsigned manifest with
 `scripts/pq-release-manifest.sh create "$version" "$commit" "$assets"`.
@@ -48,7 +48,10 @@ Review it separately before adding that release to the recovery matrix.
 
 The 1.4.0 qualification matrix contains thirteen published baselines from
 1.2.0 to 1.2.8 and 1.3.0 to 1.3.3, thirty cases per baseline and platform.
-The latest baseline additionally checks starter settings for parity.
+Subsequent checks include the [1.4.0 downloads](releases/v1.4.0.manifest)
+as the fourteenth stable baseline, giving 420 cases per platform.
+Keep the last single-stream stable peer (1.3.3) for the mixed H3 drill.
+Use the latest baseline for starter parity, native profiles and rollover.
 Use `scripts/test-stable-patch-interop.sh OLD_ARCHIVE NEW_ARCHIVE` for
 one local pair. The `--all-published` option downloads historical packages.
 An individual local comparison is a subset of the release checks.

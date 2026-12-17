@@ -21,12 +21,13 @@ pub fn tcp_read_size(max_frame_size: usize, paced: bool) -> usize {
     max_frame_size.min(limit)
 }
 
-// Include the nine-byte HTTP/2 header in a 16 KiB TLS record. Otherwise
-// each full DATA frame at the default peer limit can spill a few bytes
-// into a second record. Preserve one target read for four frames.
+// With the usual peer limits an upload fits in one DATA frame. A browser
+// response needs four. Count each nine-byte header in the 64 KiB write.
+pub const H2_REQUEST_READ: usize = 64 * 1024 - 9 - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN;
 pub const H2_RESPONSE_PART: usize = 16 * 1024 - 9;
+pub const H2_RESPONSE_MESSAGE: usize = 4 * H2_RESPONSE_PART;
 pub const H2_RESPONSE_READ: usize =
-    4 * H2_RESPONSE_PART - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN;
+    H2_RESPONSE_MESSAGE - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN;
 
 pub fn encode_grpc_message(message: Bytes) -> Bytes {
     let mut out = BytesMut::with_capacity(GRPC_MESSAGE_HEADER_LEN + message.len());
@@ -173,10 +174,158 @@ pub fn receive_grpc_data(
     decode_grpc_frame_from(buf, max_frame_size)
 }
 
+/// Combine at most four complete messages when the local socket supports
+/// writev. Never wait for a future frame or write through a control message.
+#[cfg(feature = "h2-io")]
+pub struct TcpWriteBatch {
+    parts: [Bytes; 4],
+    count: usize,
+}
+
+#[cfg(feature = "h2-io")]
+impl TcpWriteBatch {
+    pub fn collect<E>(
+        first: Frame,
+        combine: bool,
+        mut ready: impl FnMut() -> Option<std::result::Result<Option<Frame>, E>>,
+        deferred: &mut Option<std::result::Result<Option<Frame>, E>>,
+    ) -> Self {
+        use crate::frame::FrameType;
+        let mut parts = [const { Bytes::new() }; 4];
+        parts[0] = first.payload;
+        let mut count = 1;
+        if combine && (16 * 1024..=64 * 1024).contains(&parts[0].len()) {
+            while count < parts.len() {
+                let Some(next) = ready() else { break };
+                match next {
+                    Ok(Some(frame))
+                        if frame.frame_type == FrameType::TcpData
+                            && frame.flow_id == first.flow_id
+                            && (1..=64 * 1024).contains(&frame.payload.len()) =>
+                    {
+                        parts[count] = frame.payload;
+                        count += 1;
+                    }
+                    other => {
+                        *deferred = Some(other);
+                        break;
+                    }
+                }
+            }
+        }
+        Self { parts, count }
+    }
+
+    pub async fn write_all(
+        &self,
+        writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+        idle: std::time::Duration,
+        timeout_message: &'static str,
+        activity: Option<&crate::relay_activity::RelayActivity>,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind, IoSlice};
+        use tokio::io::AsyncWriteExt;
+        if self.parts[0].is_empty() {
+            return Ok(());
+        }
+        let mut slices = self.parts.each_ref().map(|p| IoSlice::new(p));
+        let mut remaining = &mut slices[..self.count];
+        while !remaining.is_empty() {
+            let n = tokio::time::timeout(idle, async {
+                if remaining.len() == 1 {
+                    writer.write(&remaining[0]).await
+                } else {
+                    writer.write_vectored(remaining).await
+                }
+            })
+            .await
+            .map_err(|_| Error::new(ErrorKind::TimedOut, timeout_message))??;
+            if n == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            IoSlice::advance_slices(&mut remaining, n);
+            if let Some(activity) = activity {
+                activity.mark();
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame::FrameType;
+
+    #[cfg(feature = "h2-io")]
+    #[tokio::test]
+    async fn ready_batch_limits_read_ahead_and_preserves_partial_write_order() -> std::io::Result<()>
+    {
+        use tokio::io::{duplex, AsyncReadExt};
+        use tokio::time::Duration;
+
+        let data = |byte| Frame::new(FrameType::TcpData, 0, 7, vec![byte; 16 * 1024]);
+        let mut frames = (2..=5).map(data);
+        let mut deferred = None;
+        let batch = TcpWriteBatch::collect(
+            data(1),
+            true,
+            || Some(Ok::<_, ()>(frames.next())),
+            &mut deferred,
+        );
+        assert_eq!(batch.count, 4);
+        assert!(deferred.is_none());
+        assert_eq!(frames.next(), Some(data(5)));
+
+        // The first write ends in the second slice. Subsequent writes
+        // cross different boundaries as the small reader makes room.
+        let (mut writer, mut reader) = duplex(16 * 1024 + 1);
+        let mut received = vec![0; 64 * 1024];
+        tokio::try_join!(
+            batch.write_all(&mut writer, Duration::from_secs(2), "stalled", None),
+            reader.read_exact(&mut received),
+        )?;
+        for (i, block) in received.chunks(16 * 1024).enumerate() {
+            assert!(block.iter().all(|b| *b == i as u8 + 1));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[test]
+    fn batch_stops_at_flow_changes_control_eof_and_errors() {
+        let data = || Frame::new(FrameType::TcpData, 0, 1, vec![0; 16 * 1024]);
+        for event in [
+            Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))),
+            Ok(Some(Frame::new(FrameType::TcpReset, 0, 1, Bytes::new()))),
+            Ok(Some(Frame::new(FrameType::TcpData, 0, 2, vec![1]))),
+            Ok(None),
+            Err("failed"),
+        ] {
+            let mut deferred = None;
+            let mut input = [Some(event.clone())].into_iter();
+            let batch =
+                TcpWriteBatch::collect(data(), true, || input.next().unwrap(), &mut deferred);
+            assert_eq!(batch.count, 1);
+            assert_eq!(deferred, Some(event));
+        }
+        let mut deferred = None;
+        let batch = TcpWriteBatch::collect::<()>(data(), true, || None, &mut deferred);
+        assert_eq!(batch.count, 1);
+        assert!(deferred.is_none());
+        for (first, combine) in [
+            (data(), false),
+            (Frame::new(FrameType::TcpData, 0, 1, vec![9]), true),
+        ] {
+            let batch = TcpWriteBatch::collect(
+                first,
+                combine,
+                || panic!("unexpected read ahead"),
+                &mut deferred,
+            );
+            assert_eq!(batch.count, 1);
+        }
+    }
 
     #[test]
     fn complete_data_keeps_payload_and_fragments_still_reassemble() {
@@ -259,7 +408,11 @@ mod tests {
         let full = 64 * 1024;
         let source = (0..full).map(|i| i as u8).collect::<Vec<_>>();
         let mut scratch = BytesMut::new();
-        for first in [tcp_read_size(full, false), H2_RESPONSE_READ] {
+        for first in [
+            tcp_read_size(full, false),
+            H2_REQUEST_READ,
+            H2_RESPONSE_READ,
+        ] {
             let mut ready = source.as_slice();
             let (wire, n) = read_tcp_block(&mut ready, &mut scratch, 3, first, full).await?;
             assert_eq!(n, first);

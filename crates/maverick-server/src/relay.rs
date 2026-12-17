@@ -1,10 +1,10 @@
 use anyhow::{bail, Context, Result};
 use bytes::{Bytes, BytesMut};
-use futures_util::{stream::FuturesUnordered, StreamExt};
+use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
 use http::{HeaderMap, HeaderValue};
 use maverick_core::config::ServerEgressPolicyConfig;
 use maverick_core::frame::{ErrorCode, Frame, FrameType, OpenTcpPayload, UdpPacketPayload};
-use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame, H2_RESPONSE_PART};
+use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame, TcpWriteBatch};
 use maverick_core::padding::{RuntimeCoverTraffic, RuntimePadding};
 use std::collections::VecDeque;
 use std::error::Error as StdError;
@@ -411,13 +411,14 @@ where
     let mut target_write = Some(target_write);
     let mut pending_target_write: Option<Pin<Box<dyn Future<Output = Result<W>> + Send>>> = None;
     let paced = policy.padding.is_enabled() || policy.rate_limiter.is_some();
-    let split_data = !paced && !policy.cover_traffic.is_enabled();
-    let chunk_size = if split_data {
+    let unshaped = !paced && !policy.cover_traffic.is_enabled();
+    let mut deferred = None;
+    let chunk_size = if unshaped {
         max_frame_size.min(maverick_core::grpc::H2_RESPONSE_READ)
     } else {
         maverick_core::grpc::tcp_read_size(max_frame_size, paced)
     };
-    let full_read = if split_data {
+    let full_read = if unshaped {
         max_frame_size.min(64 * 1024)
     } else {
         chunk_size
@@ -470,12 +471,9 @@ where
                 }
                 let pending = pending_send.as_mut().expect("pending H2 send");
                 let front = pending.prefix.front_mut().unwrap_or(&mut pending.data);
-                let mut chunk = front.split_to(capacity.min(front.len()));
-                // All parts fit the capacity already granted. Leave shaped
-                // traffic and its padding schedule alone.
-                while split_data && chunk.len() > H2_RESPONSE_PART {
-                    send_stream.send_data(chunk.split_to(H2_RESPONSE_PART), false)?;
-                }
+                // h2 splits at the peer's DATA limit. Peers that advertise
+                // larger frames can now receive a whole message at once.
+                let chunk = front.split_to(capacity.min(front.len()));
                 send_stream.send_data(chunk, false)?;
                 if front.is_empty() && !pending.prefix.is_empty() {
                     pending.prefix.pop_front();
@@ -511,7 +509,12 @@ where
                 )?);
             }
 
-            tunnel_frame = flow.next_upload(read_next_frame(&mut recv_stream, &mut recv_buf, max_frame_size)),
+            tunnel_frame = async {
+                match deferred.take() {
+                    Some(result) => result,
+                    None => flow.next_upload(read_next_frame(&mut recv_stream, &mut recv_buf, max_frame_size)).await,
+                }
+            },
                 if !client_eof && pending_target_write.is_none() =>
             {
                 if pending_send.is_some() {
@@ -526,15 +529,16 @@ where
                                 }
                                 let mut writer = target_write.take().expect("available target writer");
                                 let idle_timeout = policy.idle_timeout;
-                                // Keep exactly one frame pending while the response direction runs.
-                                // The same future retains its per-write progress deadline.
+                                let batch = TcpWriteBatch::collect(
+                                    frame,
+                                    unshaped && max_frame_size <= 64 * 1024 && writer.is_write_vectored(),
+                                    || read_next_frame(&mut recv_stream, &mut recv_buf, max_frame_size).now_or_never(),
+                                    &mut deferred,
+                                );
+                                // Keep a single bounded write pending. The response
+                                // direction and peer resets can still make progress.
                                 pending_target_write = Some(Box::pin(async move {
-                                    write_all_with_idle_timeout(
-                                        &mut writer,
-                                        &frame.payload,
-                                        idle_timeout,
-                                        "target relay write timed out",
-                                    ).await?;
+                                    batch.write_all(&mut writer, idle_timeout, "target relay write timed out", None).await?;
                                     Ok(writer)
                                 }));
                             }
@@ -570,6 +574,34 @@ pub(crate) fn send_grpc_ok_trailers(stream: &mut h2::SendStream<Bytes>) -> Resul
     trailers.insert("grpc-status", HeaderValue::from_static("0"));
     stream.send_trailers(trailers)?;
     Ok(())
+}
+
+// At most two full response reads, including ordinary HTTP/2 framing.
+pub(super) const H2_WRITE_BATCH: usize = 128 * 1024;
+
+// A read takes what is ready, even for a short handshake or a control
+// frame. Drain the pipe before closing TLS. A blocked peer must not
+// outlive the write deadline after the H2 connection finishes.
+pub(super) async fn forward_h2_writes(
+    mut source: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    idle: Duration,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = vec![0; H2_WRITE_BATCH];
+    loop {
+        let n = source.read(&mut bytes).await?;
+        if n == 0 {
+            timeout(idle, writer.shutdown())
+                .await
+                .context("H2 shutdown timed out")??;
+            return Ok(());
+        }
+        write_all_with_idle_timeout(&mut writer, &bytes[..n], idle, "H2 write timed out").await?;
+        timeout(idle, writer.flush())
+            .await
+            .context("H2 flush timed out")??;
+    }
 }
 
 async fn write_all_with_idle_timeout<W>(
@@ -1060,6 +1092,39 @@ mod tests {
     use tokio::io::{duplex, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream, UdpSocket};
     use tokio::time::{advance, timeout, Duration};
+
+    #[tokio::test]
+    async fn h2_writes_flush_short_frames_and_drain_before_shutdown() -> Result<()> {
+        let (source, mut sink) = duplex(super::H2_WRITE_BATCH);
+        let (output, mut peer) = duplex(257);
+        let idle = Duration::from_secs(2);
+        let forward = super::forward_h2_writes(source, tokio::io::BufWriter::new(output), idle);
+        let send = async {
+            sink.write_all(b"ping").await?;
+            let mut short = [0; 4];
+            peer.read_exact(&mut short).await?;
+            assert_eq!(&short, b"ping");
+            let data = vec![0x72; super::H2_WRITE_BATCH];
+            sink.write_all(&data).await?;
+            drop(sink);
+            let mut end = Vec::new();
+            peer.read_to_end(&mut end).await?;
+            assert_eq!(end, data);
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(idle, async { tokio::try_join!(forward, send) }).await??;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h2_stalled_final_write_releases_the_connection() -> Result<()> {
+        let (output, _unread) = duplex(1);
+        let error = super::forward_h2_writes(&b"stalled"[..], output, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("H2 write timed out"));
+        Ok(())
+    }
 
     async fn assert_grpc_ok_trailers(body: &mut h2::RecvStream) -> Result<()> {
         let trailers = body

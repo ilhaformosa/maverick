@@ -10,6 +10,7 @@ use bytes::Bytes;
 use h2::client::SendRequest;
 use maverick_core::auth::{TlsChannelBinding, TLS_CHANNEL_BINDING_EXPORTER_LABEL};
 use maverick_core::config::{EndToEndClientConfig, TlsFingerprintMode};
+use maverick_core::h2_io::H2ReadBudget;
 use maverick_core::ClientConfig;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime};
@@ -313,7 +314,7 @@ where
         }
     }
     let (client, connection) = builder
-        .handshake(tls)
+        .handshake(H2ReadBudget::client(tls))
         .await
         .context("h2 handshake failed")?;
     let (closed_tx, closed_rx) = watch::channel(false);

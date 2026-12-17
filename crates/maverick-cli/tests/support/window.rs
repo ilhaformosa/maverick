@@ -43,6 +43,31 @@ async fn transfer(stream: TcpStream, end: Instant, direction: u8) -> Result<(usi
     tokio::try_join!(tx, rx)
 }
 
+// Check that batching large responses leaves room for a short request
+// on the same H2 pool. A slow host may finish the sample after the load.
+pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_json::Value> {
+    let idle = short_p95("h2", socks, tls).await?;
+    let (a, b) = open("h2", Some(socks), tls, &mut JoinSet::new()).await?;
+    let start = Instant::now();
+    let end = start + LOAD;
+    let mut bulk = JoinSet::new();
+    bulk.spawn(async move {
+        let (left, right) = tokio::try_join!(transfer(a, end, 0), transfer(b, end, 1))?;
+        ensure!(left.0 == right.1 && left.1 == right.0 && left.0 > 0 && left.1 > 0);
+        Ok::<_, anyhow::Error>((left.0 + left.1) as f64 * 8e-6 / start.elapsed().as_secs_f64())
+    });
+    sleep_until((start + WARM).into()).await;
+    let loaded = short_p95("h2", socks, tls).await?;
+    let in_window = Instant::now() <= end;
+    let rate = bulk
+        .join_next()
+        .await
+        .context("missing H2 bulk result")???;
+    Ok(
+        json!({"idle_p95_ms":idle,"loaded_p95_ms":loaded,"completed_in_window":in_window,"bulk_mbps":rate}),
+    )
+}
+
 async fn numbered(
     app: UdpSocket,
     target: UdpSocket,

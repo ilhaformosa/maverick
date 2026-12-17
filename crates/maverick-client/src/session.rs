@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
+use futures_util::FutureExt;
 use maverick_core::frame::{ErrorCode, Frame, FrameType, OpenTcpPayload};
+use maverick_core::grpc::{TcpWriteBatch, H2_REQUEST_READ};
 use maverick_core::padding::RuntimeBatcher;
 use maverick_core::relay_activity::RelayActivity;
 use maverick_core::ClientConfig;
@@ -383,15 +385,18 @@ where
     let chunk_size = tunnel.tcp_read_size();
     let full_read = tunnel.max_frame_size.min(64 * 1024);
     let mut batcher = std::mem::replace(&mut tunnel.batcher, RuntimeBatcher::disabled());
+    let combine = local_write.is_write_vectored() && tunnel.max_frame_size <= 64 * 1024;
     let (mut sender, mut receiver) = tunnel.split(Some(&activity));
+    let unshaped = !batcher.is_enabled() && sender.unshaped();
     let completion: Result<(RelayClose, bool)> = {
         let upload = async {
-            if !batcher.is_enabled() && sender.unshaped() {
+            if unshaped {
+                let first_read = chunk_size.min(H2_REQUEST_READ);
                 let mut buf = bytes::BytesMut::new();
                 loop {
                     let (data, count) = tokio::select! {
                         read = maverick_core::grpc::read_tcp_block(
-                            &mut local_read, &mut buf, FLOW_ID, chunk_size, full_read
+                            &mut local_read, &mut buf, FLOW_ID, first_read, full_read
                         ) => read?,
                         reset = sender.wait_for_reset() => return reset,
                     };
@@ -415,8 +420,13 @@ where
             }
         };
         let download = async {
+            let mut deferred = None;
             loop {
-                let Some(frame) = receiver.read_next_frame().await? else {
+                let next = match deferred.take() {
+                    Some(result) => result,
+                    None => receiver.read_next_frame().await,
+                };
+                let Some(frame) = next? else {
                     return Ok::<_, anyhow::Error>(Some((RelayClose::Graceful, false)));
                 };
                 activity.mark();
@@ -425,13 +435,22 @@ where
                 }
                 match frame.frame_type {
                     FrameType::TcpData => {
-                        write_all_with_idle_progress(
-                            &mut local_write,
-                            &frame.payload,
-                            idle,
-                            Some(&activity),
-                        )
-                        .await?;
+                        // Partial messages remain in the receiver when a
+                        // probe finds no more immediately available DATA.
+                        let batch = TcpWriteBatch::collect(
+                            frame,
+                            combine && unshaped,
+                            || receiver.read_next_frame().now_or_never(),
+                            &mut deferred,
+                        );
+                        batch
+                            .write_all(
+                                &mut local_write,
+                                idle,
+                                "local relay write timed out",
+                                Some(&activity),
+                            )
+                            .await?;
                     }
                     FrameType::TcpFin => {
                         local_write.shutdown().await?;
@@ -517,20 +536,8 @@ where
 
 pub(crate) async fn write_all_with_idle_timeout<W>(
     writer: &mut W,
-    bytes: &[u8],
-    idle_timeout: Duration,
-) -> Result<()>
-where
-    W: AsyncWrite + Unpin,
-{
-    write_all_with_idle_progress(writer, bytes, idle_timeout, None).await
-}
-
-async fn write_all_with_idle_progress<W>(
-    writer: &mut W,
     mut bytes: &[u8],
     idle_timeout: Duration,
-    activity: Option<&RelayActivity>,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -543,9 +550,6 @@ where
             bail!("local relay writer closed before the frame was complete");
         }
         bytes = &bytes[written..];
-        if let Some(activity) = activity {
-            activity.mark();
-        }
     }
     Ok(())
 }

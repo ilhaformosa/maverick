@@ -71,7 +71,7 @@ cargo test --locked --release -p maverick-cli --features experimental-h3 \
 | Case in `bulk::efficiency` | Input and measured interval |
 |---|---|
 | `single_streams` | Warm single-target transfers, 1 GiB per direction, 4 GiB download and 128 MiB at 2.5, 5 and 10 Gbit/s. The CPU pair is client then server, seconds per verified GiB. |
-| `file_transfer` | Three 256 MiB downloads per route. Include file reads, writes and a destination data sync. Exclude file creation, admission and the second read that verifies every byte. The OS can cache data. |
+| `file_transfer` | Three 256 MiB downloads each for direct, H2 with rustls, browser-compatible H2, H3 and automatic. Include file reads, writes and a destination data sync. Exclude file creation, admission and the second read that verifies every byte. The OS can cache data. |
 | `h2_boundaries` | Same 80 MiB across 16 duplex transfers per cell. Vary seven write sizes and compare aligned to staggered send times. CPU excludes the initial connection setup. |
 | `connection_memory` | Observe one server over three cycles of adding eight independent H3 clients and then closing them. Check actual connections and take RSS and descriptor samples. Requires `ps` and `lsof`. |
 
@@ -874,6 +874,14 @@ evidence under the ignored `runtime-evidence/` tree. A partial group
 does not count as a pass. The wrapper expects Cargo, jq, timeout, ps,
 lsof, curl and Python 3. The two external applications contact only
 numeric loopback endpoints through the test client.
+
+After all groups pass, `summary.json` in the private output directory
+shows CPU time from baseline through drain divided by verified long-flow
+MiB. This includes the short requests, cancellation and recovery work.
+Peak RSS is the largest sampled sum of both processes. Compare the write
+groups and late ticks with the time series in `load.log`. The mixed UDP
+counts come from the separate application test. No throughput target is
+used to decide whether the run passed.
 
 | Group | Work and evidence |
 |---|---|

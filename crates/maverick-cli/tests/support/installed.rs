@@ -156,6 +156,16 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     let started = Instant::now();
     flow_batch(p.socks, &target, 8, 128 * 1024).await?;
     let burst_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let h2_requests = if route == LoadRoute::H2 {
+        Some(window::h2_requests(p.socks, &tls).await?)
+    } else {
+        None
+    };
+    let expected = if h2_requests.is_some() {
+        18 + 1 + 2 * 32
+    } else {
+        18
+    };
     let state = soak::metrics(p.metrics).await?;
     let socket_drops = if route.uses_h3() {
         socket_drops(&p)?
@@ -165,7 +175,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     p.client.stop("-INT").await?;
     soak::wait_for_drained(p.metrics, true).await?;
     let closed = soak::metrics(p.metrics).await?;
-    ensure!(state["tcp_flows"] == 18);
+    ensure!(state["tcp_flows"] == expected);
     // Older releases may lack --report. Validate their admissions at the server.
     let stats: serde_json::Value = if candidate {
         serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?
@@ -178,7 +188,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
         "h2_admitted"
     };
     if candidate {
-        ensure!(stats["tcp"][carrier] == 18 && stats["tcp"]["open_failures"] == 0);
+        ensure!(stats["tcp"][carrier] == expected && stats["tcp"]["open_failures"] == 0);
     }
     if candidate && route.uses_h3() {
         ensure!(
@@ -197,7 +207,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
             "queue_after_download_upload_duplex":queue, "socket_drops":socket_drops,
             "socket_after_download_upload_duplex":kernel,
             "quic":transport_metrics(&closed),
-            "cold_open_ms":first, "samples":samples, "eight_flows_ms":burst_ms,
+            "cold_open_ms":first, "samples":samples, "eight_flows_ms":burst_ms, "h2_requests":h2_requests,
             "client_cpu_per_gib":(after[0]-before[0])/gib,
             "server_cpu_per_gib":(after[1]-before[1])/gib,
             "queue_drops":state["h3_packet_queue_drops"],
@@ -319,6 +329,16 @@ fn socket_drops(p: &ObservedPair) -> Result<Option<[u64; 2]>> {
     Ok(client.zip(server).map(|(c, s)| [c.total(), s.total()]))
 }
 
+async fn short_p95(route: &str, socks: SocketAddr, tls: &Tls) -> Result<f64> {
+    let mut total = Vec::new();
+    for _ in 0..32 {
+        let (setup, seconds) = trial(route, Some(socks), tls, 4096, 4096, 0).await?;
+        total.push(setup + 1000. * seconds);
+    }
+    total.sort_by(f64::total_cmp);
+    Ok(total[30])
+}
+
 // Short requests share the first pool. Compare the original 512 MiB load
 // and a fixed-duration transfer with UDP on every independent client.
 async fn pressure(
@@ -346,15 +366,7 @@ async fn pressure(
         extra.push(client);
     }
     let tls = Arc::new(identity()?);
-    let small = async || -> Result<f64> {
-        let mut total = Vec::new();
-        for _ in 0..32 {
-            let (setup, seconds) = trial("h3", Some(p.socks), &tls, 4096, 4096, 0).await?;
-            total.push(setup + 1000. * seconds);
-        }
-        total.sort_by(f64::total_cmp);
-        Ok(total[30])
-    };
+    let small = || short_p95("h3", p.socks, &tls);
     for &(addr, _) in &proxies {
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
     }

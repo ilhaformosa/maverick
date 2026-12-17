@@ -18,10 +18,13 @@ struct DatagramSample {
     last_missing: Option<usize>,
 }
 
-pub(super) async fn under_pressure(proxy: SocketAddr) -> Result<[usize; 3]> {
+pub(super) async fn under_pressure(proxy: SocketAddr) -> Result<([usize; 3], [Option<usize>; 2])> {
     let count = BURST * BURSTS_PER_SECOND;
     let sample = datagrams(proxy, count).await?;
-    Ok([count, sample.uploads, sample.replies])
+    Ok((
+        [count, sample.uploads, sample.replies],
+        [sample.first_missing, sample.last_missing],
+    ))
 }
 
 async fn datagrams(proxy: SocketAddr, count: usize) -> Result<DatagramSample> {

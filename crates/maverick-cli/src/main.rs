@@ -197,9 +197,9 @@ enum ExperimentalCommand {
     List,
 }
 
-// Keep direct Apple Silicon relays and dedicated Linux H3 relays on
-// one worker. A user's Tokio setting always takes priority. Dual servers
-// and automatic clients on Linux retain the host's usual parallelism.
+// Dedicated Linux H3 needs a worker available for the socket while a
+// busy relay runs. Keep the host default on a single CPU. An explicit
+// Tokio setting takes precedence on both native platforms.
 fn network_runtime(
     apple_workers: Option<usize>,
     dedicated_h3: bool,
@@ -208,7 +208,9 @@ fn network_runtime(
     let workers = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         apple_workers
     } else if cfg!(target_os = "linux") && dedicated_h3 {
-        Some(1)
+        std::thread::available_parallelism()
+            .ok()
+            .map(|n| n.get().min(2))
     } else {
         None
     };

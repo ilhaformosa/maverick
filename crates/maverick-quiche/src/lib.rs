@@ -594,15 +594,18 @@ impl PacketIo {
         matches!(&self.input, Input::Routed { incoming, .. } if incoming.len() >= 4)
     }
 
-    async fn flush(&self, conn: &mut quiche::Connection) -> Result<()> {
-        loop {
-            let drained = self.sender.lock().await.flush_turn(self, conn).await?;
-            if drained {
-                return Ok(());
-            }
+    async fn flush_turn(&self, conn: &mut quiche::Connection) -> Result<bool> {
+        let drained = self.sender.lock().await.flush_turn(self, conn).await?;
+        if !drained {
             // Don't hold the socket scratch buffer across a scheduling turn.
             tokio::task::yield_now().await;
         }
+        Ok(drained)
+    }
+
+    async fn flush(&self, conn: &mut quiche::Connection) -> Result<()> {
+        while !self.flush_turn(conn).await? {}
+        Ok(())
     }
 
     // The only await precedes the first consumed datagram. It is safe to

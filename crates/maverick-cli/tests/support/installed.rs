@@ -121,22 +121,26 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     let run = async |up, down| trial(route.label(), Some(p.socks), &tls, up, down, 0).await;
     let (first, _) = run(BLOCK, BLOCK).await?;
     let mut queue = Vec::new();
+    let mut kernel = Vec::new();
+    let mut sample_drops = async || -> Result<()> {
+        if route.uses_h3() {
+            queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
+            if let Some(drops) = socket_drops(&p, 0)? {
+                kernel.push(drops);
+            }
+        }
+        Ok(())
+    };
     let before = cpu(&p)?;
     let n = 64 * MIB;
     let mut samples = Vec::new();
     for _ in 0..3 {
         let (setup, down) = run(0, n).await?;
-        if route.uses_h3() {
-            queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
-        }
+        sample_drops().await?;
         let (_, up) = run(n, 0).await?;
-        if route.uses_h3() {
-            queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
-        }
+        sample_drops().await?;
         let (_, duplex) = run(n, n).await?;
-        if route.uses_h3() {
-            queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
-        }
+        sample_drops().await?;
         samples.push(json!({
             "setup_ms":setup,
             "download_mbps":n as f64*8.0/1e6/down,
@@ -188,6 +192,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
             "candidate":candidate, "carrier":route.label(), "client_workers":workers[0], "server_workers":workers[1],
             "parallelism":std::thread::available_parallelism()?.get(),
             "queue_after_download_upload_duplex":queue, "socket_drops":socket_drops,
+            "socket_after_download_upload_duplex":kernel,
             "quic":transport_metrics(&closed),
             "cold_open_ms":first, "samples":samples, "eight_flows_ms":burst_ms,
             "client_cpu_per_gib":(after[0]-before[0])/gib,
@@ -221,11 +226,16 @@ async fn compare_packages() -> Result<()> {
                 }
             }
         }
-        pressure(&new, [None; 2], 1).await?;
-        pressure(&new, [None; 2], 4).await?;
+        // Compare delivered UDP replies under the same pressure on
+        // both actual packages. Keep the single-worker control on Linux.
+        for count in [1, 4] {
+            pressure(&old, false, [None; 2], count).await?;
+            pressure(&new, true, [None; 2], count).await?;
+        }
         if cfg!(target_os = "linux") && host > 1 {
-            pressure(&new, [Some(1), Some(host)], 4).await?;
-            pressure(&new, [Some(host); 2], 4).await?;
+            pressure(&new, true, [Some(1); 2], 4).await?;
+            pressure(&new, true, [Some(1), Some(host)], 4).await?;
+            pressure(&new, true, [Some(host); 2], 4).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -282,7 +292,7 @@ fn socket_drops(p: &ObservedPair, others: u64) -> Result<Option<[u64; 2]>> {
 
 // One large duplex stream per independent client, while the first client
 // sends both small TCP requests and numbered native datagrams on its pool.
-async fn pressure(exe: &OsStr, workers: Workers, count: usize) -> Result<()> {
+async fn pressure(exe: &OsStr, candidate: bool, workers: Workers, count: usize) -> Result<()> {
     let fixture = Fixture::for_transport(true, 64)?;
     let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
@@ -344,7 +354,7 @@ async fn pressure(exe: &OsStr, workers: Workers, count: usize) -> Result<()> {
         }
         Ok::<_, anyhow::Error>((total.as_secs_f64(), others))
     };
-    let ((seconds, others), loaded, udp) =
+    let ((seconds, others), loaded, (udp, missing)) =
         tokio::try_join!(bulk, small(), crate::mixed_load::under_pressure(p.socks))?;
     let state = soak::metrics(p.metrics).await?;
     let os = socket_drops(&p, others)?;
@@ -360,9 +370,9 @@ async fn pressure(exe: &OsStr, workers: Workers, count: usize) -> Result<()> {
     ensure!(state["tcp_flows"] == count * 2 + 64);
     println!(
         "native_pressure {}",
-        json!({"clients":count,"workers":workers,
+        json!({"candidate":candidate,"clients":count,"workers":workers,
         "idle_p95_ms":idle,"loaded_p95_ms":loaded,"bulk_mbps":(count*n*2) as f64*8e-6/seconds,
-        "sent_target_reply":udp,"client_queue_drops":stats["udp"]["queue_full"],"clients_server_socket_drops":os,
+        "sent_target_reply":udp,"first_last_missing_upload":missing,"client_queue_drops":stats["udp"]["queue_full"],"clients_server_socket_drops":os,
         "queue_drops":state["h3_packet_queue_drops"],"quic":transport_metrics(&ended)})
     );
     Ok(())

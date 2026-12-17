@@ -12,6 +12,8 @@ use tokio::{io::Interest, net::UdpSocket};
 // Reserve space for the full train, and use its stride to demultiplex it.
 const SLOTS: usize = if cfg!(target_os = "linux") { 4 } else { 16 };
 
+const MAX_AGGREGATE: usize = 65_507;
+
 pub(super) struct Receiver {
     state: Arc<UdpSocketState>,
     buffer: Vec<u8>,
@@ -108,7 +110,7 @@ impl Sender {
         let slots = state.max_gso_segments().min(quinn_udp::BATCH_SIZE);
         Ok(Self {
             state,
-            buffer: vec![0; (slots * MAX_UDP).min(65507)],
+            buffer: vec![0; (slots * MAX_UDP).min(MAX_AGGREGATE)],
         })
     }
 
@@ -131,9 +133,9 @@ impl Sender {
         // When several connections share the listener's sender, shorten
         // each turn. A single connection can drain two full 64 KiB reads.
         let turn_bytes = if cfg!(target_os = "linux") {
-            // One coalesced Linux send can already cover the entire read.
-            // Yield before another train reaches a busy receive socket.
-            64_000
+            // Limit work across all GSO submissions in a turn to the
+            // existing maximum aggregate UDP payload.
+            MAX_AGGREGATE
         } else if Arc::strong_count(&io.socket) > 2 {
             64 * 1024
         } else {
@@ -141,12 +143,19 @@ impl Sender {
         };
         let mut packets = 0;
         let mut total = 0;
+        let mut burst_full = false;
         loop {
             let slots = self.state.max_gso_segments().min(quinn_udp::BATCH_SIZE);
             let mut used = 0;
             let mut done = false;
             let mut stride = limit;
             for i in 0..slots.min(super::RECEIVE_BATCH - packets) {
+                // Check before generating a packet. A post-send check can
+                // overshoot the budget by almost a full additional batch.
+                if cfg!(target_os = "linux") && total + used + stride > turn_bytes {
+                    burst_full = true;
+                    break;
+                }
                 if self.buffer.len() - used < stride {
                     break;
                 }
@@ -202,7 +211,7 @@ impl Sender {
                 return Ok(true);
             }
             total += used;
-            if packets >= super::RECEIVE_BATCH || total >= turn_bytes {
+            if burst_full || packets >= super::RECEIVE_BATCH || total >= turn_bytes {
                 return Ok(false);
             }
         }

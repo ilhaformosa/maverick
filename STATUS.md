@@ -33,6 +33,12 @@ above the targets. The pressure tests measure UDP receipt and the Linux
 kernel drop counters separately. A zero dispatch count alone cannot
 establish delivery.
 
+The first merged candidate (`788f4bb`) exposed Linux kernel drops under
+simultaneous uncapped transfers. The [Linux follow-up](docs/LOCAL_VALIDATION.md#linux-kernel-queues)
+bounds each send turn, services incoming data between bursts and uses up
+to two workers for dedicated H3 when available. Publication still requires
+exact-revision native checks.
+
 ## Maverick 1.4.0
 
 [1.4.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.4.0)

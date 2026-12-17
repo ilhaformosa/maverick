@@ -12,8 +12,10 @@ On Apple Silicon macOS the 1.5.0 CLI uses one Tokio worker per process
 for direct H2, H3 and automatic clients and for servers. Clients configured
 with the inner origin TLS layer retain two workers. An explicit positive
 `TOKIO_WORKER_THREADS` value takes precedence for that process. Linux
-uses one worker for a dedicated H3 client or server. Automatic clients,
-dual servers and fixed H2 on Linux retain Tokio's default. A busy Linux
+uses up to two workers for a dedicated H3 client or server, depending
+on available parallelism. This lets a busy relay and socket processing
+make progress at the same time. Automatic clients, dual servers and
+fixed H2 on Linux retain Tokio's default. A busy Linux
 server can compare explicit worker counts for its user mix. SDK hosts
 supply their own runtime. The
 [workload comparison](docs/TRANSPORT_1_5.zh-CN.md) covers local traffic.

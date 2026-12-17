@@ -76,8 +76,8 @@ cargo test --locked --release -p maverick-cli --features experimental-h3 \
 | `connection_memory` | Observe one server over three cycles of adding eight independent H3 clients and then closing them. Check actual connections and take RSS and descriptor samples. Requires `ps` and `lsof`. |
 
 The native installer comparison collects worker overrides independently
-for the two ends. The queue array is cumulative after each download,
-upload and duplex transfer, repeated three times. The final sample also
+for the two ends. The server queue and Linux socket arrays are cumulative
+after each download, upload and duplex transfer, repeated three times. The final sample also
 includes eight short requests. The Linux socket pair counts kernel drops
 on live UDP sockets of all measured clients combined and of the server.
 Extra clients are sampled immediately after their own transfers. Their
@@ -89,8 +89,29 @@ drivers. Local dispatch drops and inferred outbound QUIC losses count
 different directions. In the mixed pressure test the first client opens
 32 short requests before and during independent duplex streams and sends
 1,000 numbered UDP requests. The UDP triplet counts sent, target and
-reply. Latency includes opening, sending, verifying and closing 4 KiB per
-direction. A saturated test can lose UDP even when TCP contents match.
+reply. The first and last missing upload numbers locate losses in the
+burst sequence. Both are null if all uploads arrived. Run this pressure
+case on the older package too. Latency includes opening, sending,
+verifying and closing 4 KiB per direction. A saturated test can lose
+UDP even when TCP contents match.
+
+### Linux kernel queues
+
+In [the second PR run](https://github.com/ilhaformosa/maverick/actions/runs/50076506414),
+one worker at each endpoint avoided application queue overflow but still
+lost 41 and 86 packets in the client and server kernel sockets. The four-
+client transfer returned 990 of 1,000 UDP messages. Two workers on both
+sides recorded no kernel or dispatch drops in the single-client comparison
+on either of the first two PR builds. The CLI now selects up to two for
+dedicated Linux H3. The native controls still exercise one worker, mixed
+settings and the host's parallelism. Explicit user settings take precedence.
+
+Linux checks the size of the next packet before generating it. A busy
+connection can service incoming datagrams between outgoing bursts of
+at most 65,507 bytes and 64 packets. The handshake and shutdown still
+flush fully. Neither the kernel socket buffer request nor the local
+queue capacity was increased. Use the observed kernel, application and
+end-to-end counters together.
 
 ### Matched local results for 1.5.0
 

@@ -446,7 +446,14 @@ impl Driver {
             if closing && streams.is_empty() {
                 return Ok(());
             }
-            self.io.flush(&mut self.conn).await?;
+            if cfg!(target_os = "linux") && !closing && !streams.is_empty() {
+                // Returning the sender lock does not poll this connection's
+                // own socket. Between Linux GSO bursts, offer input and ACKs
+                // a turn. Keep driving output even if no input is ready.
+                progress |= !self.io.flush_turn(&mut self.conn).await?;
+            } else {
+                self.io.flush(&mut self.conn).await?;
+            }
             let mut wait = self.conn.timeout().unwrap_or(Duration::from_secs(1));
             if streams.is_empty() && pending.is_none() {
                 let idle = match self.role {

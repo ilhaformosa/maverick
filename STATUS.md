@@ -1,12 +1,12 @@
 # Maverick Status
 
-Date: 2026-12-17
+Date: 2026-12-18
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Maverick 1.5.0
+## Maverick 1.6.0 development
 
 **Temporary validation limit, effective 2026-12-12.** Routine endurance
 work has one hour in total. Every verification task must finish within
@@ -16,6 +16,13 @@ the clock by splitting or restarting tasks. This remains in force until
 the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
+
+The [transport measurements](docs/TRANSPORT_1_6.zh-CN.md) cover UDP
+delivery, H3 batching and processor costs. Each connection now has room
+for up to 256 queued packets within the existing 1 MiB byte budget.
+The automatic carrier policy and the experimental status are unchanged.
+
+## Maverick 1.5.0
 
 [1.5.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.5.0)
 was published as Stable and Latest from `a80a672`. The
@@ -70,8 +77,8 @@ lifetime. Connection loss can interrupt all its requests. Automatic
 selection still prefers H3 for new sessions and does not migrate traffic.
 H3 now batches UDP sends and receives on the supported platforms, probes
 path capacity and allows active receive windows to grow to 16 MiB per
-stream and 32 MiB total. The server queue holds at most 128 packets per
-connection. H2 reduces record fragmentation and data copies.
+stream and 32 MiB total. The 1.4 server queue held at most 128 packets
+per connection. H2 reduces record fragmentation and data copies.
 
 Local 256 MiB download medians were 15.04 Gbit/s for H2 and 7.49
 for H3. H3 and automatic reached over 99% of direct with a 2.5 Gbit/s

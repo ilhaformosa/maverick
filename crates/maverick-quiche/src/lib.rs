@@ -5,7 +5,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use boring::ssl::{SslContextBuilder, SslRef, SslVersion};
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use maverick_core::auth::{TlsChannelBinding, TLS_CHANNEL_BINDING_EXPORTER_LABEL};
 use maverick_core::frame::{Frame, FRAME_HEADER_LEN};
 use maverick_core::h3_channel::{self, FrameChannel, TransportChannel};
@@ -20,6 +20,26 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
+
+/// Outgoing HTTP/3 bodies already own the Maverick frame. Let QUIC
+/// retain those bytes for retransmission without copying the entire body.
+#[derive(Clone, Debug, Default)]
+pub struct BodyBuffers;
+
+impl quiche::BufFactory for BodyBuffers {
+    type Buf = Bytes;
+    type DgramBuf = Vec<u8>;
+
+    fn buf_from_slice(buf: &[u8]) -> Bytes {
+        Bytes::copy_from_slice(buf)
+    }
+
+    fn dgram_buf_from_slice(buf: &[u8]) -> Vec<u8> {
+        buf.to_vec()
+    }
+}
+
+pub type Transport = quiche::Connection<BodyBuffers>;
 
 mod batch;
 mod datagram;
@@ -45,8 +65,9 @@ const MAX_UDP: usize = if cfg!(target_os = "linux") {
 };
 const CONNECTION_ID_LEN: usize = 16;
 // Delayed traffic can arrive in bursts larger than one receive turn.
-// Even jumbo packets occupy at most 1 MiB of queued payload per connection.
-const SERVER_PACKET_QUEUE: usize = 128;
+// Two 64 KiB writes can already use nearly 120 slots at 1200 bytes.
+// Leave room for concurrent ACKs and datagrams without raising the byte cap.
+const SERVER_PACKET_QUEUE: usize = 256;
 const QUEUED_BYTES: usize = 1024 * 1024;
 const RECEIVE_BATCH: usize = 64;
 
@@ -117,7 +138,7 @@ pub struct ServeOptions {
 /// Existing established-connection fixtures use the same byte/framing driver
 /// as the configured client and server.
 pub struct EstablishedEndpoint {
-    pub conn: quiche::Connection,
+    pub conn: Transport,
     pub socket: UdpSocket,
     pub h3: h3::Connection,
     pub peer: SocketAddr,
@@ -201,7 +222,7 @@ pub async fn connect_observed(
     io.counters = counters;
     let mut config = transport_config(tls, limits, io.sender.lock().await.can_probe())?;
     let id = random_id()?;
-    let mut conn = quiche::connect(
+    let mut conn = quiche::connect_with_buffer_factory::<BodyBuffers>(
         Some(server_name),
         &quiche::ConnectionId::from_ref(&id),
         io.local,
@@ -271,7 +292,7 @@ pub struct TransportCounters {
 }
 
 impl TransportCounters {
-    fn finish(&self, conn: &quiche::Connection, extracted: usize) {
+    fn finish(&self, conn: &Transport, extracted: usize) {
         let stats = conn.stats();
         // quiche counts every admitted DATAGRAM, including a frame later
         // displaced by a full receive queue. Separate those from shutdown.
@@ -457,7 +478,7 @@ where
                 let destination = header.dcid.to_vec();
                 let source = random_id()?.to_vec();
                 if routes.contains_key(&source) { continue; }
-                let mut conn = match quiche::accept(
+                let mut conn = match quiche::accept_with_buf_factory::<BodyBuffers>(
                     &quiche::ConnectionId::from_ref(&source), None, local, peer, &mut config,
                 ) {
                     Ok(conn) => conn,
@@ -479,6 +500,8 @@ where
                     input: Input::Routed { incoming, queued_bytes, ready: Vec::new() }, connected: false,
                     counters: Some(Arc::clone(&counters)),
                     sender: Arc::clone(&sender), peer_responded: true,
+                    #[cfg(target_os = "macos")]
+                    sending: None,
                 };
                 let accepted = accepted.clone();
                 let request_admission = options.admission.clone();
@@ -558,13 +581,13 @@ fn transport_config(
     Ok(config)
 }
 
-fn h3_connection(conn: &mut quiche::Connection) -> Result<h3::Connection> {
+fn h3_connection(conn: &mut Transport) -> Result<h3::Connection> {
     let mut config = h3::Config::new()?;
     config.set_max_field_section_size(4_096);
     Ok(h3::Connection::with_transport(conn, &config)?)
 }
 
-fn binding(conn: &mut quiche::Connection) -> Result<TlsChannelBinding> {
+fn binding(conn: &mut Transport) -> Result<TlsChannelBinding> {
     ensure!(conn.application_proto() == b"h3", "expected H3 ALPN");
     let ssl: &mut SslRef = conn.as_mut();
     ensure!(
@@ -597,6 +620,8 @@ struct PacketIo {
     counters: Option<Arc<TransportCounters>>,
     connected: bool,
     sender: Arc<Mutex<batch::Sender>>,
+    #[cfg(target_os = "macos")]
+    sending: Option<batch::Submission>,
     peer_responded: bool,
 }
 
@@ -610,6 +635,8 @@ impl PacketIo {
             input: Input::Direct(Box::new(batch::Receiver::new(&sender))),
             socket: Arc::new(socket),
             sender: Arc::new(Mutex::new(sender)),
+            #[cfg(target_os = "macos")]
+            sending: None,
             peer_responded: false,
             peer,
         })
@@ -633,8 +660,9 @@ impl PacketIo {
         matches!(&self.input, Input::Routed { incoming, .. } if incoming.len() >= 4)
     }
 
-    async fn flush_turn(&self, conn: &mut quiche::Connection) -> Result<bool> {
-        let drained = self.sender.lock().await.flush_turn(self, conn).await?;
+    async fn flush_turn(&mut self, conn: &mut Transport) -> Result<bool> {
+        let sender = Arc::clone(&self.sender);
+        let drained = sender.lock().await.flush_turn(self, conn).await?;
         if !drained {
             // Don't hold the socket scratch buffer across a scheduling turn.
             tokio::task::yield_now().await;
@@ -642,14 +670,14 @@ impl PacketIo {
         Ok(drained)
     }
 
-    async fn flush(&self, conn: &mut quiche::Connection) -> Result<()> {
+    async fn flush(&mut self, conn: &mut Transport) -> Result<()> {
         while !self.flush_turn(conn).await? {}
         Ok(())
     }
 
-    // The only await precedes the first consumed datagram. It is safe to
+    // All awaits precede the first consumed datagram. It is safe to
     // cancel this future in select!, including while the TLS deadline expires.
-    async fn recv(&mut self, conn: &mut quiche::Connection) -> Result<()> {
+    async fn recv(&mut self, conn: &mut Transport) -> Result<()> {
         // Give the handshake a turn as soon as TLS completes. A peer
         // rejecting our pin may send Finished and CONNECTION_CLOSE in
         // the same receive batch. No request may cross that boundary.
@@ -675,6 +703,10 @@ impl PacketIo {
             Input::Direct(rx) => {
                 for i in 0..batch_size {
                     let (addr, bytes) = if i == 0 {
+                        #[cfg(target_os = "macos")]
+                        if batch_size > 1 && self.connected {
+                            rx.share_turn(&self.socket).await?;
+                        }
                         rx.next(&self.socket).await?
                     } else {
                         match rx.ready(&self.socket) {
@@ -695,10 +727,21 @@ impl PacketIo {
             } => {
                 // Release queue capacity before spending time decrypting
                 // the batch. recv_many waits only for the first datagram.
-                ensure!(
-                    incoming.recv_many(ready, batch_size).await > 0,
-                    "H3 UDP listener closed"
-                );
+                // Reap an otherwise idle server's last submission without
+                // making an active listener wait for the sender.
+                #[cfg(target_os = "macos")]
+                let count = if let Some(submission) = &mut self.sending {
+                    tokio::select! {
+                        biased;
+                        n = incoming.recv_many(ready, batch_size) => n,
+                        _ = submission.complete() => return Ok(()),
+                    }
+                } else {
+                    incoming.recv_many(ready, batch_size).await
+                };
+                #[cfg(not(target_os = "macos"))]
+                let count = incoming.recv_many(ready, batch_size).await;
+                ensure!(count > 0, "H3 UDP listener closed");
                 let size = ready.iter().map(BytesMut::len).sum();
                 queued_bytes.fetch_sub(size, Ordering::Relaxed);
                 for mut packet in ready.drain(..) {
@@ -710,11 +753,7 @@ impl PacketIo {
     }
 }
 
-async fn handshake(
-    conn: &mut quiche::Connection,
-    io: &mut PacketIo,
-    deadline: Duration,
-) -> Result<()> {
+async fn handshake(conn: &mut Transport, io: &mut PacketIo, deadline: Duration) -> Result<()> {
     let result = tokio::time::timeout(deadline, async {
         loop {
             io.flush(conn).await?;
@@ -744,8 +783,8 @@ async fn handshake(
 // Only a probe timeout, not an ACK timer, is evidence that a previously
 // usable large packet might be black-holed. Revalidation immediately
 // returns normal sends to the QUIC minimum while quiche probes again.
-fn on_timeout(conn: &mut quiche::Connection) {
-    let pto = |c: &quiche::Connection| c.path_stats().find(|p| p.active).map(|p| p.total_pto_count);
+fn on_timeout(conn: &mut Transport) {
+    let pto = |c: &Transport| c.path_stats().find(|p| p.active).map(|p| p.total_pto_count);
     let before = pto(conn);
     conn.on_timeout();
     if conn.pmtu().is_some_and(|mtu| mtu > 1200) && pto(conn) > before {
@@ -818,7 +857,7 @@ mod transport_tests {
             primary: true,
         };
         let drops = AtomicU64::new(0);
-        let sizes = [64, 1350, MAX_UDP];
+        let sizes = [64, 1350, MAX_UDP, 1200, 1280, 1452];
         for i in 0..SERVER_PACKET_QUEUE {
             route.enqueue(&vec![i as u8; sizes[i % sizes.len()]], &drops);
         }

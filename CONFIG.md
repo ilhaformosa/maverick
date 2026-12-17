@@ -890,15 +890,17 @@ The counter excludes closed queues and losses before the listener, and
 cannot establish application delivery. The client's `udp.queue_full` in
 the [local report](#local-connection-report) covers a separate queue.
 
-The 1.5.0 server limits queued payload per QUIC connection to both 128
+The 1.6.0 server limits queued payload per QUIC connection to both 256
 packets and 1 MiB. This limit excludes the batch already taken for processing,
 QUIC buffers, socket storage and allocator overhead. Both connection IDs
-share the same allowance. On systems that prevent fragmentation, QUIC
+share the same allowance. Version 1.5.0 limited the same payload to 128
+packets and 1 MiB. A burst of small packets can use the additional slots.
+On systems that prevent fragmentation, QUIC
 can probe up to 8,192 bytes on Linux and 16,320 bytes elsewhere,
 within the peer's receive limit. A probe
 is provisional. The 1,200-byte application UDP ceiling is unchanged.
 
-In 1.5.0 builds with H3 support, `h3_packet_queue_peak` is the largest
+In builds with H3 support, `h3_packet_queue_peak` is the largest
 sampled number of packets waiting for any one connection. A processing
 batch has already left that queue. `h3_inbound_datagram_drops` counts
 full application handoffs on the server. `h3_outbound_datagram_drops`

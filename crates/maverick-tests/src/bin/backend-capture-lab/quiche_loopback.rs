@@ -31,7 +31,7 @@ pub(super) struct Endpoint {
     pub(super) socket: UdpSocket,
     pub(super) address: SocketAddr,
     pub(super) peer: SocketAddr,
-    pub(super) conn: quiche::Connection,
+    pub(super) conn: super::LoopbackConnection,
     sent: usize,
     received: usize,
 }
@@ -172,14 +172,14 @@ impl Pair {
         let server_address = server_socket.local_addr()?;
         // Fixed IDs are confined to this one isolated pair, never reused by a
         // listener that accepts other connections.
-        let client = quiche::connect(
+        let client = quiche::connect_with_buffer_factory(
             Some(hostname),
             &quiche::ConnectionId::from_ref(&[0x11; 16]),
             client_address,
             server_address,
             &mut client_config,
         )?;
-        let server = quiche::accept(
+        let server = quiche::accept_with_buf_factory(
             &quiche::ConnectionId::from_ref(&[0x22; 16]),
             None,
             server_address,

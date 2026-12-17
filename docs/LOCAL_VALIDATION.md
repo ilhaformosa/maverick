@@ -355,8 +355,10 @@ congestion and processor time.
   on both native platforms. Collect at most 16 ready receive slots on
   Apple and four on Linux, accounting for Linux coalesced datagrams.
   Group ready sends only when supported, within 65,507 bytes total.
-  The server yields under queue pressure and retains up to 128 packets
-  per connection. Do not treat zero local queue drops as wire delivery.
+  The 1.4 server yielded under queue pressure and retained up to 128
+  packets per connection. See the [current limits](../CONFIG.md#metrics)
+  and [1.6.0 comparisons](TRANSPORT_1_6.zh-CN.md) for later changes.
+  Zero local queue drops alone cannot establish delivery.
 - Path size. Discovery starts conservatively when the socket can
   prevent fragmentation. Cap probes by the peer and at 8,192 bytes.
   Treat a local size error as a lost probe and revalidate after an

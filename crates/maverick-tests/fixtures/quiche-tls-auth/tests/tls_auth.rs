@@ -7,6 +7,7 @@
 mod browser_tls;
 #[path = "../../../src/bin/backend-capture-lab/quiche_loopback.rs"]
 mod loopback;
+type LoopbackConnection = quiche::Connection;
 #[path = "../../../../maverick-client/src/tls_distrust.rs"]
 mod tls_distrust;
 

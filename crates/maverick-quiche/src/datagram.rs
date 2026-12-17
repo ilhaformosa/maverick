@@ -38,7 +38,7 @@ fn decode(packet: &[u8]) -> Option<(u64, usize)> {
 // only ready packets and check control, capacity and fairness between
 // bursts. Keep each payload as its own HTTP datagram.
 pub(super) fn send_ready(
-    conn: &mut quiche::Connection,
+    conn: &mut crate::Transport,
     stream: &mut Request,
     first: &[u8],
     counters: Option<&TransportCounters>,
@@ -57,7 +57,7 @@ pub(super) fn send_ready(
 }
 
 fn send(
-    conn: &mut quiche::Connection,
+    conn: &mut crate::Transport,
     stream: &Request,
     packet: &[u8],
     counters: Option<&TransportCounters>,
@@ -82,7 +82,7 @@ fn send(
 
 pub(super) fn update(
     streams: &mut [Request],
-    conn: &mut quiche::Connection,
+    conn: &mut crate::Transport,
     h3: &h3::Connection,
     validated: usize,
     extracted: &mut usize,

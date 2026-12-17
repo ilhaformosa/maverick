@@ -146,7 +146,7 @@ impl Request {
     /// the other streams. A true result asks the driver for another turn.
     pub fn pump(
         &mut self,
-        conn: &mut quiche::Connection,
+        conn: &mut crate::Transport,
         h3: &mut h3::Connection,
         max: usize,
         burst: &mut super::driver::BulkBurst,
@@ -163,10 +163,17 @@ impl Request {
             }
         }
         if self.can_send && !self.wire_out.is_empty() && burst.permits(self.wire_out.len()) {
-            match h3.send_body(conn, self.id, &self.wire_out, self.end_out) {
+            let len = self.wire_out.len();
+            match h3.send_body_zc(conn, self.id, &mut self.wire_out, self.end_out) {
                 Ok(written) => {
-                    burst.record(written);
-                    self.wire_out.advance(written);
+                    burst.record(written, conn.max_send_udp_payload_size());
+                    // quiche 0.30 leaves the input intact on a full write
+                    // and replaces it with the remainder on a partial write.
+                    if len == written {
+                        self.wire_out = Bytes::new();
+                    } else {
+                        debug_assert_eq!(self.wire_out.len(), len - written);
+                    }
                     if self.wire_out.is_empty() && self.end_out {
                         self.fin_sent = true;
                         self.app.outbound.close();
@@ -205,7 +212,7 @@ impl Request {
         Ok(progress)
     }
 
-    pub fn drained(&self, conn: &mut quiche::Connection) -> bool {
+    pub fn drained(&self, conn: &mut crate::Transport) -> bool {
         if conn.is_closed() || conn.is_draining() {
             // Deliver already buffered data before closing the application channel.
             return self.pending_delivery.is_none()

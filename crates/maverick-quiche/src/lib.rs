@@ -35,7 +35,14 @@ pub const MAX_REQUESTS: usize = 128;
 // Leave room for IP and UDP headers on paths that support 16 KiB.
 // Ordinary transmissions still start at QUIC's minimum and grow only
 // after successful discovery, within the peer's receive limit.
-const MAX_UDP: usize = 16_320;
+// Linux GSO can submit a whole train in one system call. At 16 KiB
+// the native tests measured drops in both kernel queues, even with a
+// single worker. Keep the prior Linux packet ceiling.
+const MAX_UDP: usize = if cfg!(target_os = "linux") {
+    8_192
+} else {
+    16_320
+};
 const CONNECTION_ID_LEN: usize = 16;
 // Delayed traffic can arrive in bursts larger than one receive turn.
 // Even jumbo packets occupy at most 1 MiB of queued payload per connection.
@@ -241,6 +248,7 @@ pub struct TransportCounters {
     pub retransmitted_bytes: AtomicU64,
     pub inbound_datagram_drops: AtomicU64,
     pub outbound_datagram_drops: AtomicU64,
+    pub outbound_datagram_waits: AtomicU64,
 }
 
 impl TransportCounters {
@@ -732,7 +740,9 @@ mod transport_tests {
 
     #[test]
     fn byte_budget_bounds_large_packets_before_slot_limit() {
-        let (packets, mut incoming) = mpsc::channel(SERVER_PACKET_QUEUE);
+        // Leave an extra slot even when a platform's largest packets
+        // exactly fill both production limits at the same time.
+        let (packets, mut incoming) = mpsc::channel(QUEUED_BYTES / MAX_UDP + 1);
         let mut route = Route {
             peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             packets,

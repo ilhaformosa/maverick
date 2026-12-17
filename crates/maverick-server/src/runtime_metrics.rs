@@ -170,7 +170,8 @@ impl ServerRuntimeMetrics {
                 "\"h3_finished_lost_packets\":{},",
                 "\"h3_finished_stream_retransmitted_bytes\":{},",
                 "\"h3_inbound_datagram_drops\":{},",
-                "\"h3_outbound_datagram_drops\":{},"
+                "\"h3_outbound_datagram_drops\":{},",
+                "\"h3_outbound_datagram_waits\":{},"
             ),
             self.quic.peak_queued.load(Ordering::Relaxed),
             self.quic.received.load(Ordering::Relaxed),
@@ -179,6 +180,7 @@ impl ServerRuntimeMetrics {
             self.quic.retransmitted_bytes.load(Ordering::Relaxed),
             self.quic.inbound_datagram_drops.load(Ordering::Relaxed),
             self.quic.outbound_datagram_drops.load(Ordering::Relaxed),
+            self.quic.outbound_datagram_waits.load(Ordering::Relaxed),
         );
         format!(
             concat!(

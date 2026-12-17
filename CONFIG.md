@@ -12,7 +12,10 @@ On Apple Silicon macOS the 1.5.0 CLI uses one Tokio worker per process
 for direct H2, H3 and automatic clients and for servers. Clients configured
 with the inner origin TLS layer retain two workers. An explicit positive
 `TOKIO_WORKER_THREADS` value takes precedence for that process. Linux
-keeps Tokio's defaults. SDK hosts supply their own runtime. The
+uses one worker for a dedicated H3 client or server. Automatic clients,
+dual servers and fixed H2 on Linux retain Tokio's default. A busy Linux
+server can compare explicit worker counts for its user mix. SDK hosts
+supply their own runtime. The
 [workload comparison](docs/TRANSPORT_1_5.zh-CN.md) covers local traffic.
 
 ## Client
@@ -888,16 +891,20 @@ The 1.5.0 server limits queued payload per QUIC connection to both 128
 packets and 1 MiB. This limit excludes the batch already taken for processing,
 QUIC buffers, socket storage and allocator overhead. Both connection IDs
 share the same allowance. On systems that prevent fragmentation, QUIC
-can probe up to 16,320 bytes within the peer's receive limit. A probe
+can probe up to 8,192 bytes on Linux and 16,320 bytes elsewhere,
+within the peer's receive limit. A probe
 is provisional. The 1,200-byte application UDP ceiling is unchanged.
 
 In 1.5.0 builds with H3 support, `h3_packet_queue_peak` is the largest
 sampled number of packets waiting for any one connection. A processing
 batch has already left that queue. `h3_inbound_datagram_drops` counts
 full application handoffs on the server. `h3_outbound_datagram_drops`
-counts full return queues and rejected QUIC datagram submissions, including
-submissions that no longer fit the path. These counters exclude network
-loss and peer-side drops.
+counts rejected QUIC datagram submissions, including submissions that
+no longer fit the path. `h3_outbound_datagram_waits` counts replies
+that encountered a full handoff to the driver. Only the affected target's
+reply task waits for space. A wait does not establish either a drop or
+delivery. These counters exclude network and peer-side losses. Check
+end-to-end packet counts and kernel socket drops separately.
 
 The server adds the QUIC library's packet and retransmission totals
 when each established connection driver finishes. Read

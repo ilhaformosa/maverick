@@ -151,7 +151,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     let burst_ms = started.elapsed().as_secs_f64() * 1000.0;
     let state = soak::metrics(p.metrics).await?;
     let socket_drops = if route.uses_h3() {
-        socket_drops(&p, &[])?
+        socket_drops(&p, 0)?
     } else {
         None
     };
@@ -209,24 +209,23 @@ async fn compare_packages() -> Result<()> {
             profile(&old, route, false, [None; 2]).await?;
             profile(&new, route, true, [None; 2]).await?;
         }
+        // A missing override now exercises the dedicated H3 default.
+        // Include the former host-sized runtime explicitly as a control.
+        let host = std::thread::available_parallelism()?.get();
         if cfg!(target_os = "linux") {
-            for workers in [
-                [Some(1), None],
-                [None, Some(1)],
-                [Some(1); 2],
-                [Some(1), Some(2)],
-                [Some(2), Some(1)],
-                [Some(2); 2],
-                [Some(4); 2],
-            ] {
-                profile(&new, LoadRoute::H3, true, workers).await?;
+            let mut tested = Vec::new();
+            for workers in [[1, host], [host, 1], [1, 1], [1, 2], [2, 1], [2, 2], [4, 4]] {
+                if !tested.contains(&workers) {
+                    tested.push(workers);
+                    profile(&new, LoadRoute::H3, true, workers.map(Some)).await?;
+                }
             }
         }
         pressure(&new, [None; 2], 1).await?;
         pressure(&new, [None; 2], 4).await?;
-        if cfg!(target_os = "linux") {
-            pressure(&new, [Some(1); 2], 4).await?;
-            pressure(&new, [Some(1), None], 4).await?;
+        if cfg!(target_os = "linux") && host > 1 {
+            pressure(&new, [Some(1), Some(host)], 4).await?;
+            pressure(&new, [Some(host); 2], 4).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -237,48 +236,48 @@ async fn compare_packages() -> Result<()> {
 // Linux socket drops count datagrams lost before the application's
 // dispatch queue. Match live sockets by inode, never log addresses.
 #[cfg(target_os = "linux")]
-fn socket_drops(p: &ObservedPair, extra: &[Cli]) -> Result<Option<[u64; 2]>> {
-    let count = |pid| -> Result<u64> {
-        let mut inodes = std::collections::HashSet::new();
-        for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
-            if let Ok(link) = std::fs::read_link(fd?.path()) {
-                if let Some(id) = link
-                    .to_string_lossy()
-                    .strip_prefix("socket:[")
-                    .and_then(|s| s.strip_suffix(']'))
-                {
-                    inodes.insert(id.to_string());
-                }
+fn live_udp_drops(pid: u32) -> Result<Option<u64>> {
+    let mut inodes = std::collections::HashSet::new();
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+        if let Ok(link) = std::fs::read_link(fd?.path()) {
+            if let Some(id) = link
+                .to_string_lossy()
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
+            {
+                inodes.insert(id.to_string());
             }
         }
-        let mut drops = 0;
-        let mut found = false;
-        // All installed test endpoints use IPv4 loopback.
-        for line in std::fs::read_to_string(format!("/proc/{pid}/net/udp"))?
-            .lines()
-            .skip(1)
-        {
-            let mut fields = line.split_whitespace();
-            if fields.nth(9).is_some_and(|id| inodes.contains(id)) {
-                found = true;
-                drops += fields
-                    .next_back()
-                    .context("missing UDP drop counter")?
-                    .parse::<u64>()?;
-            }
-        }
-        ensure!(found, "no live UDP counter for measured process");
-        Ok(drops)
-    };
-    let mut clients = count(p.client.child.id())?;
-    for client in extra {
-        clients += count(client.child.id())?;
     }
-    Ok(Some([clients, count(p.server.child.id())?]))
+    let mut drops = 0;
+    let mut found = false;
+    // All installed test endpoints use IPv4 loopback.
+    for line in std::fs::read_to_string(format!("/proc/{pid}/net/udp"))?
+        .lines()
+        .skip(1)
+    {
+        let mut fields = line.split_whitespace();
+        if fields.nth(9).is_some_and(|id| inodes.contains(id)) {
+            found = true;
+            drops += fields
+                .next_back()
+                .context("missing UDP drop counter")?
+                .parse::<u64>()?;
+        }
+    }
+    ensure!(found, "no live UDP counter for measured process");
+    Ok(Some(drops))
 }
+
 #[cfg(not(target_os = "linux"))]
-fn socket_drops(_: &ObservedPair, _: &[Cli]) -> Result<Option<[u64; 2]>> {
+fn live_udp_drops(_: u32) -> Result<Option<u64>> {
     Ok(None)
+}
+
+fn socket_drops(p: &ObservedPair, others: u64) -> Result<Option<[u64; 2]>> {
+    let client = live_udp_drops(p.client.child.id())?;
+    let server = live_udp_drops(p.server.child.id())?;
+    Ok(client.zip(server).map(|(c, s)| [c + others, s]))
 }
 
 // One large duplex stream per independent client, while the first client
@@ -287,7 +286,7 @@ async fn pressure(exe: &OsStr, workers: Workers, count: usize) -> Result<()> {
     let fixture = Fixture::for_transport(true, 64)?;
     let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
-    let mut proxies = vec![p.socks];
+    let mut proxies = vec![(p.socks, None)];
     for _ in 1..count {
         let mut client = Cli::spawn_command(
             program(exe, workers[0]),
@@ -297,7 +296,7 @@ async fn pressure(exe: &OsStr, workers: Workers, count: usize) -> Result<()> {
             &[],
             None,
         )?;
-        proxies.push(client.ready(SOCKS_READY).await?);
+        proxies.push((client.ready(SOCKS_READY).await?, Some(client.child.id())));
         client.ready(HTTP_READY).await?;
         extra.push(client);
     }
@@ -311,27 +310,44 @@ async fn pressure(exe: &OsStr, workers: Workers, count: usize) -> Result<()> {
         total.sort_by(f64::total_cmp);
         Ok(total[30])
     };
-    for &addr in &proxies {
+    for &(addr, _) in &proxies {
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
     }
     let idle = small().await?;
     let n = 256 * MIB / count;
     let mut jobs = JoinSet::new();
     let start = Instant::now();
-    for addr in proxies {
+    for (addr, pid) in proxies {
         let tls = tls.clone();
-        jobs.spawn(async move { trial("h3", Some(addr), &tls, n, n, 0).await });
+        jobs.spawn(async move {
+            trial("h3", Some(addr), &tls, n, n, 0).await?;
+            let elapsed = start.elapsed();
+            // Other clients can retire their idle sockets while the first
+            // client still waits for UDP replies. Sample each one as soon
+            // as its own transfer finishes, outside the throughput timer.
+            let drops = match pid {
+                Some(pid) => live_udp_drops(pid)?,
+                None => None,
+            };
+            Ok::<_, anyhow::Error>((elapsed, drops))
+        });
     }
     let bulk = async {
+        let mut total = Duration::ZERO;
+        let mut others = 0;
         while let Some(job) = jobs.join_next().await {
-            job??;
+            let (elapsed, drops) = job??;
+            total = total.max(elapsed);
+            if let Some(n) = drops {
+                others += n;
+            }
         }
-        Ok::<_, anyhow::Error>(start.elapsed().as_secs_f64())
+        Ok::<_, anyhow::Error>((total.as_secs_f64(), others))
     };
-    let (seconds, loaded, udp) =
+    let ((seconds, others), loaded, udp) =
         tokio::try_join!(bulk, small(), crate::mixed_load::under_pressure(p.socks))?;
     let state = soak::metrics(p.metrics).await?;
-    let os = socket_drops(&p, &extra)?;
+    let os = socket_drops(&p, others)?;
     for client in &mut extra {
         client.stop("-INT").await?;
     }

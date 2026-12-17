@@ -82,8 +82,13 @@ Deliver only to the matching admitted UDP stream. Do not store traffic
 for future or closed streams. A malformed association prefix is a
 connection error. Cancellation and queue pressure stay local to a stream.
 Receive and send operate independently; target responses do not require a new
-client packet. Queues are bounded, full queues and oversized packets are
-dropped, and lost datagrams are not retransmitted at the application layer.
+client packet. Queues are bounded. A full inbound handoff can drop
+packets. When the server's reply queue fills, only that target's reply
+task waits for space. The driver keeps servicing other requests and
+control frames, and leaves outgoing datagrams queued until QUIC has
+room. This does not guarantee delivery. Socket buffers can overflow,
+oversized packets are dropped and lost datagrams are never retransmitted
+at the application layer.
 Payloads are capped at 1200 bytes and further limited by the peer and
 validated path. Allow room for the association prefix. The first local
 SOCKS packet and the first target reply can wait briefly for path

@@ -80,7 +80,11 @@ for the two ends. The queue array is cumulative after each download,
 upload and duplex transfer, repeated three times. The final sample also
 includes eight short requests. The Linux socket pair counts kernel drops
 on live UDP sockets of all measured clients combined and of the server.
-This counter is unavailable on macOS. QUIC totals cover completed server
+Extra clients are sampled immediately after their own transfers. Their
+pooled sockets can expire before the first client's UDP run finishes.
+The primary client and server are sampled after the mixed work. A
+missing Linux socket counter is a test error. The counter is unavailable
+on macOS. QUIC totals cover completed server
 drivers. Local dispatch drops and inferred outbound QUIC losses count
 different directions. In the mixed pressure test the first client opens
 32 short requests before and during independent duplex streams and sends
@@ -122,6 +126,12 @@ Only individual test sockets use the larger buffer. All transfers remain
 on loopback.
 
 ### Sustained traffic in the 1.5.0 acceptance run
+
+These samples come from [the first candidate](https://github.com/ilhaformosa/maverick/commit/4387955fb3fe5e8d9c412a05837ca500625db59b)
+before the native queue and sampling follow-up. That correction changed
+Linux H3 scheduling and the UDP reply handoff. The revised binary was
+checked separately with 1,000 replies each for one and four saturated
+clients, plus 10,000 mixed UDP replies per mode, all delivered locally.
 
 The three phases verified 35,232,088,064 long-flow bytes and 6,720 short
 requests. CPU is baseline to drain and includes short requests and

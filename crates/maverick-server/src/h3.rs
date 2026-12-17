@@ -687,19 +687,23 @@ async fn serve_native_udp(
             if let Some(rate) = &policy.rate_limiter {
                 rate.throttle(count).await;
             }
-            match datagrams
+            // Only this target's reply task waits. The common QUIC driver
+            // and other targets stay independent. The enclosing select
+            // still cancels the wait on timeout or control shutdown.
+            if datagrams.outbound.capacity() == 0 {
+                state
+                    .metrics
+                    .quic
+                    .outbound_datagram_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if datagrams
                 .outbound
-                .try_send(Bytes::copy_from_slice(&buffer[..count]))
+                .send(Bytes::copy_from_slice(&buffer[..count]))
+                .await
+                .is_err()
             {
-                Ok(()) => {}
-                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                    state
-                        .metrics
-                        .quic
-                        .outbound_datagram_drops
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
+                break;
             }
             activity.send_replace(());
         }

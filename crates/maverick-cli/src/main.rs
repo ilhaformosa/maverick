@@ -197,15 +197,24 @@ enum ExperimentalCommand {
     List,
 }
 
-// Apple Silicon loopback measurements favor one worker per CLI process
-// for direct transports. Preserve explicit Tokio settings on every platform.
-fn network_runtime(apple_workers: Option<usize>) -> Result<tokio::runtime::Runtime> {
+// Keep direct Apple Silicon relays and dedicated Linux H3 relays on
+// one worker. A user's Tokio setting always takes priority. Dual servers
+// and automatic clients on Linux retain the host's usual parallelism.
+fn network_runtime(
+    apple_workers: Option<usize>,
+    dedicated_h3: bool,
+) -> Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
-    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && env::var_os("TOKIO_WORKER_THREADS").is_none()
-    {
-        if let Some(workers) = apple_workers {
-            builder.worker_threads(workers);
+    let workers = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        apple_workers
+    } else if cfg!(target_os = "linux") && dedicated_h3 {
+        Some(1)
+    } else {
+        None
+    };
+    if env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        if let Some(count) = workers {
+            builder.worker_threads(count);
         }
     }
     builder.enable_all().build().context("start async runtime")
@@ -234,7 +243,7 @@ fn main() -> Result<()> {
             } else {
                 1
             };
-            let snapshot = network_runtime(Some(workers))?
+            let snapshot = network_runtime(Some(workers), cfg.advanced.quiche_h3)?
                 .block_on(maverick_client::run_client_with_snapshot(cfg))?;
             if let (Some(path), Some(template)) = (report, summary) {
                 client_report::write(&path, template, snapshot)?;
@@ -247,7 +256,7 @@ fn main() -> Result<()> {
         } => {
             let cfg = read_server_config_for_start(&config, allow_loose_permissions)?;
             init_tracing(&cfg.log.level, false, false, false);
-            network_runtime(Some(1))?.block_on(run_server(cfg))
+            network_runtime(Some(1), cfg.advanced.quiche_h3)?.block_on(run_server(cfg))
         }
         Commands::GenUser { name } => {
             let secret = SecretString::generate();
@@ -354,10 +363,10 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::BenchLocal(options) => {
-            network_runtime(None)?.block_on(local::run(options, false))
+            network_runtime(None, false)?.block_on(local::run(options, false))
         }
         Commands::UserSmoke { quiche_h3 } => {
-            network_runtime(None)?.block_on(local::smoke(quiche_h3))
+            network_runtime(None, false)?.block_on(local::smoke(quiche_h3))
         }
     }
 }

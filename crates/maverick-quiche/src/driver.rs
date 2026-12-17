@@ -325,11 +325,12 @@ fn next_action(
     streams: &mut [Request],
     cursor: &mut usize,
     server: bool,
+    datagram_space: bool,
     cx: &mut std::task::Context<'_>,
 ) -> Poll<(usize, Action)> {
     for offset in 0..streams.len() {
         let index = (*cursor + offset) % streams.len();
-        if let Poll::Ready(action) = streams[index].poll_app(cx, server) {
+        if let Poll::Ready(action) = streams[index].poll_app(cx, server, datagram_space) {
             *cursor = index + 1;
             return Poll::Ready((index, action));
         }
@@ -477,6 +478,10 @@ impl Driver {
                 continue;
             }
             prioritized = false;
+            // A full QUIC datagram queue is temporary. Keep the next UDP
+            // message at its source while still servicing stream events,
+            // ACKs, cancellation and other requests.
+            let datagram_space = !self.conn.is_dgram_send_queue_full();
             tokio::select! {
                 _ = &mut stop => break,
                 offer = self.role.next(), if can_open => {
@@ -493,7 +498,7 @@ impl Driver {
                     }
                 }
                 _ = tokio::time::sleep(wait) => on_timeout(&mut self.conn),
-                (index, action) = poll_fn(|cx| next_action(&mut streams, &mut cursor, server, cx)) => {
+                (index, action) = poll_fn(|cx| next_action(&mut streams, &mut cursor, server, datagram_space, cx)) => {
                     let stream = &mut streams[index];
                     match stream.action(action, server, self.max_frame_size) {
                         Ok(Some(packet)) => datagram::send(&mut self.conn, stream, &packet, self.io.counters.as_deref())?,

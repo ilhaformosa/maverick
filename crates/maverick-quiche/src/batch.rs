@@ -130,7 +130,11 @@ impl Sender {
         });
         // When several connections share the listener's sender, shorten
         // each turn. A single connection can drain two full 64 KiB reads.
-        let turn_bytes = if Arc::strong_count(&io.socket) > 2 {
+        let turn_bytes = if cfg!(target_os = "linux") {
+            // One coalesced Linux send can already cover the entire read.
+            // Yield before another train reaches a busy receive socket.
+            64_000
+        } else if Arc::strong_count(&io.socket) > 2 {
             64 * 1024
         } else {
             128 * 1024

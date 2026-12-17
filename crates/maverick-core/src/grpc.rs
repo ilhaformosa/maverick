@@ -5,6 +5,11 @@ use crate::frame::{Frame, FRAME_HEADER_LEN};
 
 const GRPC_MESSAGE_HEADER_LEN: usize = 5;
 
+/// The DATA payload must fit both the TCP read and its two wire headers.
+/// This affects HTTP/2 receive framing only. Maverick payload limits remain
+/// independently checked before encoding and after reassembly.
+pub const H2_TCP_MESSAGE: usize = 64 * 1024 + FRAME_HEADER_LEN + GRPC_MESSAGE_HEADER_LEN;
+
 /// Leave room for both headers in four default 16 KiB HTTP/2 DATA frames.
 /// Shaping and throttling retain their original scheduling granularity.
 pub fn tcp_read_size(max_frame_size: usize, paced: bool) -> usize {
@@ -50,16 +55,38 @@ pub async fn read_tcp_message<R: tokio::io::AsyncRead + Unpin>(
     flow_id: u64,
     limit: usize,
 ) -> Result<(Bytes, usize)> {
+    read_tcp_block(reader, scratch, flow_id, limit, limit).await
+}
+
+/// Preserve the full-speed DATA alignment on an immediately ready socket.
+/// After waiting for input, leave room for a whole 64 KiB application write
+/// instead of issuing a second read and frame for just its tail.
+#[cfg(feature = "h2-io")]
+pub async fn read_tcp_block<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    scratch: &mut BytesMut,
+    flow_id: u64,
+    first: usize,
+    limit: usize,
+) -> Result<(Bytes, usize)> {
     use crate::frame::FrameType;
+    use std::future::{poll_fn, Future};
+    use std::pin::pin;
     use tokio::io::AsyncReadExt;
     const PREFIX: usize = GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN;
-    if limit == 0 || limit > 64 * 1024 {
+    if first == 0 || first > limit || limit > 64 * 1024 {
         return Err(Error::MalformedFrame("invalid TCP read limit"));
     }
     scratch.clear();
     scratch.reserve(PREFIX + limit);
     scratch.resize(PREFIX, 0);
-    let n = reader.read_buf(&mut (&mut *scratch).limit(limit)).await?;
+    let mut cap = first;
+    let n = poll_fn(|cx| {
+        let mut dst = (&mut *scratch).limit(cap);
+        cap = limit;
+        pin!(reader.read_buf(&mut dst)).poll(cx)
+    })
+    .await?;
     let kind = if n == 0 {
         FrameType::TcpFin
     } else {
@@ -138,7 +165,7 @@ pub fn receive_grpc_data(
             // A full ordinary response spans four DATA frames. Avoid
             // repeatedly growing the buffer on the second and third part.
             if data.len() >= H2_RESPONSE_PART && data.len() < n {
-                buf.reserve(n.min(64 * 1024));
+                buf.reserve(n.min(H2_TCP_MESSAGE));
             }
         }
     }
@@ -222,6 +249,41 @@ mod tests {
             encode_grpc_frame(large, limit),
             Err(Error::FrameTooLarge { .. })
         ));
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[tokio::test]
+    async fn ready_and_waiting_reads_preserve_alignment_and_negotiated_limits() -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let full = 64 * 1024;
+        let source = (0..full).map(|i| i as u8).collect::<Vec<_>>();
+        let mut scratch = BytesMut::new();
+        for first in [tcp_read_size(full, false), H2_RESPONSE_READ] {
+            let mut ready = source.as_slice();
+            let (wire, n) = read_tcp_block(&mut ready, &mut scratch, 3, first, full).await?;
+            assert_eq!(n, first);
+            assert_eq!(ready, &source[first..]);
+            assert_eq!(decode_message(wire, full)?.payload, &source[..first]);
+
+            let (mut write, mut read) = tokio::io::duplex(full);
+            let ((wire, n), ()) = tokio::try_join!(biased;
+                read_tcp_block(&mut read, &mut scratch, 3, first, full),
+                async { write.write_all(&source).await?; Ok::<_, Error>(()) }
+            )?;
+            assert_eq!(n, full);
+            assert_eq!(wire.len(), H2_TCP_MESSAGE);
+            assert_eq!(decode_message(wire.clone(), full)?.payload.as_ref(), source);
+            assert!(decode_message(wire, full - 1).is_err());
+        }
+        for (first, limit) in [(0, full), (full, full - 1), (1, full + 1)] {
+            let mut ready = source.as_slice();
+            assert!(read_tcp_block(&mut ready, &mut scratch, 3, first, limit)
+                .await
+                .is_err());
+            assert_eq!(ready.len(), full);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "h2-io")]

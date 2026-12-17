@@ -417,6 +417,11 @@ where
     } else {
         maverick_core::grpc::tcp_read_size(max_frame_size, paced)
     };
+    let full_read = if split_data {
+        max_frame_size.min(64 * 1024)
+    } else {
+        chunk_size
+    };
     let mut target_buf = BytesMut::new();
     let mut client_eof = false;
     let mut target_eof = false;
@@ -488,8 +493,8 @@ where
                 }
             }
 
-            target_read_result = maverick_core::grpc::read_tcp_message(
-                &mut target_read, &mut target_buf, flow_id, chunk_size
+            target_read_result = maverick_core::grpc::read_tcp_block(
+                &mut target_read, &mut target_buf, flow_id, chunk_size, full_read
             ),
                 if pending_send.is_none() && !target_eof =>
             {

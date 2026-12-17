@@ -659,7 +659,7 @@ where
                 .max_local_error_reset_streams(Some(
                     state.config.advanced.h2_max_local_error_reset_streams as usize,
                 ))
-                .max_frame_size(64 * 1024)
+                .max_frame_size(maverick_core::grpc::H2_TCP_MESSAGE as u32)
                 .initial_window_size(4 * 1024 * 1024)
                 .initial_connection_window_size(8 * 1024 * 1024)
                 .handshake(tls),

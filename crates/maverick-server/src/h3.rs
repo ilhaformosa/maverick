@@ -273,8 +273,11 @@ where
     let FrameChannel {
         outbound,
         mut inbound,
-        ..
+        datagrams,
     } = tunnel;
+    // This request has selected TCP. Drop its unused datagram endpoints
+    // before the relay starts, including on a long-lived multiplexed session.
+    drop(datagrams);
     let activity = RelayActivity::default();
     let upstream = async {
         loop {
@@ -915,6 +918,8 @@ mod tests {
         ));
         peer.shutdown().await?;
         assert!(poll!(relay.as_mut()).is_pending());
+        assert!(transport.datagrams.outbound.is_closed());
+        assert!(transport.datagrams.inbound.is_closed());
         let (fin, ended) = transport.outbound.try_recv()?;
         assert_eq!(fin.frame_type, FrameType::TcpFin);
         assert!(ended);

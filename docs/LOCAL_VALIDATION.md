@@ -1651,6 +1651,15 @@ slot and its associated admission until idle expiry. Each cycle adds
 target release, restart the client and transfer on eight fresh flows.
 Allow time for setup, checks and shutdown in addition to the load time.
 
+The `pacing` rows describe the load generator. Within each cycle,
+`writes` counts starts in both directions and `groups` counts runs of
+starts separated by no more than 1.5 ms. A larger gap begins another
+group. `over_5ms` counts starts more than 5 ms after the requested tick.
+Compare differences between samples alongside CPU time, elapsed time
+and `short_flows`. These counters help distinguish evenly timed bursts
+from the same amount of data spread across many wakeups. They do not
+change the timers. Use the verified final byte totals for throughput.
+
 A separate completed 16-flow check on `7773240` verified 7,200 MiB
 of long-flow data and 1,444 short flows. All six drain checks reached
 zero active flows. Every idle sample returned to 11 descriptors per

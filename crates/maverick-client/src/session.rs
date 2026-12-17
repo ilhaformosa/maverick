@@ -381,6 +381,7 @@ where
     let (mut local_read, mut local_write) = tokio::io::split(local);
     let activity = RelayActivity::default();
     let chunk_size = tunnel.tcp_read_size();
+    let full_read = tunnel.max_frame_size.min(64 * 1024);
     let mut batcher = std::mem::replace(&mut tunnel.batcher, RuntimeBatcher::disabled());
     let (mut sender, mut receiver) = tunnel.split(Some(&activity));
     let completion: Result<(RelayClose, bool)> = {
@@ -389,8 +390,8 @@ where
                 let mut buf = bytes::BytesMut::new();
                 loop {
                     let (data, count) = tokio::select! {
-                        read = maverick_core::grpc::read_tcp_message(
-                            &mut local_read, &mut buf, FLOW_ID, chunk_size
+                        read = maverick_core::grpc::read_tcp_block(
+                            &mut local_read, &mut buf, FLOW_ID, chunk_size, full_read
                         ) => read?,
                         reset = sender.wait_for_reset() => return reset,
                     };

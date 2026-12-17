@@ -151,6 +151,16 @@ impl Request {
         max: usize,
         burst: &mut super::driver::BulkBurst,
     ) -> Result<bool> {
+        // Application wakes and cancellation are handled by poll_app.
+        // With no pending HTTP work, skip the decoder on this turn.
+        if !self.response_pending
+            && !self.readable
+            && !self.peer_fin
+            && self.wire_in.is_empty()
+            && self.wire_out.is_empty()
+        {
+            return Ok(false);
+        }
         let mut progress = false;
         if self.response_pending {
             match h3.send_response(conn, self.id, &[Header::new(b":status", b"200")], false) {

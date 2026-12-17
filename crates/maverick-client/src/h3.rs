@@ -165,8 +165,12 @@ impl H3ClientTunnel {
         let Self {
             mut sender,
             mut receiver,
+            datagrams,
             ..
         } = self;
+        // The selected TCP relay cannot start a native UDP association.
+        // Close its unused channel now so the driver can stop polling it.
+        drop(datagrams);
         let flow_id = sender.flow_id;
         let max = sender.max_frame_size;
         let activity = RelayActivity::default();
@@ -495,6 +499,8 @@ mod tests {
             .try_send(Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))))
             .map_err(|_| anyhow::anyhow!("cannot queue response FIN"))?;
         assert!(poll!(relay.as_mut()).is_pending());
+        assert!(transport.datagrams.outbound.is_closed());
+        assert!(transport.datagrams.inbound.is_closed());
         let mut byte = [0];
         match poll!(Box::pin(app.read(&mut byte)).as_mut()) {
             Poll::Ready(result) => assert_eq!(result?, 0),

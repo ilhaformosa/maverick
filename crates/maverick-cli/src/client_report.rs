@@ -89,6 +89,18 @@ pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -
         "delivered_to_socket":udp.delivered_to_socket, "reply_oversize":udp.reply_oversize,
         "last_first_reply_ms":udp.last_first_reply.map(|d|d.as_millis())
     });
+    #[cfg(feature = "experimental-h3")]
+    {
+        report["h3_datagrams"] = json!({
+            "datagrams_sent":stats.h3_datagrams_sent,
+            "datagrams_received":stats.h3_datagrams_received,
+            "datagrams_lost":stats.h3_datagrams_lost,
+            "datagrams_evicted":stats.h3_datagrams_evicted,
+            "datagrams_unread":stats.h3_datagrams_unread,
+            "inbound_datagram_drops":stats.h3_inbound_datagram_drops,
+            "outbound_datagram_drops":stats.h3_outbound_datagram_drops,
+        });
+    }
     report["h3_pool"] = json!({
         "connections_created":stats.h3_connections,
         "streams_reused":stats.h3_streams_reused,

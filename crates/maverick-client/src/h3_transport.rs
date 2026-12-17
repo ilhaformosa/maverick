@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use boring::ssl::{SslContext, SslContextBuilder, SslMethod, SslVersion};
 use maverick_core::frame::MAX_NEGOTIATED_FRAME_SIZE;
 use maverick_core::ClientConfig;
+use maverick_quiche::TransportCounters;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 
@@ -18,9 +20,10 @@ pub(crate) async fn connect(config: &ClientConfig) -> Result<maverick_quiche::Co
 /// A failed identity, protocol or authentication check never returns None.
 pub(crate) async fn auto_connect(
     config: &ClientConfig,
+    counters: Option<&Arc<TransportCounters>>,
 ) -> Result<Option<maverick_quiche::Connected>> {
     let budget = Duration::from_millis((config.advanced.connect_timeout_ms / 2).clamp(1, 1000));
-    match connect_with_budget(config, &config.server.address, budget).await {
+    match connect_with_budget(config, &config.server.address, budget, counters).await {
         Ok(connection) => Ok(Some(connection)),
         Err(error)
             if error
@@ -41,6 +44,7 @@ async fn connect_to(
         config,
         address,
         Duration::from_millis(config.advanced.connect_timeout_ms),
+        None,
     )
     .await
 }
@@ -49,6 +53,7 @@ async fn connect_with_budget(
     config: &ClientConfig,
     address: impl tokio::net::ToSocketAddrs,
     budget: Duration,
+    counters: Option<&Arc<TransportCounters>>,
 ) -> Result<maverick_quiche::Connected> {
     config.validate()?;
     let deadline = tokio::time::Instant::now() + budget;
@@ -62,7 +67,7 @@ async fn connect_with_budget(
         if remaining.is_zero() {
             break;
         }
-        let connection = match maverick_quiche::connect_checked(
+        let connection = match maverick_quiche::connect_observed(
             peer,
             &config.server.server_name,
             &config.server.tunnel_path,
@@ -72,6 +77,7 @@ async fn connect_with_budget(
                 handshake_timeout: remaining,
                 idle_timeout: Duration::from_secs(config.advanced.idle_timeout_secs),
             },
+            counters.cloned(),
             |ssl| {
                 if let Some(pin) = &config.server.cert_pin {
                     let expected = crate::h2_transport::parse_cert_pin(pin)?;

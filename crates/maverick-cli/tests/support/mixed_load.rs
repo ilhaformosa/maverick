@@ -161,8 +161,11 @@ async fn concurrent_applications() -> Result<()> {
                 "h3_pool":stats["h3_pool"],
                 "h3_packet_queue_drops":state["h3_packet_queue_drops"],
                 "target_received":sample.uploads, "returned":udp["target_replies"],
-                "local_sent":udp["delivered_to_socket"], "app_received":sample.replies
+                "local_sent":udp["delivered_to_socket"], "app_received":sample.replies,
+                "server_quic":state["h3_finished_datagrams_received"],"client_quic":stats["h3_datagrams"]
             }));
+            ensure!(sample.uploads == count && sample.replies == count, "incomplete mixed-load UDP delivery");
+            ensure!(udp["queue_full"]==0 && state["h3_packet_queue_drops"]==0,"mixed-load queue overflow");
         }
         Ok::<_, anyhow::Error>(())
     }).await.context("mixed exercise timed out")?

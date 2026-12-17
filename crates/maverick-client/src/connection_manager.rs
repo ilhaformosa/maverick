@@ -144,7 +144,8 @@ impl ClientTunnelPool {
             self.stats.counters().h3_cooldown_skips += 1;
             return Ok(None);
         }
-        let connected = crate::h3_transport::auto_connect(&self.config).await?;
+        let connected =
+            crate::h3_transport::auto_connect(&self.config, Some(&self.h3.counters)).await?;
         if connected.is_none() {
             self.stats.counters().h3_unavailable += 1;
             *self

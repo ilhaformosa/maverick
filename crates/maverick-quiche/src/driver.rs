@@ -338,20 +338,84 @@ fn next_action(
     Poll::Pending
 }
 
+// The QUIC congestion window can grow past the peer's UDP socket capacity on
+// a low-latency path. Give incoming packets a turn after a few large writes.
+// This is a scheduling hint for bulk bodies only. Connection-wide ACKs also
+// include other traffic, so this is deliberately not a count of bytes in flight.
+#[derive(Default)]
+pub(super) struct BulkBurst {
+    bytes: u64,
+    acked: u64,
+    until: Option<Instant>,
+    paused: bool,
+}
+
+impl BulkBurst {
+    const LARGE: usize = 16 * 1024;
+    const LIMIT: u64 = 192 * 1024;
+    // A fixed allowance already limits a 1 ms test path. Apply it only
+    // when the path has actually delivered sub-millisecond feedback.
+    const FAST_FEEDBACK: Duration = Duration::from_micros(250);
+    const MAX_PAUSE: Duration = Duration::from_millis(3);
+
+    pub(super) fn permits(&self, len: usize) -> bool {
+        !self.paused || len < Self::LARGE
+    }
+
+    pub(super) fn record(&mut self, written: usize) {
+        if written >= Self::LARGE {
+            self.bytes += written as u64;
+            if self.bytes >= Self::LIMIT && self.until.is_none() {
+                self.until = Some(Instant::now() + Self::MAX_PAUSE);
+            }
+        }
+    }
+
+    fn begin_turn(&mut self, conn: &quiche::Connection) -> Option<Instant> {
+        self.until?;
+        let acked = conn.stats().acked_bytes;
+        let local_delay = conn.path_stats().find(|p| p.active).and_then(|p| p.min_rtt);
+        self.update(acked, local_delay, Instant::now());
+        self.until
+    }
+
+    fn update(&mut self, acked: u64, min_rtt: Option<Duration>, now: Instant) {
+        self.bytes = self.bytes.saturating_sub(acked.saturating_sub(self.acked));
+        self.acked = acked;
+        // Long paths need their full growing QUIC flow-control windows.
+        // A lost ACK must never stall a body beyond the original deadline.
+        if self.until.is_none_or(|until| now >= until)
+            || min_rtt.is_none_or(|rtt| rtt > Self::FAST_FEEDBACK)
+        {
+            self.bytes = 0;
+        }
+        self.paused = self.bytes >= Self::LIMIT;
+        if !self.paused {
+            self.until = None;
+        }
+    }
+}
+
 impl Driver {
     pub(super) async fn run(
         mut self,
         app: TransportChannel,
         stop: impl Future<Output = ()>,
     ) -> Result<()> {
-        let result = self.drive(app, stop).await;
+        let mut extracted = 0;
+        let result = self.drive(app, stop, &mut extracted).await;
         if let Some(counters) = &self.io.counters {
-            counters.finish(self.conn.stats());
+            counters.finish(&self.conn, extracted);
         }
         result
     }
 
-    async fn drive(&mut self, app: TransportChannel, stop: impl Future<Output = ()>) -> Result<()> {
+    async fn drive(
+        &mut self,
+        app: TransportChannel,
+        stop: impl Future<Output = ()>,
+        extracted: &mut usize,
+    ) -> Result<()> {
         tokio::pin!(stop);
         let server = matches!(
             self.role,
@@ -361,6 +425,7 @@ impl Driver {
         let mut cursor = 0;
         let mut pending = None;
         let mut idle_since = None;
+        let mut burst = BulkBurst::default();
         let mut shared_turns = 0;
         let mut prioritized = false;
         let mut validated = self.conn.pmtu().unwrap_or(1200);
@@ -419,18 +484,23 @@ impl Driver {
                 &mut self.conn,
                 &self.h3,
                 validated,
+                extracted,
                 self.io.counters.as_deref(),
             ) {
                 self.io.flush(&mut self.conn).await?;
                 return Err(error);
             }
+            let resume = burst.begin_turn(&self.conn);
             let mut progress = false;
             let count = streams.len();
             streams.retain_mut(|stream| {
                 if !stream.reset {
-                    if let Ok(advanced) =
-                        stream.pump(&mut self.conn, &mut self.h3, self.max_frame_size)
-                    {
+                    if let Ok(advanced) = stream.pump(
+                        &mut self.conn,
+                        &mut self.h3,
+                        self.max_frame_size,
+                        &mut burst,
+                    ) {
                         progress |= advanced;
                         return (closing && advanced) || !stream.drained(&mut self.conn);
                     }
@@ -472,6 +542,14 @@ impl Driver {
             } else {
                 idle_since = None;
             }
+            let mut protocol_timer = true;
+            if let Some(at) = resume {
+                let left = at.saturating_duration_since(Instant::now());
+                if left < wait {
+                    wait = left;
+                    protocol_timer = false;
+                }
+            }
             let can_open = !closing
                 && pending.is_none()
                 && streams.len() < MAX_REQUESTS
@@ -504,11 +582,11 @@ impl Driver {
                         state.received.fetch_add(1, Ordering::Release);
                     }
                 }
-                _ = tokio::time::sleep(wait) => on_timeout(&mut self.conn),
+                _ = tokio::time::sleep(wait) => if protocol_timer {on_timeout(&mut self.conn)},
                 (index, action) = poll_fn(|cx| next_action(&mut streams, &mut cursor, server, datagram_space, cx)) => {
                     let stream = &mut streams[index];
                     match stream.action(action, server, self.max_frame_size) {
-                        Ok(Some(packet)) => datagram::send(&mut self.conn, stream, &packet, self.io.counters.as_deref())?,
+                        Ok(Some(packet)) => datagram::send_ready(&mut self.conn, stream, &packet, self.io.counters.as_deref())?,
                         Err(_) => stream.reset = true,
                         _ => {}
                     }
@@ -518,5 +596,53 @@ impl Driver {
         }
         let _ = self.conn.close(true, NO_ERROR, b"");
         self.io.flush(&mut self.conn).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_feedback_keeps_small_writes_live_and_never_extends_the_pause() {
+        let mut burst = BulkBurst::default();
+        let rtt = Some(Duration::from_micros(50));
+        for _ in 0..16 {
+            burst.record(4096);
+        }
+        assert!(burst.until.is_none());
+        for _ in 0..3 {
+            burst.record(65536);
+        }
+        let until = burst.until.unwrap();
+        let before = until - Duration::from_millis(1);
+        burst.update(0, rtt, before);
+        assert!(!burst.permits(65536));
+        assert!(burst.permits(4096));
+        burst.record(65536);
+        assert_eq!(burst.until, Some(until));
+        burst.update(131072, rtt, before);
+        assert!(burst.permits(65536));
+        burst.record(65536);
+        burst.update(131072, rtt, before);
+        assert!(!burst.permits(65536));
+        burst.update(131072, rtt, burst.until.unwrap());
+        assert!(burst.permits(65536));
+        assert!(burst.until.is_none());
+    }
+
+    #[test]
+    fn unknown_or_delayed_paths_keep_their_growth_window() {
+        for rtt in [
+            None,
+            Some(Duration::from_millis(1)),
+            Some(Duration::from_millis(100)),
+        ] {
+            let mut burst = BulkBurst::default();
+            burst.record(BulkBurst::LIMIT as usize);
+            burst.update(0, rtt, burst.until.unwrap() - Duration::from_millis(1));
+            assert!(burst.permits(65536));
+            assert!(burst.until.is_none());
+        }
     }
 }

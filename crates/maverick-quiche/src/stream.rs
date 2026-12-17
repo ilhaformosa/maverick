@@ -149,6 +149,7 @@ impl Request {
         conn: &mut quiche::Connection,
         h3: &mut h3::Connection,
         max: usize,
+        burst: &mut super::driver::BulkBurst,
     ) -> Result<bool> {
         let mut progress = false;
         if self.response_pending {
@@ -161,9 +162,10 @@ impl Request {
                 Err(error) => return Err(error.into()),
             }
         }
-        if self.can_send && !self.wire_out.is_empty() {
+        if self.can_send && !self.wire_out.is_empty() && burst.permits(self.wire_out.len()) {
             match h3.send_body(conn, self.id, &self.wire_out, self.end_out) {
                 Ok(written) => {
+                    burst.record(written);
                     self.wire_out.advance(written);
                     if self.wire_out.is_empty() && self.end_out {
                         self.fin_sent = true;

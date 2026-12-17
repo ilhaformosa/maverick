@@ -137,6 +137,14 @@ pub struct ConnectionSnapshot {
     pub h3_unavailable: u64,
     pub h3_cooldown_skips: u64,
     pub h3_udp_unsupported: u64,
+    /// QUIC DATAGRAM totals from completed drivers, independent of SOCKS delivery.
+    pub h3_datagrams_sent: u64,
+    pub h3_datagrams_received: u64,
+    pub h3_datagrams_lost: u64,
+    pub h3_datagrams_evicted: u64,
+    pub h3_datagrams_unread: u64,
+    pub h3_inbound_datagram_drops: u64,
+    pub h3_outbound_datagram_drops: u64,
     pub socks_udp: SocksUdpSnapshot,
 }
 

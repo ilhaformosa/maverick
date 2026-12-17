@@ -10,6 +10,9 @@ use tokio::net::UdpSocket;
 // imply that the server has to give up parallelism between users.
 type Workers = [Option<usize>; 2];
 
+#[path = "window.rs"]
+mod window;
+
 fn program(exe: &OsStr, workers: Option<usize>) -> Command {
     let mut program = Command::new(exe);
     if let Some(count) = workers {
@@ -125,7 +128,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     let mut sample_drops = async || -> Result<()> {
         if route.uses_h3() {
             queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
-            if let Some(drops) = socket_drops(&p, 0)? {
+            if let Some(drops) = socket_drops(&p)? {
                 kernel.push(drops);
             }
         }
@@ -155,7 +158,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     let burst_ms = started.elapsed().as_secs_f64() * 1000.0;
     let state = soak::metrics(p.metrics).await?;
     let socket_drops = if route.uses_h3() {
-        socket_drops(&p, 0)?
+        socket_drops(&p)?
     } else {
         None
     };
@@ -229,13 +232,15 @@ async fn compare_packages() -> Result<()> {
         // Compare delivered UDP replies under the same pressure on
         // both actual packages. Keep the single-worker control on Linux.
         for count in [1, 4] {
-            pressure(&old, false, [None; 2], count).await?;
-            pressure(&new, true, [None; 2], count).await?;
+            for window in [false, true] {
+                pressure(&old, false, [None; 2], count, window).await?;
+                pressure(&new, true, [None; 2], count, window).await?;
+            }
         }
         if cfg!(target_os = "linux") && host > 1 {
-            pressure(&new, true, [Some(1); 2], 4).await?;
-            pressure(&new, true, [Some(1), Some(host)], 4).await?;
-            pressure(&new, true, [Some(host); 2], 4).await?;
+            pressure(&new, true, [Some(1); 2], 4, false).await?;
+            pressure(&new, true, [Some(1), Some(host)], 4, false).await?;
+            pressure(&new, true, [Some(host); 2], 4, false).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -243,10 +248,28 @@ async fn compare_packages() -> Result<()> {
     .context("native package comparison timed out")?
 }
 
-// Linux socket drops count datagrams lost before the application's
-// dispatch queue. Match live sockets by inode, never log addresses.
+// In this fixture a client connects only its QUIC socket and the server
+// connects only its upstream sockets. Keep both parts of each total.
+#[derive(Default, Clone, Copy)]
+struct SocketDrops {
+    connected: u64,
+    unconnected: u64,
+}
+
+impl SocketDrops {
+    fn merge(&mut self, other: Self) {
+        self.connected += other.connected;
+        self.unconnected += other.unconnected;
+    }
+
+    fn total(self) -> u64 {
+        self.connected + self.unconnected
+    }
+}
+
+// Match live sockets by inode. No address or port goes into the report.
 #[cfg(target_os = "linux")]
-fn live_udp_drops(pid: u32) -> Result<Option<u64>> {
+fn live_udp_drops(pid: u32) -> Result<Option<SocketDrops>> {
     let mut inodes = std::collections::HashSet::new();
     for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
         if let Ok(link) = std::fs::read_link(fd?.path()) {
@@ -259,7 +282,7 @@ fn live_udp_drops(pid: u32) -> Result<Option<u64>> {
             }
         }
     }
-    let mut drops = 0;
+    let mut drops = SocketDrops::default();
     let mut found = false;
     // All installed test endpoints use IPv4 loopback.
     for line in std::fs::read_to_string(format!("/proc/{pid}/net/udp"))?
@@ -267,9 +290,15 @@ fn live_udp_drops(pid: u32) -> Result<Option<u64>> {
         .skip(1)
     {
         let mut fields = line.split_whitespace();
-        if fields.nth(9).is_some_and(|id| inodes.contains(id)) {
+        let remote = fields.nth(2).context("missing UDP peer column")?;
+        if fields.nth(6).is_some_and(|id| inodes.contains(id)) {
             found = true;
-            drops += fields
+            let counter = if remote.ends_with(":0000") {
+                &mut drops.unconnected
+            } else {
+                &mut drops.connected
+            };
+            *counter += fields
                 .next_back()
                 .context("missing UDP drop counter")?
                 .parse::<u64>()?;
@@ -280,19 +309,25 @@ fn live_udp_drops(pid: u32) -> Result<Option<u64>> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn live_udp_drops(_: u32) -> Result<Option<u64>> {
+fn live_udp_drops(_: u32) -> Result<Option<SocketDrops>> {
     Ok(None)
 }
 
-fn socket_drops(p: &ObservedPair, others: u64) -> Result<Option<[u64; 2]>> {
+fn socket_drops(p: &ObservedPair) -> Result<Option<[u64; 2]>> {
     let client = live_udp_drops(p.client.child.id())?;
     let server = live_udp_drops(p.server.child.id())?;
-    Ok(client.zip(server).map(|(c, s)| [c + others, s]))
+    Ok(client.zip(server).map(|(c, s)| [c.total(), s.total()]))
 }
 
-// One large duplex stream per independent client, while the first client
-// sends both small TCP requests and numbered native datagrams on its pool.
-async fn pressure(exe: &OsStr, candidate: bool, workers: Workers, count: usize) -> Result<()> {
+// Short requests share the first pool. Compare the original 512 MiB load
+// and a fixed-duration transfer with UDP on every independent client.
+async fn pressure(
+    exe: &OsStr,
+    candidate: bool,
+    workers: Workers,
+    count: usize,
+    sustained: bool,
+) -> Result<()> {
     let fixture = Fixture::for_transport(true, 64)?;
     let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
@@ -324,6 +359,58 @@ async fn pressure(exe: &OsStr, candidate: bool, workers: Workers, count: usize) 
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
     }
     let idle = small().await?;
+    let mut controls = Vec::new();
+    let ((mut sample, others), loaded) = if sustained {
+        tokio::try_join!(window::run(&proxies, &tls, &mut controls), async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            small().await
+        })?
+    } else {
+        tokio::try_join!(fixed_bytes(proxies, tls.clone(), p.socks), small())?
+    };
+    let state = soak::metrics(p.metrics).await?;
+    let os = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?).map(|(mut clients,server)| {
+        clients.merge(others);
+        sample["socket_drops_by_role"]=json!({"client_quic": clients.connected, "client_socks":clients.unconnected,
+            "server_quic":server.unconnected, "server_target":server.connected});
+        [clients.total(), server.total()]
+    });
+    drop(controls);
+    for client in &mut extra {
+        client.stop("-INT").await?;
+    }
+    p.client.stop("-INT").await?;
+    soak::wait_for_drained(p.metrics, true).await?;
+    let ended = soak::metrics(p.metrics).await?;
+    let stats: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
+    ensure!(stats["udp"]["h3_native_admitted"] == 1 && stats["tcp"]["open_failures"] == 0);
+    ensure!(state["tcp_flows"] == count * 2 + 64);
+    let extras = json!({"candidate":candidate,"clients":count,"workers":workers,
+        "idle_p95_ms":idle,"loaded_p95_ms":loaded,"client_queue_drops":stats["udp"]["queue_full"],
+        "primary_udp":stats["udp"],"primary_datagrams":stats["h3_datagrams"],
+        "clients_server_socket_drops":os,"queue_drops":state["h3_packet_queue_drops"],
+        "quic":transport_metrics(&ended)});
+    sample
+        .as_object_mut()
+        .context("pressure result missing")?
+        .extend(extras.as_object().context("missing counters")?.clone());
+    let label = if sustained {
+        "native_window"
+    } else {
+        "native_pressure"
+    };
+    println!("{label} {sample}");
+    p.server.stop("-INT").await?;
+    Ok(())
+}
+
+async fn fixed_bytes(
+    proxies: Vec<(SocketAddr, Option<u32>)>,
+    tls: Arc<Tls>,
+    socks: SocketAddr,
+) -> Result<(serde_json::Value, SocketDrops)> {
+    let count = proxies.len();
     let n = 256 * MIB / count;
     let mut jobs = JoinSet::new();
     let start = Instant::now();
@@ -344,36 +431,21 @@ async fn pressure(exe: &OsStr, candidate: bool, workers: Workers, count: usize) 
     }
     let bulk = async {
         let mut total = Duration::ZERO;
-        let mut others = 0;
+        let mut others = SocketDrops::default();
         while let Some(job) = jobs.join_next().await {
             let (elapsed, drops) = job??;
             total = total.max(elapsed);
             if let Some(n) = drops {
-                others += n;
+                others.merge(n);
             }
         }
         Ok::<_, anyhow::Error>((total.as_secs_f64(), others))
     };
-    let ((seconds, others), loaded, (udp, missing)) =
-        tokio::try_join!(bulk, small(), crate::mixed_load::under_pressure(p.socks))?;
-    let state = soak::metrics(p.metrics).await?;
-    let os = socket_drops(&p, others)?;
-    for client in &mut extra {
-        client.stop("-INT").await?;
-    }
-    p.client.stop("-INT").await?;
-    soak::wait_for_drained(p.metrics, true).await?;
-    let ended = soak::metrics(p.metrics).await?;
-    let stats: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
-    ensure!(stats["udp"]["h3_native_admitted"] == 1 && stats["tcp"]["open_failures"] == 0);
-    ensure!(state["tcp_flows"] == count * 2 + 64);
-    println!(
-        "native_pressure {}",
-        json!({"candidate":candidate,"clients":count,"workers":workers,
-        "idle_p95_ms":idle,"loaded_p95_ms":loaded,"bulk_mbps":(count*n*2) as f64*8e-6/seconds,
-        "sent_target_reply":udp,"first_last_missing_upload":missing,"client_queue_drops":stats["udp"]["queue_full"],"clients_server_socket_drops":os,
-        "queue_drops":state["h3_packet_queue_drops"],"quic":transport_metrics(&ended)})
-    );
-    Ok(())
+    let ((seconds, others), (udp, missing)) =
+        tokio::try_join!(bulk, crate::mixed_load::under_pressure(socks))?;
+    Ok((
+        json!({"bulk_mbps":(count*n*2) as f64*8e-6/seconds,
+        "sent_target_reply":udp,"first_last_missing_upload":missing}),
+        others,
+    ))
 }

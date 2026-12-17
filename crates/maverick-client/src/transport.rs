@@ -190,7 +190,7 @@ pub async fn connect(config: &ClientConfig) -> Result<TunnelRequestSender> {
         return tokio::time::timeout(
             std::time::Duration::from_millis(config.advanced.connect_timeout_ms),
             async {
-                match crate::h3_transport::auto_connect(config).await? {
+                match crate::h3_transport::auto_connect(config, None).await? {
                     Some(connection) => Ok(TunnelRequestSender::H3(connection)),
                     None => H2Transport.connect(config).await,
                 }

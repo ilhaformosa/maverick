@@ -653,6 +653,7 @@ async fn serve_native_udp(
         policy,
     )
     .await?;
+    use std::sync::atomic::Ordering::Relaxed;
     let (activity, mut progress) = tokio::sync::watch::channel(());
     let upload = async {
         while let Some(packet) = datagrams.inbound.recv().await {
@@ -663,6 +664,7 @@ async fn serve_native_udp(
                 rate.throttle(packet.len()).await;
             }
             socket.send(&packet).await?;
+            state.metrics.h3_to_target.fetch_add(1, Relaxed);
             activity.send_replace(());
         }
         Ok::<_, anyhow::Error>(())
@@ -672,6 +674,7 @@ async fn serve_native_udp(
         let mut first = true;
         loop {
             let count = socket.recv(&mut buffer).await?;
+            state.metrics.h3_from_target.fetch_add(1, Relaxed);
             if count > capacity {
                 continue;
             }
@@ -690,7 +693,8 @@ async fn serve_native_udp(
             // Only this target's reply task waits. The common QUIC driver
             // and other targets stay independent. The enclosing select
             // still cancels the wait on timeout or control shutdown.
-            if datagrams.outbound.capacity() == 0 {
+            let wait = (datagrams.outbound.capacity() == 0).then(std::time::Instant::now);
+            if wait.is_some() {
                 state
                     .metrics
                     .quic
@@ -704,6 +708,14 @@ async fn serve_native_udp(
                 .is_err()
             {
                 break;
+            }
+            if let Some(start) = wait {
+                let micros = start.elapsed().as_micros() as u64;
+                state.metrics.h3_reply_wait_us.fetch_add(micros, Relaxed);
+                state
+                    .metrics
+                    .h3_reply_wait_max_us
+                    .fetch_max(micros, Relaxed);
             }
             activity.send_replace(());
         }

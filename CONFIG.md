@@ -662,6 +662,7 @@ console logs, profiles and credentials private.
 |---|---|
 | `configured` | Local choices and limits. Application DNS remains unverified. |
 | `h3_pool` | Counts new QUIC connections, requests assigned to existing connections, single-stream peers and silent connection replacements. Reuse is counted before authentication and does not prove admission. |
+| `h3_datagrams` | In builds with H3, the client pool reports `datagrams_sent`, `datagrams_received`, `datagrams_lost`, `datagrams_evicted` and `datagrams_unread` for finished QUIC drivers. `inbound_datagram_drops` and `outbound_datagram_drops` count local handoff and submission failures. Compare these with the SOCKS counts. |
 | `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
 | `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |
 | `tcp.idle_timeouts` | The local relay saw no progress in either direction during its idle interval. Open failures, remote closes and blocked writes are separate. |
@@ -915,6 +916,27 @@ when each established connection driver finishes. Read
 after draining the test connections. A lost packet reported by the server
 describes its outgoing traffic. The local dispatch queue receives incoming
 datagrams. Keep the two counts separate.
+
+Starting with 1.6.0, the server also counts `h3_to_target` for successful
+native UDP writes to target sockets and `h3_from_target` for reads from them.
+For replies that encounter a full handoff queue, `h3_reply_wait_us` and
+`h3_reply_wait_max_us` give the total and maximum completed waits in
+microseconds. Cancellation can end a wait before it contributes a duration.
+
+Read the following server totals after draining the connections. The same
+definitions apply to the corresponding fields in the client's local report.
+
+| Server field | Meaning |
+|---|---|
+| `h3_finished_datagrams_sent` | DATAGRAM frames placed in outgoing QUIC packets |
+| `h3_finished_datagrams_received` | DATAGRAM frames admitted by QUIC before request routing |
+| `h3_finished_datagrams_lost` | Outgoing DATAGRAM frames the path reported lost, including any later judged spurious |
+| `h3_finished_datagrams_evicted` | Frames displaced inside the QUIC receive queue, calculated as admitted minus extracted minus unread |
+| `h3_finished_datagrams_unread` | Frames still in that receive queue on shutdown |
+
+One packet can carry multiple DATAGRAM frames. A packet loss count cannot
+establish how many application messages arrived. Count both endpoints,
+including packets received after the load subsides.
 
 Metrics have a fixed, unlabeled numeric schema. They do not contain domains, IP
 addresses, ports, URLs, flow identifiers, user identifiers, credentials,

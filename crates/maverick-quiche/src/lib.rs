@@ -173,6 +173,19 @@ pub async fn connect_checked(
     limits: Limits,
     check_tls: impl FnOnce(&SslRef) -> Result<()>,
 ) -> Result<Connected> {
+    connect_observed(peer, server_name, path, tls, limits, None, check_tls).await
+}
+
+/// Use the same pre-request verification with a client pool's local counters.
+pub async fn connect_observed(
+    peer: SocketAddr,
+    server_name: &str,
+    path: &str,
+    tls: SslContextBuilder,
+    limits: Limits,
+    counters: Option<Arc<TransportCounters>>,
+    check_tls: impl FnOnce(&SslRef) -> Result<()>,
+) -> Result<Connected> {
     let bind_ip = match (peer.is_ipv4(), peer.ip().is_loopback()) {
         (true, true) => IpAddr::V4(Ipv4Addr::LOCALHOST),
         (false, true) => IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -185,6 +198,7 @@ pub async fn connect_checked(
         .await
         .map_err(|e| network_error(e.into()))?;
     let mut io = PacketIo::direct(socket, peer)?;
+    io.counters = counters;
     let mut config = transport_config(tls, limits, io.sender.lock().await.can_probe())?;
     let id = random_id()?;
     let mut conn = quiche::connect(
@@ -237,13 +251,18 @@ pub async fn connect_checked(
     })
 }
 
-/// Per-listener aggregate diagnostics. The packet queue high water mark
+/// Per-listener or per-client-pool aggregate diagnostics. The packet queue high water mark
 /// is sampled live. QUIC statistics are collected once per finished driver.
 #[derive(Debug, Default)]
 pub struct TransportCounters {
     pub peak_queued: AtomicU64,
     pub received: AtomicU64,
     pub sent: AtomicU64,
+    pub datagrams_sent: AtomicU64,
+    pub datagrams_received: AtomicU64,
+    pub datagrams_lost: AtomicU64,
+    pub datagrams_evicted: AtomicU64,
+    pub datagrams_unread: AtomicU64,
     pub lost: AtomicU64,
     pub retransmitted_bytes: AtomicU64,
     pub inbound_datagram_drops: AtomicU64,
@@ -252,7 +271,27 @@ pub struct TransportCounters {
 }
 
 impl TransportCounters {
-    fn finish(&self, stats: quiche::Stats) {
+    fn finish(&self, conn: &quiche::Connection, extracted: usize) {
+        let stats = conn.stats();
+        // quiche counts every admitted DATAGRAM, including a frame later
+        // displaced by a full receive queue. Separate those from shutdown.
+        let unread = conn.dgram_recv_queue_len();
+        let evicted = stats
+            .dgram_recv
+            .saturating_sub(extracted)
+            .saturating_sub(unread);
+        self.datagrams_sent
+            .fetch_add(stats.dgram_sent as u64, Ordering::Relaxed);
+        self.datagrams_received
+            .fetch_add(stats.dgram_recv as u64, Ordering::Relaxed);
+        self.datagrams_lost.fetch_add(
+            conn.path_stats().map(|p| p.dgram_lost as u64).sum(),
+            Ordering::Relaxed,
+        );
+        self.datagrams_evicted
+            .fetch_add(evicted as u64, Ordering::Relaxed);
+        self.datagrams_unread
+            .fetch_add(unread as u64, Ordering::Relaxed);
         self.received
             .fetch_add(stats.recv as u64, Ordering::Relaxed);
         self.sent.fetch_add(stats.sent as u64, Ordering::Relaxed);

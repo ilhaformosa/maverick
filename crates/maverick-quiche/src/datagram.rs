@@ -34,15 +34,26 @@ fn decode(packet: &[u8]) -> Option<(u64, usize)> {
     (quarter < 1 << 60).then_some((quarter << 2, len))
 }
 
-pub(super) fn send(conn: &mut quiche::Connection, stream: &Request, packet: &[u8]) -> Result<()> {
+pub(super) fn send(
+    conn: &mut quiche::Connection,
+    stream: &Request,
+    packet: &[u8],
+    counters: Option<&TransportCounters>,
+) -> Result<()> {
     if stream
         .datagram_limit
         .is_some_and(|limit| packet.len() <= limit)
     {
         match conn.dgram_send_buf(encode(stream.id, packet)) {
-            Ok(()) | Err(quiche::Error::Done | quiche::Error::BufferTooShort) => {}
+            Ok(()) => return Ok(()),
+            Err(quiche::Error::Done | quiche::Error::BufferTooShort) => {}
             Err(error) => return Err(error.into()),
         }
+    }
+    if let Some(counters) = counters {
+        counters
+            .outbound_datagram_drops
+            .fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -52,6 +63,7 @@ pub(super) fn update(
     conn: &mut quiche::Connection,
     h3: &h3::Connection,
     validated: usize,
+    counters: Option<&TransportCounters>,
 ) -> Result<()> {
     if h3.dgram_enabled_by_peer(conn) {
         let writable = conn.dgram_max_writable_len();
@@ -87,11 +99,18 @@ pub(super) fn update(
                 && packet.len() - offset <= h3_channel::MAX_NATIVE_UDP_PAYLOAD
                 && stream.app.datagrams.enabled.load(Ordering::Acquire)
             {
-                let _ = stream
+                if let Err(mpsc::error::TrySendError::Full(_)) = stream
                     .app
                     .datagrams
                     .inbound
-                    .try_send(Bytes::from(packet).slice(offset..));
+                    .try_send(Bytes::from(packet).slice(offset..))
+                {
+                    if let Some(counters) = counters {
+                        counters
+                            .inbound_datagram_drops
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
 # Stable release tooling preparation
 
-## Stable 1.4.0
+## Stable 1.5.0
 
 Follow the [stable release policy](V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
 Only a green first-attempt main run for the precise reviewed commit qualifies.
@@ -15,7 +15,12 @@ and retire the one-commit approval after confirming it is still yours.
 The installed CLI comparison uses the latest verified baseline in the
 same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
-The stable installation guide is pinned separately from 1.3.3 and the beta.
+The 1.4.0 installation guide has a frozen copy in the release fixtures.
+The 1.5.0 guide has a separate digest. Keep 1.3.3 in the single-stream
+interoperability drill. The 1.5.0 candidate must also interoperate with
+1.4.0 and restore all 14 previous stable releases (420 cases per platform).
+Native comparison output records both worker settings, server queue counts,
+application UDP receipts and small-request latency under load.
 
 ## 1.4.0-beta.1 preview
 

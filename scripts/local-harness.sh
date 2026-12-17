@@ -128,6 +128,7 @@ active_docs=(
   docs/LOCAL_VALIDATION.md
   docs/LOCAL_RESULTS.zh-CN.md
   docs/CORE_TRANSPORT_1_4.zh-CN.md
+  docs/TRANSPORT_1_5.zh-CN.md
   docs/QUICKSTART.zh-CN.md
   docs/releases/v1.3.2.manifest
   docs/releases/v1.3.3.manifest
@@ -152,7 +153,7 @@ rg -q "$active_privacy_pattern" \
   docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md "$release_note" \
   docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt docs/releases/v1.4.0-beta.1-START_HERE.txt \
   docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/QUICKSTART.zh-CN.md docs/DEPLOYMENT.md deploy/maverick.service \
-  docs/LOCAL_RESULTS.zh-CN.md docs/CORE_TRANSPORT_1_4.zh-CN.md scripts/check-local-load.sh \
+  docs/LOCAL_RESULTS.zh-CN.md docs/CORE_TRANSPORT_1_4.zh-CN.md docs/TRANSPORT_1_5.zh-CN.md scripts/check-local-load.sh \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \
   scripts/build-pilot.sh scripts/verify-download.sh scripts/generate-cyclonedx-sbom.sh \

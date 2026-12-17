@@ -116,22 +116,37 @@ impl Sender {
         !self.state.may_fragment()
     }
 
-    pub(super) async fn flush(
+    // Return false at a batch boundary so another connection can use
+    // the shared sender. Never interrupt an already generated datagram.
+    pub(super) async fn flush_turn(
         &mut self,
         io: &PacketIo,
         conn: &mut quiche::Connection,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // quiche 0.30 can request an exploratory probe above a legacy peer's
         // advertised ceiling. Constrain the output buffer even during discovery.
         let limit = conn.peer_transport_params().map_or(MAX_UDP, |p| {
             p.max_udp_payload_size.min(MAX_UDP as u64) as usize
         });
+        // When several connections share the listener's sender, shorten
+        // each turn. A single connection can drain two full 64 KiB reads.
+        let turn_bytes = if cfg!(target_os = "linux") {
+            // One coalesced Linux send can already cover the entire read.
+            // Yield before another train reaches a busy receive socket.
+            64_000
+        } else if Arc::strong_count(&io.socket) > 2 {
+            64 * 1024
+        } else {
+            128 * 1024
+        };
+        let mut packets = 0;
+        let mut total = 0;
         loop {
             let slots = self.state.max_gso_segments().min(quinn_udp::BATCH_SIZE);
             let mut used = 0;
             let mut done = false;
             let mut stride = limit;
-            for i in 0..slots {
+            for i in 0..slots.min(super::RECEIVE_BATCH - packets) {
                 if self.buffer.len() - used < stride {
                     break;
                 }
@@ -139,6 +154,7 @@ impl Sender {
                     Ok((len, info)) => {
                         ensure!(info.to == io.peer, "unexpected QUIC peer");
                         used += len;
+                        packets += 1;
                         // GSO requires equal lengths except for the last packet.
                         // A short first ACK must not constrain later data/probes.
                         if i == 0 && len >= 1200 {
@@ -183,7 +199,11 @@ impl Sender {
                 io.send_one(bytes).await?;
             }
             if done {
-                return Ok(());
+                return Ok(true);
+            }
+            total += used;
+            if packets >= super::RECEIVE_BATCH || total >= turn_bytes {
+                return Ok(false);
             }
         }
     }

@@ -70,7 +70,12 @@ impl Request {
 
     // Keep the closed and backpressure futures registered across select!
     // iterations. Recreating a pending reservation would lose its wakeup.
-    pub fn poll_app(&mut self, cx: &mut TaskContext<'_>, server: bool) -> Poll<Action> {
+    pub fn poll_app(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        server: bool,
+        datagram_space: bool,
+    ) -> Poll<Action> {
         if !self.receiver_done
             && (!server || self.fin_sent)
             && self.receiver_closed.as_mut().poll(cx).is_ready()
@@ -87,7 +92,7 @@ impl Request {
                 return Poll::Ready(Action::Frame(frame));
             }
         }
-        if self.datagrams_open && self.can_send && !self.fin_sent {
+        if datagram_space && self.datagrams_open && self.can_send && !self.fin_sent {
             if let Poll::Ready(packet) = self.app.datagrams.outbound.poll_recv(cx) {
                 return Poll::Ready(Action::Datagram(packet));
             }
@@ -175,11 +180,18 @@ impl Request {
                 self.deliver(Some(frame));
                 progress = true;
             } else if self.headers && self.readable {
-                let capacity = (64 * 1024).min(max + FRAME_HEADER_LEN - self.wire_in.len());
+                // A full 64 KiB payload also carries Maverick's header.
+                // Keep the negotiated cap even when a partial frame is held.
+                let capacity =
+                    (64 * 1024 + FRAME_HEADER_LEN).min(max + FRAME_HEADER_LEN - self.wire_in.len());
                 let buf = bytes::BufMut::limit(&mut self.wire_in, capacity);
                 match h3.recv_body_buf(conn, self.id, buf) {
                     Ok(0) | Err(h3::Error::Done) => self.readable = false,
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if let Some(frame) = Frame::decode_from(&mut self.wire_in, max)? {
+                            self.deliver(Some(frame));
+                        }
+                    }
                     Err(error) => return Err(error.into()),
                 }
                 progress = true;
@@ -205,5 +217,32 @@ impl Request {
                 conn.stream_capacity(self.id),
                 Err(quiche::Error::InvalidStreamState(_))
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_datagram_queue_leaves_packets_in_place_and_control_live() {
+        let (app, transport) = h3_channel::channel();
+        let mut stream = Request::new(0, transport, false);
+        let mut cx = TaskContext::from_waker(std::task::Waker::noop());
+        app.datagrams
+            .outbound
+            .try_send(Bytes::from_static(b"reply"))
+            .unwrap();
+        assert!(stream.poll_app(&mut cx, false, false).is_pending());
+        let control = Frame::new(maverick_core::FrameType::CloseFlow, 0, 1, Bytes::new());
+        app.outbound.try_send((control, true)).unwrap();
+        assert!(matches!(
+            stream.poll_app(&mut cx, false, false),
+            Poll::Ready(Action::Frame(Some((_, true))))
+        ));
+        assert!(
+            matches!(stream.poll_app(&mut cx, false, true),Poll::Ready(Action::Datagram(Some(bytes))) if bytes.as_ref()==b"reply")
+        );
+        assert!(stream.poll_app(&mut cx, false, true).is_pending());
     }
 }

@@ -12,6 +12,37 @@ use tokio::sync::{mpsc, watch};
 pub use crate::frame::MAX_NATIVE_UDP_PAYLOAD;
 pub const DATAGRAM_QUEUE: usize = 64;
 
+/// Back-to-back reads fit in four 16,320-byte datagrams including
+/// framing on large paths. If the socket had to wait, allow a complete
+/// 64 KiB write to arrive without a second read for a tiny tail. Never
+/// delay a ready read or exceed the caller's frame and shaping limits.
+pub async fn read_tcp_frame<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut bytes::BytesMut,
+    flow_id: u64,
+    limit: usize,
+) -> std::io::Result<Frame> {
+    use std::future::{poll_fn, Future};
+    use std::pin::pin;
+    use tokio::io::AsyncReadExt;
+
+    let full = limit.min(64 * 1024);
+    buf.reserve(full);
+    let mut chunk = full.min(65_000);
+    let count = poll_fn(|cx| {
+        let mut dst = bytes::BufMut::limit(&mut *buf, chunk);
+        chunk = full;
+        pin!(reader.read_buf(&mut dst)).poll(cx)
+    })
+    .await?;
+    let kind = if count == 0 {
+        FrameType::TcpFin
+    } else {
+        FrameType::TcpData
+    };
+    Ok(Frame::new(kind, 0, flow_id, buf.split().freeze()))
+}
+
 pub struct DatagramChannel {
     pub outbound: mpsc::Sender<Bytes>,
     pub inbound: mpsc::Receiver<Bytes>,
@@ -156,5 +187,45 @@ pub async fn read_frame(
         if frame.frame_type != FrameType::Padding {
             return Ok(Some(frame));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn busy_reads_keep_order_and_respect_small_limits() -> std::io::Result<()> {
+        let mut buf = bytes::BytesMut::new();
+        let source = vec![7; 64 * 1024];
+        let mut input = source.as_slice();
+        let first = read_tcp_frame(&mut input, &mut buf, 3, 65536).await?;
+        assert_eq!(first.frame_type, FrameType::TcpData);
+        assert_eq!(first.flow_id, 3);
+        assert_eq!(first.payload.len(), 65_000);
+        let next = read_tcp_frame(&mut input, &mut buf, 3, 256).await?;
+        assert_eq!(next.payload.len(), 256);
+        let tail = read_tcp_frame(&mut input, &mut buf, 3, 65536).await?;
+        assert_eq!(tail.payload.len(), 280);
+        assert_eq!([first.payload, next.payload, tail.payload].concat(), source);
+        let fin = read_tcp_frame(&mut input, &mut buf, 3, 65536).await?;
+        assert_eq!(fin.frame_type, FrameType::TcpFin);
+        assert!(fin.payload.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_waiting_reader_accepts_one_full_write() -> std::io::Result<()> {
+        let mut buf = bytes::BytesMut::new();
+        let (mut write, mut read) = tokio::io::duplex(65536);
+        let data = vec![9; 65536];
+        // Start the read on an empty socket, before the writer runs.
+        let (frame, ()) = tokio::try_join!(biased;
+            read_tcp_frame(&mut read,&mut buf,3,65536),
+            write.write_all(&data)
+        )?;
+        assert_eq!(frame.payload.as_ref(), data);
+        Ok(())
     }
 }

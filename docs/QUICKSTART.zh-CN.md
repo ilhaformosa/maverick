@@ -4,24 +4,25 @@
 
 Maverick 仍是实验性隐私代理。这里的自检、导入和离线检查都不能证明真实网络可用，也不能证明匿名性。
 
-想了解本轮修复、实际速度和还没验证的部分，请看[1.4.0 核心传输优化与验证](CORE_TRANSPORT_1_4.zh-CN.md) 和[前四阶段本机验证记录](LOCAL_RESULTS.zh-CN.md)。
+想了解本轮修复、实际速度和还没验证的部分，请看[1.5.0 传输性能与资源效率](TRANSPORT_1_5.zh-CN.md) 和[前四阶段本机验证记录](LOCAL_RESULTS.zh-CN.md)。
 
 ## 先认清手上的版本
 
 | 手上的程序 | 可用范围 |
 |---|---|
+| [1.5.0](releases/v1.5.0.md) | 沿用 1.4.0 配置。服务端可以分别观察收包排队、原生 UDP 和连接结束后的 QUIC 统计 |
 | [1.4.0 正式版](releases/v1.4.0.md) | H3 可以让多个 TCP 和 UDP 目标共用加密连接，保留预发布版的配置交接和诊断功能 |
 | 已发布的 1.3.3 | H2、H3、自动选择、受保护 H2、私有 YAML、旧版链接和本机自检 |
 | [1.4.0-beta.1 预发布版](releases/v1.4.0-beta.1.md) | 新增精简模板、便携链接与二维码、隐私范围说明和连接报告，改进传输和 UDP 启动排队 |
 | 仅支持 H2 的源码构建 | 生成配置时加 `--h2`，跳过需要 H3 的命令 |
 
-下文以 1.4.0 正式版为例。请使用新目录，保留原有程序和配套配置。旧版无法读取新增的 `advanced.h3_pool_size`，一般不需要手动添加。
+下文以 1.5.0 为例。请使用新目录，保留原有程序和配套配置。1.4.0 以前的正式版无法读取 `advanced.h3_pool_size`，一般不需要手动添加。
 
-1.4.0 发布前的升级和回退测试覆盖 1.2.0 至 1.2.8、1.3.0 至 1.3.3。测试通过只说明相应组合经过验证，不代表这 13 个版本都会继续收到修复。回退时请使用当初配套保存的程序和私有配置。
+1.5.0 发布前需要检查与 1.2.0 至 1.2.8、1.3.0 至 1.3.3 和 1.4.0 的升级和回退。测试通过只说明相应组合经过验证，不代表这 14 个版本都会继续收到修复。回退时请使用当初配套保存的程序和私有配置。
 
 ## 第一次下载正式版
 
-在 [GitHub Releases](https://github.com/ilhaformosa/maverick/releases) 找到 `v1.4.0`，展开 Assets。按下表选择文件名中间的系统标记。把同一平台的 `.tar.gz` 安装包、`.tar.gz.sha256` 校验文件和 `.cdx.json` 软件成分清单放进一个新目录。跳过 Source code 源码包。
+在 [GitHub Releases](https://github.com/ilhaformosa/maverick/releases) 选择 `v1.5.0` 并展开 Assets。请以发布页实际提供的正式版为准。按下表选择文件名中间的系统标记。把同一平台的 `.tar.gz` 安装包、`.tar.gz.sha256` 校验文件和 `.cdx.json` 软件成分清单放进一个新目录。跳过 Source code 源码包。
 
 | 电脑 | 文件名中的系统标记 |
 |---|---|
@@ -37,7 +38,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.4.0-pilot-$target"
+  base="maverick-1.5.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -48,22 +49,22 @@ else
 fi
 ```
 
-对照发布页上三个文件各自的 SHA-256 摘要。每一行开头的 64 位字符都必须与对应文件一致。缺文件、看不到摘要或结果不符时，请先停下。匹配表示文件与发布页一致，不能独立证明发布者身份。若另有可信且含有 [1.4.0 摘要清单](releases/v1.4.0.manifest)的源码仓库，还可[检查包结构和依赖清单](DEPLOYMENT.md#check-downloaded-files-before-extraction)。
+对照发布页上三个文件各自的 SHA-256 摘要。每一行开头的 64 位字符都必须与对应文件一致。缺文件、看不到摘要或结果不符时，请先停下。匹配表示文件与发布页一致，不能独立证明发布者身份。发布后会单独记录下载摘要。若另有可信且含有对应版本摘要清单的源码仓库，还可[检查包结构和依赖清单](DEPLOYMENT.md#check-downloaded-files-before-extraction)。
 
 确认一致后，在同一个终端解压到新目录。若有报错或系统阻止运行，请停在这一步，保留原安装和系统安全设置。
 
 ```sh
-mkdir -m 700 maverick-1.4.0 &&
-tar -xzf "$base.tar.gz" -C maverick-1.4.0 &&
-cd maverick-1.4.0/maverick-pilot &&
+mkdir -m 700 maverick-1.5.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.5.0 &&
+cd maverick-1.5.0/maverick-pilot &&
 ./maverick version
 ```
 
-第一行应显示 `maverick 1.4.0`。继续使用这个终端。
+第一行应显示 `maverick 1.5.0`。继续使用这个终端。
 
 ## 第一步，在本机验证程序
 
-已有可信的 1.4.0 程序时，在程序所在目录打开终端，执行下面这行。
+已有可信的 1.5.0 程序时，在程序所在目录打开终端，执行下面这行。
 
 ```sh
 cli="$PWD/maverick"
@@ -121,7 +122,7 @@ cd "$HOME/maverick-practice" &&
 
 ## 第三步，练习交接和恢复
 
-两边都使用 1.4.0 时，可以在刚才的练习目录里完成一次交接。导出产生一份链接和一份私有凭据。先模拟导入，确认通过后再写文件。
+两边都使用 1.5.0 时，可以在刚才的练习目录里完成一次交接。导出产生一份链接和一份私有凭据。先模拟导入，确认通过后再写文件。
 
 ```sh
 "$cli" config-uri export --portable --client client.generated.yaml \
@@ -138,7 +139,7 @@ cd "$HOME/maverick-practice" &&
 - 需要二维码时，将导出命令中的 `--output transfer.uri` 换成 `--qr`，同时换一个新的凭据文件名。请用可信的本地工具扫码，不要上传给在线解码网站。
 - 自定义证书信任文件需要单独交付。已修改本地监听、超时、连接上限、凭据轮换等高级设置时，保留原始私有 YAML。详见[便携交接规则](../CONFIG.md#portable-client-handoff)。
 
-预览旧版 v1 链接时，1.4.0 会隐藏凭据编号、密钥和证书指纹。服务器地址和路径仍会显示，请勿公开预览截图。
+预览旧版 v1 链接时，1.5.0 会隐藏凭据编号、密钥和证书指纹。服务器地址和路径仍会显示，请勿公开预览截图。
 
 ## 怎样记录首次试用
 

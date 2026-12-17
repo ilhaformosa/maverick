@@ -13,6 +13,7 @@ use maverick_core::config::{parse_auth_epoch, select_client_credential_at_unix};
 use maverick_core::frame::{Frame, FrameType, DEFAULT_MAX_FRAME_SIZE, MAX_NEGOTIATED_FRAME_SIZE};
 use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame};
 use maverick_core::padding::{RuntimeBatcher, RuntimeCoverTraffic, RuntimePadding};
+use maverick_core::relay_activity::RelayActivity;
 use maverick_core::{ClientConfig, SecretString};
 use std::future::poll_fn;
 use tokio::time::timeout;
@@ -59,7 +60,7 @@ pub(crate) struct H2Sender<'a> {
     max_frame_size: usize,
     stall_timeout: Duration,
     lease: Option<&'a crate::connection_manager::H2ConnectionLease>,
-    activity: Option<&'a tokio::sync::watch::Sender<()>>,
+    activity: Option<&'a RelayActivity>,
 }
 
 pub(crate) struct H2Receiver<'a> {
@@ -77,7 +78,7 @@ impl H2ClientTunnel {
 
     pub(crate) fn split<'a>(
         &'a mut self,
-        activity: Option<&'a tokio::sync::watch::Sender<()>>,
+        activity: Option<&'a RelayActivity>,
     ) -> (H2Sender<'a>, H2Receiver<'a>) {
         (
             H2Sender {
@@ -138,7 +139,7 @@ impl H2Sender<'_> {
     pub(crate) async fn send_batch(&mut self, frames: Vec<Frame>, end_stream: bool) -> Result<()> {
         let result = async {
             if let Some(activity) = self.activity {
-                activity.send_replace(());
+                activity.mark();
             }
             let last = frames.len().saturating_sub(1);
             for (index, frame) in frames.into_iter().enumerate() {
@@ -700,7 +701,7 @@ async fn send_h2_frame(
     max_frame_size: usize,
     end_stream: bool,
     stall_timeout: Duration,
-    activity: Option<&tokio::sync::watch::Sender<()>>,
+    activity: Option<&RelayActivity>,
 ) -> Result<()> {
     send_h2_bytes_with_capacity(
         stream,
@@ -733,7 +734,7 @@ async fn send_h2_bytes_with_capacity(
     mut bytes: Bytes,
     end_stream: bool,
     stall_timeout: Duration,
-    activity: Option<&tokio::sync::watch::Sender<()>>,
+    activity: Option<&RelayActivity>,
 ) -> Result<()> {
     if bytes.is_empty() {
         stream.send_data(bytes, end_stream)?;
@@ -752,7 +753,7 @@ async fn send_h2_bytes_with_capacity(
         let chunk = bytes.split_to(chunk_len);
         stream.send_data(chunk, end_stream && bytes.is_empty())?;
         if let Some(activity) = activity {
-            activity.send_replace(());
+            activity.mark();
         }
     }
     Ok(())
@@ -773,7 +774,15 @@ async fn read_next_h2_frame(tunnel: &mut H2Receiver<'_>) -> Result<Option<Frame>
                     .recv_stream
                     .flow_control()
                     .release_capacity(consumed)?;
-                tunnel.recv_buf.extend_from_slice(&bytes);
+                if let Some(frame) = maverick_core::grpc::receive_grpc_data(
+                    tunnel.recv_buf,
+                    bytes,
+                    tunnel.max_frame_size,
+                )? {
+                    if frame.frame_type != FrameType::Padding {
+                        return Ok(Some(frame));
+                    }
+                }
             }
             Some(Err(err)) => return Err(err.into()),
             None => return Ok(None),

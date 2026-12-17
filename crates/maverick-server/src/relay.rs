@@ -760,7 +760,13 @@ async fn read_next_frame_impl(
                     capture.extend_from_slice(&bytes);
                 }
                 stream.flow_control().release_capacity(consumed)?;
-                buf.extend_from_slice(&bytes);
+                if let Some(frame) =
+                    maverick_core::grpc::receive_grpc_data(buf, bytes, max_frame_size)?
+                {
+                    if frame.frame_type != FrameType::Padding {
+                        return Ok(Some(frame));
+                    }
+                }
             }
             Some(Err(err)) => return Err(err.into()),
             None => return Ok(None),

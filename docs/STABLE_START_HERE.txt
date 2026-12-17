@@ -1,4 +1,4 @@
-Maverick 1.4.0
+Maverick 1.5.0
 
 This stable release supports Apple Silicon macOS and Linux x86_64.
 Maverick remains experimental. Qualification used local loopback. Real
@@ -9,7 +9,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.4.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.5.0 Git tag from a trusted checkout.
 Checksums detect changes. They do not establish the publisher's identity.
 
 Open a terminal in the extracted maverick-pilot folder and run the block.
@@ -91,12 +91,15 @@ its streams. Active requests are never moved or replayed on another carrier.
 Review counts and timings before sharing. Keep normal logs and private
 configuration files local. See docs/QUICKSTART.zh-CN.md for a Chinese guide.
 
+For an H3 server with local metrics enabled, compare the queue peak,
+packet drops and native datagram drops. The finished connection counters
+update when a driver exits. Check actual replies at the application too.
+
 5. Roll back
 
-Save both 1.3.3 executables with their original private YAML before upgrading.
+Save both 1.4.0 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
-and rename it into place. For rollback restore the saved programs and YAML
-together. Restart and check a fresh TCP response and UDP reply. Version 1.3.3
-cannot import portable v2 links. Remove the new diagnostic flags from any
-saved commands. Older clients also reject an explicit h3_pool_size.
+and rename it into place. Restore both programs and their saved YAML together
+for rollback. Restart and check a fresh TCP response and UDP reply. The
+additional server counters in 1.5.0 are absent after rollback.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

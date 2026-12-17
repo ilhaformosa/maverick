@@ -203,7 +203,10 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
         .configure()
         .context("configure browser TLS connector")?;
     connect_config.set_enable_ech_grease(true);
-    let buffered = tokio::io::BufReader::with_capacity(64 * 1024, tcp);
+    // BoringSSL can write several TLS records for one H2 DATA frame.
+    // Coalesce ready records up to a full frame plus overhead. H2 flushes
+    // the transport even for a short request, without waiting for a timer.
+    let buffered = tokio::io::BufStream::with_capacity(64 * 1024, 68 * 1024, tcp);
     let tls = tokio_boring::connect(connect_config, &config.server.server_name, buffered)
         .await
         .context(OpenFailure::Tls)

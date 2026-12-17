@@ -38,6 +38,7 @@ async fn perturbed_datagrams(
 ) -> Result<[usize; 3]> {
     let mut client = None;
     let mut injected = [0; 3];
+    prepare_quic_relay(&socket)?;
     let mut packet = [0; 65_536];
     loop {
         tokio::select! {

@@ -104,7 +104,8 @@ async fn native_udp_drops_lost_packets_and_survives_packet_reordering() -> Resul
         let relay = tokio::spawn(async move {
             let mut peer = None;
             let mut held = None;
-            let mut buffer = [0; 8193];
+            prepare_quic_relay(&socket)?;
+            let mut buffer = [0; PROBE_BUFFER];
             loop {
                 tokio::select! {
                     _ = &mut stopped => break,

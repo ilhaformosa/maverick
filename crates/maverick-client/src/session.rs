@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use maverick_core::frame::{ErrorCode, Frame, FrameType, OpenTcpPayload};
 use maverick_core::padding::RuntimeBatcher;
+use maverick_core::relay_activity::RelayActivity;
 use maverick_core::ClientConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -332,7 +333,7 @@ pub(crate) async fn read_tcp_batch<R: AsyncRead + Unpin>(
     chunk: usize,
     batcher: &mut RuntimeBatcher,
     flow_id: u64,
-    activity: &tokio::sync::watch::Sender<()>,
+    activity: &RelayActivity,
 ) -> Result<(Vec<Frame>, bool)> {
     let mut deadline = None;
     loop {
@@ -351,7 +352,7 @@ pub(crate) async fn read_tcp_batch<R: AsyncRead + Unpin>(
             let mut dst = bytes::BufMut::limit(&mut *bytes, chunk);
             read.read_buf(&mut dst).await?
         };
-        activity.send_replace(());
+        activity.mark();
         let frame = if n == 0 {
             Frame::new(FrameType::TcpFin, 0, flow_id, Bytes::new())
         } else {
@@ -378,7 +379,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let (mut local_read, mut local_write) = tokio::io::split(local);
-    let (activity, mut progress) = tokio::sync::watch::channel(());
+    let activity = RelayActivity::default();
     let chunk_size = tunnel.tcp_read_size();
     let mut batcher = std::mem::replace(&mut tunnel.batcher, RuntimeBatcher::disabled());
     let (mut sender, mut receiver) = tunnel.split(Some(&activity));
@@ -393,7 +394,7 @@ where
                         ) => read?,
                         reset = sender.wait_for_reset() => return reset,
                     };
-                    activity.send_replace(());
+                    activity.mark();
                     sender.send_tcp_message(data, count == 0).await?;
                     if count == 0 {
                         return Ok::<_, anyhow::Error>(());
@@ -417,7 +418,7 @@ where
                 let Some(frame) = receiver.read_next_frame().await? else {
                     return Ok::<_, anyhow::Error>(Some((RelayClose::Graceful, false)));
                 };
-                activity.send_replace(());
+                activity.mark();
                 if frame.flow_id != FLOW_ID {
                     continue;
                 }
@@ -466,21 +467,7 @@ where
                 }
             }
         };
-        tokio::pin!(relay);
-        loop {
-            tokio::select! {
-                // Preserve a per-write/send stall error if its deadline and the
-                // overall idle deadline become ready together.
-                biased;
-                result = &mut relay => break result,
-                changed = timeout(idle, progress.changed()) => {
-                    match changed {
-                        Ok(changed) => changed?,
-                        Err(_) => break Err(TcpIdleTimeout.into()),
-                    }
-                }
-            }
-        }
+        activity.run(idle, relay).await.ok_or(TcpIdleTimeout)?
     };
     let (close, finish_response) = completion?;
     if finish_response {
@@ -542,7 +529,7 @@ async fn write_all_with_idle_progress<W>(
     writer: &mut W,
     mut bytes: &[u8],
     idle_timeout: Duration,
-    activity: Option<&tokio::sync::watch::Sender<()>>,
+    activity: Option<&RelayActivity>,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -556,7 +543,7 @@ where
         }
         bytes = &bytes[written..];
         if let Some(activity) = activity {
-            activity.send_replace(());
+            activity.mark();
         }
     }
     Ok(())
@@ -591,7 +578,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tcp_batch_collects_until_the_first_deadline() -> Result<()> {
         let (mut app, mut read) = tokio::io::duplex(128);
-        let (activity, _) = tokio::sync::watch::channel(());
+        let activity = RelayActivity::default();
         let mut batcher = upload_batcher(512);
         app.write_all(b"first").await?;
         let started = tokio::time::Instant::now();
@@ -617,9 +604,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn progress_renews_idle_time_without_a_separate_wakeup() {
+        let activity = RelayActivity::default();
+        let start = tokio::time::Instant::now();
+        let result = activity
+            .run(Duration::from_secs(1), async {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                activity.mark();
+                activity.mark();
+                std::future::pending::<()>().await
+            })
+            .await;
+        assert_eq!(result, None);
+        assert!(
+            (Duration::from_millis(1800)..Duration::from_millis(1810)).contains(&start.elapsed())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_result_wins_at_idle_deadline() {
+        let activity = RelayActivity::default();
+        let idle = Duration::from_secs(1);
+        let result = activity
+            .run(idle, async {
+                tokio::time::sleep(idle).await;
+                "write stalled"
+            })
+            .await;
+        assert_eq!(result, Some("write stalled"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn tcp_batch_flushes_at_cap_and_before_fin_without_sleeping() -> Result<()> {
         let (mut app, mut read) = tokio::io::duplex(128);
-        let (activity, _) = tokio::sync::watch::channel(());
+        let activity = RelayActivity::default();
         // Two headers plus six bytes. A four-byte read must leave two bytes
         // for the next batch instead of overfilling this one.
         let mut batcher = upload_batcher(34);

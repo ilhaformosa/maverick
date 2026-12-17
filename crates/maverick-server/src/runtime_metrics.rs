@@ -21,6 +21,8 @@ pub(crate) struct ServerRuntimeMetrics {
     h2_stream_resets: AtomicU64,
     h2_send_stalls: AtomicU64,
     pub(crate) h3_packet_queue_drops: Arc<AtomicU64>,
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) quic: Arc<maverick_quiche::TransportCounters>,
     pub(crate) active_flows: AtomicU64,
     pub(crate) flow_limit_rejections: AtomicU64,
     pub(crate) active_connections: AtomicU64,
@@ -157,6 +159,29 @@ impl ServerRuntimeMetrics {
 
     pub(crate) fn json_snapshot(&self) -> String {
         let target_latency_fields = self.target_latency_json_fields();
+        #[cfg(not(feature = "experimental-h3"))]
+        let quic_fields = "";
+        #[cfg(feature = "experimental-h3")]
+        let quic_fields = format!(
+            concat!(
+                "\"h3_packet_queue_peak\":{},",
+                "\"h3_finished_received_packets\":{},",
+                "\"h3_finished_sent_packets\":{},",
+                "\"h3_finished_lost_packets\":{},",
+                "\"h3_finished_stream_retransmitted_bytes\":{},",
+                "\"h3_inbound_datagram_drops\":{},",
+                "\"h3_outbound_datagram_drops\":{},",
+                "\"h3_outbound_datagram_waits\":{},"
+            ),
+            self.quic.peak_queued.load(Ordering::Relaxed),
+            self.quic.received.load(Ordering::Relaxed),
+            self.quic.sent.load(Ordering::Relaxed),
+            self.quic.lost.load(Ordering::Relaxed),
+            self.quic.retransmitted_bytes.load(Ordering::Relaxed),
+            self.quic.inbound_datagram_drops.load(Ordering::Relaxed),
+            self.quic.outbound_datagram_drops.load(Ordering::Relaxed),
+            self.quic.outbound_datagram_waits.load(Ordering::Relaxed),
+        );
         format!(
             concat!(
                 "{{",
@@ -170,7 +195,7 @@ impl ServerRuntimeMetrics {
                 "\"target_resolution_failures\":{},",
                 "\"target_connect_timeouts\":{},",
                 "\"target_connect_failures\":{},",
-                "{}",
+                "{}{}",
                 "\"h2_stream_resets\":{},",
                 "\"h2_send_stalls\":{},",
                 "\"h3_packet_queue_drops\":{},",
@@ -200,6 +225,7 @@ impl ServerRuntimeMetrics {
             self.target_connect_timeouts.load(Ordering::Relaxed),
             self.target_connect_failures.load(Ordering::Relaxed),
             target_latency_fields,
+            quic_fields,
             self.h2_stream_resets.load(Ordering::Relaxed),
             self.h2_send_stalls.load(Ordering::Relaxed),
             self.h3_packet_queue_drops.load(Ordering::Relaxed),
@@ -238,6 +264,11 @@ mod tests {
         metrics.target_connect_timeouts.store(3, Ordering::Relaxed);
         metrics.target_connect_failures.store(4, Ordering::Relaxed);
         metrics.h3_packet_queue_drops.store(5, Ordering::Relaxed);
+        #[cfg(feature = "experimental-h3")]
+        metrics
+            .quic
+            .inbound_datagram_drops
+            .store(7, Ordering::Relaxed);
         metrics
             .target_resolution_latency
             .record(Duration::from_millis(25));
@@ -260,6 +291,8 @@ mod tests {
         assert!(snapshot.contains("\"target_connect_duration_ms_sum\":10001"));
         assert!(snapshot.contains("\"target_connect_duration_ms_le_10000\":0"));
         assert!(snapshot.contains("\"target_connect_duration_ms_le_inf\":1"));
+        #[cfg(feature = "experimental-h3")]
+        assert!(snapshot.contains("\"h3_inbound_datagram_drops\":7"));
         for field in snapshot
             .trim()
             .trim_start_matches('{')

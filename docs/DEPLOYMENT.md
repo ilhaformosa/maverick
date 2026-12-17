@@ -27,7 +27,7 @@ offline verifier. This example uses a sibling downloads directory.
 ```
 
 Use a trusted checkout containing the manifest for the exact version.
-For 1.5.0 this is `docs/releases/v1.5.0.manifest`. Manifests
+For 1.5.0 use [the 1.5.0 manifest](releases/v1.5.0.manifest). Manifests
 are added after publication and are absent at the release tag itself.
 The verifier supports Apple Silicon macOS and Linux x86_64. It requires Bash, Git, jq, tar, gzip, file, strings and a SHA-256
 tool. Linux packages also require GNU `readelf` or `greadelf`. The command

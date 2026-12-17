@@ -200,6 +200,23 @@ clock. The original macOS failure was in four QUIC relay tests whose
 forwarding sockets could not send a full probe. The five cases in that
 suite all passed after the fixture correction.
 
+### Native 1.5.0 release measurements
+
+The [first main run for the tag](https://github.com/ilhaformosa/maverick/actions/runs/50088615740)
+compared both installed archives against 1.4.0. With the default Linux
+H3 settings all nine direction checkpoints showed zero local queue and
+kernel drops. In the same job, explicitly setting two workers per side
+produced 71 queue drops and no socket drops. Repetition matters.
+
+In the additional saturated duplex workload, the default Linux build
+returned 999/1,000 UDP messages with one client and 1,000/1,000 with
+four. The one-client case lost request number 100 before it reached
+the target. The four-client case returned more replies than the old
+build (945), while the dispatch count rose from 146 to 349 and kernel
+drops rose from 33 to 77. Both macOS cases delivered every UDP reply.
+No field conditions were tested. The [full results](TRANSPORT_1_5.zh-CN.md)
+include CPU, throughput, latency and regressions by transfer direction.
+
 ## Stable 1.4.0 measurements
 
 The full-feature CLI was built locally in release mode on Apple Silicon

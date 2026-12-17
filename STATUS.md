@@ -6,7 +6,7 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Maverick 1.5.0 qualification
+## Maverick 1.5.0
 
 **Temporary validation limit, effective 2026-12-12.** Routine endurance
 work has one hour in total. Every verification task must finish within
@@ -17,27 +17,31 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-The 1.5.0 candidate targets transfer efficiency and native transport
-diagnostics. Keep unauthenticated, stalled and slow streams isolated.
-Compare release binaries under the same load, including the client and
-server separately. Track [local measurements](docs/LOCAL_VALIDATION.md#transport-efficiency-in-150)
-and the [seven-part review](docs/TRANSPORT_1_5.zh-CN.md). Automatic
-selection, per-request authentication and the native UDP payload limit
-are unchanged. The owner approved delivery to main and publication of
-a qualified stable milestone. No deployment or host changes are in scope.
+[1.5.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.5.0)
+was published as Stable and Latest from `a80a672`. The
+[qualified main run](https://github.com/ilhaformosa/maverick/actions/runs/50088615740)
+passed all 420 historical cases on each platform. The
+[tag run](https://github.com/ilhaformosa/maverick/actions/runs/50093202547)
+verified all four locks at RustSec `79da0be`. The six public files matched
+the original builds byte for byte. The locked runtime inventories retained
+the same third-party components and dependencies as 1.4.0. The one-commit
+approval was retired. Use the [unsigned manifest](docs/releases/v1.5.0.manifest)
+with the [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
-Local 256 MiB download medians reached 18.29 Gbit/s on H2 and 13.34 on H3.
-Compared with same-day 1.4.0 measurements, H2 upload and H3 in both
-directions improved. H2 download changed little. Low-rate CPU remains
-above the targets. The pressure tests measure UDP receipt and the Linux
-kernel drop counters separately. A zero dispatch count alone cannot
-establish delivery.
+See the [seven-part review](docs/TRANSPORT_1_5.zh-CN.md) and
+[local measurements](docs/LOCAL_VALIDATION.md#transport-efficiency-in-150).
+H3 bulk speed and H2 upload improved locally. H2 download changed little.
+Both sustained low-rate CPU targets remain unmet. The dedicated Linux
+H3 CLI uses up to two workers, with explicit settings taking precedence.
+Default Linux bulk checks reported zero kernel and dispatch drops. Mixed
+saturation still overflowed both queues and one of 1,000 UDP requests
+failed to reach the target in the one-client release trial. The four-client
+release trial delivered all replies on both platforms. The normal three-
+minute mixed runs delivered all 540,000 replies before the native follow-up.
 
-The first merged candidate (`788f4bb`) exposed Linux kernel drops under
-simultaneous uncapped transfers. The [Linux follow-up](docs/LOCAL_VALIDATION.md#linux-kernel-queues)
-bounds each send turn, services incoming data between bursts and uses up
-to two workers for dedicated H3 when available. Publication still requires
-exact-revision native checks.
+Maverick is experimental. Real networks, separate devices and multi-day
+endurance are outside routine qualification. The release does not authorize
+deployment or host network changes. Phase five remains on hold.
 
 ## Maverick 1.4.0
 

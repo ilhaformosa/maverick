@@ -622,15 +622,29 @@ async fn handle_tcp(
             && !state.config.advanced.tls_terminating_fronting_enabled(),
     )?;
     let protected_outer = state.config.advanced.end_to_end;
-    serve_h2(
-        tls,
+    // A DATA frame can cause a TLS flush every 16 KiB. Let the connection
+    // hand off one bounded batch of ready frames. The other direction and
+    // the writer stay in the same task, including during cancellation.
+    let idle = Duration::from_secs(state.config.advanced.idle_timeout_secs);
+    // Allow one write plus TLS overhead without enlarging the records.
+    let mut tls = tls;
+    tls.get_mut()
+        .1
+        .set_buffer_limit(Some(relay::H2_WRITE_BATCH + 4096));
+    let (read, write) = tokio::io::split(tls);
+    // Use only one direction of the pair. Dropping the H2 endpoint on
+    // idle expiry must wake the reader even without an explicit shutdown.
+    let (source, sink) = tokio::io::duplex(relay::H2_WRITE_BATCH);
+    let connection = serve_h2(
+        tokio::io::join(maverick_core::h2_io::H2ReadBudget::server(read), sink),
         peer,
         state,
         pre_auth_permit,
         channel_binding,
         protected_outer,
-    )
-    .await
+    );
+    tokio::try_join!(connection, relay::forward_h2_writes(source, write, idle))?;
+    Ok(())
 }
 
 fn serve_h2<T>(
@@ -659,7 +673,10 @@ where
                 .max_local_error_reset_streams(Some(
                     state.config.advanced.h2_max_local_error_reset_streams as usize,
                 ))
-                .max_frame_size(64 * 1024)
+                .max_frame_size(maverick_core::grpc::H2_TCP_MESSAGE as u32)
+                // Keep six ordinary responses below h2's 400 KiB default.
+                // Avoid granting just a small part of a seventh message.
+                .max_send_buffer_size(6 * maverick_core::grpc::H2_RESPONSE_MESSAGE)
                 .initial_window_size(4 * 1024 * 1024)
                 .initial_connection_window_size(8 * 1024 * 1024)
                 .handshake(tls),

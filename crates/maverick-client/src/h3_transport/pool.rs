@@ -6,13 +6,14 @@ use crate::ClientTunnelPool;
 use anyhow::{ensure, Context, Result};
 use maverick_core::{auth::TlsChannelBinding, h3_channel::FrameChannel};
 use maverick_quiche::Requester;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
 
 const DEFAULT_POOL_SIZE: u8 = 1;
 
 pub(crate) struct Pool {
+    pub(crate) counters: Arc<maverick_quiche::TransportCounters>,
     // Serialize creation and stream assignment, never per-stream authentication
     // or application data. The caller's absolute deadline includes waiting.
     gate: tokio::sync::Mutex<()>,
@@ -28,6 +29,7 @@ struct Checkout {
 impl Pool {
     pub(crate) fn new() -> Self {
         Self {
+            counters: Arc::default(),
             gate: tokio::sync::Mutex::new(()),
             entries: Mutex::new(Some(Vec::new())),
         }
@@ -96,7 +98,13 @@ impl Pool {
             };
             connection
         } else {
-            super::connect(config).await?
+            super::connect_with_budget(
+                config,
+                &config.server.address,
+                Duration::from_millis(config.advanced.connect_timeout_ms),
+                Some(&self.counters),
+            )
+            .await?
         };
         owner.stats.counters().h3_connections += 1;
         let mut state = self.entries();

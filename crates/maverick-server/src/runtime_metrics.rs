@@ -23,6 +23,14 @@ pub(crate) struct ServerRuntimeMetrics {
     pub(crate) h3_packet_queue_drops: Arc<AtomicU64>,
     #[cfg(feature = "experimental-h3")]
     pub(crate) quic: Arc<maverick_quiche::TransportCounters>,
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) h3_to_target: AtomicU64,
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) h3_from_target: AtomicU64,
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) h3_reply_wait_us: AtomicU64,
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) h3_reply_wait_max_us: AtomicU64,
     pub(crate) active_flows: AtomicU64,
     pub(crate) flow_limit_rejections: AtomicU64,
     pub(crate) active_connections: AtomicU64,
@@ -164,6 +172,15 @@ impl ServerRuntimeMetrics {
         #[cfg(feature = "experimental-h3")]
         let quic_fields = format!(
             concat!(
+                "\"h3_finished_datagrams_sent\":{},",
+                "\"h3_finished_datagrams_received\":{},",
+                "\"h3_finished_datagrams_lost\":{},",
+                "\"h3_finished_datagrams_evicted\":{},",
+                "\"h3_finished_datagrams_unread\":{},",
+                "\"h3_to_target\":{},",
+                "\"h3_from_target\":{},",
+                "\"h3_reply_wait_us\":{},",
+                "\"h3_reply_wait_max_us\":{},",
                 "\"h3_packet_queue_peak\":{},",
                 "\"h3_finished_received_packets\":{},",
                 "\"h3_finished_sent_packets\":{},",
@@ -173,6 +190,15 @@ impl ServerRuntimeMetrics {
                 "\"h3_outbound_datagram_drops\":{},",
                 "\"h3_outbound_datagram_waits\":{},"
             ),
+            self.quic.datagrams_sent.load(Ordering::Relaxed),
+            self.quic.datagrams_received.load(Ordering::Relaxed),
+            self.quic.datagrams_lost.load(Ordering::Relaxed),
+            self.quic.datagrams_evicted.load(Ordering::Relaxed),
+            self.quic.datagrams_unread.load(Ordering::Relaxed),
+            self.h3_to_target.load(Ordering::Relaxed),
+            self.h3_from_target.load(Ordering::Relaxed),
+            self.h3_reply_wait_us.load(Ordering::Relaxed),
+            self.h3_reply_wait_max_us.load(Ordering::Relaxed),
             self.quic.peak_queued.load(Ordering::Relaxed),
             self.quic.received.load(Ordering::Relaxed),
             self.quic.sent.load(Ordering::Relaxed),
@@ -265,10 +291,18 @@ mod tests {
         metrics.target_connect_failures.store(4, Ordering::Relaxed);
         metrics.h3_packet_queue_drops.store(5, Ordering::Relaxed);
         #[cfg(feature = "experimental-h3")]
-        metrics
-            .quic
-            .inbound_datagram_drops
-            .store(7, Ordering::Relaxed);
+        {
+            metrics
+                .quic
+                .inbound_datagram_drops
+                .store(7, Ordering::Relaxed);
+            metrics.quic.datagrams_received.store(53, Ordering::Relaxed);
+            metrics.quic.datagrams_unread.store(2, Ordering::Relaxed);
+            metrics.quic.datagrams_evicted.store(3, Ordering::Relaxed);
+            metrics.h3_to_target.store(41, Ordering::Relaxed);
+            metrics.h3_from_target.store(40, Ordering::Relaxed);
+            metrics.h3_reply_wait_max_us.store(920, Ordering::Relaxed);
+        }
         metrics
             .target_resolution_latency
             .record(Duration::from_millis(25));
@@ -292,7 +326,15 @@ mod tests {
         assert!(snapshot.contains("\"target_connect_duration_ms_le_10000\":0"));
         assert!(snapshot.contains("\"target_connect_duration_ms_le_inf\":1"));
         #[cfg(feature = "experimental-h3")]
-        assert!(snapshot.contains("\"h3_inbound_datagram_drops\":7"));
+        {
+            assert!(snapshot.contains("\"h3_inbound_datagram_drops\":7,"));
+            assert!(snapshot.contains("\"h3_finished_datagrams_received\":53,"));
+            assert!(snapshot.contains("\"h3_finished_datagrams_unread\":2,"));
+            assert!(snapshot.contains("\"h3_finished_datagrams_evicted\":3,"));
+            assert!(snapshot.contains("\"h3_to_target\":41,"));
+            assert!(snapshot.contains("\"h3_from_target\":40,"));
+            assert!(snapshot.contains("\"h3_reply_wait_max_us\":920,"));
+        }
         for field in snapshot
             .trim()
             .trim_start_matches('{')

@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::time::{interval, sleep, sleep_until, Instant as Deadline, MissedTickBehavior};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -256,12 +257,47 @@ async fn snapshot(
     Ok(())
 }
 
+// Equal byte counts can produce very different work when individual timers
+// drift apart. Observe write starts without changing the send schedule.
+#[derive(Default)]
+struct Pacing {
+    writes: AtomicU64,
+    groups: AtomicU64,
+    late: AtomicU64,
+    last_us: AtomicU64,
+}
+
+impl Pacing {
+    fn observe(&self, elapsed: Duration, late: Duration) {
+        let us = elapsed.as_micros() as u64 + 1;
+        let previous = self.last_us.fetch_max(us, Ordering::Relaxed);
+        if previous == 0 || us.saturating_sub(previous) > 1_500 {
+            self.groups.fetch_add(1, Ordering::Relaxed);
+        }
+        if late > Duration::from_millis(5) {
+            self.late.fetch_add(1, Ordering::Relaxed);
+        }
+        self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn report(&self, route: LoadRoute, cycle: usize, start: Instant, short_flows: usize) {
+        println!(
+            "pacing {}",
+            json!({"carrier":route.label(), "cycle":cycle, "seconds":start.elapsed().as_secs_f64(),
+                "writes":self.writes.load(Ordering::Relaxed), "groups":self.groups.load(Ordering::Relaxed),
+                "over_5ms":self.late.load(Ordering::Relaxed), "short_flows":short_flows})
+        );
+    }
+}
+
 async fn paced_transfer(
     stream: TcpStream,
     end: Deadline,
     send_byte: u8,
     receive_byte: u8,
     block_bytes: usize,
+    start: Instant,
+    pacing: &Pacing,
 ) -> Result<(u64, u64)> {
     let (mut reader, mut writer) = stream.into_split();
     let send = async {
@@ -270,10 +306,12 @@ async fn paced_transfer(
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut sent = 0;
         while Deadline::now() < end {
-            ticks.tick().await;
-            if Deadline::now() >= end {
+            let due = ticks.tick().await;
+            let now = Deadline::now();
+            if now >= end {
                 break;
             }
+            pacing.observe(start.elapsed(), now.saturating_duration_since(due));
             writer.write_all(&bytes).await?;
             sent += bytes.len() as u64;
         }
@@ -359,11 +397,13 @@ async fn exercise(
         let load_started = Instant::now();
         let end = Deadline::now() + Duration::from_secs(seconds);
         let mut long = tokio::task::JoinSet::new();
+        let pacing = Arc::new(Pacing::default());
         for (local, origin) in pairs {
+            let pacing = Arc::clone(&pacing);
             long.spawn(async move {
                 let (local, origin) = tokio::try_join!(
-                    paced_transfer(local, end, 0x35, 0x6a, block_bytes),
-                    paced_transfer(origin, end, 0x6a, 0x35, block_bytes)
+                    paced_transfer(local, end, 0x35, 0x6a, block_bytes, load_started, &pacing),
+                    paced_transfer(origin, end, 0x6a, 0x35, block_bytes, load_started, &pacing)
                 )?;
                 ensure!(
                     local.0 == origin.1 && local.1 == origin.0,
@@ -394,6 +434,7 @@ async fn exercise(
                     short_flows += 4;
                 }
                 _ = samples.tick() => {
+                    pacing.report(route, cycle, load_started, short_flows);
                     snapshot(route, &format!("load-{cycle}"), started, &server, Some(&client), address, resources).await?;
                 }
             }
@@ -407,6 +448,7 @@ async fn exercise(
         .await
         .context("long-flow completion timed out")??;
         let transfer_seconds = load_started.elapsed().as_secs_f64();
+        pacing.report(route, cycle, load_started, short_flows);
         cancelled_local_flow(proxy).await?;
         interrupt_flows(proxy, 4).await?;
         flow_batch(proxy, &target, 8, 64 * 1024).await?;
@@ -637,6 +679,17 @@ async fn long_running_carrier_resources() -> Result<()> {
     })
     .await
     .context("long resource measurement timed out")?
+}
+
+#[test]
+fn pacing_counts_groups_and_late_ticks_without_rewinding() {
+    let pacing = Pacing::default();
+    for (us, late_ms) in [(0, 0), (1_500, 5), (1_200, 6), (3_000, 0), (4_501, 9)] {
+        pacing.observe(Duration::from_micros(us), Duration::from_millis(late_ms));
+    }
+    assert_eq!(pacing.writes.load(Ordering::Relaxed), 5);
+    assert_eq!(pacing.groups.load(Ordering::Relaxed), 2);
+    assert_eq!(pacing.late.load(Ordering::Relaxed), 2);
 }
 
 #[test]

@@ -137,6 +137,14 @@ pub struct ConnectionSnapshot {
     pub h3_unavailable: u64,
     pub h3_cooldown_skips: u64,
     pub h3_udp_unsupported: u64,
+    /// QUIC DATAGRAM totals from completed drivers, independent of SOCKS delivery.
+    pub h3_datagrams_sent: u64,
+    pub h3_datagrams_received: u64,
+    pub h3_datagrams_lost: u64,
+    pub h3_datagrams_evicted: u64,
+    pub h3_datagrams_unread: u64,
+    pub h3_inbound_datagram_drops: u64,
+    pub h3_outbound_datagram_drops: u64,
     pub socks_udp: SocksUdpSnapshot,
 }
 
@@ -239,6 +247,17 @@ impl<S: AsyncRead + Unpin> AsyncRead for FirstReply<S> {
     }
 }
 
+impl<S> FirstReply<S> {
+    fn observe(&mut self, result: Poll<std::io::Result<usize>>) -> Poll<std::io::Result<usize>> {
+        if let Poll::Ready(Ok(1..)) = result {
+            if let Some(stats) = self.pending.take() {
+                stats.counters().tcp_with_reply += 1;
+            }
+        }
+        result
+    }
+}
+
 impl<S: AsyncWrite + Unpin> AsyncWrite for FirstReply<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -246,12 +265,18 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for FirstReply<S> {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let result = Pin::new(&mut self.stream).poll_write(cx, buf);
-        if let Poll::Ready(Ok(1..)) = result {
-            if let Some(stats) = self.pending.take() {
-                stats.counters().tcp_with_reply += 1;
-            }
-        }
-        result
+        self.observe(result)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        let result = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+        self.observe(result)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
@@ -264,6 +289,27 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for FirstReply<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn first_reply_counts_only_the_first_positive_vectored_write() -> std::io::Result<()> {
+        use std::io::IoSlice;
+        use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+        let counts = Arc::new(Observations::default());
+        let (local, mut peer) = duplex(5);
+        let mut stream = counts.observe_reply(local);
+        assert!(stream.is_write_vectored());
+        assert_eq!(stream.write_vectored(&[IoSlice::new(&[])]).await?, 0);
+        assert_eq!(counts.counters().tcp_with_reply, 0);
+        let parts = [IoSlice::new(b"hi"), IoSlice::new(b"1234")];
+        assert_eq!(stream.write_vectored(&parts).await?, 5);
+        let mut buf = [0; 5];
+        peer.read_exact(&mut buf).await?;
+        assert_eq!(&buf, b"hi123");
+        assert_eq!(counts.counters().tcp_with_reply, 1);
+        stream.write_all(b"4").await?;
+        assert_eq!(counts.counters().tcp_with_reply, 1);
+        Ok(())
+    }
 
     #[test]
     fn failures_use_only_typed_causes_and_remote_codes() {

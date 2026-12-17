@@ -95,6 +95,14 @@ SOCKS packet and the first target reply can wait briefly for path
 discovery. A small path can still exclude a full 1200-byte payload.
 There is no fragmentation or reassembly.
 
+On fast paths the H3 driver temporarily limits large stream writes while
+it waits for acknowledgments. It can take up to eight ready native
+datagrams in one turn without waiting to fill the batch. Each still uses
+its own HTTP datagram. Compare [both endpoint reports](../CONFIG.md#local-connection-report)
+after the connection ends, including the counters for unread and evicted
+datagrams. The [pressure tests](TRANSPORT_1_6.zh-CN.md) also count replies
+delivered to the application.
+
 SOCKS UDP owns a bounded set of fixed-target children. Each child keeps one
 connected target socket and its existing user-flow permit; extra local children
 also consume the existing client flow budget. Closing the SOCKS control channel

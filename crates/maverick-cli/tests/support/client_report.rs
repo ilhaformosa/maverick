@@ -131,6 +131,14 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
                     && udp["session_queue_full"] == 0
             );
             ensure!(udp["target_replies"] == 1 && udp["delivered_to_socket"] == 1);
+            let datagrams = &report["h3_datagrams"];
+            ensure!(datagrams["datagrams_sent"] == if h3 { 2 } else { 0 });
+            ensure!(datagrams["datagrams_received"] == u64::from(h3));
+            ensure!(datagrams["datagrams_unread"] == 0 && datagrams["datagrams_evicted"] == 0);
+            ensure!(
+                datagrams["inbound_datagram_drops"] == 0
+                    && datagrams["outbound_datagram_drops"] == 0
+            );
             ensure!(udp["last_first_reply_ms"].is_number());
             if !h3 {
                 ensure!(report["automatic_selection"]["h3_unavailable"] == 1);

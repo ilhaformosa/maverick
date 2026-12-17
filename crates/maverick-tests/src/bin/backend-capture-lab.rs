@@ -3,6 +3,9 @@ use std::process::ExitCode;
 use maverick_tests::backend_capture::{current_main_preflight, PreflightState};
 
 #[cfg(feature = "quiche-candidate")]
+type LoopbackConnection = quiche::Connection;
+
+#[cfg(feature = "quiche-candidate")]
 #[path = "backend-capture-lab/quiche_loopback.rs"]
 mod quiche_loopback;
 

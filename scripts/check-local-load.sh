@@ -51,4 +51,26 @@ for cycle in 1 2 3; do
     resilience::new_connections_after_client_suspension_and_remote_idle_expiry
 done
 check idle 190 mixed_load::idle_and_reconnect
+# Compare the same load boundaries on every run. Keep host details and
+# process samples in the private logs, out of the short review summary.
+bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$out/summary.json"
+  def cpu: .client.cpu_seconds + .server.cpu_seconds;
+  def hundredths: . * 100 | round / 100;
+  [inputs | capture("(?:^| )(?:soak|pacing|mixed_load) (?<row>[{].*[}])$").row | fromjson]
+  | group_by(.configured // .carrier)
+  | map(
+      (map(select(.phase == "baseline"))[0]) as $start
+      | (map(select(.phase == "drained-0"))[0]) as $end
+      | (map(select(.recovery == "passed"))[0]) as $load
+      | (map(select(.writes != null))[-1]) as $ticks
+      | (map(select(.configured != null))[0]) as $udp
+      | {
+          carrier: $load.carrier, seconds: $load.load_seconds, short_flows: $load.short_flows,
+          cpu_ms_per_mib: ((($end|cpu) - ($start|cpu)) * 1000 / ($load.long_bytes / 1048576) | hundredths),
+          peak_rss_mib: (map(select(.client != null) | .client.rss_kib + .server.rss_kib) | max / 1024 | hundredths),
+          writes: $ticks.writes, groups: $ticks.groups, late_over_5ms: $ticks.over_5ms,
+          load_queue_drops: $end.h3_packet_queue_drops,
+          mixed_udp: ($udp | {carrier, sent, target_received, app_received, queue_full, h3_packet_queue_drops})
+        })
+JQ
 echo "Local acceptance passed in ${SECONDS}s"

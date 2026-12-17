@@ -34,8 +34,30 @@ fn decode(packet: &[u8]) -> Option<(u64, usize)> {
     (quarter < 1 << 60).then_some((quarter << 2, len))
 }
 
-pub(super) fn send(
-    conn: &mut quiche::Connection,
+// The driver has already selected a live, enabled association. Take
+// only ready packets and check control, capacity and fairness between
+// bursts. Keep each payload as its own HTTP datagram.
+pub(super) fn send_ready(
+    conn: &mut crate::Transport,
+    stream: &mut Request,
+    first: &[u8],
+    counters: Option<&TransportCounters>,
+) -> Result<()> {
+    send(conn, stream, first, counters)?;
+    for _ in 1..8 {
+        if conn.is_dgram_send_queue_full() || !stream.app.outbound.is_empty() {
+            break;
+        }
+        let Ok(packet) = stream.app.datagrams.outbound.try_recv() else {
+            break;
+        };
+        send(conn, stream, &packet, counters)?;
+    }
+    Ok(())
+}
+
+fn send(
+    conn: &mut crate::Transport,
     stream: &Request,
     packet: &[u8],
     counters: Option<&TransportCounters>,
@@ -60,9 +82,10 @@ pub(super) fn send(
 
 pub(super) fn update(
     streams: &mut [Request],
-    conn: &mut quiche::Connection,
+    conn: &mut crate::Transport,
     h3: &h3::Connection,
     validated: usize,
+    extracted: &mut usize,
     counters: Option<&TransportCounters>,
 ) -> Result<()> {
     if h3.dgram_enabled_by_peer(conn) {
@@ -87,6 +110,7 @@ pub(super) fn update(
             Err(quiche::Error::Done) => break,
             Err(error) => return Err(error.into()),
         };
+        *extracted = extracted.saturating_add(1);
         let Some((id, offset)) = decode(&packet) else {
             let _ = conn.close(true, H3_DATAGRAM_ERROR, b"");
             bail!("invalid HTTP datagram stream ID");

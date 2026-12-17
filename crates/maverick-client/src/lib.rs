@@ -182,7 +182,23 @@ pub struct ClientHandle {
 impl ClientHandle {
     /// Cumulative observations since this client started, without private endpoints.
     pub fn connection_snapshot(&self) -> diagnostics::ConnectionSnapshot {
-        *self.tunnel_pool.stats.counters()
+        let snapshot = *self.tunnel_pool.stats.counters();
+        #[cfg(feature = "experimental-h3")]
+        let snapshot = {
+            use std::sync::atomic::Ordering::Relaxed;
+            let c = &self.tunnel_pool.h3.counters;
+            diagnostics::ConnectionSnapshot {
+                h3_datagrams_sent: c.datagrams_sent.load(Relaxed),
+                h3_datagrams_received: c.datagrams_received.load(Relaxed),
+                h3_datagrams_lost: c.datagrams_lost.load(Relaxed),
+                h3_datagrams_evicted: c.datagrams_evicted.load(Relaxed),
+                h3_datagrams_unread: c.datagrams_unread.load(Relaxed),
+                h3_inbound_datagram_drops: c.inbound_datagram_drops.load(Relaxed),
+                h3_outbound_datagram_drops: c.outbound_datagram_drops.load(Relaxed),
+                ..snapshot
+            }
+        };
+        snapshot
     }
 
     pub fn h2_connection_pool_snapshot(&self) -> H2ConnectionPoolSnapshot {
@@ -253,7 +269,7 @@ impl ClientHandle {
             None => Ok(()),
         };
         let mut join_result = self.tunnel_pool.stop_listeners().await;
-        for join in self.joins {
+        for join in self.joins.drain(..) {
             let result = match join.await {
                 Ok(result) => result,
                 Err(err) => Err(anyhow::Error::from(err)),
@@ -273,8 +289,7 @@ impl ClientHandle {
         #[cfg(feature = "tun-runtime")]
         connector_result?;
         join_result?;
-        let snapshot = *self.tunnel_pool.stats.counters();
-        Ok(snapshot)
+        Ok(self.connection_snapshot())
     }
 }
 

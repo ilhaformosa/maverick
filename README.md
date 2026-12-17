@@ -1,6 +1,6 @@
 # Maverick
 
-[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [本轮结果与限制](docs/TRANSPORT_1_5.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
+[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [本轮结果与限制](docs/TRANSPORT_1_6.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
 
 Maverick is an experimental Rust privacy proxy for TCP and UDP. The project
 makes no production-readiness, anonymity, censorship-resistance or
@@ -9,12 +9,11 @@ browser-equivalence claim.
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
 for your platform from [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
 Use the release marked Latest with its matching tag and installation guide.
-[Download 1.5.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.5.0)
-and see its [release notes](docs/releases/v1.5.0.md) and
-[unsigned download manifest](docs/releases/v1.5.0.manifest).
+[1.6.0 release notes](docs/releases/v1.6.0.md) describe the new H3 scheduling
+and how to compare UDP totals on both ends of a connection.
 H3 can reuse one encrypted connection for multiple TCP and UDP targets.
 Each request still authenticates and passes its own target and capacity checks.
-See [transport measurements](docs/LOCAL_VALIDATION.md#transport-efficiency-in-150)
+See [transport measurements](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
 and [earlier local results](docs/LOCAL_RESULTS.zh-CN.md) for methods and limits.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
@@ -31,7 +30,8 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 
 | Source | What you can rely on |
 |---|---|
-| `v1.5.0` | Follow [START_HERE.txt](docs/STABLE_START_HERE.txt) and keep your previous private YAML for rollback. |
+| `v1.6.0` | Follow [START_HERE.txt](docs/STABLE_START_HERE.txt) and keep your previous private YAML for rollback. |
+| `v1.5.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.5.0.txt) and [1.5.0 release notes](docs/releases/v1.5.0.md). |
 | `v1.4.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.4.0.txt) and [1.4.0 release notes](docs/releases/v1.4.0.md). |
 | `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
 | Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt). Check the revision as well as the version when comparing a local build with an archive. |

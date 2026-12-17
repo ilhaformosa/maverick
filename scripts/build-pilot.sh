@@ -228,9 +228,9 @@ elif [[ "$version" == 1.3.2 ]]; then
   install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.2.txt "$output_dir/START_HERE.txt"
 elif [[ "$version" == 1.3.3 ]]; then
   install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.3.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.4.0 ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.4.0.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.5.0 ]]; then
+elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 ]]; then
+  install -m 0644 "crates/maverick-tests/fixtures/release/START_HERE.$version.txt" "$output_dir/START_HERE.txt"
+elif [[ "$version" == 1.6.0 ]]; then
   install -m 0644 docs/STABLE_START_HERE.txt "$output_dir/START_HERE.txt"
 elif [[ "$version" == 1.4.0-beta.1 ]]; then
   install -m 0644 docs/releases/v1.4.0-beta.1-START_HERE.txt "$output_dir/START_HERE.txt"

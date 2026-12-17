@@ -5,6 +5,11 @@ use crate::frame::{Frame, FRAME_HEADER_LEN};
 
 const GRPC_MESSAGE_HEADER_LEN: usize = 5;
 
+/// The DATA payload must fit both the TCP read and its two wire headers.
+/// This affects HTTP/2 receive framing only. Maverick payload limits remain
+/// independently checked before encoding and after reassembly.
+pub const H2_TCP_MESSAGE: usize = 64 * 1024 + FRAME_HEADER_LEN + GRPC_MESSAGE_HEADER_LEN;
+
 /// Leave room for both headers in four default 16 KiB HTTP/2 DATA frames.
 /// Shaping and throttling retain their original scheduling granularity.
 pub fn tcp_read_size(max_frame_size: usize, paced: bool) -> usize {
@@ -16,12 +21,13 @@ pub fn tcp_read_size(max_frame_size: usize, paced: bool) -> usize {
     max_frame_size.min(limit)
 }
 
-// Include the nine-byte HTTP/2 header in a 16 KiB TLS record. Otherwise
-// each full DATA frame at the default peer limit can spill a few bytes
-// into a second record. Preserve one target read for four frames.
+// With the usual peer limits an upload fits in one DATA frame. A browser
+// response needs four. Count each nine-byte header in the 64 KiB write.
+pub const H2_REQUEST_READ: usize = 64 * 1024 - 9 - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN;
 pub const H2_RESPONSE_PART: usize = 16 * 1024 - 9;
+pub const H2_RESPONSE_MESSAGE: usize = 4 * H2_RESPONSE_PART;
 pub const H2_RESPONSE_READ: usize =
-    4 * H2_RESPONSE_PART - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN;
+    H2_RESPONSE_MESSAGE - FRAME_HEADER_LEN - GRPC_MESSAGE_HEADER_LEN;
 
 pub fn encode_grpc_message(message: Bytes) -> Bytes {
     let mut out = BytesMut::with_capacity(GRPC_MESSAGE_HEADER_LEN + message.len());
@@ -50,16 +56,38 @@ pub async fn read_tcp_message<R: tokio::io::AsyncRead + Unpin>(
     flow_id: u64,
     limit: usize,
 ) -> Result<(Bytes, usize)> {
+    read_tcp_block(reader, scratch, flow_id, limit, limit).await
+}
+
+/// Preserve the full-speed DATA alignment on an immediately ready socket.
+/// After waiting for input, leave room for a whole 64 KiB application write
+/// instead of issuing a second read and frame for just its tail.
+#[cfg(feature = "h2-io")]
+pub async fn read_tcp_block<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    scratch: &mut BytesMut,
+    flow_id: u64,
+    first: usize,
+    limit: usize,
+) -> Result<(Bytes, usize)> {
     use crate::frame::FrameType;
+    use std::future::{poll_fn, Future};
+    use std::pin::pin;
     use tokio::io::AsyncReadExt;
     const PREFIX: usize = GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN;
-    if limit == 0 || limit > 64 * 1024 {
+    if first == 0 || first > limit || limit > 64 * 1024 {
         return Err(Error::MalformedFrame("invalid TCP read limit"));
     }
     scratch.clear();
     scratch.reserve(PREFIX + limit);
     scratch.resize(PREFIX, 0);
-    let n = reader.read_buf(&mut (&mut *scratch).limit(limit)).await?;
+    let mut cap = first;
+    let n = poll_fn(|cx| {
+        let mut dst = (&mut *scratch).limit(cap);
+        cap = limit;
+        pin!(reader.read_buf(&mut dst)).poll(cx)
+    })
+    .await?;
     let kind = if n == 0 {
         FrameType::TcpFin
     } else {
@@ -138,7 +166,7 @@ pub fn receive_grpc_data(
             // A full ordinary response spans four DATA frames. Avoid
             // repeatedly growing the buffer on the second and third part.
             if data.len() >= H2_RESPONSE_PART && data.len() < n {
-                buf.reserve(n.min(64 * 1024));
+                buf.reserve(n.min(H2_TCP_MESSAGE));
             }
         }
     }
@@ -146,10 +174,158 @@ pub fn receive_grpc_data(
     decode_grpc_frame_from(buf, max_frame_size)
 }
 
+/// Combine at most four complete messages when the local socket supports
+/// writev. Never wait for a future frame or write through a control message.
+#[cfg(feature = "h2-io")]
+pub struct TcpWriteBatch {
+    parts: [Bytes; 4],
+    count: usize,
+}
+
+#[cfg(feature = "h2-io")]
+impl TcpWriteBatch {
+    pub fn collect<E>(
+        first: Frame,
+        combine: bool,
+        mut ready: impl FnMut() -> Option<std::result::Result<Option<Frame>, E>>,
+        deferred: &mut Option<std::result::Result<Option<Frame>, E>>,
+    ) -> Self {
+        use crate::frame::FrameType;
+        let mut parts = [const { Bytes::new() }; 4];
+        parts[0] = first.payload;
+        let mut count = 1;
+        if combine && (16 * 1024..=64 * 1024).contains(&parts[0].len()) {
+            while count < parts.len() {
+                let Some(next) = ready() else { break };
+                match next {
+                    Ok(Some(frame))
+                        if frame.frame_type == FrameType::TcpData
+                            && frame.flow_id == first.flow_id
+                            && (1..=64 * 1024).contains(&frame.payload.len()) =>
+                    {
+                        parts[count] = frame.payload;
+                        count += 1;
+                    }
+                    other => {
+                        *deferred = Some(other);
+                        break;
+                    }
+                }
+            }
+        }
+        Self { parts, count }
+    }
+
+    pub async fn write_all(
+        &self,
+        writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+        idle: std::time::Duration,
+        timeout_message: &'static str,
+        activity: Option<&crate::relay_activity::RelayActivity>,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind, IoSlice};
+        use tokio::io::AsyncWriteExt;
+        if self.parts[0].is_empty() {
+            return Ok(());
+        }
+        let mut slices = self.parts.each_ref().map(|p| IoSlice::new(p));
+        let mut remaining = &mut slices[..self.count];
+        while !remaining.is_empty() {
+            let n = tokio::time::timeout(idle, async {
+                if remaining.len() == 1 {
+                    writer.write(&remaining[0]).await
+                } else {
+                    writer.write_vectored(remaining).await
+                }
+            })
+            .await
+            .map_err(|_| Error::new(ErrorKind::TimedOut, timeout_message))??;
+            if n == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            IoSlice::advance_slices(&mut remaining, n);
+            if let Some(activity) = activity {
+                activity.mark();
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame::FrameType;
+
+    #[cfg(feature = "h2-io")]
+    #[tokio::test]
+    async fn ready_batch_limits_read_ahead_and_preserves_partial_write_order() -> std::io::Result<()>
+    {
+        use tokio::io::{duplex, AsyncReadExt};
+        use tokio::time::Duration;
+
+        let data = |byte| Frame::new(FrameType::TcpData, 0, 7, vec![byte; 16 * 1024]);
+        let mut frames = (2..=5).map(data);
+        let mut deferred = None;
+        let batch = TcpWriteBatch::collect(
+            data(1),
+            true,
+            || Some(Ok::<_, ()>(frames.next())),
+            &mut deferred,
+        );
+        assert_eq!(batch.count, 4);
+        assert!(deferred.is_none());
+        assert_eq!(frames.next(), Some(data(5)));
+
+        // The first write ends in the second slice. Subsequent writes
+        // cross different boundaries as the small reader makes room.
+        let (mut writer, mut reader) = duplex(16 * 1024 + 1);
+        let mut received = vec![0; 64 * 1024];
+        tokio::try_join!(
+            batch.write_all(&mut writer, Duration::from_secs(2), "stalled", None),
+            reader.read_exact(&mut received),
+        )?;
+        for (i, block) in received.chunks(16 * 1024).enumerate() {
+            assert!(block.iter().all(|b| *b == i as u8 + 1));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[test]
+    fn batch_stops_at_flow_changes_control_eof_and_errors() {
+        let data = || Frame::new(FrameType::TcpData, 0, 1, vec![0; 16 * 1024]);
+        for event in [
+            Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))),
+            Ok(Some(Frame::new(FrameType::TcpReset, 0, 1, Bytes::new()))),
+            Ok(Some(Frame::new(FrameType::TcpData, 0, 2, vec![1]))),
+            Ok(None),
+            Err("failed"),
+        ] {
+            let mut deferred = None;
+            let mut input = [Some(event.clone())].into_iter();
+            let batch =
+                TcpWriteBatch::collect(data(), true, || input.next().unwrap(), &mut deferred);
+            assert_eq!(batch.count, 1);
+            assert_eq!(deferred, Some(event));
+        }
+        let mut deferred = None;
+        let batch = TcpWriteBatch::collect::<()>(data(), true, || None, &mut deferred);
+        assert_eq!(batch.count, 1);
+        assert!(deferred.is_none());
+        for (first, combine) in [
+            (data(), false),
+            (Frame::new(FrameType::TcpData, 0, 1, vec![9]), true),
+        ] {
+            let batch = TcpWriteBatch::collect(
+                first,
+                combine,
+                || panic!("unexpected read ahead"),
+                &mut deferred,
+            );
+            assert_eq!(batch.count, 1);
+        }
+    }
 
     #[test]
     fn complete_data_keeps_payload_and_fragments_still_reassemble() {
@@ -222,6 +398,45 @@ mod tests {
             encode_grpc_frame(large, limit),
             Err(Error::FrameTooLarge { .. })
         ));
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[tokio::test]
+    async fn ready_and_waiting_reads_preserve_alignment_and_negotiated_limits() -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let full = 64 * 1024;
+        let source = (0..full).map(|i| i as u8).collect::<Vec<_>>();
+        let mut scratch = BytesMut::new();
+        for first in [
+            tcp_read_size(full, false),
+            H2_REQUEST_READ,
+            H2_RESPONSE_READ,
+        ] {
+            let mut ready = source.as_slice();
+            let (wire, n) = read_tcp_block(&mut ready, &mut scratch, 3, first, full).await?;
+            assert_eq!(n, first);
+            assert_eq!(ready, &source[first..]);
+            assert_eq!(decode_message(wire, full)?.payload, &source[..first]);
+
+            let (mut write, mut read) = tokio::io::duplex(full);
+            let ((wire, n), ()) = tokio::try_join!(biased;
+                read_tcp_block(&mut read, &mut scratch, 3, first, full),
+                async { write.write_all(&source).await?; Ok::<_, Error>(()) }
+            )?;
+            assert_eq!(n, full);
+            assert_eq!(wire.len(), H2_TCP_MESSAGE);
+            assert_eq!(decode_message(wire.clone(), full)?.payload.as_ref(), source);
+            assert!(decode_message(wire, full - 1).is_err());
+        }
+        for (first, limit) in [(0, full), (full, full - 1), (1, full + 1)] {
+            let mut ready = source.as_slice();
+            assert!(read_tcp_block(&mut ready, &mut scratch, 3, first, limit)
+                .await
+                .is_err());
+            assert_eq!(ready.len(), full);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "h2-io")]

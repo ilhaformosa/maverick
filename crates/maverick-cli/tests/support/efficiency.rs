@@ -191,7 +191,13 @@ async fn file_transfer() -> Result<()> {
             source.write_all(&block)?;
         }
         source.sync_data()?;
-        for route in [None, Some(LoadRoute::H2), Some(LoadRoute::H3)] {
+        for route in [
+            None,
+            Some(LoadRoute::H2Rustls),
+            Some(LoadRoute::H2),
+            Some(LoadRoute::H3),
+            Some(LoadRoute::Auto),
+        ] {
             let fixture = Fixture::for_transport(route.is_some_and(LoadRoute::uses_h3), 8)?;
             let mut pair = match route {
                 Some(r) => Some(soak::start_observed_pair(&fixture, r, false).await?),

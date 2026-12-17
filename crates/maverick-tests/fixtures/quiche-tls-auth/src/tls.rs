@@ -69,7 +69,7 @@ pub(crate) fn pair_with(
     Ok(pair)
 }
 
-pub(crate) fn binding(connection: &mut quiche::Connection) -> Result<TlsChannelBinding> {
+pub(crate) fn binding(connection: &mut crate::LoopbackConnection) -> Result<TlsChannelBinding> {
     let ssl: &mut SslRef = connection.as_mut();
     ensure!(
         ssl.version2() == Some(SslVersion::TLS1_3),

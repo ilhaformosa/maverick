@@ -9,8 +9,9 @@ browser-equivalence claim.
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
 for your platform from [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
 Use the release marked Latest with its matching tag and installation guide.
-The [1.5.0 release notes](docs/releases/v1.5.0.md) describe changes since
-[1.4.0](docs/releases/v1.4.0.md).
+[Download 1.5.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.5.0)
+and see its [release notes](docs/releases/v1.5.0.md) and
+[unsigned download manifest](docs/releases/v1.5.0.manifest).
 H3 can reuse one encrypted connection for multiple TCP and UDP targets.
 Each request still authenticates and passes its own target and capacity checks.
 See [transport measurements](docs/LOCAL_VALIDATION.md#transport-efficiency-in-150)
@@ -34,7 +35,7 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 | `v1.4.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.4.0.txt) and [1.4.0 release notes](docs/releases/v1.4.0.md). |
 | `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
 | Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt). Check the revision as well as the version when comparing a local build with an archive. |
-| Recovery baselines | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8, 1.3.0–1.3.3 and 1.4.0. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
+| Recovery baselines | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8, 1.3.0–1.3.3, 1.4.0 and 1.5.0. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
 
 The recovery matrix tests specific combinations. It makes no commitment
 to maintain every old version or backport future fixes. Keep the matching

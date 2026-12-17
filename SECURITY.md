@@ -139,7 +139,8 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-uses unsigned [1.4.0](docs/releases/v1.4.0.manifest),
+uses unsigned [1.5.0](docs/releases/v1.5.0.manifest),
+[1.4.0](docs/releases/v1.4.0.manifest),
 [1.3.3](docs/releases/v1.3.3.manifest) and [1.3.2](docs/releases/v1.3.2.manifest)
 records in the same format as the
 signature trial. Each set was generated from retained release downloads

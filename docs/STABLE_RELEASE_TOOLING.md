@@ -17,8 +17,10 @@ same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
 The 1.4.0 installation guide has a frozen copy in the release fixtures.
 The 1.5.0 guide has a separate digest. Keep 1.3.3 in the single-stream
-interoperability drill. The 1.5.0 candidate must also interoperate with
-1.4.0 and restore all 14 previous stable releases (420 cases per platform).
+interoperability drill. The [1.5.0 qualification](https://github.com/ilhaformosa/maverick/actions/runs/50088615740)
+passed all 420 cases per platform against the 14 previous releases. The
+[tag run](https://github.com/ilhaformosa/maverick/actions/runs/50093202547)
+published the six files in the [unsigned manifest](releases/v1.5.0.manifest).
 Native comparison output records both worker settings, server queue counts,
 application UDP receipts and small-request latency under load.
 
@@ -45,7 +47,7 @@ archive hash. Never treat a local rebuild as a published archive.
 
 The [download check](DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and the native recovery matrix share the archive digests for 1.3.2,
-1.3.3 and 1.4.0. To prepare a new record, compare all six published files to the
+1.3.3, 1.4.0 and 1.5.0. To prepare a new record, compare all six published files to the
 qualified run first. Verify the two archives and locked inventories.
 Generate the matching unsigned manifest with
 `scripts/pq-release-manifest.sh create "$version" "$commit" "$assets"`.
@@ -55,7 +57,9 @@ The 1.4.0 qualification matrix contains thirteen published baselines from
 1.2.0 to 1.2.8 and 1.3.0 to 1.3.3, thirty cases per baseline and platform.
 Subsequent checks include the [1.4.0 downloads](releases/v1.4.0.manifest)
 as the fourteenth stable baseline, giving 420 cases per platform.
-Keep the last single-stream stable peer (1.3.3) for the mixed H3 drill.
+With 1.5.0 pinned, subsequent checks cover 15 baselines (450 cases per
+platform). Keep 1.3.3 and 1.4.0 for H3 requests in both directions. The
+former supports a single stream and the latter supports multiplexing.
 Use the latest baseline for starter parity, native profiles and rollover.
 Use `scripts/test-stable-patch-interop.sh OLD_ARCHIVE NEW_ARCHIVE` for
 one local pair. The `--all-published` option downloads historical packages.

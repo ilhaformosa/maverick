@@ -5,20 +5,19 @@ Date: 2026-12-17
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## 1.5.0 performance work
+## After 1.5.0
 
-Keep the [one-hour total limit](STATUS.md) for each verification. Complete
-the [transport efficiency work](docs/TRANSPORT_1_5.zh-CN.md) in this order.
+Use the [seven-part performance review](docs/TRANSPORT_1_5.zh-CN.md)
+as the baseline. Keep the automatic carrier decision unchanged. Future
+transport work should compare delivered UDP and small-request latency
+under saturation alongside kernel and application drops, verify sustained
+CPU on the same host, and measure the single-stream direct gap separately
+from real file I/O. The 85% comparison remains a research goal.
 
-1. Separate process, direction and write-size effects in local measurements.
-2. Measure Linux worker combinations, queue pressure and application delivery.
-3. Trace the sustained H2 cost on both endpoints.
-4. Reduce H3 scheduling, frame handling and server packet overhead.
-5. Reduce H2 read allocations and copies while preserving flow control.
-6. Check constrained paths, real file I/O, recovery, mixed loads and cleanup.
-7. Apply the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
-   on the reviewed main revision. Keep automatic selection and the
-   experimental status. Long-term product work remains on hold.
+Retain both [native package gates](docs/STABLE_RELEASE_TOOLING.md),
+the exact-revision scan and all 15 pinned baselines after publication.
+Follow the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
+Do not start the long-term product phase or field work without discussion.
 
 ## 1.4.0 and continuing constraints
 

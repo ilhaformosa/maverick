@@ -1,9 +1,26 @@
 # Maverick Roadmap
 
-Date: 2026-12-17
+Date: 2026-12-18
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
+
+## 1.6.0 qualification
+
+1. Compare the [revised transfers](docs/TRANSPORT_1_6.zh-CN.md)
+   against the 1.5.0 binaries. Check short requests and UDP delivery
+   during saturation, alongside the single-stream and file results.
+2. Check all variants and run the [combined local acceptance](docs/LOCAL_VALIDATION.md#combined-local-acceptance).
+   Keep the one-hour total limit per verification.
+3. Review the exact PR and main scans and the native package gates.
+   Inspect each platform's actual datagram counts and delays even when
+   all tests pass. Keep the 15 published recovery baselines.
+4. Follow the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+   for the qualified main revision. Verify the six published files before
+   adding the new manifest and extending the recovery matrix.
+
+Leave the automatic selection policy and the long-term product phase
+unchanged. Separate devices and field trials remain outside routine checks.
 
 ## After 1.5.0
 

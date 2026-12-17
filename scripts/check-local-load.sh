@@ -53,7 +53,7 @@ done
 check idle 190 mixed_load::idle_and_reconnect
 # Compare the same load boundaries on every run. Keep host details and
 # process samples in the private logs, out of the short review summary.
-bounded 10 jq -Rn '
+bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$out/summary.json"
   def cpu: .client.cpu_seconds + .server.cpu_seconds;
   def hundredths: . * 100 | round / 100;
   [inputs | capture("(?:^| )(?:soak|pacing|mixed_load) (?<row>[{].*[}])$").row | fromjson]
@@ -72,5 +72,5 @@ bounded 10 jq -Rn '
           load_queue_drops: $end.h3_packet_queue_drops,
           mixed_udp: ($udp | {carrier, sent, target_received, app_received, queue_full, h3_packet_queue_drops})
         })
-' "$out/load.log" "$out/mixed.log" | tee "$out/summary.json"
+JQ
 echo "Local acceptance passed in ${SECONDS}s"

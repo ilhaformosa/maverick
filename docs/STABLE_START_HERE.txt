@@ -1,4 +1,4 @@
-Maverick 1.5.0
+Maverick 1.6.0
 
 This stable release supports Apple Silicon macOS and Linux x86_64.
 Maverick remains experimental. Qualification used local loopback. Real
@@ -9,7 +9,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.5.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.6.0 Git tag from a trusted checkout.
 Checksums detect changes. They do not establish the publisher's identity.
 
 Open a terminal in the extracted maverick-pilot folder and run the block.
@@ -85,21 +85,22 @@ fresh report filename for every run.
 
 Stop the client with Control-C to write the report. Opening the local
 listener, remote admission and an actual target reply are different events.
-The report separates local UDP queue and carrier drops. Check h3_pool for
+Compare h3_datagrams with the SOCKS UDP totals. Check h3_pool for
 outer connections and reused streams. A dropped connection interrupts all
 its streams. Active requests are never moved or replayed on another carrier.
 Review counts and timings before sharing. Keep normal logs and private
 configuration files local. See docs/QUICKSTART.zh-CN.md for a Chinese guide.
 
 For an H3 server with local metrics enabled, compare the queue peak,
-packet drops and native datagram drops. The finished connection counters
-update when a driver exits. Check actual replies at the application too.
+packet drops and native datagram drops. A full queue can delay delivery.
+Compare both endpoints after the connection closes, when QUIC totals
+include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Save both 1.4.0 executables and their original private YAML before upgrading.
+Save both 1.5.0 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
 and rename it into place. Restore both programs and their saved YAML together
 for rollback. Restart and check a fresh TCP response and UDP reply. The
-additional server counters in 1.5.0 are absent after rollback.
+new 1.6.0 diagnostics are unavailable in 1.5.0.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

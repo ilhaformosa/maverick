@@ -9,6 +9,8 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+For 1.6.0 see [transport efficiency](#transport-efficiency-in-160) and the
+[Chinese report](TRANSPORT_1_6.zh-CN.md).
 For 1.5.0 see [transport efficiency](#transport-efficiency-in-150) and the
 [Chinese report](TRANSPORT_1_5.zh-CN.md). For 1.4.0 see [measurements](#stable-140-measurements)
 and [local acceptance](#stable-140-acceptance). The new settings replace
@@ -55,6 +57,96 @@ route. Oversized settings fail before listener startup. The delay matrix
 also has one overall deadline across all requested delays, transports
 and directions. Do not combine the example commands into an extended
 campaign. No 24–72 hour work is scheduled.
+
+## Transport efficiency in 1.6.0
+
+See the [Chinese measurements and tradeoffs](TRANSPORT_1_6.zh-CN.md).
+The control for local version comparisons is the verified 1.5.0 Apple
+Silicon executable. The candidate used the release build settings. Keep
+the two runs on the same host. Compare medians within each workload.
+The final H2 client limits a continuous read turn to approximately
+128 KiB. The server retains 512 KiB. These are scheduling thresholds,
+not peer settings. Accepted TCP frames can be written together, up to
+four without waiting for another frame. Compare short requests under
+load as well as large transfers.
+
+The [installed comparison](../crates/maverick-cli/tests/support/installed.rs)
+uses the same two executables verified by the upgrade drill. It runs at
+each native gate without an extra job. To repeat it with already verified
+executables, set `MAVERICK_BASELINE_CLI` and `MAVERICK_CANDIDATE_CLI` to
+their respective paths and run
+
+```sh
+cargo test --locked --release -p maverick-cli --no-default-features \
+  --features experimental-h3 --test h3_product -- \
+  bulk::installed::compare_packages --exact --ignored --test-threads=1 --nocapture
+```
+
+- `native_profile` measures three transfers per direction. For H2,
+  `h2_requests` compares 32 short transactions before and during a separate
+  bidirectional stream. Check `completed_in_window` before interpreting
+  the loaded 95th percentile. These later transfers are outside the CPU sample.
+- `native_pressure` preserves the earlier 512 MiB H3 workload.
+  `native_window` adds 1.4 seconds of bidirectional traffic with 1,000
+  numbered UDP requests per client. Check the number offered during
+  saturation, requests seen at the target, actual replies and delay for
+  each client. A reply over 100 ms is counted separately. An unanswered
+  request may have failed in either direction. Do not add missing uploads
+  to unanswered requests.
+- Compare the H3 transport counters after the connection closes. Linux
+  socket counters distinguish client SOCKS, client QUIC, server QUIC and
+  target sockets while those sockets are open. Missing counters are unknown.
+  Machine-wide macOS UDP counters can also include unrelated traffic.
+
+Ordinary mixed load requires all replies and no local queue overflow.
+Saturation reports a result even if some UDP replies are missing. The
+[combined local acceptance](#combined-local-acceptance) includes recovery
+and writes an aggregate review alongside the raw evidence. Keep the
+one-hour total limit for each complete validation, including preparation
+and cleanup.
+
+### Combined results with the 1.6.0 source build
+
+The full product, rustls, H3 and quiche candidate checks passed in
+13 minutes 17 seconds including the initial ShellCheck finding and the
+corrected run. A quoted jq program looked like a shell variable that
+would never expand. The summary now reads the program from a quoted
+here document. Replay against the earlier evidence reproduced its CPU
+and delivery totals.
+
+The release-mode load verified 35,232,153,600 bytes on the long streams
+and 6,720 short requests. CPU includes setup, short requests, cancellation
+and recovery from the baseline sample to the drained sample, divided by
+verified long-flow MiB. Resident memory is the maximum simultaneous sum
+across the two processes. The last column compares CPU seconds over the
+first and last complete 150-second intervals of the load samples.
+Each interval includes 600 new short requests.
+
+| Mode | Seconds | CPU ms/MiB | Peak MiB | Idle MiB | CPU first and last |
+|---|---:|---:|---:|---:|---:|
+| H3 | 720 | 6.22 | 46.11 | 46.00 | 13.45 → 19.21 |
+| Automatic | 600 | 5.37 | 47.97 | 47.83 | 13.48 → 17.74 |
+| H2 | 360 | 3.81 | 39.98 | 39.78 | 10.77 → 11.85 |
+
+Automatic used H3 for all 2,430 admissions. Every mode drained, released
+the held target on client exit and could reconnect. Descriptor counts
+held steady in the active samples after the first 30 seconds. The test
+recorded write starts more than 1.5 ms apart as separate groups.
+For H3 these grew from about 22 to 73 groups per second across the
+two intervals, with similar byte counts. These records help interpret
+changes in work per byte. They cannot isolate CPU frequency or background
+load. The historical 1.5.0 long run used an earlier candidate. Use
+interleaved package comparisons to judge relative changes.
+
+The three 180-second mixed runs delivered 180,000 UDP replies each
+and 4,359 TCP replies in total. Ingress and session queue overflows
+and server packet queue drops were zero. All three recovery cycles
+passed. After the simulated blackout the existing flow delivered the
+expected bytes in 117, 124 and 215 ms respectively.
+The idle application checks passed before and after 120 seconds.
+Build, load, mixed traffic, recovery and cleanup took 42 minutes
+28 seconds on a single clock. The one-hour limit applies to the
+whole run. These checks exercised loopback only.
 
 ## Transport efficiency in 1.5.0
 

@@ -69,10 +69,17 @@ pub async fn read_tcp_message<R: tokio::io::AsyncRead + Unpin>(
     header.put_u8(0);
     header.put_u32((FRAME_HEADER_LEN + n) as u32);
     Frame::put_header(&mut header, kind, 0, flow_id, n);
-    Ok((std::mem::take(scratch).freeze(), n))
+    // The tail of a 64 KiB write can be just a few bytes. Let it own
+    // a small allocation and reuse the large read buffer on the next poll.
+    let wire = if n < 1024 {
+        Bytes::copy_from_slice(scratch)
+    } else {
+        std::mem::take(scratch).freeze()
+    };
+    Ok((wire, n))
 }
 
-pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Result<Option<Frame>> {
+fn message_size(buf: &[u8], max_frame_size: usize) -> Result<Option<usize>> {
     if buf.len() < GRPC_MESSAGE_HEADER_LEN {
         return Ok(None);
     }
@@ -90,27 +97,102 @@ pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Resu
             max: max_message_len,
         });
     }
-    if buf.len() < GRPC_MESSAGE_HEADER_LEN + message_len {
-        return Ok(None);
-    }
+    Ok(Some(GRPC_MESSAGE_HEADER_LEN + message_len))
+}
 
-    buf.advance(GRPC_MESSAGE_HEADER_LEN);
-    let mut message = buf.split_to(message_len);
-    let frame = Frame::decode_from(&mut message, max_frame_size)?.ok_or(Error::MalformedFrame(
-        "grpc message did not contain a complete frame",
-    ))?;
-    if !message.is_empty() {
+fn decode_message(mut wire: Bytes, max_frame_size: usize) -> Result<Frame> {
+    wire.advance(GRPC_MESSAGE_HEADER_LEN);
+    let frame = Frame::decode_contiguous(&mut wire, max_frame_size)?.ok_or(
+        Error::MalformedFrame("grpc message did not contain a complete frame"),
+    )?;
+    if !wire.is_empty() {
         return Err(Error::MalformedFrame(
             "grpc message contained trailing bytes",
         ));
     }
-    Ok(Some(frame))
+    Ok(frame)
+}
+
+pub fn decode_grpc_frame_from(buf: &mut BytesMut, max_frame_size: usize) -> Result<Option<Frame>> {
+    let Some(n) = message_size(buf, max_frame_size)? else {
+        return Ok(None);
+    };
+    if buf.len() < n {
+        return Ok(None);
+    }
+    decode_message(buf.split_to(n).freeze(), max_frame_size).map(Some)
+}
+
+/// Accept one H2 DATA payload. Keep a complete message in its original storage.
+/// Fragmented or coalesced messages use the regular incremental decoder.
+pub fn receive_grpc_data(
+    buf: &mut BytesMut,
+    data: Bytes,
+    max_frame_size: usize,
+) -> Result<Option<Frame>> {
+    if buf.is_empty() {
+        if let Some(n) = message_size(&data, max_frame_size)? {
+            if n == data.len() {
+                return decode_message(data, max_frame_size).map(Some);
+            }
+            // A full ordinary response spans four DATA frames. Avoid
+            // repeatedly growing the buffer on the second and third part.
+            if data.len() >= H2_RESPONSE_PART && data.len() < n {
+                buf.reserve(n.min(64 * 1024));
+            }
+        }
+    }
+    buf.extend_from_slice(&data);
+    decode_grpc_frame_from(buf, max_frame_size)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame::FrameType;
+
+    #[test]
+    fn complete_data_keeps_payload_and_fragments_still_reassemble() {
+        let frame = Frame::new(FrameType::TcpData, 1, 97, vec![24; 128]);
+        let wire = encode_grpc_frame(frame.clone(), 128).unwrap();
+        let mut buf = BytesMut::new();
+        let decoded = receive_grpc_data(&mut buf, wire.clone(), 128)
+            .unwrap()
+            .unwrap();
+        assert_eq!(decoded, frame);
+        assert_eq!(
+            decoded.payload.as_ptr(),
+            wire[GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN..].as_ptr()
+        );
+        assert!(buf.is_empty());
+        for cut in 0..wire.len() {
+            assert!(receive_grpc_data(&mut buf, wire.slice(..cut), 128)
+                .unwrap()
+                .is_none());
+            let rest = Bytes::from([&wire[cut..], &wire].concat());
+            assert_eq!(
+                receive_grpc_data(&mut buf, rest, 128).unwrap(),
+                Some(frame.clone())
+            );
+            assert_eq!(
+                decode_grpc_frame_from(&mut buf, 128).unwrap(),
+                Some(frame.clone())
+            );
+            assert!(buf.is_empty());
+        }
+    }
+
+    #[test]
+    fn complete_data_still_checks_both_lengths_type_and_compression() {
+        let frame = Frame::new(FrameType::TcpData, 0, 1, vec![21; 64]);
+        let wire = encode_grpc_frame(frame, 64).unwrap();
+        assert!(receive_grpc_data(&mut BytesMut::new(), wire.clone(), 63).is_err());
+        for (at, byte) in [(0, 1), (5, 255), (18, 63), (18, 65)] {
+            let mut bad = wire.to_vec();
+            bad[at] = byte;
+            assert!(receive_grpc_data(&mut BytesMut::new(), bad.into(), 65).is_err());
+        }
+    }
 
     #[test]
     fn response_read_fits_four_parts_including_both_headers() {
@@ -140,6 +222,26 @@ mod tests {
             encode_grpc_frame(large, limit),
             Err(Error::FrameTooLarge { .. })
         ));
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[tokio::test]
+    async fn short_tail_does_not_hold_the_next_read_buffer() {
+        let mut scratch = BytesMut::new();
+        let mut reader = &b"tail"[..];
+        let (tail, n) = read_tcp_message(&mut reader, &mut scratch, 1, H2_RESPONSE_READ)
+            .await
+            .unwrap();
+        assert_eq!(n, 4);
+        assert!(scratch.capacity() >= H2_RESPONSE_READ);
+        let retained = scratch.as_ptr();
+        let (fin, n) = read_tcp_message(&mut reader, &mut scratch, 1, H2_RESPONSE_READ)
+            .await
+            .unwrap();
+        assert_eq!(scratch.as_ptr(), retained);
+        assert_eq!(n, 0);
+        assert!(tail.ends_with(b"tail"));
+        assert_eq!(fin.len(), GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN);
     }
 
     #[cfg(feature = "h2-io")]

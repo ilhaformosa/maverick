@@ -18,6 +18,12 @@ struct DatagramSample {
     last_missing: Option<usize>,
 }
 
+pub(super) async fn under_pressure(proxy: SocketAddr) -> Result<[usize; 3]> {
+    let count = BURST * BURSTS_PER_SECOND;
+    let sample = datagrams(proxy, count).await?;
+    Ok([count, sample.uploads, sample.replies])
+}
+
 async fn datagrams(proxy: SocketAddr, count: usize) -> Result<DatagramSample> {
     let (control, app) = socks_udp(proxy).await?;
     let destination = UdpSocket::bind("127.0.0.1:0").await?;

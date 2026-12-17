@@ -121,10 +121,19 @@ impl Frame {
     }
 
     pub fn decode_from(buf: &mut BytesMut, max_frame_size: usize) -> Result<Option<Self>> {
-        if buf.len() < FRAME_HEADER_LEN {
+        Self::decode_contiguous(buf, max_frame_size)
+    }
+
+    // Bytes and BytesMut both split a contiguous payload without copying it.
+    pub(crate) fn decode_contiguous(
+        buf: &mut impl Buf,
+        max_frame_size: usize,
+    ) -> Result<Option<Self>> {
+        let data = buf.chunk();
+        if data.len() < FRAME_HEADER_LEN {
             return Ok(None);
         }
-        let length = u32::from_be_bytes([buf[10], buf[11], buf[12], buf[13]]) as usize;
+        let length = u32::from_be_bytes([data[10], data[11], data[12], data[13]]) as usize;
         if length > max_frame_size {
             return Err(Error::FrameTooLarge {
                 length,
@@ -134,15 +143,15 @@ impl Frame {
         let encoded_len = FRAME_HEADER_LEN
             .checked_add(length)
             .ok_or(Error::MalformedFrame("frame length overflow"))?;
-        if buf.len() < encoded_len {
+        if data.len() < encoded_len {
             return Ok(None);
         }
-        let frame_type = FrameType::try_from(buf[0])?;
+        let frame_type = FrameType::try_from(data[0])?;
         buf.advance(1);
         let flags = buf.get_u8();
         let flow_id = buf.get_u64();
         buf.advance(4);
-        let payload = buf.split_to(length).freeze();
+        let payload = buf.copy_to_bytes(length);
         Ok(Some(Self {
             frame_type,
             flags,

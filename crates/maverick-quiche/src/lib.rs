@@ -14,7 +14,7 @@ use rand::{rngs::SysRng, TryRng};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
@@ -32,11 +32,15 @@ pub use driver::{Requester, Reused};
 /// Per-connection cap, in addition to global, per-source and per-user limits.
 pub const MAX_REQUESTS: usize = 128;
 
-const MAX_UDP: usize = 8_192;
+// Leave room for IP and UDP headers on paths that support 16 KiB.
+// Ordinary transmissions still start at QUIC's minimum and grow only
+// after successful discovery, within the peer's receive limit.
+const MAX_UDP: usize = 16_320;
 const CONNECTION_ID_LEN: usize = 16;
 // Delayed traffic can arrive in bursts larger than one receive turn.
 // Even jumbo packets occupy at most 1 MiB of queued payload per connection.
 const SERVER_PACKET_QUEUE: usize = 128;
+const QUEUED_BYTES: usize = 1024 * 1024;
 const RECEIVE_BATCH: usize = 64;
 
 /// No peer response was received before a network failure/deadline. Only this
@@ -125,7 +129,6 @@ pub fn spawn_established(endpoint: EstablishedEndpoint) -> Result<(FrameChannel,
         conn: endpoint.conn,
         io,
         h3: endpoint.h3,
-        app,
         role: Role::Single {
             server: endpoint.server,
         },
@@ -137,7 +140,7 @@ pub fn spawn_established(endpoint: EstablishedEndpoint) -> Result<(FrameChannel,
         channel,
         (
             stop,
-            tokio::spawn(driver.run(async move {
+            tokio::spawn(driver.run(app, async move {
                 let _ = stopped.await;
             })),
         ),
@@ -210,13 +213,12 @@ pub async fn connect_checked(
             conn,
             io,
             h3,
-            app,
             role,
             idle_timeout: limits.idle_timeout,
             path: path.to_owned(),
             max_frame_size: limits.max_frame_size,
         }
-        .run(stop.notified_owned()),
+        .run(app, stop.notified_owned()),
     );
     Ok(Connected {
         channel,
@@ -228,21 +230,66 @@ pub async fn connect_checked(
     })
 }
 
+/// Per-listener aggregate diagnostics. The packet queue high water mark
+/// is sampled live. QUIC statistics are collected once per finished driver.
+#[derive(Debug, Default)]
+pub struct TransportCounters {
+    pub peak_queued: AtomicU64,
+    pub received: AtomicU64,
+    pub sent: AtomicU64,
+    pub lost: AtomicU64,
+    pub retransmitted_bytes: AtomicU64,
+    pub inbound_datagram_drops: AtomicU64,
+    pub outbound_datagram_drops: AtomicU64,
+}
+
+impl TransportCounters {
+    fn finish(&self, stats: quiche::Stats) {
+        self.received
+            .fetch_add(stats.recv as u64, Ordering::Relaxed);
+        self.sent.fetch_add(stats.sent as u64, Ordering::Relaxed);
+        self.lost.fetch_add(stats.lost as u64, Ordering::Relaxed);
+        self.retransmitted_bytes
+            .fetch_add(stats.stream_retrans_bytes, Ordering::Relaxed);
+    }
+}
+
 struct Route {
     peer: SocketAddr,
-    packets: mpsc::Sender<Vec<u8>>,
+    packets: mpsc::Sender<BytesMut>,
+    storage: BytesMut,
+    queued_bytes: Arc<AtomicUsize>,
     primary: bool,
 }
 
 impl Route {
-    fn enqueue(&self, packet: &[u8], drops: &AtomicU64) {
+    fn enqueue(&mut self, packet: &[u8], drops: &AtomicU64) -> usize {
         // A busy connection must never block the shared UDP listener.
         match self.packets.try_reserve() {
-            Ok(slot) => slot.send(packet.to_vec()),
+            Ok(slot) => {
+                // Both connection IDs have the same single producer. The
+                // receiver can only decrease the total between these calls.
+                let size = packet.len();
+                if self.queued_bytes.load(Ordering::Relaxed) + size > QUEUED_BYTES {
+                    drops.fetch_add(1, Ordering::Relaxed);
+                    return QUEUED_BYTES;
+                }
+                // Keep the remaining space local to this route. A burst of
+                // packets can share an allocation but never mutable bytes.
+                if self.storage.capacity() < packet.len() {
+                    self.storage =
+                        BytesMut::with_capacity(if packet.len() < 1200 { 4096 } else { 32 * 1024 });
+                }
+                self.storage.extend_from_slice(packet);
+                let used = self.queued_bytes.fetch_add(size, Ordering::Relaxed) + size;
+                slot.send(self.storage.split());
+                used
+            }
             Err(mpsc::error::TrySendError::Full(_)) => {
                 drops.fetch_add(1, Ordering::Relaxed);
+                QUEUED_BYTES
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => 0,
         }
     }
 }
@@ -268,7 +315,24 @@ pub async fn serve_with_admission<F, G>(
     tls: SslContextBuilder,
     options: ServeOptions,
     accepted: mpsc::Sender<Connected>,
+    stop: oneshot::Receiver<()>,
+    admit: F,
+) -> Result<()>
+where
+    F: Fn(SocketAddr) -> Option<G>,
+    G: Send + 'static,
+{
+    serve_observed(socket, tls, options, accepted, stop, Arc::default(), admit).await
+}
+
+/// As `serve_with_admission`, with counters owned by the caller.
+pub async fn serve_observed<F, G>(
+    socket: UdpSocket,
+    tls: SslContextBuilder,
+    options: ServeOptions,
+    accepted: mpsc::Sender<Connected>,
     mut stop: oneshot::Receiver<()>,
+    counters: Arc<TransportCounters>,
     admit: F,
 ) -> Result<()>
 where
@@ -312,12 +376,16 @@ where
                     };
                     header.insert(parsed).dcid.as_ref()
                 };
-                if let Some(route) = routes.get(destination) {
+                if let Some(route) = routes.get_mut(destination) {
                     if route.peer == peer {
-                        route.enqueue(packet, &options.packet_queue_drops);
+                        let bytes = route.enqueue(packet, &options.packet_queue_drops);
                         // A single readiness notification can now supply many
                         // packets. Give the consumer a turn before overflow.
-                        if route.packets.capacity() <= SERVER_PACKET_QUEUE - RECEIVE_BATCH {
+                        let queued = SERVER_PACKET_QUEUE - route.packets.capacity();
+                        if queued as u64 > counters.peak_queued.load(Ordering::Relaxed) {
+                            counters.peak_queued.fetch_max(queued as u64, Ordering::Relaxed);
+                        }
+                        if queued >= RECEIVE_BATCH || bytes >= QUEUED_BYTES / 4 {
                             tokio::task::yield_now().await;
                         }
                     }
@@ -352,11 +420,17 @@ where
                     continue;
                 }
                 let (send, incoming) = mpsc::channel(SERVER_PACKET_QUEUE);
-                routes.insert(destination.clone(), Route { peer, packets: send.clone(), primary: false });
-                routes.insert(source.clone(), Route { peer, packets: send, primary: true });
+                let queued_bytes = Arc::new(AtomicUsize::new(0));
+                let route = |packets, primary| Route {
+                    peer, packets, primary, storage: BytesMut::new(),
+                    queued_bytes: Arc::clone(&queued_bytes),
+                };
+                routes.insert(destination.clone(), route(send.clone(), false));
+                routes.insert(source.clone(), route(send, true));
                 let mut io = PacketIo {
                     socket: Arc::clone(&socket), local, peer,
-                    input: Input::Routed(incoming), connected: false,
+                    input: Input::Routed { incoming, queued_bytes, ready: Vec::new() }, connected: false,
+                    counters: Some(Arc::clone(&counters)),
                     sender: Arc::clone(&sender), peer_responded: true,
                 };
                 let accepted = accepted.clone();
@@ -385,8 +459,8 @@ where
                             } => result?,
                         };
                         let role = Role::Server { accepted, admission: request_admission, binding };
-                        Driver { conn, io, h3, app, role, path, max_frame_size: limits.max_frame_size, idle_timeout: limits.idle_timeout }
-                            .run(async move { let _ = stopped.changed().await; }).await
+                        Driver { conn, io, h3, role, path, max_frame_size: limits.max_frame_size, idle_timeout: limits.idle_timeout }
+                            .run(app, async move { let _ = stopped.changed().await; }).await
                     }.await;
                     // A failed handshake/session is isolated to its own connection.
                     let _ = result;
@@ -461,7 +535,11 @@ fn binding(conn: &mut quiche::Connection) -> Result<TlsChannelBinding> {
 
 enum Input {
     Direct(Box<batch::Receiver>),
-    Routed(mpsc::Receiver<Vec<u8>>),
+    Routed {
+        incoming: mpsc::Receiver<BytesMut>,
+        queued_bytes: Arc<AtomicUsize>,
+        ready: Vec<BytesMut>,
+    },
 }
 
 struct PacketIo {
@@ -469,6 +547,7 @@ struct PacketIo {
     local: SocketAddr,
     peer: SocketAddr,
     input: Input,
+    counters: Option<Arc<TransportCounters>>,
     connected: bool,
     sender: Arc<Mutex<batch::Sender>>,
     peer_responded: bool,
@@ -480,6 +559,7 @@ impl PacketIo {
         Ok(Self {
             local: socket.local_addr()?,
             connected: socket.peer_addr().is_ok(),
+            counters: None,
             input: Input::Direct(Box::new(batch::Receiver::new(&sender))),
             socket: Arc::new(socket),
             sender: Arc::new(Mutex::new(sender)),
@@ -501,9 +581,20 @@ impl PacketIo {
         }
     }
 
+    fn backlogged(&self) -> bool {
+        // One full-size TCP read on a large path is about four packets.
+        matches!(&self.input, Input::Routed { incoming, .. } if incoming.len() >= 4)
+    }
+
     async fn flush(&self, conn: &mut quiche::Connection) -> Result<()> {
-        // Serialize each flush to avoid contention on the shared socket.
-        self.sender.lock().await.flush(self, conn).await
+        loop {
+            let drained = self.sender.lock().await.flush_turn(self, conn).await?;
+            if drained {
+                return Ok(());
+            }
+            // Don't hold the socket scratch buffer across a scheduling turn.
+            tokio::task::yield_now().await;
+        }
     }
 
     // The only await precedes the first consumed datagram. It is safe to
@@ -547,13 +638,20 @@ impl PacketIo {
                     }
                 }
             }
-            Input::Routed(incoming) => {
-                let mut packet = incoming.recv().await.context("H3 UDP listener closed")?;
-                receive(&mut packet)?;
-                for _ in 1..batch_size {
-                    let Ok(mut packet) = incoming.try_recv() else {
-                        break;
-                    };
+            Input::Routed {
+                incoming,
+                queued_bytes,
+                ready,
+            } => {
+                // Release queue capacity before spending time decrypting
+                // the batch. recv_many waits only for the first datagram.
+                ensure!(
+                    incoming.recv_many(ready, batch_size).await > 0,
+                    "H3 UDP listener closed"
+                );
+                let size = ready.iter().map(BytesMut::len).sum();
+                queued_bytes.fetch_sub(size, Ordering::Relaxed);
+                for mut packet in ready.drain(..) {
                     receive(&mut packet)?;
                 }
             }
@@ -612,7 +710,9 @@ mod transport_tests {
     #[test]
     fn queue_drops_count_overflow_but_exclude_closed_routes() {
         let (packets, mut incoming) = mpsc::channel(1);
-        let route = Route {
+        let mut route = Route {
+            storage: BytesMut::new(),
+            queued_bytes: Arc::default(),
             peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             packets,
             primary: true,
@@ -622,11 +722,65 @@ mod transport_tests {
         assert_eq!(drops.load(Ordering::Relaxed), 0);
         route.enqueue(b"overflow", &drops);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert_eq!(incoming.try_recv().unwrap(), b"first");
+        assert_eq!(incoming.try_recv().unwrap().as_ref(), b"first");
         route.enqueue(b"next", &drops);
-        assert_eq!(incoming.try_recv().unwrap(), b"next");
+        assert_eq!(incoming.try_recv().unwrap().as_ref(), b"next");
         drop(incoming);
         route.enqueue(b"late", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn byte_budget_bounds_large_packets_before_slot_limit() {
+        let (packets, mut incoming) = mpsc::channel(SERVER_PACKET_QUEUE);
+        let mut route = Route {
+            peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            packets,
+            storage: BytesMut::new(),
+            queued_bytes: Arc::default(),
+            primary: true,
+        };
+        let drops = AtomicU64::new(0);
+        let packet = vec![0; MAX_UDP];
+        for _ in 0..QUEUED_BYTES / MAX_UDP {
+            route.enqueue(&packet, &drops);
+        }
+        assert!(route.packets.capacity() > 0);
+        route.enqueue(&packet, &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        let bytes = incoming.try_recv().unwrap().len();
+        route.queued_bytes.fetch_sub(bytes, Ordering::Relaxed);
+        route.enqueue(&packet, &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert!(route.queued_bytes.load(Ordering::Relaxed) <= QUEUED_BYTES);
+    }
+
+    #[test]
+    fn routed_packets_do_not_alias_when_decrypted_or_reused() {
+        let (packets, mut incoming) = mpsc::channel(SERVER_PACKET_QUEUE);
+        let mut route = Route {
+            peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            packets,
+            storage: BytesMut::new(),
+            queued_bytes: Arc::default(),
+            primary: true,
+        };
+        let drops = AtomicU64::new(0);
+        let sizes = [64, 1350, MAX_UDP];
+        for i in 0..SERVER_PACKET_QUEUE {
+            route.enqueue(&vec![i as u8; sizes[i % sizes.len()]], &drops);
+        }
+        route.enqueue(b"overflow", &drops);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        let mut first = incoming.try_recv().unwrap();
+        first.fill(0xff);
+        route.enqueue(b"last", &drops);
+        for i in 1..SERVER_PACKET_QUEUE {
+            let packet = incoming.try_recv().unwrap();
+            assert_eq!(packet.len(), sizes[i % sizes.len()]);
+            assert!(packet.iter().all(|&byte| byte == i as u8));
+        }
+        assert_eq!(incoming.try_recv().unwrap().as_ref(), b"last");
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 

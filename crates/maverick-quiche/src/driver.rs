@@ -182,7 +182,6 @@ pub(super) struct Driver {
     pub conn: quiche::Connection,
     pub io: PacketIo,
     pub h3: h3::Connection,
-    pub app: TransportChannel,
     pub role: Role,
     pub path: String,
     pub max_frame_size: usize,
@@ -339,16 +338,30 @@ fn next_action(
 }
 
 impl Driver {
-    pub(super) async fn run(mut self, stop: impl Future<Output = ()>) -> Result<()> {
+    pub(super) async fn run(
+        mut self,
+        app: TransportChannel,
+        stop: impl Future<Output = ()>,
+    ) -> Result<()> {
+        let result = self.drive(app, stop).await;
+        if let Some(counters) = &self.io.counters {
+            counters.finish(self.conn.stats());
+        }
+        result
+    }
+
+    async fn drive(&mut self, app: TransportChannel, stop: impl Future<Output = ()>) -> Result<()> {
         tokio::pin!(stop);
         let server = matches!(
             self.role,
             Role::Server { .. } | Role::Single { server: true }
         );
-        let mut streams = vec![Request::new(0, self.app, server)];
+        let mut streams = vec![Request::new(0, app, server)];
         let mut cursor = 0;
         let mut pending = None;
         let mut idle_since = None;
+        let mut shared_turns = 0;
+        let mut prioritized = false;
         let mut validated = self.conn.pmtu().unwrap_or(1200);
         let peer_idle = self
             .conn
@@ -361,6 +374,18 @@ impl Driver {
         // client room to send its close, even with mismatched local settings.
         let pooled_idle = (peer_idle.min(self.idle_timeout) / 10).min(Duration::from_secs(10));
         loop {
+            // Count the listener and this driver as two references. Other
+            // socket owners are just a scheduling hint, never an admission
+            // decision. Give other busy connections a turn as well as
+            // competing requests inside this one.
+            let shared = streams.len() > 1 || (server && Arc::strong_count(&self.io.socket) > 2);
+            if shared && !self.io.backlogged() {
+                shared_turns += 1;
+                if shared_turns >= 2 {
+                    shared_turns = 0;
+                    tokio::task::yield_now().await;
+                }
+            }
             poll_events(
                 &mut self.role,
                 server,
@@ -388,8 +413,13 @@ impl Driver {
                     validated = pmtu;
                 }
             }
-            if let Err(error) = datagram::update(&mut streams, &mut self.conn, &self.h3, validated)
-            {
+            if let Err(error) = datagram::update(
+                &mut streams,
+                &mut self.conn,
+                &self.h3,
+                validated,
+                self.io.counters.as_deref(),
+            ) {
                 self.io.flush(&mut self.conn).await?;
                 return Err(error);
             }
@@ -438,6 +468,15 @@ impl Driver {
                 && pending.is_none()
                 && streams.len() < MAX_REQUESTS
                 && self.conn.peer_streams_left_bidi() > 0;
+            // The driver is the queue's sole consumer. Take one ready
+            // batch under pressure, then always offer a normal turn to
+            // timers, cancellation and application data.
+            if !closing && !prioritized && self.io.backlogged() {
+                self.io.recv(&mut self.conn).await?;
+                prioritized = true;
+                continue;
+            }
+            prioritized = false;
             tokio::select! {
                 _ = &mut stop => break,
                 offer = self.role.next(), if can_open => {
@@ -457,7 +496,7 @@ impl Driver {
                 (index, action) = poll_fn(|cx| next_action(&mut streams, &mut cursor, server, cx)) => {
                     let stream = &mut streams[index];
                     match stream.action(action, server, self.max_frame_size) {
-                        Ok(Some(packet)) => datagram::send(&mut self.conn, stream, &packet)?,
+                        Ok(Some(packet)) => datagram::send(&mut self.conn, stream, &packet, self.io.counters.as_deref())?,
                         Err(_) => stream.reset = true,
                         _ => {}
                     }

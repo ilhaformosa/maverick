@@ -7,6 +7,7 @@ use bytes::Bytes;
 use maverick_core::auth::TlsChannelBinding;
 use maverick_core::h3_channel::{self, FrameChannel, FrameReceiver, FrameSender};
 use maverick_core::padding::{RuntimeBatcher, RuntimeCoverTraffic, RuntimePadding};
+use maverick_core::relay_activity::RelayActivity;
 use maverick_core::{ClientConfig, Frame, FrameType};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -168,7 +169,7 @@ impl H3ClientTunnel {
         } = self;
         let flow_id = sender.flow_id;
         let max = sender.max_frame_size;
-        let (activity, mut progress) = tokio::sync::watch::channel(());
+        let activity = RelayActivity::default();
         let upload = async {
             // Unshaped uploads can fill a batch on either native platform.
             let chunk = if !sender.padding.is_enabled() {
@@ -182,7 +183,16 @@ impl H3ClientTunnel {
                 // sender after our FIN, while the response may still be live.
                 let (frames, fin) = tokio::select! {
                     _ = sender.channel.closed() => bail!("H3 request transport closed"),
-                    batch = crate::session::read_tcp_batch(&mut read, &mut bytes, chunk.min(max), &mut sender.batcher, flow_id, &activity) => batch?,
+                    batch = async {
+                        if sender.batcher.is_enabled() {
+                            crate::session::read_tcp_batch(&mut read, &mut bytes, chunk.min(max), &mut sender.batcher, flow_id, &activity).await
+                        } else {
+                            let frame = h3_channel::read_tcp_frame(&mut read, &mut bytes, flow_id, chunk.min(max)).await?;
+                            activity.mark();
+                            let fin = frame.frame_type == FrameType::TcpFin;
+                            Ok((vec![frame], fin))
+                        }
+                    } => batch?,
                 };
                 sender.send_batch(frames, fin).await?;
                 if fin {
@@ -195,7 +205,7 @@ impl H3ClientTunnel {
                 let frame = h3_channel::read_frame(&mut receiver, max)
                     .await?
                     .context("H3 response ended without TCP FIN")?;
-                activity.send_replace(());
+                activity.mark();
                 if frame.flow_id != flow_id {
                     continue;
                 }
@@ -210,7 +220,7 @@ impl H3ClientTunnel {
                                 bail!("local relay writer closed before the frame was complete");
                             }
                             bytes = &bytes[written..];
-                            activity.send_replace(());
+                            activity.mark();
                         }
                     }
                     FrameType::TcpFin | FrameType::CloseFlow => {
@@ -242,16 +252,11 @@ impl H3ClientTunnel {
             }
             Ok(crate::session::RelayClose::Graceful)
         };
-        tokio::pin!(relay);
-        loop {
-            tokio::select! {
-                result = &mut relay => return result,
-                changed = timeout(idle, progress.changed()) => {
-                    changed.map_err(|_| crate::diagnostics::TcpIdleTimeout)
-                        .context("H3 relay idle timeout")??;
-                }
-            }
-        }
+        activity
+            .run(idle, relay)
+            .await
+            .ok_or(crate::diagnostics::TcpIdleTimeout)
+            .context("H3 relay idle timeout")?
     }
 }
 

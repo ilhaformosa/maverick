@@ -175,11 +175,18 @@ impl Request {
                 self.deliver(Some(frame));
                 progress = true;
             } else if self.headers && self.readable {
-                let capacity = (64 * 1024).min(max + FRAME_HEADER_LEN - self.wire_in.len());
+                // A full 64 KiB payload also carries Maverick's header.
+                // Keep the negotiated cap even when a partial frame is held.
+                let capacity =
+                    (64 * 1024 + FRAME_HEADER_LEN).min(max + FRAME_HEADER_LEN - self.wire_in.len());
                 let buf = bytes::BufMut::limit(&mut self.wire_in, capacity);
                 match h3.recv_body_buf(conn, self.id, buf) {
                     Ok(0) | Err(h3::Error::Done) => self.readable = false,
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if let Some(frame) = Frame::decode_from(&mut self.wire_in, max)? {
+                            self.deliver(Some(frame));
+                        }
+                    }
                     Err(error) => return Err(error.into()),
                 }
                 progress = true;

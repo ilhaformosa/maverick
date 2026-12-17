@@ -1,12 +1,12 @@
 # Maverick Status
 
-Date: 2026-12-13
+Date: 2026-12-17
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Maverick 1.4.0
+## Maverick 1.5.0 qualification
 
 **Temporary validation limit, effective 2026-12-12.** Routine endurance
 work has one hour in total. Every verification task must finish within
@@ -16,6 +16,24 @@ the clock by splitting or restarting tasks. This remains in force until
 the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
+
+The 1.5.0 candidate targets transfer efficiency and native transport
+diagnostics. Keep unauthenticated, stalled and slow streams isolated.
+Compare release binaries under the same load, including the client and
+server separately. Track [local measurements](docs/LOCAL_VALIDATION.md#transport-efficiency-in-150)
+and the [seven-part review](docs/TRANSPORT_1_5.zh-CN.md). Automatic
+selection, per-request authentication and the native UDP payload limit
+are unchanged. The owner approved delivery to main and publication of
+a qualified stable milestone. No deployment or host changes are in scope.
+
+Local 256 MiB download medians reached 18.29 Gbit/s on H2 and 13.34 on H3.
+Compared with same-day 1.4.0 measurements, H2 upload and H3 in both
+directions improved. H2 download changed little. Low-rate CPU remains
+above the targets. The pressure tests measure UDP receipt and the Linux
+kernel drop counters separately. A zero dispatch count alone cannot
+establish delivery.
+
+## Maverick 1.4.0
 
 [1.4.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.4.0)
 was published as Stable and Latest from `8a84fae` under the

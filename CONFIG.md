@@ -3,18 +3,17 @@
 All currently runnable client and server config files use YAML and `version: 1`.
 
 The sections below describe runnable v1 configuration first. Future v2 policy
-and detailed compatibility contracts follow the runtime reference. The 1.4.0 packages
+and detailed compatibility contracts follow the runtime reference. The 1.5.0 packages
 include H3. Source builds require the `experimental-h3` feature for
 H3. New direct configs enable dual/auto. Existing configs that omit transport
 settings retain H2.
 
-On Apple Silicon macOS, the 1.4.0 CLI uses one Tokio worker for the
-server and fixed H2 clients without the inner origin TLS layer. Other
-clients use two workers. An explicit positive
+On Apple Silicon macOS the 1.5.0 CLI uses one Tokio worker per process
+for direct H2, H3 and automatic clients and for servers. Clients configured
+with the inner origin TLS layer retain two workers. An explicit positive
 `TOKIO_WORKER_THREADS` value takes precedence for that process. Linux
-keeps Tokio's defaults. SDK hosts continue to supply their own runtime.
-The [local measurements](docs/LOCAL_VALIDATION.md#stable-140-measurements)
-cover a single machine.
+keeps Tokio's defaults. SDK hosts supply their own runtime. The
+[workload comparison](docs/TRANSPORT_1_5.zh-CN.md) covers local traffic.
 
 ## Client
 
@@ -884,6 +883,29 @@ tunnels as well as UDP traffic. QUIC can retransmit reliable stream data.
 The counter excludes closed queues and losses before the listener, and
 cannot establish application delivery. The client's `udp.queue_full` in
 the [local report](#local-connection-report) covers a separate queue.
+
+The 1.5.0 server limits queued payload per QUIC connection to both 128
+packets and 1 MiB. This limit excludes the batch already taken for processing,
+QUIC buffers, socket storage and allocator overhead. Both connection IDs
+share the same allowance. On systems that prevent fragmentation, QUIC
+can probe up to 16,320 bytes within the peer's receive limit. A probe
+is provisional. The 1,200-byte application UDP ceiling is unchanged.
+
+In 1.5.0 builds with H3 support, `h3_packet_queue_peak` is the largest
+sampled number of packets waiting for any one connection. A processing
+batch has already left that queue. `h3_inbound_datagram_drops` counts
+full application handoffs on the server. `h3_outbound_datagram_drops`
+counts full return queues and rejected QUIC datagram submissions, including
+submissions that no longer fit the path. These counters exclude network
+loss and peer-side drops.
+
+The server adds the QUIC library's packet and retransmission totals
+when each established connection driver finishes. Read
+`h3_finished_received_packets`, `h3_finished_sent_packets`,
+`h3_finished_lost_packets` and `h3_finished_stream_retransmitted_bytes`
+after draining the test connections. A lost packet reported by the server
+describes its outgoing traffic. The local dispatch queue receives incoming
+datagrams. Keep the two counts separate.
 
 Metrics have a fixed, unlabeled numeric schema. They do not contain domains, IP
 addresses, ports, URLs, flow identifiers, user identifiers, credentials,

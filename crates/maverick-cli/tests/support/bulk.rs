@@ -4,6 +4,8 @@ use serde_json::json;
 use tokio::task::JoinSet;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+#[path = "efficiency.rs"]
+mod efficiency;
 #[path = "installed.rs"]
 mod installed;
 
@@ -83,18 +85,19 @@ async fn endpoint(
     stream: TcpStream,
     send: usize,
     receive: usize,
-    mbps: u64,
+    bytes_per_second: u64,
+    chunk: usize,
     started: Instant,
     sender: u8,
 ) -> Result<()> {
     let (mut reader, mut writer) = stream.into_split();
     let tx = async {
-        let mut block = vec![sender; BLOCK];
-        for offset in (0..send).step_by(BLOCK) {
-            let n = BLOCK.min(send - offset);
+        let mut block = vec![sender; chunk];
+        for offset in (0..send).step_by(chunk) {
+            let n = chunk.min(send - offset);
             block[..8].copy_from_slice(&(offset as u64).to_be_bytes());
-            if mbps > 0 {
-                let due = Duration::from_secs_f64((offset + n) as f64 * 8.0 / (mbps as f64 * 1e6));
+            if bytes_per_second > 0 {
+                let due = Duration::from_secs_f64((offset + n) as f64 / bytes_per_second as f64);
                 if started.elapsed() < due {
                     tokio::time::sleep_until((started + due).into()).await;
                 }
@@ -105,10 +108,10 @@ async fn endpoint(
         Ok::<_, anyhow::Error>(())
     };
     let rx = async {
-        let mut block = vec![0; BLOCK];
-        let mut expected = vec![!sender; BLOCK];
-        for offset in (0..receive).step_by(BLOCK) {
-            let n = BLOCK.min(receive - offset);
+        let mut block = vec![0; chunk];
+        let mut expected = vec![!sender; chunk];
+        for offset in (0..receive).step_by(chunk) {
+            let n = chunk.min(receive - offset);
             expected[..8].copy_from_slice(&(offset as u64).to_be_bytes());
             reader.read_exact(&mut block[..n]).await?;
             ensure!(block[..n] == expected[..n], "wrong payload or order");
@@ -134,8 +137,8 @@ async fn trial(
     let setup_ms = started.elapsed().as_secs_f64() * 1000.0;
     let data = Instant::now();
     tokio::try_join!(
-        endpoint(a, upload, download, rate, data, 0xa5),
-        endpoint(b, download, upload, rate, data, 0x5a)
+        endpoint(a, upload, download, rate * 125_000, BLOCK, data, 0xa5),
+        endpoint(b, download, upload, rate * 125_000, BLOCK, data, 0x5a)
     )?;
     let seconds = data.elapsed().as_secs_f64();
     while let Some(r) = relays.join_next().await {
@@ -144,6 +147,26 @@ async fn trial(
     Ok((setup_ms, seconds))
 }
 
+// Linux ps rounds short process CPU times to whole seconds. Read just the
+// two process tick counts from /proc (stat fields 14 and 15).
+#[cfg(target_os = "linux")]
+fn cpu(p: &soak::ObservedPair) -> Result<[f64; 2]> {
+    let result = Command::new("getconf").arg("CLK_TCK").output()?;
+    ensure!(result.status.success());
+    let hz = std::str::from_utf8(&result.stdout)?.trim().parse::<u64>()?;
+    ensure!(hz > 0);
+    let read = |pid| -> Result<f64> {
+        let raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        let (_, fields) = raw.rsplit_once(')').context("missing process counters")?;
+        let mut counters = fields.split_whitespace().skip(11);
+        let user: u64 = counters.next().context("missing user time")?.parse()?;
+        let sys: u64 = counters.next().context("missing system time")?.parse()?;
+        Ok((user + sys) as f64 / hz as f64)
+    };
+    Ok([read(p.client.child.id())?, read(p.server.child.id())?])
+}
+
+#[cfg(not(target_os = "linux"))]
 fn cpu(pair: &soak::ObservedPair) -> Result<[f64; 2]> {
     let seconds = |pid| {
         soak::process_usage(pid)?["cpu_seconds"]
@@ -449,7 +472,7 @@ async fn compare_source_pacing() -> Result<()> {
                     let start = Instant::now();
                     let (sent, ()) = tokio::try_join!(
                         cadence(source, pacing, size, start),
-                        endpoint(sink, 0, size, 0, start, 0xa5)
+                        endpoint(sink, 0, size, 0, BLOCK, start, 0xa5)
                     )?;
                     let seconds = start.elapsed().as_secs_f64();
                     ensure!(sent.len() == size / BLOCK);

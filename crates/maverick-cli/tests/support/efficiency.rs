@@ -1,0 +1,266 @@
+//! Matched manual diagnostics. No speed threshold depends on the test host.
+use super::*;
+use soak::LoadRoute;
+
+// Every cell transfers the same number of verified bytes at the same rate.
+// Vary the write boundary and phase without assuming how TCP will split it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual H2 CPU and write-boundary comparison"]
+async fn h2_boundaries() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(180), async {
+        let fixture = Fixture::for_transport(false, 32)?;
+        let mut p = soak::start_observed_pair(&fixture, LoadRoute::H2, false).await?;
+        const RATE: usize = 10 * BLOCK;
+        const SIZE: usize = 4 * RATE;
+        for chunk in [4096, 16384, 61440, 65481, 65517, BLOCK, 2 * BLOCK] {
+            for stagger in [false, true] {
+                let target = TcpListener::bind("127.0.0.1:0").await?;
+                let mut peers = Vec::new();
+                for _ in 0..16 {
+                    let (local, status) = socks_connect(p.socks, target.local_addr()?).await?;
+                    ensure!(status == 0);
+                    peers.push((local, target.accept().await?.0));
+                }
+                let before = cpu(&p)?;
+                let start = Instant::now();
+                let mut tasks = JoinSet::new();
+                let period = Duration::from_secs_f64(chunk as f64 / RATE as f64);
+                for (i, (local, remote)) in peers.into_iter().enumerate() {
+                    let at = if stagger {
+                        start + period * i as u32 / 16
+                    } else {
+                        start
+                    };
+                    tasks.spawn(async move {
+                        tokio::try_join!(
+                            endpoint(local, SIZE, SIZE, RATE as u64, chunk, at, 0xa5),
+                            endpoint(remote, SIZE, SIZE, RATE as u64, chunk, at, 0x5a)
+                        )
+                    });
+                }
+                while let Some(done) = tasks.join_next().await {
+                    done??;
+                }
+                let seconds = start.elapsed().as_secs_f64();
+                let after = cpu(&p)?;
+                let mib = (SIZE * 32) as f64 / MIB as f64;
+                println!(
+                    "boundary {}",
+                    json!({"chunk":chunk,"stagger":stagger,"mib":mib,"seconds":seconds,
+                    "client_ms_mib":(after[0]-before[0])*1000./mib,
+                    "server_ms_mib":(after[1]-before[1])*1000./mib})
+                );
+            }
+        }
+        p.client.stop("-INT").await?;
+        soak::wait_for_drained(p.metrics, true).await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("boundary comparison timed out")?
+}
+
+// Measure CPU for each direction independently. Keep the historical matrix
+// intact, including its order and inclusion of transfers as small as 8 MiB.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "long single streams and high-rate sources on loopback"]
+async fn single_streams() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(540), async {
+        let tls = identity()?;
+        for route in [
+            None,
+            Some(LoadRoute::H2Rustls),
+            Some(LoadRoute::H2),
+            Some(LoadRoute::H3),
+            Some(LoadRoute::Auto),
+        ] {
+            let fixture = Fixture::for_transport(route.is_some_and(LoadRoute::uses_h3), 16)?;
+            let mut pair = match route {
+                Some(r) => Some(soak::start_observed_pair(&fixture, r, true).await?),
+                None => None,
+            };
+            let socks = pair.as_ref().map(|p| p.socks);
+            let label = route.map_or("direct", LoadRoute::label);
+            trial(label, socks, &tls, BLOCK, BLOCK, 0).await?;
+            for (mib, rate) in [(1024, 0), (4096, 0), (128, 2500), (128, 5000), (128, 10000)] {
+                let n = mib * MIB;
+                for (direction, up, down) in
+                    [("download", 0, n), ("upload", n, 0), ("duplex", n, n)]
+                {
+                    if (rate > 0 || mib == 4096) && up > 0 {
+                        continue;
+                    }
+                    let before = pair.as_ref().map(cpu).transpose()?;
+                    let (setup_ms, seconds) = trial(label, socks, &tls, up, down, rate).await?;
+                    let gib = (up + down) as f64 / (1024. * MIB as f64);
+                    let after = pair.as_ref().map(cpu).transpose()?;
+                    let usage = after
+                        .zip(before)
+                        .map(|(a, b)| [(a[0] - b[0]) / gib, (a[1] - b[1]) / gib]);
+                    let drops = match &pair {
+                        Some(p) => soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone(),
+                        None => serde_json::Value::Null,
+                    };
+                    println!(
+                        "single {}",
+                        json!({
+                            "route":label, "mib":mib, "direction":direction, "rate":rate,
+                            "setup_ms":setup_ms, "seconds":seconds,
+                            "mbit_s":(up + down) as f64 * 8.0 / 1e6 / seconds,
+                            "client_server_cpu_s_gib":usage, "cumulative_queue_drops":drops
+                        })
+                    );
+                }
+            }
+            if let Some(p) = &mut pair {
+                p.client.stop("-INT").await?;
+                soak::wait_for_drained(p.metrics, true).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("single streams exceeded budget")?
+}
+
+// File-backed control. Setup, source generation and a second read for
+// verification are outside the timer. Include a destination sync in it.
+// This intentionally uses the OS file cache, never a cold-disk claim.
+async fn copy_file(a: TcpStream, b: TcpStream, source: &std::fs::File, bytes: u64) -> Result<f64> {
+    use std::io::{Read, Seek};
+    let mut out = tempfile::tempfile()?;
+    let mut input = source.try_clone()?;
+    input.rewind()?;
+    let mut sender = b.into_std()?;
+    let mut receiver = a.into_std()?;
+    for s in [&sender, &receiver] {
+        s.set_nonblocking(false)?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        s.set_write_timeout(Some(Duration::from_secs(10)))?;
+    }
+    let start = Instant::now();
+    let tx = tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut block = vec![0; BLOCK];
+        for _ in 0..bytes / BLOCK as u64 {
+            input.read_exact(&mut block)?;
+            sender.write_all(&block)?;
+        }
+        sender.shutdown(std::net::Shutdown::Write)?;
+        ensure!(sender.read(&mut [0])? == 0);
+        Ok(())
+    });
+    let rx = tokio::task::spawn_blocking(move || -> Result<_> {
+        receiver.shutdown(std::net::Shutdown::Write)?;
+        let mut block = vec![0; BLOCK];
+        for _ in 0..bytes / BLOCK as u64 {
+            receiver.read_exact(&mut block)?;
+            out.write_all(&block)?;
+        }
+        ensure!(receiver.read(&mut [0])? == 0);
+        out.sync_data()?;
+        Ok(out)
+    });
+    let (sent, received) = tokio::join!(tx, rx);
+    sent??;
+    let mut file = received??;
+    let seconds = start.elapsed().as_secs_f64();
+    file.rewind()?;
+    let mut block = vec![0; BLOCK];
+    let mut expected = vec![0x5a; BLOCK];
+    for i in 0..bytes / BLOCK as u64 {
+        expected[..8].copy_from_slice(&i.to_be_bytes());
+        file.read_exact(&mut block)?;
+        ensure!(block == expected, "file contents or order differ");
+    }
+    Ok(seconds)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual 256 MiB local file reads, writes and flush"]
+async fn file_transfer() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(180), async {
+        let tls = identity()?;
+        let mut source = tempfile::tempfile()?;
+        let size = (256 * MIB) as u64;
+        let mut block = vec![0x5a; BLOCK];
+        for i in 0..size / BLOCK as u64 {
+            block[..8].copy_from_slice(&i.to_be_bytes());
+            source.write_all(&block)?;
+        }
+        source.sync_data()?;
+        for route in [None, Some(LoadRoute::H2), Some(LoadRoute::H3)] {
+            let fixture = Fixture::for_transport(route.is_some_and(LoadRoute::uses_h3), 8)?;
+            let mut pair = match route {
+                Some(r) => Some(soak::start_observed_pair(&fixture, r, false).await?),
+                None => None,
+            };
+            let label = route.map_or("direct", LoadRoute::label);
+            for repeat in 0..3 {
+                let (a, b) = open(
+                    label,
+                    pair.as_ref().map(|p| p.socks),
+                    &tls,
+                    &mut JoinSet::new(),
+                )
+                .await?;
+                let seconds = copy_file(a, b, &source, size).await?;
+                println!(
+                    "file_copy {}",
+                    json!({"route":label,"repeat":repeat,"bytes":size,
+                        "seconds":seconds,"mbit_s":size as f64*8./1e6/seconds})
+                );
+            }
+            if let Some(p) = &mut pair {
+                p.client.stop("-INT").await?;
+                soak::wait_for_drained(p.metrics, true).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("file test timed out")?
+}
+
+// Sample the same server as independent client processes enter and leave.
+// Count the actual connections. A first TLS handshake warms other state too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual server memory and descriptor samples, requires ps and lsof"]
+async fn connection_memory() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(90), async {
+        let fixture = Fixture::for_transport(true, 32)?;
+        let mut pair = soak::start_observed_pair(&fixture, LoadRoute::H3, false).await?;
+        let server = pair.server.child.id();
+        let tls = identity()?;
+        for cycle in 0..3 {
+            let mut clients = Vec::new();
+            let before = soak::process_usage(server)?;
+            let mut samples = Vec::new();
+            for n in 1..=8 {
+                let mut client = Cli::start(fixture.directory.path(), "client", "client.yaml")?;
+                let proxy = client.ready(SOCKS_READY).await?;
+                client.ready(HTTP_READY).await?;
+                trial("h3", Some(proxy), &tls, 4096, 4096, 0).await?;
+                clients.push(client);
+                let state = soak::metrics(pair.metrics).await?;
+                ensure!(state["active_connections"] == n, "unexpected pool size");
+                samples.push(soak::process_usage(server)?);
+            }
+            for client in &mut clients {
+                client.stop("-INT").await?;
+            }
+            soak::wait_for_drained(pair.metrics, true).await?;
+            println!(
+                "connections {}",
+                json!({"cycle":cycle, "before":before, "one_to_eight":samples, "drained":soak::process_usage(server)?})
+            );
+        }
+        pair.client.stop("-INT").await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("connection sampling timed out")?
+}

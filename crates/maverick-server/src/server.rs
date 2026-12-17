@@ -604,7 +604,10 @@ async fn handle_tcp(
     tcp.set_nodelay(true)
         .context("enable TCP_NODELAY on accepted client connection")?;
     let handshake_timeout = Duration::from_millis(state.config.advanced.handshake_timeout_ms);
-    let tls = timeout(handshake_timeout, acceptor.accept(tcp))
+    // rustls can ask for a TLS record in several small reads. Retrieve
+    // already available ciphertext for a full H2 frame in one socket read.
+    let buffered = tokio::io::BufReader::with_capacity(68 * 1024, tcp);
+    let tls = timeout(handshake_timeout, acceptor.accept(buffered))
         .await
         .context("TLS accept timed out")?
         .context("TLS accept failed")?;
@@ -801,7 +804,7 @@ async fn handle_protected_request(
 }
 
 async fn handle_ws_tcp(
-    tls: tokio_rustls::server::TlsStream<TcpStream>,
+    tls: tokio_rustls::server::TlsStream<tokio::io::BufReader<TcpStream>>,
     peer: SocketAddr,
     state: ServerState,
     pre_auth_permit: PreAuthPermit,

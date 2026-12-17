@@ -3,6 +3,7 @@
 
 use super::*;
 use maverick_core::h3_channel::{self, FrameChannel, FrameSender};
+use maverick_core::relay_activity::RelayActivity;
 
 #[derive(Clone)]
 pub struct Server {
@@ -274,14 +275,14 @@ where
         mut inbound,
         ..
     } = tunnel;
-    let (activity, mut progress) = tokio::sync::watch::channel(());
+    let activity = RelayActivity::default();
     let upstream = async {
         loop {
             let frame = flow
                 .next_upload(h3_channel::read_frame(&mut inbound, max))
                 .await?
                 .context("H3 request ended without TCP FIN")?;
-            activity.send_replace(());
+            activity.mark();
             if frame.flow_id != flow_id {
                 continue;
             }
@@ -300,7 +301,7 @@ where
                             "target relay writer closed before the frame was complete"
                         );
                         bytes = &bytes[written..];
-                        activity.send_replace(());
+                        activity.mark();
                     }
                 }
                 FrameType::TcpFin | FrameType::CloseFlow => {
@@ -323,52 +324,33 @@ where
         let chunk = chunk.min(max);
         let mut buf = bytes::BytesMut::new();
         loop {
-            buf.reserve(chunk);
-            let mut dst = bytes::BufMut::limit(&mut buf, chunk);
             // Once our response FIN is sent, this direction is done and the
             // remaining upload must survive the driver's normal sender closure.
-            let count = tokio::select! {
+            let frame = tokio::select! {
                 _ = outbound.closed() => anyhow::bail!("H3 response transport closed"),
-                count = read.read_buf(&mut dst) => count?,
+                frame = h3_channel::read_tcp_frame(&mut read, &mut buf, flow_id, chunk) => frame?,
             };
-            activity.send_replace(());
-            if count == 0 {
-                send(
-                    &outbound,
-                    Frame::new(FrameType::TcpFin, 0, flow_id, Bytes::new()),
-                    true,
-                    max,
-                    &policy,
-                )
-                .await?;
+            activity.mark();
+            let fin = frame.frame_type == FrameType::TcpFin;
+            if !fin {
+                if let Some(rate) = &policy.rate_limiter {
+                    rate.throttle(frame.payload.len()).await;
+                }
+            }
+            send(&outbound, frame, fin, max, &policy).await?;
+            if fin {
                 return Ok::<_, anyhow::Error>(());
             }
-            if let Some(rate) = &policy.rate_limiter {
-                rate.throttle(count).await;
-            }
-            send(
-                &outbound,
-                Frame::new(FrameType::TcpData, 0, flow_id, buf.split().freeze()),
-                false,
-                max,
-                &policy,
-            )
-            .await?;
         }
     };
     let relay = async {
         tokio::try_join!(upstream, downstream)?;
         Ok(())
     };
-    tokio::pin!(relay);
-    loop {
-        tokio::select! {
-            result = &mut relay => return result,
-            changed = timeout(policy.idle_timeout, progress.changed()) => {
-                changed.context("H3 relay idle timeout")??;
-            }
-        }
-    }
+    activity
+        .run(policy.idle_timeout, relay)
+        .await
+        .context("H3 relay idle timeout")?
 }
 
 pub(super) fn tls_context(config: &ServerConfig) -> Result<boring::ssl::SslContextBuilder> {
@@ -522,12 +504,19 @@ async fn serve_listener(
     };
     let (accepted, mut connections) = tokio::sync::mpsc::channel(maverick_quiche::MAX_REQUESTS);
     let (stop_tx, stop_rx) = oneshot::channel();
-    let driver =
-        maverick_quiche::serve_with_admission(socket, tls, options, accepted, stop_rx, |peer| {
+    let driver = maverick_quiche::serve_observed(
+        socket,
+        tls,
+        options,
+        accepted,
+        stop_rx,
+        Arc::clone(&server.state.metrics.quic),
+        |peer| {
             let connection = try_connection_limit(&server.state, peer)?;
             let active = ActiveConnectionMetricGuard::new(Arc::clone(&server.state.metrics));
             Some((connection, active))
-        });
+        },
+    );
     tokio::pin!(driver);
     let (metrics_stop, metrics_join) = if let Some(listener) = metrics_listener {
         let (tx, rx) = oneshot::channel();
@@ -702,7 +691,14 @@ async fn serve_native_udp(
                 .outbound
                 .try_send(Bytes::copy_from_slice(&buffer[..count]))
             {
-                Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    state
+                        .metrics
+                        .quic
+                        .outbound_datagram_drops
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
             }
             activity.send_replace(());

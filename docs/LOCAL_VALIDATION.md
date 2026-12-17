@@ -9,7 +9,8 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-For 1.4.0, see [current measurements](#stable-140-measurements)
+For 1.5.0 see [transport efficiency](#transport-efficiency-in-150) and the
+[Chinese report](TRANSPORT_1_5.zh-CN.md). For 1.4.0 see [measurements](#stable-140-measurements)
 and [local acceptance](#stable-140-acceptance). The new settings replace
 earlier experimental choices. Historical results below keep their tested
 versions and original limits.
@@ -54,6 +55,119 @@ route. Oversized settings fail before listener startup. The delay matrix
 also has one overall deadline across all requested delays, transports
 and directions. Do not combine the example commands into an extended
 campaign. No 24–72 hour work is scheduled.
+
+## Transport efficiency in 1.5.0
+
+Use the existing matched matrix for comparisons with 1.4.0. The additional
+release-mode diagnostics below test separate questions. Choose the case
+that matches the question and keep a single elapsed-time budget for all
+work on that measurement, including compilation, repeats and cleanup.
+
+```sh
+cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product -- bulk::efficiency::single_streams --exact --ignored --nocapture
+```
+
+| Case in `bulk::efficiency` | Input and measured interval |
+|---|---|
+| `single_streams` | Warm single-target transfers, 1 GiB per direction, 4 GiB download and 128 MiB at 2.5, 5 and 10 Gbit/s. The CPU pair is client then server, seconds per verified GiB. |
+| `file_transfer` | Three 256 MiB downloads per route. Include file reads, writes and a destination data sync. Exclude file creation, admission and the second read that verifies every byte. The OS can cache data. |
+| `h2_boundaries` | Same 80 MiB across 16 duplex transfers per cell. Vary seven write sizes and compare aligned to staggered send times. CPU excludes the initial connection setup. |
+| `connection_memory` | Observe one server over three cycles of adding eight independent H3 clients and then closing them. Check actual connections and take RSS and descriptor samples. Requires `ps` and `lsof`. |
+
+The native installer comparison collects worker overrides independently
+for the two ends. The queue array is cumulative after each download,
+upload and duplex transfer, repeated three times. The final sample also
+includes eight short requests. The Linux socket pair counts kernel drops
+on live UDP sockets of all measured clients combined and of the server.
+This counter is unavailable on macOS. QUIC totals cover completed server
+drivers. Local dispatch drops and inferred outbound QUIC losses count
+different directions. In the mixed pressure test the first client opens
+32 short requests before and during independent duplex streams and sends
+1,000 numbered UDP requests. The UDP triplet counts sent, target and
+reply. Latency includes opening, sending, verifying and closing 4 KiB per
+direction. A saturated test can lose UDP even when TCP contents match.
+
+### Matched local results for 1.5.0
+
+The two full-feature release builds used the same transfer harness. Three
+alternating sweeps rotated four routes. Median goodput below uses nine
+256 MiB transfers per direction. CPU is the median sum of the two proxy
+processes per GiB across each full uncapped sweep (8 to 256 MiB).
+Direct TCP ran at 49.91 and 50.47 Gbit/s for downloads alongside the
+old and new builds. The server reported no dispatch drops during these
+sweeps. All transfers and end-of-stream checks passed.
+
+| Carrier | Download Gbit/s | Upload Gbit/s | Duplex Gbit/s | CPU seconds/GiB |
+|---|---:|---:|---:|---:|
+| H2, 1.4.0 | 18.47 | 17.49 | 18.10 | 0.952 |
+| H2, 1.5.0 | 18.29 | 19.61 | 19.03 | 0.886 |
+| H3, 1.4.0 | 8.84 | 12.21 | 10.14 | 1.699 |
+| H3, 1.5.0 | 13.34 | 15.40 | 14.17 | 1.157 |
+| Auto, 1.4.0 | 8.85 | 12.08 | 10.27 | 1.691 |
+| Auto, 1.5.0 | 13.26 | 15.38 | 14.15 | 1.161 |
+
+On one 4 GiB stream, downloads changed from 17.84 to 17.80 Gbit/s on
+H2 and from 8.89 to 13.33 on H3. H2 did not show a consistent download
+gain. Median file-backed H2 downloads were lower on the new build in one
+matched set. Storage and cache effects vary. Keep file I/O timings separate
+from the in-memory goodput measurements.
+
+For constrained datagrams, temporary instrumented builds capped both ends
+at 1,350 or 1,200 bytes. At a steady 2.5 Gbit/s source the respective
+goodput was 2,492 and 2,266 Mbit/s against 2,499 direct. No test switches
+ship. The delayed relay counts injected losses separately from local
+dispatch drops. It needs enough send buffer to forward discovery probes.
+Only individual test sockets use the larger buffer. All transfers remain
+on loopback.
+
+### Sustained traffic in the 1.5.0 acceptance run
+
+The three phases verified 35,232,088,064 long-flow bytes and 6,720 short
+requests. CPU is baseline to drain and includes short requests and
+recovery. RSS is the largest process sample across all phases of each
+route, including restart.
+
+| Route | Seconds | Long MiB | Short | Client / server CPU ms per long MiB | Client / server RSS KiB |
+|---|---:|---:|---:|---:|---:|
+| H3 | 720 | 14,399.94 | 2,880 | 4.12 / 5.11 | 26,688 / 24,784 |
+| Automatic | 600 | 12,000 | 2,400 | 4.49 / 5.50 | 25,552 / 25,904 |
+| H2 | 360 | 7,200 | 1,440 | 3.74 / 4.01 | 19,344 / 18,656 |
+
+No dispatch drops occurred. Idle and client-stop checks released flows,
+connections and admission. All three restarted clients completed eight
+fresh transfers. Immediately after those transfers H2 retained one
+pooled connection with its permit.
+
+Six-minute H2 reference runs on the same day used 10.41 ms/MiB for
+1.4.0-beta.1, 9.16 for 1.4.0 and 6.48 for a development build with the
+new H2 path. The final 1.5.0 sample took 7.75. Server cost alone was
+4.01 versus 4.60 on the same-day 1.4.0 control. The earlier 1.4.0
+acceptance measured 5.46 for both processes combined. These numbers
+do not isolate clock frequency or host effects. The absolute targets of
+4.98 for H2 and 8.50 for H3 were missed.
+
+Each three-minute mixed phase saw all 180,000 numbered UDP packets
+at the source, ingress queue, target, return path and application.
+All three routes returned 1,453 TCP responses apiece. H3 and automatic
+each opened one outer H3 connection and reused it for 1,453 further
+requests. H2 used the reliable compatibility carrier. Ingress, session
+and server dispatch drop counts were zero.
+
+Each of three recovery passes covered changing delay, blackout, bounded
+congestion, server restart and client suspension with remote expiry.
+Recovery of outstanding bytes after a one-second blackout took 116, 212
+and 112 ms. In the separate 24/6/24/6/24 Mbit/s scenario the test relay
+intentionally discarded 21 packets and its simulated bottleneck dropped
+371 across all three runs. The server's local dispatch queue dropped zero.
+New requests succeeded after the old connections were deliberately broken.
+
+After 120 idle seconds, curl and Python completed fresh requests on
+all three routes. The load command took 2,505 seconds. The local gates,
+fixture correction, resumed checks, load and cleanup shared a 3,012-second
+clock. The original macOS failure was in four QUIC relay tests whose
+forwarding sockets could not send a full probe. The five cases in that
+suite all passed after the fixture correction.
 
 ## Stable 1.4.0 measurements
 

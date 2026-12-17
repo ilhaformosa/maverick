@@ -38,4 +38,5 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 h2.workspace = true
 http.workspace = true
+socket2 = "0.6.5"
 tokio-rustls.workspace = true

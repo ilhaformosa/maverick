@@ -1,0 +1,102 @@
+Maverick 1.4.0
+
+This stable release supports Apple Silicon macOS and Linux x86_64.
+Maverick remains experimental. Qualification used local loopback. Real
+networks and separate devices were unavailable. Keep your existing program
+and private files. There is no production-readiness or anonymity guarantee.
+
+1. Verify the package, then run the local checks
+
+Use the archive, SHA-256 file and software bill of materials for the same
+platform. Check the archive before extracting it into a fresh directory.
+Compare SOURCE.txt with the v1.4.0 Git tag from a trusted checkout.
+Checksums detect changes. They do not establish the publisher's identity.
+
+Open a terminal in the extracted maverick-pilot folder and run the block.
+
+(
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 -c SHA256SUMS
+  else
+    sha256sum -c SHA256SUMS
+  fi
+) &&
+./maverick version &&
+./maverick user-smoke &&
+./maverick user-smoke --quiche-h3
+
+The two tests use temporary loopback endpoints. They do not contact
+an external server or change system proxy settings.
+
+2. Try a private configuration handoff without starting a service
+
+Use a new directory. The practice files contain a matching client and
+server credential. Never upload them, paste their contents into a bug
+report or distribute the practice configurations.
+
+(
+  cli="$PWD/maverick" &&
+  mkdir -m 700 maverick-practice &&
+  cd maverick-practice &&
+  "$cli" gen-config &&
+  "$cli" check-config --kind client -c client.generated.yaml --privacy --explain &&
+  "$cli" check-config --kind server -c server.generated.yaml &&
+  "$cli" config-uri export --portable --client client.generated.yaml \
+    --credential-file transfer.credential --output transfer.uri &&
+  "$cli" config-uri import --uri - --credential-file transfer.credential \
+    --output restored.yaml --dry-run < transfer.uri &&
+  "$cli" config-uri import --uri - --credential-file transfer.credential \
+    --output restored.yaml < transfer.uri &&
+  "$cli" check-pair --client restored.yaml --server server.generated.yaml
+)
+
+The example endpoints and certificate paths need replacement before any
+authorized deployment. A successful offline check does not prove reachability.
+The link and QR code omit the credential secret but include identifying
+information. Keep both private and deliver the matching plaintext credential
+file separately. Custom CA files need separate verification and transfer.
+For custom settings, keep the original private YAML.
+
+3. Choose a transport
+
+Automatic selection tries H3 first for new connections. Compatible H3
+peers can share an outer connection across multiple TCP and UDP targets.
+No configuration change is required. For a comparison with a fresh
+connection per request, set h3_pool_size to 0 under advanced on an H3 or
+automatic client. The default is 1. Larger limits of 2 and 4 are optional.
+For large TCP transfers you can also try fixed H2 with gen-config --h2.
+Native UDP requires H3. Add --udp-policy native_required to automatic or
+fixed H3 generation to forbid reliable UDP compatibility. Failed identity
+or authentication checks never authorize fallback.
+
+Only traffic explicitly sent to the proxy uses it. DNS lookups performed
+by the application beforehand remain outside the tunnel. Keep using HTTPS.
+Read CONFIG.md and THREAT_MODEL.md at the matching tag before relying on
+an intermediary or on a mode name.
+
+4. Observe an authorized connection
+
+Use only a verified, private configuration for a destination you control.
+The following example assumes that client.yaml already exists. Choose a
+fresh report filename for every run.
+
+./maverick check-config --kind client -c client.yaml --check-local &&
+./maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
+
+Stop the client with Control-C to write the report. Opening the local
+listener, remote admission and an actual target reply are different events.
+The report separates local UDP queue and carrier drops. Check h3_pool for
+outer connections and reused streams. A dropped connection interrupts all
+its streams. Active requests are never moved or replayed on another carrier.
+Review counts and timings before sharing. Keep normal logs and private
+configuration files local. See docs/QUICKSTART.zh-CN.md for a Chinese guide.
+
+5. Roll back
+
+Save both 1.3.3 executables with their original private YAML before upgrading.
+Stop the processes before switching binaries. On macOS stage a fresh file
+and rename it into place. For rollback restore the saved programs and YAML
+together. Restart and check a fresh TCP response and UDP reply. Version 1.3.3
+cannot import portable v2 links. Remove the new diagnostic flags from any
+saved commands. Older clients also reject an explicit h3_pool_size.
+Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

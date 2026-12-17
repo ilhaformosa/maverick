@@ -51,6 +51,18 @@ mod shaping;
 #[path = "support/h3_soak.rs"]
 mod soak;
 
+// Forward full discovery probes unchanged. The default datagram send
+// buffer on macOS can reject a probe the two product sockets can send.
+const PROBE_BUFFER: usize = 16_320 + 1;
+
+fn prepare_quic_relay(socket: &tokio::net::UdpSocket) -> Result<()> {
+    let options = socket2::SockRef::from(socket);
+    if options.send_buffer_size()? < 128 * 1024 {
+        options.set_send_buffer_size(128 * 1024)?;
+    }
+    Ok(())
+}
+
 fn tested_cli() -> std::ffi::OsString {
     std::env::var_os("MAVERICK_CANDIDATE_CLI")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into())

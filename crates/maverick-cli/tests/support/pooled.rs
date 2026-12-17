@@ -274,7 +274,8 @@ async fn silent_idle_path_is_replaced_once_before_target_admission() -> Result<(
     let forward = async {
         let mut original = None;
         let mut active = None;
-        let mut bytes = [0; 8193];
+        prepare_quic_relay(&relay)?;
+        let mut bytes = [0; PROBE_BUFFER];
         loop {
             let (n, from) = relay.recv_from(&mut bytes).await?;
             ensure!(n < bytes.len());

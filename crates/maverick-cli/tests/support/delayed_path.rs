@@ -15,7 +15,8 @@ async fn delay_quic(
 ) -> Result<()> {
     let mut client = None;
     let mut pending: VecDeque<(Deadline, SocketAddr, Vec<u8>)> = VecDeque::new();
-    let mut packet = [0; 8193];
+    prepare_quic_relay(&socket)?;
+    let mut packet = [0; PROBE_BUFFER];
     let mut sequence = 0usize;
     loop {
         // Each packet gets its own deadline. Preserve order when delay
@@ -103,11 +104,21 @@ async fn sample(
     let (_server, address, metrics) = resilience::start_server(&fixture).await?;
     let delay = Duration::from_millis(rtt_ms) / 2;
     let mut relay = JoinSet::new();
+    let observed = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicUsize::new(0));
     let proxy = if h3 {
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = socket.local_addr()?;
+        let packets = observed.clone();
+        let losses = dropped.clone();
         relay.spawn(delay_quic(socket, address, move |sequence, _| {
-            (loss_every == 0 || !sequence.is_multiple_of(loss_every)).then_some(delay)
+            packets.store(sequence, Ordering::Relaxed);
+            if loss_every != 0 && sequence.is_multiple_of(loss_every) {
+                losses.fetch_add(1, Ordering::Relaxed);
+                None
+            } else {
+                Some(delay)
+            }
         }));
         addr
     } else {
@@ -137,6 +148,8 @@ async fn sample(
             "carrier": if h3 { "h3_datagram_delay" } else { "h2_stream_delay" },
             "direction": if download { "download" } else { "upload" },
             "injected_rtt_ms": rtt_ms, "drop_every_nth_packet": loss_every,
+            "relay_packets":observed.load(Ordering::Relaxed),
+            "injected_drops":dropped.load(Ordering::Relaxed),
             "h3_packet_queue_drops": state["h3_packet_queue_drops"],
             "bytes": bytes, "cold_connect_ms": setup, "transfer_seconds": seconds,
             "mbit_s": bytes as f64 * 8.0 / 1e6 / seconds
@@ -342,7 +355,7 @@ async fn compare_delayed_duplex() -> Result<()> {
 // the same connection is carrying data. Only drop entire UDP datagrams.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn constrained_datagrams() -> Result<()> {
-    for initial in [1200, 1350, 8192] {
+    for initial in [1200, 1350, 8192, 16_320] {
         let fixture = Fixture::new()?;
         fixture.server_config_with_metrics(true)?;
         let (_server, address, metrics) = resilience::start_server(&fixture).await?;

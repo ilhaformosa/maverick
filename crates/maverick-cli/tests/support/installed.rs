@@ -6,27 +6,43 @@ use soak::{LoadRoute, ObservedPair};
 use std::ffi::OsStr;
 use tokio::net::UdpSocket;
 
+// Overrides are independent. In particular, one client worker does not
+// imply that the server has to give up parallelism between users.
+type Workers = [Option<usize>; 2];
+
+fn program(exe: &OsStr, workers: Option<usize>) -> Command {
+    let mut program = Command::new(exe);
+    if let Some(count) = workers {
+        program.env("TOKIO_WORKER_THREADS", count.to_string());
+    }
+    program
+}
+
 async fn pair(
     fixture: &Fixture,
     route: LoadRoute,
     client: &OsStr,
     server: &OsStr,
     report: bool,
-    workers: Option<usize>,
+    workers: Workers,
 ) -> Result<ObservedPair> {
-    let mut client = Command::new(client);
-    let mut server = Command::new(server);
-    if let Some(count) = workers {
-        client.env("TOKIO_WORKER_THREADS", count.to_string());
-        server.env("TOKIO_WORKER_THREADS", count.to_string());
-    }
+    let client = program(client, workers[0]);
+    let server = program(server, workers[1]);
     soak::start_programs(fixture, route, report, None, client, server).await
 }
 
 async fn mixed_versions(old: &OsStr, new: &OsStr, new_client: bool) -> Result<()> {
     let fixture = Fixture::for_transport(true, 8)?;
     let (client, server) = if new_client { (new, old) } else { (old, new) };
-    let mut p = pair(&fixture, LoadRoute::H3, client, server, new_client, None).await?;
+    let mut p = pair(
+        &fixture,
+        LoadRoute::H3,
+        client,
+        server,
+        new_client,
+        [None; 2],
+    )
+    .await?;
     let target = TcpListener::bind("127.0.0.1:0").await?;
     for _ in 0..3 {
         measured_flow(p.socks, &target, 256 * 1024, 512 * 1024).await?;
@@ -86,48 +102,41 @@ async fn h3_in_both_directions() -> Result<()> {
     .context("installed H3 peer check timed out")?
 }
 
-// Linux ps rounds short process CPU times to whole seconds. Read just the
-// two process tick counts from /proc (stat fields 14 and 15).
-#[cfg(target_os = "linux")]
-fn cpu_times(p: &ObservedPair) -> Result<[f64; 2]> {
-    let result = Command::new("getconf").arg("CLK_TCK").output()?;
-    ensure!(result.status.success());
-    let hz = std::str::from_utf8(&result.stdout)?.trim().parse::<u64>()?;
-    ensure!(hz > 0);
-    let read = |pid| -> Result<f64> {
-        let raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let (_, fields) = raw.rsplit_once(')').context("missing process counters")?;
-        let mut counters = fields.split_whitespace().skip(11);
-        let user: u64 = counters.next().context("missing user time")?.parse()?;
-        let sys: u64 = counters.next().context("missing system time")?.parse()?;
-        Ok((user + sys) as f64 / hz as f64)
-    };
-    Ok([read(p.client.child.id())?, read(p.server.child.id())?])
+fn transport_metrics(state: &serde_json::Value) -> serde_json::Value {
+    serde_json::Value::Object(
+        state
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, v)| key.starts_with("h3_") && v.is_u64())
+            .map(|(key, v)| (key.clone(), v.clone()))
+            .collect(),
+    )
 }
 
-#[cfg(not(target_os = "linux"))]
-fn cpu_times(p: &ObservedPair) -> Result<[f64; 2]> {
-    cpu(p)
-}
-
-async fn profile(
-    exe: &OsStr,
-    route: LoadRoute,
-    candidate: bool,
-    workers: Option<usize>,
-) -> Result<()> {
+async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Workers) -> Result<()> {
     let fixture = Fixture::for_transport(route.uses_h3(), 16)?;
     let mut p = pair(&fixture, route, exe, exe, candidate, workers).await?;
     let tls = identity()?;
     let run = async |up, down| trial(route.label(), Some(p.socks), &tls, up, down, 0).await;
     let (first, _) = run(BLOCK, BLOCK).await?;
-    let before = cpu_times(&p)?;
+    let mut queue = Vec::new();
+    let before = cpu(&p)?;
     let n = 64 * MIB;
     let mut samples = Vec::new();
     for _ in 0..3 {
         let (setup, down) = run(0, n).await?;
+        if route.uses_h3() {
+            queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
+        }
         let (_, up) = run(n, 0).await?;
+        if route.uses_h3() {
+            queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
+        }
         let (_, duplex) = run(n, n).await?;
+        if route.uses_h3() {
+            queue.push(soak::metrics(p.metrics).await?["h3_packet_queue_drops"].clone());
+        }
         samples.push(json!({
             "setup_ms":setup,
             "download_mbps":n as f64*8.0/1e6/down,
@@ -135,15 +144,22 @@ async fn profile(
             "duplex_mbps":n as f64*16.0/1e6/duplex
         }));
     }
-    let after = cpu_times(&p)?;
+    let after = cpu(&p)?;
     let target = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
     let started = Instant::now();
     flow_batch(p.socks, &target, 8, 128 * 1024).await?;
     let burst_ms = started.elapsed().as_secs_f64() * 1000.0;
     let state = soak::metrics(p.metrics).await?;
+    let socket_drops = if route.uses_h3() {
+        socket_drops(&p, &[])?
+    } else {
+        None
+    };
     p.client.stop("-INT").await?;
+    soak::wait_for_drained(p.metrics, true).await?;
+    let closed = soak::metrics(p.metrics).await?;
     ensure!(state["tcp_flows"] == 18);
-    // The previous stable CLI predates --report. Validate its admissions at the server.
+    // Older releases may lack --report. Validate their admissions at the server.
     let stats: serde_json::Value = if candidate {
         serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?
     } else {
@@ -169,7 +185,10 @@ async fn profile(
     println!(
         "native_profile {}",
         json!({
-            "candidate":candidate, "carrier":route.label(), "worker_override":workers,
+            "candidate":candidate, "carrier":route.label(), "client_workers":workers[0], "server_workers":workers[1],
+            "parallelism":std::thread::available_parallelism()?.get(),
+            "queue_after_download_upload_duplex":queue, "socket_drops":socket_drops,
+            "quic":transport_metrics(&closed),
             "cold_open_ms":first, "samples":samples, "eight_flows_ms":burst_ms,
             "client_cpu_per_gib":(after[0]-before[0])/gib,
             "server_cpu_per_gib":(after[1]-before[1])/gib,
@@ -187,16 +206,148 @@ async fn compare_packages() -> Result<()> {
     let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
     timeout(Duration::from_secs(150), async {
         for route in [LoadRoute::H2, LoadRoute::H3] {
-            profile(&old, route, false, None).await?;
-            profile(&new, route, true, None).await?;
+            profile(&old, route, false, [None; 2]).await?;
+            profile(&new, route, true, [None; 2]).await?;
         }
         if cfg!(target_os = "linux") {
-            for workers in [1, 2, 4] {
-                profile(&new, LoadRoute::H3, true, Some(workers)).await?;
+            for workers in [
+                [Some(1), None],
+                [None, Some(1)],
+                [Some(1); 2],
+                [Some(1), Some(2)],
+                [Some(2), Some(1)],
+                [Some(2); 2],
+                [Some(4); 2],
+            ] {
+                profile(&new, LoadRoute::H3, true, workers).await?;
             }
+        }
+        pressure(&new, [None; 2], 1).await?;
+        pressure(&new, [None; 2], 4).await?;
+        if cfg!(target_os = "linux") {
+            pressure(&new, [Some(1); 2], 4).await?;
+            pressure(&new, [Some(1), None], 4).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
     .context("native package comparison timed out")?
+}
+
+// Linux socket drops count datagrams lost before the application's
+// dispatch queue. Match live sockets by inode, never log addresses.
+#[cfg(target_os = "linux")]
+fn socket_drops(p: &ObservedPair, extra: &[Cli]) -> Result<Option<[u64; 2]>> {
+    let count = |pid| -> Result<u64> {
+        let mut inodes = std::collections::HashSet::new();
+        for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+            if let Ok(link) = std::fs::read_link(fd?.path()) {
+                if let Some(id) = link
+                    .to_string_lossy()
+                    .strip_prefix("socket:[")
+                    .and_then(|s| s.strip_suffix(']'))
+                {
+                    inodes.insert(id.to_string());
+                }
+            }
+        }
+        let mut drops = 0;
+        let mut found = false;
+        // All installed test endpoints use IPv4 loopback.
+        for line in std::fs::read_to_string(format!("/proc/{pid}/net/udp"))?
+            .lines()
+            .skip(1)
+        {
+            let mut fields = line.split_whitespace();
+            if fields.nth(9).is_some_and(|id| inodes.contains(id)) {
+                found = true;
+                drops += fields
+                    .next_back()
+                    .context("missing UDP drop counter")?
+                    .parse::<u64>()?;
+            }
+        }
+        ensure!(found, "no live UDP counter for measured process");
+        Ok(drops)
+    };
+    let mut clients = count(p.client.child.id())?;
+    for client in extra {
+        clients += count(client.child.id())?;
+    }
+    Ok(Some([clients, count(p.server.child.id())?]))
+}
+#[cfg(not(target_os = "linux"))]
+fn socket_drops(_: &ObservedPair, _: &[Cli]) -> Result<Option<[u64; 2]>> {
+    Ok(None)
+}
+
+// One large duplex stream per independent client, while the first client
+// sends both small TCP requests and numbered native datagrams on its pool.
+async fn pressure(exe: &OsStr, workers: Workers, count: usize) -> Result<()> {
+    let fixture = Fixture::for_transport(true, 64)?;
+    let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
+    let mut extra = Vec::new();
+    let mut proxies = vec![p.socks];
+    for _ in 1..count {
+        let mut client = Cli::spawn_command(
+            program(exe, workers[0]),
+            fixture.directory.path(),
+            "client",
+            "client.yaml",
+            &[],
+            None,
+        )?;
+        proxies.push(client.ready(SOCKS_READY).await?);
+        client.ready(HTTP_READY).await?;
+        extra.push(client);
+    }
+    let tls = Arc::new(identity()?);
+    let small = async || -> Result<f64> {
+        let mut total = Vec::new();
+        for _ in 0..32 {
+            let (setup, seconds) = trial("h3", Some(p.socks), &tls, 4096, 4096, 0).await?;
+            total.push(setup + 1000. * seconds);
+        }
+        total.sort_by(f64::total_cmp);
+        Ok(total[30])
+    };
+    for &addr in &proxies {
+        trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
+    }
+    let idle = small().await?;
+    let n = 256 * MIB / count;
+    let mut jobs = JoinSet::new();
+    let start = Instant::now();
+    for addr in proxies {
+        let tls = tls.clone();
+        jobs.spawn(async move { trial("h3", Some(addr), &tls, n, n, 0).await });
+    }
+    let bulk = async {
+        while let Some(job) = jobs.join_next().await {
+            job??;
+        }
+        Ok::<_, anyhow::Error>(start.elapsed().as_secs_f64())
+    };
+    let (seconds, loaded, udp) =
+        tokio::try_join!(bulk, small(), crate::mixed_load::under_pressure(p.socks))?;
+    let state = soak::metrics(p.metrics).await?;
+    let os = socket_drops(&p, &extra)?;
+    for client in &mut extra {
+        client.stop("-INT").await?;
+    }
+    p.client.stop("-INT").await?;
+    soak::wait_for_drained(p.metrics, true).await?;
+    let ended = soak::metrics(p.metrics).await?;
+    let stats: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
+    ensure!(stats["udp"]["h3_native_admitted"] == 1 && stats["tcp"]["open_failures"] == 0);
+    ensure!(state["tcp_flows"] == count * 2 + 64);
+    println!(
+        "native_pressure {}",
+        json!({"clients":count,"workers":workers,
+        "idle_p95_ms":idle,"loaded_p95_ms":loaded,"bulk_mbps":(count*n*2) as f64*8e-6/seconds,
+        "sent_target_reply":udp,"client_queue_drops":stats["udp"]["queue_full"],"clients_server_socket_drops":os,
+        "queue_drops":state["h3_packet_queue_drops"],"quic":transport_metrics(&ended)})
+    );
+    Ok(())
 }

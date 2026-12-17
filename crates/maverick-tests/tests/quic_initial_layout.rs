@@ -49,6 +49,12 @@ impl DatagramRelay {
     async fn start(origin: SocketAddr, layout: Layout, drop_first: bool) -> Result<Self> {
         ensure!(origin.ip() == Ipv4Addr::LOCALHOST);
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        // The relay must forward path probes after the initial flight too.
+        // On macOS the default socket send limit can reject a 16 KiB probe.
+        let options = socket2::SockRef::from(&socket);
+        if options.send_buffer_size()? < 128 * 1024 {
+            options.set_send_buffer_size(128 * 1024)?;
+        }
         let address = socket.local_addr()?;
         let (stop, mut stopped) = oneshot::channel();
         let mut tasks = JoinSet::new();

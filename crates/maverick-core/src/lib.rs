@@ -26,6 +26,8 @@ pub mod noise;
 #[cfg(any(test, feature = "noise-experimental"))]
 mod noise_resolver;
 pub mod padding;
+#[cfg(feature = "h2-io")]
+pub mod relay_activity;
 pub mod replay;
 pub mod tun;
 pub mod util;

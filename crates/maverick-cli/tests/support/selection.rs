@@ -262,7 +262,8 @@ async fn auto_network_fallback_is_cached_and_existing_h3_flow_is_not_migrated() 
         // silent UDP path, while its existing H3 connection remains usable.
         let relay = tokio::spawn(async move {
             let mut first_peer = None;
-            let mut buffer = [0; 8193];
+            prepare_quic_relay(&socket)?;
+            let mut buffer = [0; PROBE_BUFFER];
             loop {
                 tokio::select! {
                     _ = &mut stopped => break,

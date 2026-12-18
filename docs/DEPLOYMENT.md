@@ -26,8 +26,8 @@ offline verifier. This example uses a sibling downloads directory.
 ./scripts/verify-download.sh ../downloads/maverick-1.6.0-pilot-aarch64-apple-darwin.tar.gz
 ```
 
-Use a trusted checkout containing the manifest for the exact version.
-Use the manifest matching your archive. Manifests
+Use a trusted checkout containing the manifest for the exact version,
+such as the [1.6.0 manifest](releases/v1.6.0.manifest). These files
 are added after publication and are absent at the release tag itself.
 The verifier supports Apple Silicon macOS and Linux x86_64. It requires Bash, Git, jq, tar, gzip, file, strings and a SHA-256
 tool. Linux packages also require GNU `readelf` or `greadelf`. The command

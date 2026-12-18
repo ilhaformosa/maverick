@@ -5,36 +5,28 @@ Date: 2026-12-18
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## 1.6.0 qualification
+## After 1.6.0
 
-1. Compare the [revised transfers](docs/TRANSPORT_1_6.zh-CN.md)
-   against the 1.5.0 binaries. Check short requests and UDP delivery
-   during saturation, alongside the single-stream and file results.
-2. Check all variants and run the [combined local acceptance](docs/LOCAL_VALIDATION.md#combined-local-acceptance).
-   Keep the one-hour total limit per verification.
-3. Review the exact PR and main scans and the native package gates.
-   Inspect each platform's actual datagram counts and delays even when
-   all tests pass. Keep the 15 published recovery baselines.
-4. Follow the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
-   for the qualified main revision. Verify the six published files before
-   adding the new manifest and extending the recovery matrix.
+Use the [1.6.0 measurements](docs/TRANSPORT_1_6.zh-CN.md) and the
+[1.5.0 comparison](docs/TRANSPORT_1_5.zh-CN.md) as the baseline.
+Keep the automatic selection and per-request authentication rules.
 
-Leave the automatic selection policy and the long-term product phase
-unchanged. Separate devices and field trials remain outside routine checks.
+1. Address the 16 return-path drops in the 1.6.0 post-release drill.
+   Compare what arrived at QUIC and at the application after a sender
+   pause. Verify both directions with the published programs.
+   Preserve the [ordinary mixed-load requirements](docs/LOCAL_VALIDATION.md#combined-local-acceptance)
+   and the regression for a shrinking path during discovery.
+2. Investigate remaining performance gaps with matched programs and
+   alternating order. Check short TCP requests alongside UDP delivery.
+   Separate the macOS runner's H3 slowdown from loopback results, and
+   compare low-rate CPU with write timing, system time and memory.
+   Keep the 85% single-stream comparison as a research goal.
+3. Keep all 16 [published baselines](docs/STABLE_RELEASE_TOOLING.md),
+   480 compatibility and recovery cases per platform, exact-revision
+   scans and the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
 
-## After 1.5.0
-
-Use the [seven-part performance review](docs/TRANSPORT_1_5.zh-CN.md)
-as the baseline. Keep the automatic carrier decision unchanged. Future
-transport work should compare delivered UDP and small-request latency
-under saturation alongside kernel and application drops, verify sustained
-CPU on the same host, and measure the single-stream direct gap separately
-from real file I/O. The 85% comparison remains a research goal.
-
-Retain both [native package gates](docs/STABLE_RELEASE_TOOLING.md),
-the exact-revision scan and all 15 pinned baselines after publication.
-Follow the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
-Do not start the long-term product phase or field work without discussion.
+The one-hour total limit remains in force. Independent devices, field
+trials, deployments and long-term product work remain on hold.
 
 ## 1.4.0 and continuing constraints
 

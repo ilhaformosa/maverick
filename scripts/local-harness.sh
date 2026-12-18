@@ -104,6 +104,13 @@ fi
 
 workspace_version="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
 release_note="docs/releases/v${workspace_version}.md"
+release_manifests=(
+  docs/releases/v1.3.2.manifest
+  docs/releases/v1.3.3.manifest
+  docs/releases/v1.4.0.manifest
+  docs/releases/v1.5.0.manifest
+  docs/releases/v1.6.0.manifest
+)
 active_docs=(
   AGENTS.md
   README.md
@@ -131,10 +138,7 @@ active_docs=(
   docs/TRANSPORT_1_5.zh-CN.md
   docs/TRANSPORT_1_6.zh-CN.md
   docs/QUICKSTART.zh-CN.md
-  docs/releases/v1.3.2.manifest
-  docs/releases/v1.3.3.manifest
-  docs/releases/v1.4.0.manifest
-  docs/releases/v1.5.0.manifest
+  "${release_manifests[@]}"
   docs/DEPLOYMENT.md
   docs/NATIVE_UDP_AND_SELECTION.md
   docs/TEST_SERVER_PREPARATION.md
@@ -159,7 +163,7 @@ rg -q "$active_privacy_pattern" \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \
   scripts/build-pilot.sh scripts/verify-download.sh scripts/generate-cyclonedx-sbom.sh \
-  docs/releases/v1.3.2.manifest docs/releases/v1.3.3.manifest docs/releases/v1.4.0.manifest docs/releases/v1.5.0.manifest \
+  "${release_manifests[@]}" \
   scripts/prepare-test-server.sh scripts/test-cyclonedx-sbom.sh \
   scripts/test-prepare-test-server.sh scripts/verify-pilot-artifact.sh \
   scripts/verify-cyclonedx-sbom.sh scripts/verify-release-tag.sh \

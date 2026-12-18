@@ -15,20 +15,32 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.6.2 candidate
+## Maverick 1.6.2
 
-[1.6.1](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.1)
-remains the public download during qualification. The [post-release
-upload loss](docs/LOCAL_VALIDATION.md#macos-h3-uploads-in-162) occurred
-before server QUIC received the missing requests. The macOS H3 client
-now limits bursts of large writes on very fast paths when feedback is
-late. The public interfaces, encryption, automatic selection, server
-and Linux scheduling, and memory limits are unchanged.
+[Maverick 1.6.2](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.2)
+is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50332409109)
+for `cf41691` passed 510 compatibility, upgrade and restore cases
+per platform against 17 releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50345917149)
+audited four locks against RustSec `d1dd20e`. Both platforms retained
+the third-party components and dependency relationships from 1.6.1.
+All six downloads matched the qualified files byte for byte. The
+single-commit approval has been retired. Use the [unsigned manifest](docs/releases/v1.6.2.manifest)
+and [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
+Subsequent checks cover 18 baselines and 540 cases per platform.
+
+The [macOS H3 client](docs/releases/v1.6.2.md) now limits bursts on
+very fast paths when uploads outpace acknowledgments. The Linux
+client and server scheduling are unchanged. In the [local comparison](docs/TRANSPORT_1_6.zh-CN.md#upload-acceptance)
+the application received 59,990 of 60,000 replies with 1.6.1 and all
+60,000 with 1.6.2. Short requests took slightly longer without
+interruptions. See the [release results](docs/TRANSPORT_1_6.zh-CN.md#stable-162)
+and [download drill](docs/LOCAL_VALIDATION.md#published-162-packages).
+Native UDP is still best effort. Maverick remains experimental.
 
 ## Maverick 1.6.1
 
 [Maverick 1.6.1](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.1)
-is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50288013533)
+was published as Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50288013533)
 for `0e30171` passed 480 compatibility, upgrade and restore cases
 per platform against 16 releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50299517493)
 audited four locks against RustSec `d1dd20e`. Both platforms retained
@@ -36,7 +48,7 @@ the third-party components and dependency relationships from 1.6.0.
 All six downloads matched the qualified files byte for byte. The
 single-commit approval has been retired. Use the [unsigned manifest](docs/releases/v1.6.1.manifest)
 with the [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
-Subsequent checks include 17 baselines and 510 cases per platform.
+This brought the matrix to 17 baselines and 510 cases per platform.
 
 The [patch](docs/releases/v1.6.1.md) addresses both the
 [client reply loss](docs/LOCAL_VALIDATION.md#160-download-and-restore-drill)

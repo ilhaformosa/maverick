@@ -544,6 +544,72 @@ observed queue overflow. The checks and cleanup took 15 minutes and
 47 seconds. The TCP-only sustained measurements, fault recovery and
 idle checks above used the same TCP path before this UDP change.
 
+### Published 1.6.0 packages
+
+[PR #183](https://github.com/ilhaformosa/maverick/actions/runs/50228332624)
+and the first [main run](https://github.com/ilhaformosa/maverick/actions/runs/50230742164)
+each passed 450 cases against 15 releases on both platforms. Both
+revisions received all 8,000 stress replies per platform. In the main
+Linux late sender case the maximum send gap was 165.99 ms, close to
+166.04 ms in the failed comparison. This time all 1,000 messages reached
+the local queue, transport, destination and receiving application.
+No Linux socket or server dispatch drops appeared in the released
+program's default or explicit worker comparisons. macOS lacks the
+corresponding per-socket counts.
+
+For the local comparison, extract only the verified CLI for each version.
+Set `MAVERICK_CANDIDATE_CLI` to that executable for the release-mode
+`h3_product` tests. Run 1.5.0, 1.6.0, 1.6.0, 1.5.0 on the same host.
+Use the two `soak::paced_*` references with 16 bidirectional flows,
+then the uncapped transfer matrix, single streams and file transfers.
+Compare the actual byte counts and application replies along with the
+rates. In the table below speeds are Gbit/s and CPU is seconds per GiB
+across both proxy processes in the uncapped matrix. Each direction at
+256 MiB uses six samples. The 4 GiB download uses two. Files include
+destination sync and can benefit from the OS cache.
+
+| Apple Silicon loopback | Download 256 MiB | Upload | Duplex | Download 4 GiB | File 256 MiB | CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct, 1.6.0 runs | 49.98 | 48.91 | 53.04 | 52.52 | 31.64 | — |
+| H2 browser 1.5.0 | 17.42 | 19.05 | 18.83 | 17.44 | 18.10 | 0.900 |
+| H2 browser 1.6.0 | 19.9954 | 20.24 | 21.00 | 19.88 | 20.42 | 0.817 |
+| H2 rustls 1.6.0 | 20.72 | 19.56 | 20.72 | 20.51 | 19.25 | 0.809 |
+| H3 1.5.0 | 12.89 | 15.01 | 13.88 | 13.12 | 13.85 | 1.185 |
+| H3 1.6.0 | 14.59 | 15.63 | 15.38 | 14.68 | 15.64 | 1.064 |
+| Automatic 1.6.0 | 14.56 | 15.66 | 15.35 | 14.69 | 15.16 | 1.067 |
+
+The 4 GiB H2 browser download reached 37.9% of direct. Direct file
+throughput also varied from 21.47 to 31.64 Gbit/s between groups.
+Only three of six 256 MiB H2 browser downloads exceeded 20 Gbit/s.
+
+Each 30-second paced sample transferred 600 MiB plus 120 or 124 short
+requests. From the pre-load baseline to drain, H2 CPU fell from 5.78
+to 5.10 ms/MiB and H3 CPU from 8.39 to 8.04. Sampled peak RSS rose
+from 34.12 to 35.43 MiB for H2 and fell from 43.64 to 41.55 MiB for H3. The longer 28-minute run above
+remains the sustained reference. The final change affected UDP only.
+
+On the macOS main runner H3 download fell from 4.64 to 3.77 Gbit/s,
+upload fell from 6.64 to 4.16 and CPU rose from 2.53 to 2.69 seconds
+per GiB. The same source tree on the PR runner improved download by
+5.7%. Under four-client timed pressure on main the slowest UDP p95
+fell from 157.45 to 30.79 ms while short TCP p95 rose from 33.15 to
+43.11 ms. Neither H2 program finished all short requests within that
+runner's busy window. Linux main's H2 programs did, with loaded p95
+falling from 16.09 to 11.69 ms. These mixed results and the earlier
+interruptions limit what can be inferred from any individual comparison.
+
+### 1.6.0 download and restore drill
+
+Both published packages passed full offline verification. On Apple
+Silicon, each local pairing with 1.5.0 and 1.6.0 passed 30 restore and
+compatibility cases. In the self-comparison, all four common pressure
+groups delivered 7,000 of 7,000 replies on each side. In the extra test
+the largest send gap was 165.98 ms. The client queued 1,000 requests,
+the target echoed all 1,000 and client QUIC received 1,000 datagrams.
+The client's `inbound_datagram_drops` was 16, with 984 delivered to the
+local socket and application. No ingress or protocol evictions were
+observed. Keep this outcome separate from the green release workflow.
+
 ## Transport efficiency in 1.5.0
 
 Use the existing matched matrix for comparisons with 1.4.0. The additional

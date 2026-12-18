@@ -6,7 +6,7 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Maverick 1.6.0 qualification
+## Maverick 1.6.0
 
 **Temporary validation limit, effective 2026-12-12.** Routine endurance
 work has one hour in total. Every verification task must finish within
@@ -17,51 +17,46 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-The [1.6.0 candidate](docs/releases/v1.6.0.md) targets the stable
-channel. Use the published 1.5.0 binaries until the new release and its
-downloads have been verified. The automatic carrier policy, authentication
-checks and experimental status are unchanged.
+[Maverick 1.6.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.0)
+was published as Stable and Latest from `6790307`. The first
+[main run](https://github.com/ilhaformosa/maverick/actions/runs/50230742164)
+passed 450 checks against 15 historical releases per platform. The
+[tag run](https://github.com/ilhaformosa/maverick/actions/runs/50234830189)
+checked four locks against RustSec `79da0be`. The six public files
+matched the original builds byte for byte. Both inventories retained
+the third-party components and dependency relationships in 1.5.0.
+The one-commit approval was retired. Use the
+[unsigned manifest](docs/releases/v1.6.0.manifest) with the
+[offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
+Subsequent checks cover 16 baselines and 480 cases per platform.
 
-The [transport report](docs/TRANSPORT_1_6.zh-CN.md) covers UDP delivery,
-H3 batching, H2 file transfers, CPU costs and previous failed checks.
-The [local procedure](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
-compares matched workloads. Each H2 endpoint now gives other work a
-turn after about 192 KiB of continuous reads. The macOS H3 server can
-send queued native replies before preparing more bulk data. It retains
-the 256-packet and 1 MiB limits per connection.
+The [transport report](docs/TRANSPORT_1_6.zh-CN.md) and
+[validation record](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
+include the interrupted comparisons, recovery tests and measured limits.
+The H3 driver now recovers when a path shrinks during packet size
+discovery. SOCKS handles larger bursts per target when H3 is available.
+Neither automatic selection nor per-request authentication changed.
 
-An [earlier main check](https://github.com/ilhaformosa/maverick/actions/runs/50211324659/job/154856397683)
-ended a TCP transfer before all bytes arrived when the path shrank.
-That build was withheld. A controlled early path change exposed an
-intermediate packet size in use before discovery finished. The new code
-can recover at 1,200 bytes without giving up later path probes. The old
-debug program stopped at 98,304 of 524,288 bytes in the added regression
-case. The revised program received all bytes. The original cause of
-separate four-client macOS interruptions remains unknown.
+- All 540,000 ordinary mixed replies were received. Both native release
+  checks delivered all 8,000 stress replies, including the late sender.
+  No Linux socket or dispatch drops were observed in those tests.
+  macOS lacks comparable per-socket counters.
+- During the post-release macOS restore drill, all 7,000 common
+  replies arrived. In the extra sender-pause case the client received
+  all 1,000 QUIC datagrams but dropped 16 at the inbound application
+  queue. Only 984 reached the application. This is a separate return
+  path issue from the earlier local ingress loss.
+- On local loopback with published binaries, browser-compatible H2
+  downloaded 4 GiB at 19.88 Gbit/s, 37.9% of direct. Its 256 MiB
+  file transfer including sync reached 20.42 Gbit/s. H3 downloaded
+  at 14.59 Gbit/s locally but was slower on the macOS main runner.
+- Short comparisons put low-rate CPU 11.8% lower for H2 and 4.2%
+  lower for H3. The longer run still exceeded both targets.
+  The separate earlier four-client interruptions remain unexplained.
 
-All four local product checks passed. The release-mode program passed
-the first-datagram, path-capacity and 21 additional shrink and recovery
-cases. In the integrated run all 180,000 mixed UDP replies arrived
-and all three recovery rounds and idle reconnection passed. To keep
-the original clock after the path fix, each mixed mode ran for 60
-seconds. The 16-stream tests retained all 28 minutes. The two proxies
-together used 6.26, 10.30 and 10.26 ms/MiB for H2, H3 and automatic,
-above the low-rate targets.
-
-The [previous Linux package](https://github.com/ilhaformosa/maverick/actions/runs/50222228366/job/154892342198)
-received all 7,000 common stress replies. A separate late sender test
-then exposed 24 local ingress drops before the data reached QUIC.
-That revision was withheld. SOCKS now accepts up to 192 small packets
-per target when H3 is an option. The [packet and byte limits](CONFIG.md#local-connection-report)
-remain independent. Native relays yield while draining a backlog to avoid
-overrunning the receiver. The SDK and the remote queues are unchanged.
-
-All four product checks and the installed pair check passed after
-the ingress change. The full three-minute mixed runs delivered all
-540,000 UDP replies. Review both native package gates and exact-revision
-scans before publication.
-No field trials, deployment or system network changes are authorized.
-The long-term product phase is still on hold.
+Maverick remains experimental. Independent devices, real networks and
+multi-day operation remain unverified. No deployment or changes to host
+network settings are authorized. The long-term product phase is on hold.
 
 ## Maverick 1.5.0
 

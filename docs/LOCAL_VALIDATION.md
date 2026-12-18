@@ -62,6 +62,39 @@ also has one overall deadline across all requested delays, transports
 and directions. Do not combine the example commands into an extended
 campaign. No 24–72 hour work is scheduled.
 
+## Reusing build dependencies between releases
+
+The [macOS qualification job](https://github.com/ilhaformosa/maverick/actions/runs/50288013533/job/155110874792)
+restored about 5,244 MiB of dependencies and saved another archive of
+almost the same size. The packaging guide and Maverick version had
+changed since 1.6.0. The two external dependency inventories were
+unchanged. A later cache listing contained only the new macOS entry.
+It did not explain why the other entries disappeared.
+
+The [Linux job with a cache hit](https://github.com/ilhaformosa/maverick/actions/runs/50288013533/job/155110874925)
+took 1,250 seconds including 213 seconds for the H3 step. The
+[next PR with a miss](https://github.com/ilhaformosa/maverick/actions/runs/50300885552/job/155154433207)
+took 2,355 seconds including 935 seconds for that step. The latter
+also tested an additional published baseline. Runner speed varies.
+
+Run `./scripts/inspect-project-cache.sh key` to inspect the dependency
+part of the native cache key. It uses tracked Cargo manifests and locks
+plus the build script through compilation. The workspace release number,
+local Maverick package versions in the locks and the packaging steps
+after the build no longer create a new dependency archive. Keep the
+platform, compiler and tool checks and locked builds. Remove workspace
+outputs before saving. Only successful main jobs save the cache.
+A missing cache still requires a full build. A cache hit grants no
+release approval.
+
+Replaying the tracked inputs for 1.5.0, 1.6.0 and 1.6.1 produced one
+dependency key instead of three. The 1.4.0 input remained distinct.
+The [fixture](../scripts/test-inspect-project-cache.sh) checks that a
+release-only edit preserves the key and that an external package
+version, a feature change or different compiler flags change it.
+Review the key if Cargo changes its lockfile format or if compilation
+moves past the output directory selection in `scripts/build-pilot.sh`.
+
 ## Native UDP reply delivery in 1.6.1
 
 The [1.6.0 restore drill](#160-download-and-restore-drill) showed

@@ -139,4 +139,48 @@ cmp "$fixture_root/new-checksums-before" "$fixture_root/new-checksums-after" || 
 jq -e '.files | length == 6 and all(.[]; .root == "target-0") and ([.[] | select(.kind == "dsym")] | length == 1)' "$fixture_root/new-layout.json" >/dev/null || fail cargo-1.100-layout
 if grep -F "$fixture_root" "$fixture_root/new-layout.json"; then fail private-new-layout-path; fi
 
+# A release-only bump should reuse the dependency archive. Cargo must
+# still see changes to versions from external sources, features and flags.
+(
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  mkdir -p "$fixture_root/key/scripts" "$fixture_root/key/crates/demo"
+  cd "$fixture_root/key"
+  git init -q
+  cp "$subject" scripts/
+  printf '%s\n' '[features]' 'demo = []' > crates/demo/Cargo.toml
+  write_inputs() {
+    printf '%s\n' '[workspace.package]' "version = \"$1\"" > Cargo.toml
+    cat > Cargo.lock <<LOCK
+[[package]]
+name = "maverick-core"
+version = "$1"
+dependencies = ["maverick-external"]
+
+[[package]]
+name = "maverick-external"
+version = "$2"
+source = "registry+test-fixture"
+LOCK
+    printf '%s\n' "build $3" "binary_dir=\"\$build_dir/release\"" "package guide $1" > scripts/build-pilot.sh
+  }
+  key() { ./scripts/inspect-project-cache.sh key; }
+  write_inputs 1.0.0 1.0.0 default
+  git add Cargo.toml Cargo.lock crates/demo/Cargo.toml
+  initial="$(key)"
+  [[ "$initial" =~ ^[0-9a-f]{64}$ ]] || fail cache-key-format
+  write_inputs 1.0.1 1.0.0 default
+  changed="$(key)"
+  [[ "$changed" == "$initial" ]] || fail cache-release-only
+  write_inputs 1.0.0 1.0.1 default
+  changed="$(key)"
+  [[ "$changed" != "$initial" ]] || fail cache-dependency
+  write_inputs 1.0.0 1.0.0 changed
+  changed="$(key)"
+  [[ "$changed" != "$initial" ]] || fail cache-compiler-flags
+  write_inputs 1.0.0 1.0.0 default
+  echo 'extra = []' >> crates/demo/Cargo.toml
+  changed="$(key)"
+  [[ "$changed" != "$initial" ]] || fail cache-features
+)
+
 echo 'project-cache inspection focused tests OK'

@@ -96,8 +96,8 @@ test_baseline() {
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
       {
         printf '\n### H3 native UDP under load (default workers)\n\n'
-        echo '| Program | Load | TCP clients | Sent | At target | App replies | Client handoff drops |'
-        echo '|---|---|---:|---:|---:|---:|---:|'
+        echo '| Program | Load | TCP clients | Sent | At target | App replies | Client handoff drops | Max test task gap (ms) |'
+        echo '|---|---|---:|---:|---:|---:|---:|---:|'
         jq -enRr '
           def total: if all(.[]; type == "number") then add else null end;
           inputs | capture("native_(?<load>pressure|window|catchup) (?<data>[{].*[}])$")
@@ -108,11 +108,13 @@ test_baseline() {
              else .primary_datagrams.inbound_datagram_drops end) as $drops
           | (if .candidate then "Candidate" else "Baseline" end) as $program
           | ({pressure:"Fixed bytes", window:"Fixed time", catchup:"Sender pause"}[$load]) as $mode
-          | ([.clients] + $counts + [$drops] | map(if type == "number" then tostring else "n/a" end))
+          | (if .driver_gap_us then (.driver_gap_us / 1000 | round) else null end) as $gap
+          | ([.clients] + $counts + [$drops, $gap] | map(if type == "number" then tostring else "n/a" end))
           | if $counts[0] != $counts[2] then .[3] = ("**" + .[3] + "**") else . end
           | "| " + (([$program, $mode] + .) | join(" | ")) + " |"
         ' "$scratch/installed"
         echo
+        echo 'Timed tests sample the waiting task every 100 ms. Packet delay is measured separately.'
       } >>"$GITHUB_STEP_SUMMARY"
     fi
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff

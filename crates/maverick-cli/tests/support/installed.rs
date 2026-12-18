@@ -223,6 +223,31 @@ async fn compare_packages() -> Result<()> {
     let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
     let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
     timeout(Duration::from_secs(150), async {
+        // Run the paired four-client window before other heavy transfers.
+        // It repeatedly stalled at the end of the unconstrained sequence.
+        // Both programs still run every mode with the same load and deadlines.
+        for (count, mode) in [
+            (4, Pressure::Timed),
+            (1, Pressure::FixedBytes),
+            (1, Pressure::Timed),
+            (4, Pressure::FixedBytes),
+        ] {
+            for (exe, candidate) in [(&old, false), (&new, true)] {
+                let started = Instant::now();
+                pressure(exe, candidate, [None; 2], count, mode)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "native H3 pressure candidate={candidate} clients={count} mode={mode:?} after {} ms",
+                            started.elapsed().as_millis()
+                        )
+                    })?;
+            }
+        }
+        pressure(&new, true, [None; 2], 1, Pressure::CatchUp)
+            .await
+            .context("native H3 sender catch-up")?;
+
         for route in [LoadRoute::H2, LoadRoute::H3] {
             profile(&old, route, false, [None; 2]).await?;
             profile(&new, route, true, [None; 2]).await?;
@@ -239,26 +264,6 @@ async fn compare_packages() -> Result<()> {
                 }
             }
         }
-        // Compare delivered UDP replies under the same pressure on
-        // both actual packages. Keep the single-worker control on Linux.
-        for count in [1, 4] {
-            for mode in [Pressure::FixedBytes, Pressure::Timed] {
-                for (exe, candidate) in [(&old, false), (&new, true)] {
-                    let started = Instant::now();
-                    pressure(exe, candidate, [None; 2], count, mode)
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "native H3 pressure candidate={candidate} clients={count} mode={mode:?} after {} ms",
-                                started.elapsed().as_millis()
-                            )
-                        })?;
-                }
-            }
-        }
-        pressure(&new, true, [None; 2], 1, Pressure::CatchUp)
-            .await
-            .context("native H3 sender catch-up")?;
         if cfg!(target_os = "linux") && host > 1 {
             pressure(&new, true, [Some(1); 2], 4, Pressure::FixedBytes).await?;
             pressure(&new, true, [Some(1), Some(host)], 4, Pressure::FixedBytes).await?;

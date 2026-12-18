@@ -254,15 +254,35 @@ pub(super) async fn run(
     let mut others = SocketDrops::default();
     let mut bytes = 0;
     let mut elapsed = 0.0_f64;
-    while let Some(row) = jobs.join_next().await {
-        let (i, (n, t), udp, drops) = row??;
+    // A long wait for data need not imply a gap in the test task itself.
+    // Sample only the task collecting results, off the data path.
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last = start;
+    let mut max_gap = Duration::ZERO;
+    while !jobs.is_empty() {
+        let event = tokio::select! {
+            row = jobs.join_next() => row,
+            _ = tick.tick() => None,
+        };
+        let now = Instant::now();
+        max_gap = max_gap.max(now.duration_since(last));
+        last = now;
+        let Some(row) = event else { continue };
+        let (i, (n, t), udp, drops) = row?.with_context(|| {
+            format!(
+                "pressure window after {} ms, largest driver gap {} ms",
+                start.elapsed().as_millis(),
+                max_gap.as_millis(),
+            )
+        })?;
         others.merge(drops);
         bytes += n;
         elapsed = elapsed.max(t);
         by_client[i] = json!({"mbps":n as f64*8e-6/t,"udp":udp});
     }
     Ok((
-        json!({"bulk_mbps":bytes as f64*8e-6/elapsed,"samples":by_client}),
+        json!({"bulk_mbps":bytes as f64*8e-6/elapsed,"samples":by_client,"driver_gap_us":max_gap.as_micros()}),
         others,
     ))
 }

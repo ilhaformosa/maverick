@@ -183,6 +183,56 @@ for three-minute samples. The timeout reserves 45 seconds per sample
 for setup, recovery and cleanup. Include elapsed build time, shorter
 comparisons and release checks when applying the one-hour budget.
 
+### Timing the four-client comparison
+
+The [first macOS attempt](https://github.com/ilhaformosa/maverick/actions/runs/50245739653/job/154968882650)
+stopped on client four in the timed **1.6.0 control**. The target
+validated 48.5 MiB before a partial TCP block. The full pressure
+case lasted 59.891 seconds, including setup. Exclude it from delivery
+percentages. Both Linux origin rotation cases and the macOS equivalents
+passed on this revision.
+
+On local loopback, use four clients and alternate 1.6.0 with the
+corrected release-mode build. All four normal scheduling trials per
+version delivered 16,000 replies. The four lower-priority trials per
+version delivered 13,447 and 15,971. The original client did not
+observe 2,036 uploads at its local input. QUIC reported 141 and 29
+lost uploads respectively. The client application handoff dropped 376
+and zero replies. Scheduling varied. Only the return handoff changed.
+
+Separately suspend the test traffic generator about 450 ms after launch,
+leaving its proxies running. With a 220 ms pause, both delivered all 4,000
+replies. Both missed the required window with a 2.7-second pause. A
+12-second pause exceeded the fixture's ten-second idle limit and
+interrupted TCP in both versions. These are intentional negative
+controls. They cannot establish what interrupted the GitHub job.
+
+The [targeted PR retry](https://github.com/ilhaformosa/maverick/actions/runs/50245739653/job/154977566166)
+completed all 480 compatibility cases and all 8,000 candidate replies,
+as did the first Linux job. The [merged macOS run](https://github.com/ilhaformosa/maverick/actions/runs/50252293377/job/154990414543)
+again stopped in that same 1.6.0 control. Client three reported a
+broken pipe in a case lasting 66.045 seconds. The merged revision
+`d47f4ee` did not qualify for publication.
+
+Run the timed pair with four clients before the other heavy traffic.
+Keep the baseline first, consecutive execution of both programs, the
+150-second comparison deadline, every group and all original data checks.
+The job summary shows the longest observed interval in the test task
+collecting the transfers. It samples every 100 ms. This can reveal a gap
+while the test is waiting. It cannot locate a stall in a particular
+proxy or establish a platform failure.
+
+Compare the previous and revised test binaries in alternating order,
+using the same 1.6.0 package and local 1.6.1 release-mode executable.
+Run the old order, the revised order twice and the old order again.
+Both orders delivered 30,000 of 30,000 replies. Mean duration was
+21.25 and 21.20 seconds. Median timed four-client TCP throughput was
+14.36 and 14.20 Gbit/s. The longest collection interval rounded to
+100 ms in each ordinary four-client sample. Pausing the revised test
+executable for 2.7 or 12 seconds produced gaps of 2,799 and 12,077 ms.
+One client sent only 290 requests in the window in the former test.
+The latter stopped with a broken pipe. Both failed as expected.
+
 ## Transport efficiency in 1.6.0
 
 See the [Chinese measurements and tradeoffs](TRANSPORT_1_6.zh-CN.md).

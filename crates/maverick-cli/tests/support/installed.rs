@@ -232,7 +232,9 @@ async fn compare_packages() -> Result<()> {
             (1, Pressure::Timed),
             (4, Pressure::FixedBytes),
         ] {
-            for (exe, candidate) in [(&old, false), (&new, true)] {
+            // Compare both programs even if the control fails. Never retry
+            // a failed measurement or use the other program to replace it.
+            let measure = async |exe: &OsStr, candidate| {
                 let started = Instant::now();
                 pressure(exe, candidate, [None; 2], count, mode)
                     .await
@@ -241,8 +243,15 @@ async fn compare_packages() -> Result<()> {
                             "native H3 pressure candidate={candidate} clients={count} mode={mode:?} after {} ms",
                             started.elapsed().as_millis()
                         )
-                    })?;
+                    })
+            };
+            let baseline = measure(&old, false).await;
+            let current = measure(&new, true).await;
+            if let (Err(first), Err(second)) = (&baseline, &current) {
+                bail!("both pressure runs failed: {first:#} / {second:#}");
             }
+            baseline?;
+            current?;
         }
         pressure(&new, true, [None; 2], 1, Pressure::CatchUp)
             .await
@@ -374,6 +383,7 @@ async fn pressure(
     count: usize,
     mode: Pressure,
 ) -> Result<()> {
+    let started = Instant::now();
     let sustained = mode != Pressure::FixedBytes;
     let fixture = Fixture::for_transport(true, 64)?;
     let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
@@ -401,7 +411,8 @@ async fn pressure(
     }
     let idle = small().await.context("idle short requests")?;
     let mut controls = Vec::new();
-    let ((mut sample, others), loaded) = if sustained {
+    let setup_ms = started.elapsed().as_millis();
+    let result = if sustained {
         tokio::try_join!(
             window::run(&proxies, &tls, &mut controls, mode == Pressure::CatchUp),
             async {
@@ -410,13 +421,31 @@ async fn pressure(
                     .await
                     .context("short requests during the pressure window")
             }
-        )?
+        )
     } else {
         tokio::try_join!(fixed_bytes(proxies, tls.clone(), p.socks), async {
             small()
                 .await
                 .context("short requests during fixed transfer")
-        })?
+        })
+    };
+    let ((mut sample, others), loaded) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            // The elapsed time of a failed trial includes waiting for its
+            // child processes. Keep those waits separate from the transfer.
+            eprintln!(
+                "pressure failure candidate={candidate} setup_ms={setup_ms} before_cleanup_ms={}",
+                started.elapsed().as_millis()
+            );
+            drop(controls);
+            for (i, client) in extra.into_iter().enumerate() {
+                time_cleanup("client", i + 1, client);
+            }
+            time_cleanup("client", 0, p.client);
+            time_cleanup("server", 0, p.server);
+            return Err(error);
+        }
     };
     let state = soak::metrics(p.metrics).await?;
     let os = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?).map(|(mut clients,server)| {
@@ -483,6 +512,16 @@ async fn pressure(
     println!("{label} {sample}");
     p.server.stop("-INT").await?;
     Ok(())
+}
+
+fn time_cleanup(role: &str, index: usize, mut child: Cli) {
+    let started = Instant::now();
+    let exited = child.child.try_wait().ok().map(|status| status.is_some());
+    drop(child);
+    eprintln!(
+        "pressure cleanup {role}={index} already_exited={exited:?} elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
 }
 
 async fn fixed_bytes(

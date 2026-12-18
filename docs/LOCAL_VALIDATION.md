@@ -233,6 +233,42 @@ executable for 2.7 or 12 seconds produced gaps of 2,799 and 12,077 ms.
 One client sent only 290 requests in the window in the former test.
 The latter stopped with a broken pipe. Both failed as expected.
 
+### Timing the endpoints and cleanup
+
+The [PR with the revised order](https://github.com/ilhaformosa/maverick/actions/runs/50255576547)
+delivered all 8,000 default pressure replies and passed 480 historical
+cases per platform. The [macOS main check](https://github.com/ilhaformosa/maverick/actions/runs/50258604695/job/155011547181)
+again failed on the published 1.6.0 control, this time in the first
+heavy comparison. The target on client two verified 108,396,544 bytes
+before the connection reset inside the next block. The task collecting
+results observed a maximum gap of 108 ms. It reported the failure
+11.167 seconds after the load began. The whole call took 66.189
+seconds. The 55-second difference also spans setup and cleanup. That
+run cannot locate it more precisely. Neither earlier heavy traffic nor
+a long pause of the collecting task explains this failure.
+
+Revision `0ef7b52` did not qualify for publication. Linux passed 480
+cases and all 8,000 default replies. A separate H3 control with just one
+worker per endpoint recorded two server socket drops after the first
+64 MiB upload. The dispatch queue reported none. TCP byte checks passed.
+
+The two TCP endpoints of each timed connection now run independently,
+using the same start, payload checks and deadline. Use the later
+completion time for throughput. On failure, inspect the read or write
+position, wait time and the elapsed time before child cleanup. Each
+child reports whether it had exited and the time to finish cleanup.
+The comparison still runs the paired candidate after a failed control
+within its original 150 seconds. Either failure rejects the pair.
+
+With the same programs, the previous and revised test arrangements
+each delivered 30,000 of 30,000 default pressure replies. They took
+21.24 and 21.28 seconds on average. Median timed four-client throughput
+was 13.71 and 13.51 Gbit/s. Separate deliberate control pauses of 2.7
+and 12 seconds produced gaps of 2,799 and 12,095 ms. The first missed
+the send window and the second failed writing TCP. Cleanup took under
+two milliseconds per child in these local cases. Each paired candidate
+delivered 4,000 replies. Both complete comparisons failed as required.
+
 ## Transport efficiency in 1.6.0
 
 See the [Chinese measurements and tradeoffs](TRANSPORT_1_6.zh-CN.md).

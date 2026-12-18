@@ -41,9 +41,12 @@ During [qualification](docs/LOCAL_VALIDATION.md#timing-the-four-client-compariso
 the 1.6.0 macOS control failed again in the four-client timed test.
 The merged revision `d47f4ee` did not qualify. That pair now starts
 before the other heavy transfers. The test records the longest interval
-between checks of the pending results. All data checks and time limits
-remain in force. Use the published 1.6.0 files until a verified stable
-update is available.
+between checks of the pending results. [The next main run](docs/LOCAL_VALIDATION.md#timing-the-endpoints-and-cleanup)
+also failed on that control, with a 108 ms maximum interval. Revision
+`0ef7b52` did not qualify. The test now schedules the two endpoints
+independently and records cleanup times. The other program still runs
+when time permits. A failure on either side rejects the comparison.
+Use the published 1.6.0 files until a verified stable update is available.
 The one-hour cumulative verification limit remains in force.
 
 ## Maverick 1.6.0

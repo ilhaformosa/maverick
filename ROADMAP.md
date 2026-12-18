@@ -5,6 +5,18 @@ Date: 2026-12-18
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
+## 1.6.1 reply delivery
+
+1. Reproduce the return-path drop after a sender pause and verify independent
+   readers on a single client H3 connection. Retain the upload, control
+   and per-request admission checks.
+2. Check the supported product builds, mixed traffic, memory and recovery.
+   Compare with 1.6.0 on both platforms. Inspect the extra sender-pause
+   counts in addition to the four regular saturation groups.
+3. Apply the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
+   Keep all 16 baselines and the old installation guides. Compare the six
+   public files with the qualified builds before pinning a new release.
+
 ## After 1.6.0
 
 Use the [1.6.0 measurements](docs/TRANSPORT_1_6.zh-CN.md) and the

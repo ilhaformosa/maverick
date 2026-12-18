@@ -49,6 +49,7 @@ outside the test process.
 |---|---|---:|---|
 | Automatic endurance | `MAVERICK_SOAK_SECONDS` | 3,360 s | One load period and 240 s for setup, recovery and cleanup |
 | Fixed H3 and H2 together | `MAVERICK_SOAK_SECONDS` | 840 s | Three H3 periods, three one-third H2 periods and 240 s for the remaining steps |
+| Paired H2 and H3 reference | `MAVERICK_SOAK_SECONDS` | 405 s | Eight samples in alternating order, with 45 s for setup and cleanup per sample. Default 30 s. |
 | Mixed applications | `MAVERICK_MIXED_SECONDS` | 1,180 s | Three routes and 60 s for startup, late replies and shutdown |
 
 The two manual endurance tests default to the respective maximum if
@@ -57,6 +58,130 @@ route. Oversized settings fail before listener startup. The delay matrix
 also has one overall deadline across all requested delays, transports
 and directions. Do not combine the example commands into an extended
 campaign. No 24–72 hour work is scheduled.
+
+## Native UDP reply delivery in 1.6.1
+
+The [1.6.0 restore drill](#160-download-and-restore-drill) showed
+16 missing replies. The client QUIC connection received them, but
+`h3_datagrams.inbound_datagram_drops` increased by 16. The client
+ingress queue and the server application handoff had no drops.
+The [comparison and memory tradeoffs](TRANSPORT_1_6.zh-CN.md#udp-replies)
+cover this distinct return path.
+
+Run the SDK's `native_udp_slow_reader_keeps_replies_on_its_own_stream`
+in the experimental H3 connector suite. Confirm that two different UDP
+targets use one connection. Read from one as each pair of replies is
+sent. Drain the other after 160 replies, check origin, uniqueness and
+completeness, then swap the two roles. The control at the 1.6.0 tag
+read only 64 deferred packets before timing out. With the fix each side
+finished all 160 both as the active and as the delayed reader. The
+separate channel test fills 192 slots, checks refusal and drains them.
+Both tests run in the existing product check.
+
+A diagnostic build delayed only application reads after the 401st reply.
+Use eight one-client trials per configuration with scheduled sender pauses,
+including three trials with no receiver delay and five with an added
+0.5 to 3 ms read delay. Keep a fixed 1.4 seconds of bidirectional TCP
+pressure. The sender used the same absolute deadlines after its pause.
+Check the application counts separately from QUIC and target totals.
+
+| Client reply slots | QUIC received | Dropped at client application handoff | Application received |
+|---|---:|---:|---:|
+| 64 | 8,000 | 435 | 7,565 |
+| 64 with an earlier yield on upload | 8,000 | 408 | 7,592 |
+| 96 | 8,000 | 287 | 7,713 |
+| 128 | 8,000 | 135 | 7,865 |
+| 192 | 8,000 | 0 | 8,000 |
+
+Without forced reader delays, alternate the 1.6.0 package and the
+corrected release-mode build. Use eight single-client and four
+four-client trials per version. The two applications received 23,999
+and 24,000 replies out of 24,000. Median combined peak RSS in the
+single-client trials was 27.19 and 27.95 MiB. The largest samples
+were 40.92 and 43.19 MiB. Sampled memory cannot bound every possible
+queue occupancy. Native datagrams can still be lost.
+
+### Interpreting failed shared-runner comparisons
+
+The [1.6.0 download pin PR](https://github.com/ilhaformosa/maverick/actions/runs/50235786732)
+completed 480 historical cases on each platform. The Linux candidate
+received 8,000 of 8,000 default pressure replies. In the macOS candidate
+position, 7,998 of 8,000 arrived. During the four-client fixed transfer
+the client sent 1,000 datagrams and reported two lost in QUIC. The
+server received 998 and the application received all 998 replies.
+This is distinct from the 16 drops at the client handoff after the
+sender pause. Both comparisons used 1.6.0, with no transport change
+between the pin PR and the subsequent main run.
+
+The [pin's main check](https://github.com/ilhaformosa/maverick/actions/runs/50238716955)
+failed. On Linux, both protected origin rotation tests timed out in the
+rustls suite. They had finished within 1.34 seconds in the corresponding
+PR job. The timeouts did not identify which step was waiting. On macOS
+the first 15 baseline matrices completed. The four-client timed 1.6.0
+control then stopped with no UDP reply time recorded for at least one
+client. The previous result and this error are about 57.6 seconds apart
+in the job log. That includes work outside the 1.4-second load and
+one-second reply allowance. The actual send times and target count
+were unavailable. Neither failure establishes a cause. There was no
+successful retry of this revision within the one-hour budget.
+
+Keep the ten-second rotation deadline. A timeout now names the phase.
+For timed UDP, require all sends in the window and at least one reply
+on every client before computing any percentiles. The failure includes
+the source group, first send, largest send gap, elapsed time and counts
+at both endpoints. In the loopback diagnostic, an unresponsive sink
+and a window already three seconds old both produced the same empty
+sample error before the change. Both still fail. The revised diagnostic
+distinguishes 1,000 on-time sends from zero. This reproduces the
+ambiguity, without attributing the runner failure to either scenario.
+
+The [installed comparison](../scripts/test-stable-patch-interop.sh)
+adds its existing default-worker results to the Actions summary. Inspect
+the fixed volume, fixed time and paused sender rows separately. The
+target count distinguishes missing uploads from missing replies. Client
+handoff drops cover only one part of the return path. Unknown counters
+stay unavailable. Pressure results are observations alongside the
+required corruption, isolation, admission and ordinary delivery tests.
+
+### 1.6.1 combined local acceptance
+
+The product, rustls, H3 and standalone quiche checks passed, including
+both regression tests, the product smoke check and the local harness.
+The same clock covered setup, all four checks, the full load, focused
+diagnostic checks and cleanup in 50 minutes 25 seconds. The
+manual load command took 2,532 seconds including its build.
+
+| Mode | MiB plus short requests | CPU ms/MiB, client + server | Peak / idle RSS, MiB | First / middle / last CPU seconds |
+|---|---:|---:|---:|---:|
+| H3 | 14,400 + 2,880 | 4.36 + 5.30 | 43.95 / 43.75 | 26.38 / 30.30 / 28.62 |
+| Automatic | 12,000 + 2,400 | 4.78 + 5.93 | 43.03 / 42.78 | 26.27 / 32.95 / 36.79 |
+| H2 | 7,200 + 1,440 | 2.95 + 2.91 | 39.48 / 39.31 | 15.75 / 17.50 / 19.04 |
+
+Each 150-second sample included 600 short requests and about 3,000 MiB.
+The middle H2 sample overlaps the others. CPU increased from the first
+to last sample by 8.5%, 40% and 20.9% respectively. The 30-second
+samples showed more spread-out writes when CPU use was high. This
+observation cannot attribute the extra time to a single cause. H2
+averaged below the 6.00 target. H3 and automatic remained above 8.00
+and 8.50. All 2,430 automatic admissions used H3 including cancellation
+and recovery scenarios. Flows drained and idle connections were released.
+
+Each mixed workload ran for 180 seconds. The targets and applications
+received all 540,000 datagrams in total, with 4,359 concurrent TCP
+replies and no measured ingress, session or server dispatch drops.
+H3 and automatic used native UDP and H2 used reliable UDP. Three
+one-second interruptions recovered in 119, 210 and 112 ms after the
+path was restored. Congestion, changes in path capacity, restart, remote
+idle expiry, cleanup and reconnect after 120 seconds idle all passed.
+
+For a paired comparison, use the same release-mode test executable
+and switch `MAVERICK_CANDIDATE_CLI` between the verified programs.
+Run `soak::paced_h2_reference` and `soak::paced_h3_reference` with
+16 duplex flows, one sample per mode per program in each order. The
+default is 30 seconds of traffic. Set `MAVERICK_SOAK_SECONDS=180`
+for three-minute samples. The timeout reserves 45 seconds per sample
+for setup, recovery and cleanup. Include elapsed build time, shorter
+comparisons and release checks when applying the one-hour budget.
 
 ## Transport efficiency in 1.6.0
 

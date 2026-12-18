@@ -234,7 +234,7 @@ fn open_request(
             return;
         }
     };
-    let (channel, app) = h3_channel::channel();
+    let (channel, app) = h3_channel::client_channel();
     let mut stream = Request::new(id, app, false);
     role.active(streams.len() + 1);
     if reply

@@ -8,6 +8,8 @@ use crate::error::{Error, Result};
 pub const FRAME_HEADER_LEN: usize = 14;
 pub const RELIABLE_UDP_FLAGS: u8 = 2;
 pub const MAX_NATIVE_UDP_PAYLOAD: usize = 1200;
+/// Client queue slots for a local burst. This is independent of wire limits.
+pub const NATIVE_UDP_BURST: usize = 192;
 pub const MAX_RELIABLE_UDP_PAYLOAD: usize = 65_507;
 /// Product handshake limits; the generic frame codec does not impose this range.
 pub const DEFAULT_MAX_FRAME_SIZE: usize = 65_536;

@@ -119,6 +119,13 @@ native packet and at least 32 more are pending, it yields to other
 ready work before sending. This limits bursts after a stalled reader
 resumes. The QUIC queues and SDK's nonblocking send API are unchanged.
 
+Starting with 1.6.1, each client request has 192 inbound native reply
+slots so it can take a matching burst while the reader is busy. This
+applies to the first request and to later ones sharing the connection.
+A full handoff drops further replies and increments the client's
+`h3_datagrams.inbound_datagram_drops`. Other requests retain their own
+capacity. The server application handoff remains at 64 datagrams.
+
 If a larger, previously usable packet size stops working before discovery
 finishes, two probe timeouts without further acknowledgments can trigger
 temporary recovery at 1,200 bytes. The application payload limit reflects

@@ -244,11 +244,13 @@ async fn compare_packages() -> Result<()> {
         for count in [1, 4] {
             for mode in [Pressure::FixedBytes, Pressure::Timed] {
                 for (exe, candidate) in [(&old, false), (&new, true)] {
+                    let started = Instant::now();
                     pressure(exe, candidate, [None; 2], count, mode)
                         .await
                         .with_context(|| {
                             format!(
-                                "native H3 pressure candidate={candidate} clients={count} mode={mode:?}"
+                                "native H3 pressure candidate={candidate} clients={count} mode={mode:?} after {} ms",
+                                started.elapsed().as_millis()
                             )
                         })?;
                 }

@@ -1,6 +1,6 @@
 # Stable release tooling preparation
 
-## Stable 1.6.0
+## Stable 1.6.1
 
 Follow the [stable release policy](V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
 Only a green first-attempt main run for the precise reviewed commit qualifies.
@@ -15,11 +15,13 @@ and retire the one-commit approval after confirming it is still yours.
 The installed CLI comparison uses the latest verified baseline in the
 same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
-Keep the previous guide unchanged in the 1.5.0 release fixture and
-verify the digest of the 1.6.0 guide separately. Run all 16 pinned
+Keep the previous guide unchanged in the 1.6.0 release fixture and
+verify the digest of the 1.6.1 guide separately. Run all 16 pinned
 baselines on each native target. Compare both the original fixed
 transfer and the fixed-duration mixed load. Inspect the actual delivered
 counts, per-client delay and queue drops even when both tests pass.
+
+### 1.6.0 qualification
 
 The [1.6.0 qualification](https://github.com/ilhaformosa/maverick/actions/runs/50230742164)
 passed all 450 cases on each platform. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50234830189)

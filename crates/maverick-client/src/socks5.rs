@@ -401,11 +401,11 @@ struct TargetQueue {
 
 impl TargetQueue {
     fn new(route: UdpRoute) -> (Self, mpsc::Receiver<PendingPacket>) {
-        const NATIVE_BURST: usize = 192;
+        use maverick_core::frame::NATIVE_UDP_BURST;
         const RELIABLE_BYTES: usize = 32 * maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD;
         let (slots, limit) = match route {
-            UdpRoute::H3Native => (NATIVE_BURST, 128 * 1024),
-            UdpRoute::PreferNative => (NATIVE_BURST, RELIABLE_BYTES),
+            UdpRoute::H3Native => (NATIVE_UDP_BURST, 128 * 1024),
+            UdpRoute::PreferNative => (NATIVE_UDP_BURST, RELIABLE_BYTES),
             _ => (64, RELIABLE_BYTES),
         };
         let (sender, incoming) = mpsc::channel(slots);

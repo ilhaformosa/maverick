@@ -583,16 +583,19 @@ pub(super) fn load_budget(
     Ok((seconds, Duration::from_secs(seconds * units + reserve)))
 }
 
+fn soak_seconds() -> Result<Option<u64>> {
+    Ok(std::env::var("MAVERICK_SOAK_SECONDS")
+        .ok()
+        .map(|value| value.parse::<u64>())
+        .transpose()?)
+}
+
 fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
     ensure!(
         !cfg!(debug_assertions),
         "run long resource measurement with --release"
     );
-    let requested = std::env::var("MAVERICK_SOAK_SECONDS")
-        .ok()
-        .map(|value| value.parse::<u64>())
-        .transpose()?;
-    let (seconds, budget) = load_budget(requested, units, 240)?;
+    let (seconds, budget) = load_budget(soak_seconds()?, units, 240)?;
     let concurrency = std::env::var("MAVERICK_SOAK_CONCURRENCY")
         .ok()
         .map(|value| value.parse::<usize>())
@@ -608,22 +611,24 @@ fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
 
 async fn paced_reference(route: LoadRoute) -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");
-    timeout(
-        Duration::from_secs(75),
-        exercise(route, 30, 1, 16, 64 * 1024, true),
-    )
-    .await
-    .context("paced comparison timed out")?
+    // H2 and H3 for both programs in each order. Keep the original
+    // 30-second sample and 45 seconds for setup and cleanup by default.
+    let requested = soak_seconds()?.unwrap_or(30);
+    ensure!(requested >= 30, "paced samples require at least 30 seconds");
+    let (seconds, budget) = load_budget(Some(requested), 8, 8 * 45)?;
+    timeout(budget / 8, exercise(route, seconds, 1, 16, 64 * 1024, true))
+        .await
+        .context("paced comparison timed out")?
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "short H2 CPU comparison at the same fixed load as priority_load"]
+#[ignore = "paced H2 CPU comparison at the same fixed load as priority_load"]
 async fn paced_h2_reference() -> Result<()> {
     paced_reference(LoadRoute::H2).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "short H3 CPU comparison at the same fixed load as priority_load"]
+#[ignore = "paced H3 CPU comparison at the same fixed load as priority_load"]
 async fn paced_h3_reference() -> Result<()> {
     paced_reference(LoadRoute::H3).await
 }
@@ -694,7 +699,7 @@ fn pacing_counts_groups_and_late_ticks_without_rewinding() {
 
 #[test]
 fn load_budget_caps_the_entire_run_before_startup() -> Result<()> {
-    for (units, reserve, maximum) in [(1, 240, 3360), (4, 240, 840), (3, 60, 1180)] {
+    for (units, reserve, maximum) in [(1, 240, 3360), (4, 240, 840), (3, 60, 1180), (8, 360, 405)] {
         assert_eq!(
             load_budget(None, units, reserve)?,
             (maximum, VALIDATION_LIMIT)

@@ -556,3 +556,62 @@ async fn target_reset_is_a_relay_error_and_releases_the_sdk_slot() -> Result<()>
     .await
     .context("SDK reset propagation test timed out")?
 }
+
+#[cfg(feature = "experimental-h3")]
+#[tokio::test]
+async fn native_udp_slow_reader_keeps_replies_on_its_own_stream() -> Result<()> {
+    let mut delivered = 0;
+    let result = timeout(Duration::from_secs(10), async {
+        let mut fixture = Fixture::start(false, 1).await?;
+        fixture.client.advanced.max_concurrent_flows = 2;
+        fixture.client.advanced.h3_pool_size = Some(1);
+        let connector = ProxyConnector::new(fixture.client)?;
+        let mut pairs = Vec::new();
+        for id in 0..2u8 {
+            let target = UdpSocket::bind("127.0.0.1:0").await?;
+            let session = connector
+                .open_native_udp(
+                    TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+                    target.local_addr()?.port(),
+                )
+                .await?;
+            ensure!(session.send(Bytes::from(vec![id]))?);
+            let mut buf = [0; 2];
+            let (size, peer) = target.recv_from(&mut buf).await?;
+            ensure!(size == 1 && buf[0] == id);
+            pairs.push((session, target, peer));
+        }
+        let stats = connector.connection_snapshot();
+        ensure!(stats.h3_connections == 1 && stats.h3_streams_reused == 1);
+        // Pace the replies with a second live session. Take turns holding
+        // the original and reused stream without relying on a timed sleep.
+        for slow in 0..2 {
+            let live = 1 - slow;
+            for seq in 0..160u8 {
+                for i in [slow, live] {
+                    let (_, socket, peer) = &pairs[i];
+                    socket.send_to(&[i as u8, seq], *peer).await?;
+                }
+                let data = pairs[live].0.recv().await?;
+                ensure!(data.as_ref() == [live as u8, seq]);
+            }
+            let mut seen = [false; 160];
+            for _ in 0..seen.len() {
+                let data = pairs[slow].0.recv().await?;
+                ensure!(data.len() == 2 && data[0] == slow as u8);
+                let seq = data[1] as usize;
+                ensure!(seq < seen.len() && !seen[seq], "unexpected UDP sequence");
+                seen[seq] = true;
+                delivered += 1;
+            }
+        }
+        for (session, _, _) in pairs {
+            session.close().await?;
+        }
+        connector.close();
+        fixture.server.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    result.with_context(|| format!("received {delivered} of 320 deferred replies"))?
+}

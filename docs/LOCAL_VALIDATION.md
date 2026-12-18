@@ -9,6 +9,8 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+For 1.6.2 see [macOS H3 uploads](#macos-h3-uploads-in-162) and
+[controlled comparisons](TRANSPORT_1_6.zh-CN.md#udp-feedback).
 For 1.6.1 see [native UDP delivery](#native-udp-reply-delivery-in-161),
 [installed programs](#published-161-packages) and the
 [Chinese results](TRANSPORT_1_6.zh-CN.md#stable-161).
@@ -94,6 +96,86 @@ release-only edit preserves the key and that an external package
 version, a feature change or different compiler flags change it.
 Review the key if Cargo changes its lockfile format or if compilation
 moves past the output directory selection in `scripts/build-pilot.sh`.
+
+The [first main run using the new key](https://github.com/ilhaformosa/maverick/actions/runs/50318630574)
+restored the previous caches on both platforms and saved new ones
+after verification. The Linux save took 30 seconds for about 2,059 MiB
+and the macOS save took 157 seconds for about 5,244 MiB. These are the
+costs of writing the new entries. Restoring, building the workspace
+and running the checks still take time even on an exact hit.
+
+## macOS H3 uploads in 1.6.2
+
+The [macOS run after pinning 1.6.1](https://github.com/ilhaformosa/maverick/actions/runs/50307676444/job/155177691910)
+lost upload requests 60 through 75 in the fixed four-client test. The
+client submitted 1,000 requests and reported 16 lost. Server QUIC,
+target and receiving application all counted 984. Neither endpoint
+reported drops in the application handoff. All four other default
+groups completed with every reply. The Linux run received 8,000 of
+8,000. Earlier 1.6.0 loss also produced 984 replies, but all 1,000
+had already reached the client's QUIC receiver in that case.
+
+For the [local comparisons](TRANSPORT_1_6.zh-CN.md#udp-feedback),
+use the same fixed and timed four-client transfers. Measure end-to-end
+receipts, late replies, short TCP requests and QUIC losses separately.
+Vary the scheduling of the test processes without changing the network.
+For controlled interruptions, pause only the dedicated test server.
+Record actual stops separately from the requested durations. Require
+the timed senders to finish in the window. Never turn a missed window
+into a delivery percentage.
+
+In the fixed test, three other uploaders can continue filling a shared
+server socket while the first sends native requests. During controlled
+interruptions the test server's own receive queue approached capacity
+even at 8 MiB. The host UDP buffer-full counter includes other processes.
+In 40 low-priority trials it rose by 7,615 while clients reported
+7,607 lost outer packets. Increasing the receive buffer from 2 to 8 MiB
+raised median short-request p95 from 85.56 to 139.66 ms across 12 trials
+per size. Neither socket nor application queue sizes changed for 1.6.2.
+
+In a separate comparison, reducing the ordinary upload turn from
+384 to 320 KiB and preserving the outstanding estimate at expiry
+reduced lost outer packets from 2,433 to 40. When a full turn was still
+outstanding, the next large write triggered the existing short turn.
+All 25,000 application replies arrived in those 13 trials.
+This was an instrumented build. The 384 KiB variant also delivered all
+25,000 there, then missed 26 in unpaused timed tests with the
+instrumentation removed. Under heavy background load the public
+1.6.1 control exceeded 40 seconds in a separate speed comparison.
+That series ended after ten completed runs and one timeout. The planned
+follow-up did not start. The results below use the 1.6.2 product build.
+The complete post-pin check, diagnostics and cleanup took 55m45s.
+
+### Acceptance of the 320 KiB client
+
+The product, rustls, H3 and isolated candidate checks passed.
+The [driver tests](../crates/maverick-quiche/src/driver.rs) cover late
+acknowledgments, missing feedback, short writes, unknown paths and
+return to the ordinary turn. The combined run took 2537 seconds.
+All 540,000 ordinary UDP replies and 4,359 TCP replies arrived.
+The interruption checks recovered in 167 / 110 / 111 ms. Combined CPU was
+5.176, 7.007 and 6.666 ms/MiB for H2, H3 and automatic.
+
+In the four-client comparison, we alternated the published 1.6.1
+program and the uninstrumented 1.6.2 release build. We kept the test
+processes at normal priority and compared uninterrupted transfers
+with requested stops of 14, 28 and 42 ms.
+Out of 60,000 requests per version, the application received
+59,990 with 1.6.1 and 60,000 with 1.6.2. See the
+[paired results](TRANSPORT_1_6.zh-CN.md#upload-acceptance) for late
+replies, throughput and latency.
+
+The missing requests in 1.6.1 were numbers 430 through 439 in one
+fixed-volume trial with 42 ms interruptions. Across all 24 pairs,
+the host UDP buffer-full counter rose by 2,982 during the controls
+and 143 during candidate runs. Both unpaused short-request medians
+were slightly higher in 1.6.2.
+
+Paced H3 produced 100 fewer 64 KiB writes than the nominal schedule.
+Automatic mode produced 39 fewer writes. Both sides verified every
+byte sent. CPU figures use actual transferred bytes. H2 scheduling
+was unchanged. These independent runs cannot establish a reduction
+relative to 1.6.1.
 
 ## Native UDP reply delivery in 1.6.1
 

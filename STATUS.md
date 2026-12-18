@@ -15,6 +15,16 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Maverick 1.6.2 candidate
+
+[1.6.1](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.1)
+remains the public download during qualification. The [post-release
+upload loss](docs/LOCAL_VALIDATION.md#macos-h3-uploads-in-162) occurred
+before server QUIC received the missing requests. The macOS H3 client
+now limits bursts of large writes on very fast paths when feedback is
+late. The public interfaces, encryption, automatic selection, server
+and Linux scheduling, and memory limits are unchanged.
+
 ## Maverick 1.6.1
 
 [Maverick 1.6.1](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.1)

@@ -260,6 +260,10 @@ async fn compare_packages() -> Result<()> {
         for route in [LoadRoute::H2, LoadRoute::H3] {
             profile(&old, route, false, [None; 2]).await?;
             profile(&new, route, true, [None; 2]).await?;
+            // Reverse the order on the same runner. Two measurements of
+            // each executable expose drift even when the CLI code is identical.
+            profile(&new, route, true, [None; 2]).await?;
+            profile(&old, route, false, [None; 2]).await?;
         }
         // A missing override now exercises the dedicated H3 default.
         // Include the former host-sized runtime explicitly as a control.
@@ -355,16 +359,36 @@ fn socket_drops(p: &ObservedPair) -> Result<Option<[u64; 2]>> {
     Ok(client.zip(server).map(|(c, s)| [c.total(), s.total()]))
 }
 
-async fn short_p95(route: &str, socks: SocketAddr, tls: &Tls) -> Result<f64> {
+struct ShortRequests {
+    p95_ms: f64,
+    times: Vec<(Instant, Instant)>,
+}
+
+impl ShortRequests {
+    fn within(&self, start: Instant, end: Instant) -> usize {
+        self.times
+            .iter()
+            .filter(|(a, b)| *a >= start && *b <= end)
+            .count()
+    }
+}
+
+async fn short_requests(route: &str, socks: SocketAddr, tls: &Tls) -> Result<ShortRequests> {
     let mut total = Vec::new();
+    let mut times = Vec::with_capacity(32);
     for request in 1..=32 {
+        let start = Instant::now();
         let (setup, seconds) = trial(route, Some(socks), tls, 4096, 4096, 0)
             .await
             .with_context(|| format!("{route} short request {request} of 32"))?;
+        times.push((start, Instant::now()));
         total.push(setup + 1000. * seconds);
     }
     total.sort_by(f64::total_cmp);
-    Ok(total[30])
+    Ok(ShortRequests {
+        p95_ms: total[30],
+        times,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,7 +442,7 @@ async fn pressure(
         extra.push(client);
     }
     let tls = identity()?;
-    let small = || short_p95("h3", p.socks, &tls);
+    let small = || short_requests("h3", p.socks, &tls);
     for &(addr, _) in &proxies {
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
     }
@@ -442,7 +466,7 @@ async fn pressure(
                 .context("short requests during fixed transfer")
         })
     };
-    let ((mut sample, others), loaded) = match result {
+    let ((mut sample, others, start, end), loaded) = match result {
         Ok(value) => value,
         Err(error) => {
             // The elapsed time of a failed trial includes waiting for its
@@ -509,7 +533,8 @@ async fn pressure(
         }
     }
     let extras = json!({"candidate":candidate,"clients":count,"workers":workers,
-        "idle_p95_ms":idle,"loaded_p95_ms":loaded,"client_queue_drops":stats["udp"]["queue_full"],
+        "idle_p95_ms":idle.p95_ms,"loaded_p95_ms":loaded.p95_ms,
+        "short_in_window":loaded.within(start, end),"client_queue_drops":stats["udp"]["queue_full"],
         "primary_udp":stats["udp"],"primary_datagrams":stats["h3_datagrams"],
         "clients_server_socket_drops":os,"queue_drops":state["h3_packet_queue_drops"],
         "quic":transport_metrics(&ended)});
@@ -540,7 +565,7 @@ fn time_cleanup(role: &str, index: usize, mut child: Cli) {
 async fn fixed_bytes(
     proxies: Vec<(SocketAddr, Option<u32>)>,
     socks: SocketAddr,
-) -> Result<(serde_json::Value, SocketDrops)> {
+) -> Result<(serde_json::Value, SocketDrops, Instant, Instant)> {
     let count = proxies.len();
     let n = 256 * MIB / count;
     let mut jobs = JoinSet::new();
@@ -574,16 +599,18 @@ async fn fixed_bytes(
                 others.merge(n);
             }
         }
-        Ok::<_, anyhow::Error>((total.as_secs_f64(), others))
+        Ok::<_, anyhow::Error>((total, others))
     };
-    let ((seconds, others), (udp, missing)) = tokio::try_join!(bulk, async {
+    let ((duration, others), (udp, missing)) = tokio::try_join!(bulk, async {
         crate::mixed_load::under_pressure(socks)
             .await
             .context("UDP during fixed transfer")
     })?;
     Ok((
-        json!({"bulk_mbps":(count*n*2) as f64*8e-6/seconds,
+        json!({"bulk_mbps":(count*n*2) as f64*8e-6/duration.as_secs_f64(),
         "sent_target_reply":udp,"first_last_missing_upload":missing}),
         others,
+        start,
+        start + duration,
     ))
 }

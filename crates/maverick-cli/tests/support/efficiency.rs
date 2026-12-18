@@ -2,6 +2,25 @@
 use super::*;
 use soak::LoadRoute;
 
+// A paired comparison can interleave one route at a time. The default
+// matrices keep their complete historical coverage and order.
+fn routes() -> Result<Vec<Option<LoadRoute>>> {
+    std::env::var("MAVERICK_SINGLE_ROUTES")
+        .unwrap_or_else(|_| "direct,h2-rustls,h2,h3,auto".into())
+        .split(',')
+        .map(|name| {
+            Ok(match name {
+                "direct" => None,
+                "h2-rustls" => Some(LoadRoute::H2Rustls),
+                "h2" => Some(LoadRoute::H2),
+                "h3" => Some(LoadRoute::H3),
+                "auto" => Some(LoadRoute::Auto),
+                _ => bail!("unsupported single stream route"),
+            })
+        })
+        .collect()
+}
+
 // Every cell transfers the same number of verified bytes at the same rate.
 // Vary the write boundary and phase without assuming how TCP will split it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -69,13 +88,7 @@ async fn single_streams() -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");
     timeout(Duration::from_secs(540), async {
         let tls = identity()?;
-        for route in [
-            None,
-            Some(LoadRoute::H2Rustls),
-            Some(LoadRoute::H2),
-            Some(LoadRoute::H3),
-            Some(LoadRoute::Auto),
-        ] {
+        for route in routes()? {
             let fixture = Fixture::for_transport(route.is_some_and(LoadRoute::uses_h3), 16)?;
             let mut pair = match route {
                 Some(r) => Some(soak::start_observed_pair(&fixture, r, true).await?),
@@ -128,7 +141,12 @@ async fn single_streams() -> Result<()> {
 // File-backed control. Setup, source generation and a second read for
 // verification are outside the timer. Include a destination sync in it.
 // This intentionally uses the OS file cache, never a cold-disk claim.
-async fn copy_file(a: TcpStream, b: TcpStream, source: &std::fs::File, bytes: u64) -> Result<f64> {
+async fn copy_file(
+    a: TcpStream,
+    b: TcpStream,
+    source: &std::fs::File,
+    bytes: u64,
+) -> Result<(f64, serde_json::Value)> {
     use std::io::{Read, Seek};
     let mut out = tempfile::tempfile()?;
     let mut input = source.try_clone()?;
@@ -141,30 +159,37 @@ async fn copy_file(a: TcpStream, b: TcpStream, source: &std::fs::File, bytes: u6
         s.set_write_timeout(Some(Duration::from_secs(10)))?;
     }
     let start = Instant::now();
-    let tx = tokio::task::spawn_blocking(move || -> Result<()> {
+    let tx = tokio::task::spawn_blocking(move || -> Result<Duration> {
         let mut block = vec![0; BLOCK];
+        let mut reads = Duration::ZERO;
         for _ in 0..bytes / BLOCK as u64 {
+            let read = Instant::now();
             input.read_exact(&mut block)?;
+            reads += read.elapsed();
             sender.write_all(&block)?;
         }
         sender.shutdown(std::net::Shutdown::Write)?;
         ensure!(sender.read(&mut [0])? == 0);
-        Ok(())
+        Ok(reads)
     });
     let rx = tokio::task::spawn_blocking(move || -> Result<_> {
         receiver.shutdown(std::net::Shutdown::Write)?;
         let mut block = vec![0; BLOCK];
+        let mut writes = Duration::ZERO;
         for _ in 0..bytes / BLOCK as u64 {
             receiver.read_exact(&mut block)?;
+            let write = Instant::now();
             out.write_all(&block)?;
+            writes += write.elapsed();
         }
         ensure!(receiver.read(&mut [0])? == 0);
+        let sync = Instant::now();
         out.sync_data()?;
-        Ok(out)
+        Ok((out, writes, sync.elapsed()))
     });
     let (sent, received) = tokio::join!(tx, rx);
-    sent??;
-    let mut file = received??;
+    let reads = sent??;
+    let (mut file, writes, sync) = received??;
     let seconds = start.elapsed().as_secs_f64();
     file.rewind()?;
     let mut block = vec![0; BLOCK];
@@ -174,30 +199,33 @@ async fn copy_file(a: TcpStream, b: TcpStream, source: &std::fs::File, bytes: u6
         file.read_exact(&mut block)?;
         ensure!(block == expected, "file contents or order differ");
     }
-    Ok(seconds)
+    // Reads can overlap both writes and transmission. Do not subtract
+    // their sum from elapsed time to infer a network-only duration.
+    Ok((
+        seconds,
+        json!({"read_us":reads.as_micros(),"write_us":writes.as_micros(),"sync_us":sync.as_micros()}),
+    ))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "manual 256 MiB local file reads, writes and flush"]
+#[ignore = "manual local file reads, writes and flush"]
 async fn file_transfer() -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");
     timeout(Duration::from_secs(180), async {
         let tls = identity()?;
         let mut source = tempfile::tempfile()?;
-        let size = (256 * MIB) as u64;
+        let mib = std::env::var("MAVERICK_FILE_MIB")
+            .unwrap_or_else(|_| "256".into())
+            .parse::<usize>()?;
+        ensure!(matches!(mib, 256 | 1024), "expected a 256 or 1024 MiB file");
+        let size = (mib * MIB) as u64;
         let mut block = vec![0x5a; BLOCK];
         for i in 0..size / BLOCK as u64 {
             block[..8].copy_from_slice(&i.to_be_bytes());
             source.write_all(&block)?;
         }
         source.sync_data()?;
-        for route in [
-            None,
-            Some(LoadRoute::H2Rustls),
-            Some(LoadRoute::H2),
-            Some(LoadRoute::H3),
-            Some(LoadRoute::Auto),
-        ] {
+        for route in routes()? {
             let fixture = Fixture::for_transport(route.is_some_and(LoadRoute::uses_h3), 8)?;
             let mut pair = match route {
                 Some(r) => Some(soak::start_observed_pair(&fixture, r, false).await?),
@@ -212,10 +240,10 @@ async fn file_transfer() -> Result<()> {
                     &mut JoinSet::new(),
                 )
                 .await?;
-                let seconds = copy_file(a, b, &source, size).await?;
+                let (seconds, io) = copy_file(a, b, &source, size).await?;
                 println!(
                     "file_copy {}",
-                    json!({"route":label,"repeat":repeat,"bytes":size,
+                    json!({"route":label,"repeat":repeat,"bytes":size,"mib":mib,"io":io,
                         "seconds":seconds,"mbit_s":size as f64*8./1e6/seconds})
                 );
             }

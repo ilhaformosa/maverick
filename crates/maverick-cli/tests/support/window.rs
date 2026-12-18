@@ -70,7 +70,7 @@ async fn transfer(stream: TcpStream, end: Instant, direction: u8) -> Result<(usi
 // Check that batching large responses leaves room for a short request
 // on the same H2 pool. A slow host may finish the sample after the load.
 pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_json::Value> {
-    let idle = short_p95("h2", socks, tls).await?;
+    let idle = short_requests("h2", socks, tls).await?;
     let (a, b) = open("h2", Some(socks), tls, &mut JoinSet::new()).await?;
     let start = Instant::now();
     let end = start + LOAD;
@@ -81,15 +81,41 @@ pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_js
         Ok::<_, anyhow::Error>((left.0 + left.1) as f64 * 8e-6 / start.elapsed().as_secs_f64())
     });
     sleep_until((start + WARM).into()).await;
-    let loaded = short_p95("h2", socks, tls).await?;
-    let in_window = Instant::now() <= end;
+    let loaded = short_requests("h2", socks, tls).await?;
+    let count = loaded.within(start, end);
     let rate = bulk
         .join_next()
         .await
         .context("missing H2 bulk result")???;
     Ok(
-        json!({"idle_p95_ms":idle,"loaded_p95_ms":loaded,"completed_in_window":in_window,"bulk_mbps":rate}),
+        json!({"idle_p95_ms":idle.p95_ms,"loaded_p95_ms":loaded.p95_ms,
+            "completed_in_window":count==loaded.times.len(),"short_in_window":count,"bulk_mbps":rate}),
     )
+}
+
+// A burst of ten packets has one common deadline. Keep the original
+// clock even when a late producer catches up in the next turn.
+fn due(start: Instant, index: usize) -> Instant {
+    start + WARM + Duration::from_millis((index / BURST * BURST) as u64)
+}
+
+fn p95_us(values: &mut [u64]) -> Option<u64> {
+    values.sort_unstable();
+    values
+        .get((values.len() * 95).div_ceil(100).checked_sub(1)?)
+        .copied()
+}
+
+#[test]
+fn burst_deadlines_survive_late_sends() {
+    let start = Instant::now();
+    let sent = due(start, 400) + Duration::from_millis(155);
+    let reply = sent + Duration::from_millis(3);
+    assert_eq!(due(start, 409), due(start, 400));
+    assert_eq!(due(start, 410) - due(start, 409), Duration::from_millis(10));
+    assert_eq!(reply - due(start, 409), Duration::from_millis(158));
+    assert_eq!(p95_us(&mut []), None);
+    assert_eq!(p95_us(&mut [5, 1, 3]), Some(5));
 }
 
 async fn numbered(
@@ -113,18 +139,19 @@ async fn numbered(
     let end = Deadline::from_std(start + LOAD + Duration::from_secs(1));
     let echo = async {
         let mut buf = [0; 1201];
-        let mut got = vec![false; MESSAGES];
+        let mut got = vec![None; MESSAGES];
         let mut n = 0;
         while let Ok(result) = tokio::time::timeout_at(end, target.recv_from(&mut buf)).await {
             let (len, peer) = result?;
             ensure!(len >= 4);
             let seq = u32::from_be_bytes(buf[..4].try_into()?).wrapping_sub(source) as usize;
             ensure!(
-                seq < MESSAGES && !got[seq] && buf[..len] == packets[seq][10..],
+                seq < MESSAGES && got[seq].is_none() && buf[..len] == packets[seq][10..],
                 "bad UDP request"
             );
-            got[seq] = true;
+            let arrived = Instant::now();
             target.send_to(&buf[..len], peer).await?;
+            got[seq] = Some((arrived, Instant::now()));
             n += 1;
             if n == MESSAGES {
                 break;
@@ -156,7 +183,7 @@ async fn numbered(
         let mut stamps = Vec::with_capacity(MESSAGES);
         for (i, packet) in packets.iter().enumerate() {
             if i % BURST == 0 {
-                sleep_until((start + WARM + Duration::from_millis(i as u64)).into()).await;
+                sleep_until(due(start, i).into()).await;
             }
             // Reproduce a late sender without delaying the echo or receive
             // futures. Keep all original deadlines after this one pause.
@@ -170,20 +197,42 @@ async fn numbered(
     };
     let (sent, received, replies) = tokio::try_join!(send, echo, receive)?;
     let mut rtt = Vec::new();
+    let mut lateness = Vec::new();
+    let mut scheduled = Vec::new();
+    let mut upload = Vec::new();
+    let mut echo = Vec::new();
+    let mut download = Vec::new();
+    let mut longest_missing = 0;
+    let mut consecutive = 0;
+    let us = |a: Instant, b: Instant| a.saturating_duration_since(b).as_micros() as u64;
     let mut missing = [0usize; 4];
     let mut missed_upload = [0usize; 4];
     for (n, v) in replies.iter().enumerate() {
+        let planned = due(start, n);
+        lateness.push(us(sent[n], planned));
+        if let Some((at, back)) = received[n] {
+            upload.push(us(at, sent[n]));
+            echo.push(us(back, at));
+        }
         if let Some(t) = v {
-            ensure!(received[n]);
-            rtt.push(t.saturating_duration_since(sent[n]).as_micros() as u64);
+            let (_, back) = received[n].context("reply without target receipt")?;
+            rtt.push(us(*t, sent[n]));
+            scheduled.push(us(*t, planned));
+            download.push(us(*t, back));
+            consecutive = 0;
         } else {
+            consecutive += 1;
+            longest_missing = longest_missing.max(consecutive);
             missing[n % 4] += 1;
-            if !received[n] {
+            if received[n].is_none() {
                 missed_upload[n % 4] += 1;
             }
         }
     }
-    let at_target = received.iter().filter(|v| **v).count();
+    let at_target = upload.len();
+    let mut arrivals: Vec<_> = replies.into_iter().flatten().collect();
+    arrivals.sort_unstable();
+    let reply_gap = arrivals.windows(2).map(|p| us(p[1], p[0])).max();
     let overlapped = sent.iter().filter(|t| **t < start + LOAD).count();
     let max_gap_us = sent
         .windows(2)
@@ -203,11 +252,17 @@ async fn numbered(
     rtt.sort_unstable();
     if catch_up {
         ensure!(max_gap_us >= 150_000, "sender pause missing");
+        ensure!(lateness[400] >= 150_000, "sender delay was omitted");
     }
     Ok(
         json!({"sizes":sizes,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":rtt.len(),
         "unanswered_by_size":missing,"missing_up_by_size":missed_upload,"p95_us":rtt[(rtt.len()*95).div_ceil(100)-1],
-        "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>100_000).count()}),
+        "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>100_000).count(),
+        "send_late_p95_us":p95_us(&mut lateness),"upload_p95_us":p95_us(&mut upload),
+        "target_p95_us":p95_us(&mut echo),"reply_p95_us":p95_us(&mut download),
+        "scheduled_p95_us":p95_us(&mut scheduled),
+        "scheduled_over_100ms":scheduled.iter().filter(|v|**v>100_000).count(),
+        "longest_missing_run":longest_missing,"max_inter_reply_us":reply_gap}),
     )
 }
 
@@ -215,7 +270,7 @@ pub(super) async fn run(
     proxies: &[(SocketAddr, Option<u32>)],
     controls: &mut Vec<TcpStream>,
     catch_up: bool,
-) -> Result<(serde_json::Value, SocketDrops)> {
+) -> Result<(serde_json::Value, SocketDrops, Instant, Instant)> {
     let mut peers = Vec::new();
     for &(socks, pid) in proxies {
         let i = peers.len();
@@ -306,5 +361,7 @@ pub(super) async fn run(
     Ok((
         json!({"bulk_mbps":bytes as f64*8e-6/elapsed,"samples":by_client,"driver_gap_us":max_gap.as_micros()}),
         others,
+        start,
+        start + LOAD,
     ))
 }

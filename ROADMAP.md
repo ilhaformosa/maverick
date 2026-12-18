@@ -11,15 +11,21 @@ Use the [installed results](docs/TRANSPORT_1_6.zh-CN.md#stable-162)
 and [download and recovery drill](docs/LOCAL_VALIDATION.md#published-162-packages).
 Keep the automatic selection policy and authentication for each request.
 
-1. Track application receipts and short requests alongside full-speed
+1. [Calibrate comparisons](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
+   with repeated measurements of the same executable, balanced order and
+   host context. Keep quiet, busy and controlled interruption results separate.
+2. Track application receipts and short requests alongside full-speed
    uploads. Distinguish a missed send window, QUIC loss, queue drops
    and replies arriving after 100 ms. Retain cancellation, slow-reader,
    shrinking-path and combined-load checks.
-2. Compare CPU per delivered MiB, actual write timing and system
-   time over equal intervals. Check single files with the same TLS
-   profile and connection count. The 85% direct throughput target
-   remains a research goal.
-3. Preserve all 18 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
+3. Measure H3 scheduling, receive work and both endpoints' CPU at
+   full speed. Separate the cost of TCP forwarding, TLS, HTTP framing and
+   file I/O. Compare one connection with the same TLS profile, including
+   SDK delivery. Keep the 85% uncapped direct ratio as a research goal.
+4. Compare CPU per delivered MiB, actual write timing and system time over
+   equal intervals. Use synchronized, staggered and natural traffic. Require
+   measured benefits before replacing a transport library.
+5. Preserve all 18 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
    and 540 compatibility, upgrade and restore cases per platform.
    Use the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
    for qualified changes.

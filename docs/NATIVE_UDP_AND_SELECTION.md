@@ -98,7 +98,16 @@ There is no fragmentation or reassembly.
 On fast paths the H3 driver temporarily limits large stream writes while
 it waits for acknowledgments. It can take up to eight ready native
 datagrams in one turn without waiting to fill the batch. Each still uses
-its own HTTP datagram. Compare [both endpoint reports](../CONFIG.md#local-connection-report)
+its own HTTP datagram. SOCKS relays keep pending packets in the existing
+per-target queue when the native send queue is full. The SDK retains
+its nonblocking send API.
+
+A single encrypted packet can carry several HTTP datagrams. After
+processing an outer packet, the driver returns to request handling if
+at least 16 of the 64 receive slots are occupied. It keeps the unprocessed
+part of the current batch in order. The application gets a scheduling
+opportunity after a dense delivery. A blocked consumer cannot hold up
+all requests on that connection. Compare [both endpoint reports](../CONFIG.md#local-connection-report)
 after the connection ends, including the counters for unread and evicted
 datagrams. The [pressure tests](TRANSPORT_1_6.zh-CN.md) also count replies
 delivered to the application.

@@ -105,7 +105,7 @@ and writes an aggregate review alongside the raw evidence. Keep the
 one-hour total limit for each complete validation, including preparation
 and cleanup.
 
-### Combined results with the 1.6.0 source build
+### Combined results before the first 1.6.0 merge
 
 The full product, rustls, H3 and quiche candidate checks passed in
 13 minutes 17 seconds including the initial ShellCheck finding and the
@@ -147,6 +147,118 @@ The idle application checks passed before and after 120 seconds.
 Build, load, mixed traffic, recovery and cleanup took 42 minutes
 28 seconds on a single clock. The one-hour limit applies to the
 whole run. These checks exercised loopback only.
+
+### Scheduling pressure on macOS
+
+The [first merge](https://github.com/ilhaformosa/maverick/pull/179)
+qualified both archives against 15 earlier releases. A macOS run
+stopped with early EOF during the old release's four-client timed
+comparison. Local optimized and development harnesses did not reproduce
+it. The same macOS check passed on a targeted rerun. No check or traffic
+requirement was removed. The initial run and retry together took 41
+minutes 37 seconds. The failure remains in the record.
+
+In the [subsequent main check](https://github.com/ilhaformosa/maverick/actions/runs/50173540838),
+one macOS client missed 36 of its 1,000 replies. The primary client
+received every reply. On Linux the same four-client comparison went
+from 3,985 to 4,000 deliveries and 268 to zero server QUIC socket drops.
+Always inspect all clients. The timed comparison now includes each
+client's UDP and available QUIC totals in `samples[].client`. Missing
+fields on an older release are unknown. The application counts and
+full byte checks remain mandatory for ordinary traffic.
+
+Lowering the scheduling priority of just the local test processes
+exposed more loss. The original three-millisecond fallback allowed
+large writes to resume before the busy peer had time to return feedback.
+Four interleaved macOS tests delivered 15,940 UDP replies out of 16,000.
+All 60 missing requests were counted as lost by the sending QUIC
+stack. The server received 15,940 and returned all of them. Both six
+and twelve milliseconds delivered all 16,000. Six had the better
+single-stream result under lower priority and stayed within one percent
+of the original throughput in a separate normal-priority comparison.
+
+For macOS paths with QUIC payloads over 1,500 bytes the maximum pause
+for large writes is now six milliseconds. Other platforms keep three.
+Smaller payloads still use twelve. These limits apply only with a measured
+minimum round trip of at most 250 microseconds. ACKs can reopen the
+window before the deadline. See [the measurements](TRANSPORT_1_6.zh-CN.md)
+for the separate upload, CPU and short-request tradeoffs.
+
+### Client and receiver bursts
+
+The macOS adjustment passed another complete variant, native comparison,
+load, recovery and idle check. The ordinary mixed test delivered 540,000
+of 540,000 replies. The lower-priority timed single-client test separately
+missed 110 of 1,000. The SOCKS per-target queue rejected 64 and the
+session queue rejected 46. All 890 submitted to QUIC came back.
+
+In an isolated harness on macOS, retain the ordinary 1,000-message
+schedule but pause just before index 400. Allow the sender to catch up
+to its original absolute deadlines. Keep the 1.4-second bidirectional
+window and verify that every request was sent within it. Use just the
+test process and its children at lower scheduling priority. Delays of
+155, 90, 155, 185 and 155 ms reproduced the same classes of drops.
+In this stress case 4,676 of 5,000 arrived. Once both client queues
+transferred all 5,000, the server's QUIC receive queue displaced 55.
+This was visible only after comparing the protocol counters with
+delivery at the target.
+
+The driver now returns to request handling after an outer packet leaves
+at least 16 HTTP datagrams queued. A routed batch retains its encrypted
+suffix and returns the original queue allowance only once. A dense
+handoff gives application tasks a turn while keeping all request
+checks in the existing driver. The SOCKS relay waits before removing
+another packet for an already full carrier. Its local queue still has
+both limits and SDK callers keep their nonblocking send API.
+
+Alternating delays of 175, 165, 185, 120 and 190 ms delivered 5,000 of
+5,000 in the combined development trial. Omitting the client wait gave
+4,736. Omitting the scheduling turn after a dense handoff gave 4,993.
+The ordinary load and the extra burst tests use different traffic.
+Neither demonstrates loss-free delivery for all senders.
+
+Each new native package comparison retains the ordinary fixed-volume
+and fixed-duration cases. The additional `native_catchup` record uses
+one candidate client. Only the sender pauses for 155 ms at index 400.
+Check `max_gap_us`, `sent_in_window`, the client handoff counters and
+the final reply count. This adds a case to the existing native check
+without a separate workflow or an additional build.
+
+### Local qualification of the final queue changes
+
+The final release-mode source build verified 35,232,153,600 long-flow
+bytes and 6,728 short requests under the same load settings as the
+first 1.6.0 comparison. CPU uses the baseline-to-drain interval. The
+last column compares CPU seconds in the first and last complete
+150-second windows, each with 600 new short requests.
+
+| Mode | CPU ms/MiB | Peak MiB | Idle MiB | CPU first and last |
+|---|---:|---:|---:|---:|
+| H2 | 3.59 | 39.70 | 39.55 | 10.39 → 10.98 |
+| H3 | 5.62 | 45.41 | 45.30 | 12.03 → 19.58 |
+| Automatic | 4.92 | 48.27 | 48.08 | 14.26 → 14.24 |
+
+All 2,430 automatic admissions used H3. For fixed H3 the active write
+groups increased from 20.2 to 51.4 per second in those two windows.
+The automatic path did not show the same rise. These samples do not
+prove that long-lived requests cause the increase.
+
+The unmodified executable delivered 14,000 replies in the ordinary
+and lower-priority saturation comparisons. Ten extra single-client
+cases delivered 10,000 replies including eight cases with a late sender.
+No ingress, session or protocol eviction counter rose. The server recorded
+75 waits for output capacity. See the [Chinese report](TRANSPORT_1_6.zh-CN.md)
+for earlier failures and the slower H3 single-stream results under
+scheduling pressure.
+
+The combined mixed test delivered all 540,000 replies and counted
+4,359 TCP replies. After the simulated outages the original stream
+delivered the expected bytes in 113, 113 and 117 ms. Restart, idle
+expiry, resource release and reconnection checks passed. The new
+catch-up case recorded a 165.95 ms maximum send gap and 1,000 of 1,000
+replies. The receive scheduling work used 55 minutes 5 seconds on
+one clock, including development comparisons, builds, all variants,
+the combined load, the added case and cleanup.
 
 ## Transport efficiency in 1.5.0
 

@@ -242,15 +242,25 @@ async fn compare_packages() -> Result<()> {
         // Compare delivered UDP replies under the same pressure on
         // both actual packages. Keep the single-worker control on Linux.
         for count in [1, 4] {
-            for window in [false, true] {
-                pressure(&old, false, [None; 2], count, window).await?;
-                pressure(&new, true, [None; 2], count, window).await?;
+            for mode in [Pressure::FixedBytes, Pressure::Timed] {
+                for (exe, candidate) in [(&old, false), (&new, true)] {
+                    pressure(exe, candidate, [None; 2], count, mode)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "native H3 pressure candidate={candidate} clients={count} mode={mode:?}"
+                            )
+                        })?;
+                }
             }
         }
+        pressure(&new, true, [None; 2], 1, Pressure::CatchUp)
+            .await
+            .context("native H3 sender catch-up")?;
         if cfg!(target_os = "linux") && host > 1 {
-            pressure(&new, true, [Some(1); 2], 4, false).await?;
-            pressure(&new, true, [Some(1), Some(host)], 4, false).await?;
-            pressure(&new, true, [Some(host); 2], 4, false).await?;
+            pressure(&new, true, [Some(1); 2], 4, Pressure::FixedBytes).await?;
+            pressure(&new, true, [Some(1), Some(host)], 4, Pressure::FixedBytes).await?;
+            pressure(&new, true, [Some(host); 2], 4, Pressure::FixedBytes).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -331,12 +341,21 @@ fn socket_drops(p: &ObservedPair) -> Result<Option<[u64; 2]>> {
 
 async fn short_p95(route: &str, socks: SocketAddr, tls: &Tls) -> Result<f64> {
     let mut total = Vec::new();
-    for _ in 0..32 {
-        let (setup, seconds) = trial(route, Some(socks), tls, 4096, 4096, 0).await?;
+    for request in 1..=32 {
+        let (setup, seconds) = trial(route, Some(socks), tls, 4096, 4096, 0)
+            .await
+            .with_context(|| format!("{route} short request {request} of 32"))?;
         total.push(setup + 1000. * seconds);
     }
     total.sort_by(f64::total_cmp);
     Ok(total[30])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pressure {
+    FixedBytes,
+    Timed,
+    CatchUp,
 }
 
 // Short requests share the first pool. Compare the original 512 MiB load
@@ -346,19 +365,22 @@ async fn pressure(
     candidate: bool,
     workers: Workers,
     count: usize,
-    sustained: bool,
+    mode: Pressure,
 ) -> Result<()> {
+    let sustained = mode != Pressure::FixedBytes;
     let fixture = Fixture::for_transport(true, 64)?;
     let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
     let mut proxies = vec![(p.socks, None)];
-    for _ in 1..count {
+    for i in 1..count {
+        let report = format!("peer-{i}.json");
+        let flags = ["--report", report.as_str()];
         let mut client = Cli::spawn_command(
             program(exe, workers[0]),
             fixture.directory.path(),
             "client",
             "client.yaml",
-            &[],
+            if sustained { &flags } else { &[] },
             None,
         )?;
         proxies.push((client.ready(SOCKS_READY).await?, Some(client.child.id())));
@@ -370,13 +392,18 @@ async fn pressure(
     for &(addr, _) in &proxies {
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
     }
-    let idle = small().await?;
+    let idle = small().await.context("idle short requests")?;
     let mut controls = Vec::new();
     let ((mut sample, others), loaded) = if sustained {
-        tokio::try_join!(window::run(&proxies, &tls, &mut controls), async {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            small().await
-        })?
+        tokio::try_join!(
+            window::run(&proxies, &tls, &mut controls, mode == Pressure::CatchUp),
+            async {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                small()
+                    .await
+                    .context("short requests during the pressure window")
+            }
+        )?
     } else {
         tokio::try_join!(fixed_bytes(proxies, tls.clone(), p.socks), small())?
     };
@@ -398,6 +425,36 @@ async fn pressure(
         serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
     ensure!(stats["udp"]["h3_native_admitted"] == 1 && stats["tcp"]["open_failures"] == 0);
     ensure!(state["tcp_flows"] == count * 2 + 64);
+    if sustained {
+        // Only the timed comparison sends UDP from every client. Read the
+        // per-client reports after the measured interval and driver shutdown.
+        let samples = sample["samples"]
+            .as_array_mut()
+            .context("missing client samples")?;
+        ensure!(samples.len() == count);
+        for (i, entry) in samples.iter_mut().enumerate() {
+            let peer: serde_json::Value;
+            let report = if i == 0 {
+                &stats
+            } else {
+                let path = fixture.directory.path().join(format!("peer-{i}.json"));
+                peer = serde_json::from_slice(&std::fs::read(path)?)?;
+                &peer
+            };
+            let udp = &report["udp"];
+            ensure!(
+                udp["h3_native_admitted"] == 1 && report["tcp"]["open_failures"] == 0,
+                "missing native UDP admission or failed TCP setup for client {i}"
+            );
+            entry["client"] = json!({
+                "received": udp["received"],
+                "queued": udp["queued"],
+                "queue_full": udp["queue_full"],
+                "delivered": udp["delivered_to_socket"],
+                "quic": report["h3_datagrams"]
+            });
+        }
+    }
     let extras = json!({"candidate":candidate,"clients":count,"workers":workers,
         "idle_p95_ms":idle,"loaded_p95_ms":loaded,"client_queue_drops":stats["udp"]["queue_full"],
         "primary_udp":stats["udp"],"primary_datagrams":stats["h3_datagrams"],
@@ -407,10 +464,10 @@ async fn pressure(
         .as_object_mut()
         .context("pressure result missing")?
         .extend(extras.as_object().context("missing counters")?.clone());
-    let label = if sustained {
-        "native_window"
-    } else {
-        "native_pressure"
+    let label = match mode {
+        Pressure::FixedBytes => "native_pressure",
+        Pressure::Timed => "native_window",
+        Pressure::CatchUp => "native_catchup",
     };
     println!("{label} {sample}");
     p.server.stop("-INT").await?;

@@ -30,7 +30,14 @@ async fn transfer(stream: TcpStream, end: Instant, direction: u8) -> Result<(usi
             if n == 0 {
                 break;
             }
-            r.read_exact(&mut data[n..]).await?;
+            r.read_exact(&mut data[n..]).await.with_context(|| {
+                let end = if direction & 1 == 0 {
+                    "application"
+                } else {
+                    "target"
+                };
+                format!("partial TCP block at {end} after {bytes} verified bytes")
+            })?;
             expected[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             ensure!(
                 data == expected,
@@ -73,6 +80,7 @@ async fn numbered(
     target: UdpSocket,
     start: Instant,
     source: u32,
+    catch_up: bool,
 ) -> Result<serde_json::Value> {
     // Separate target and application readers from the traffic source. Use
     // absolute deadlines, and count the packets actually sent under load.
@@ -133,6 +141,11 @@ async fn numbered(
             if i % BURST == 0 {
                 sleep_until((start + WARM + Duration::from_millis(i as u64)).into()).await;
             }
+            // Reproduce a late sender without delaying the echo or receive
+            // futures. Keep all original deadlines after this one pause.
+            if catch_up && i == 400 {
+                tokio::time::sleep(Duration::from_millis(155)).await;
+            }
             ensure!(app.send(packet).await? == packet.len());
             stamps.push(Instant::now());
         }
@@ -157,8 +170,16 @@ async fn numbered(
     rtt.sort_unstable();
     let overlapped = sent.iter().filter(|t| **t < start + LOAD).count();
     ensure!(overlapped == MESSAGES, "incomplete pressure window");
+    let max_gap_us = sent
+        .windows(2)
+        .map(|p| (p[1] - p[0]).as_micros())
+        .max()
+        .unwrap_or(0);
+    if catch_up {
+        ensure!(max_gap_us >= 150_000, "sender pause missing");
+    }
     Ok(
-        json!({"sizes":sizes,"sent_in_window":overlapped,"at_target":received.iter().filter(|v|**v).count(),"replies":rtt.len(),
+        json!({"sizes":sizes,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":received.iter().filter(|v|**v).count(),"replies":rtt.len(),
         "unanswered_by_size":missing,"missing_up_by_size":missed_upload,"p95_us":rtt[(rtt.len()*95).div_ceil(100)-1],
         "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>100_000).count()}),
     )
@@ -168,12 +189,18 @@ pub(super) async fn run(
     proxies: &[(SocketAddr, Option<u32>)],
     tls: &Tls,
     controls: &mut Vec<TcpStream>,
+    catch_up: bool,
 ) -> Result<(serde_json::Value, SocketDrops)> {
     let mut peers = Vec::new();
     for &(socks, pid) in proxies {
         let mut relays = JoinSet::new();
-        let (a, b) = open("h3", Some(socks), tls, &mut relays).await?;
-        let (control, app) = native_udp::socks_udp(socks).await?;
+        let i = peers.len();
+        let (a, b) = open("h3", Some(socks), tls, &mut relays)
+            .await
+            .with_context(|| format!("pressure window TCP setup for client {i}"))?;
+        let (control, app) = native_udp::socks_udp(socks)
+            .await
+            .with_context(|| format!("pressure window UDP setup for client {i}"))?;
         let target = UdpSocket::bind("127.0.0.1:0").await?;
         // Keep all local associations open until Linux counters have been read.
         controls.push(control);
@@ -187,12 +214,18 @@ pub(super) async fn run(
                 let (left, right) = tokio::try_join!(
                     transfer(a, start + LOAD, 2 * i as u8),
                     transfer(b, start + LOAD, 2 * i as u8 + 1)
-                )?;
-                ensure!(left.0 == right.1 && left.1 == right.0 && left.0 > 0 && left.1 > 0);
+                )
+                .with_context(|| format!("pressure window TCP client {i}"))?;
+                ensure!(
+                    left.0 == right.1 && left.1 == right.0 && left.0 > 0 && left.1 > 0,
+                    "pressure window TCP client {i} sent/received {left:?} and {right:?}"
+                );
                 Ok::<_, anyhow::Error>((left.0 + left.1, start.elapsed().as_secs_f64()))
             };
-            let (data, udp) =
-                tokio::try_join!(bulk, numbered(app, target, start, (i * MESSAGES) as u32))?;
+            let (data, udp) = tokio::try_join!(
+                bulk,
+                numbered(app, target, start, (i * MESSAGES) as u32, catch_up)
+            )?;
             let drops = pid
                 .map(live_udp_drops)
                 .transpose()?

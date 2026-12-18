@@ -70,6 +70,9 @@ const CONNECTION_ID_LEN: usize = 16;
 const SERVER_PACKET_QUEUE: usize = 256;
 const QUEUED_BYTES: usize = 1024 * 1024;
 const RECEIVE_BATCH: usize = 64;
+// One encrypted packet may contain several HTTP datagrams. Give the
+// driver a chance to consume them before the 64-entry queue fills.
+const DATAGRAM_TURN: usize = h3_channel::DATAGRAM_QUEUE / 4;
 
 /// No peer response was received before a network failure/deadline. Only this
 /// typed failure is eligible for optional H2 selection; TLS errors never are.
@@ -686,7 +689,7 @@ impl PacketIo {
         } else {
             1
         };
-        let mut receive = |packet: &mut [u8]| -> Result<()> {
+        let mut receive = |packet: &mut [u8]| -> Result<bool> {
             self.peer_responded = true;
             match conn.recv(
                 packet,
@@ -695,7 +698,9 @@ impl PacketIo {
                     to: self.local,
                 },
             ) {
-                Ok(_) | Err(quiche::Error::Done | quiche::Error::InvalidPacket) => Ok(()),
+                Ok(_) | Err(quiche::Error::Done | quiche::Error::InvalidPacket) => {
+                    Ok(conn.dgram_recv_queue_len() >= DATAGRAM_TURN)
+                }
                 Err(error) => Err(error.into()),
             }
         };
@@ -715,8 +720,8 @@ impl PacketIo {
                             Err(error) => return Err(error.into()),
                         }
                     };
-                    if addr == self.peer && !bytes.is_empty() {
-                        receive(bytes)?;
+                    if addr == self.peer && !bytes.is_empty() && receive(bytes)? {
+                        break;
                     }
                 }
             }
@@ -725,32 +730,49 @@ impl PacketIo {
                 queued_bytes,
                 ready,
             } => {
-                // Release queue capacity before spending time decrypting
-                // the batch. recv_many waits only for the first datagram.
-                // Reap an otherwise idle server's last submission without
-                // making an active listener wait for the sender.
-                #[cfg(target_os = "macos")]
-                let count = if let Some(submission) = &mut self.sending {
-                    tokio::select! {
-                        biased;
-                        n = incoming.recv_many(ready, batch_size) => n,
-                        _ = submission.complete() => return Ok(()),
-                    }
-                } else {
-                    incoming.recv_many(ready, batch_size).await
-                };
-                #[cfg(not(target_os = "macos"))]
-                let count = incoming.recv_many(ready, batch_size).await;
-                ensure!(count > 0, "H3 UDP listener closed");
-                let size = ready.iter().map(BytesMut::len).sum();
-                queued_bytes.fetch_sub(size, Ordering::Relaxed);
-                for mut packet in ready.drain(..) {
-                    receive(&mut packet)?;
+                if ready.is_empty() {
+                    // Release queue capacity before spending time decrypting
+                    // the batch. recv_many waits only for the first datagram.
+                    // Reap an otherwise idle server's last submission without
+                    // making an active listener wait for the sender.
+                    #[cfg(target_os = "macos")]
+                    let count = if let Some(submission) = &mut self.sending {
+                        tokio::select! {
+                            biased;
+                            n = incoming.recv_many(ready, batch_size) => n,
+                            _ = submission.complete() => return Ok(()),
+                        }
+                    } else {
+                        incoming.recv_many(ready, batch_size).await
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let count = incoming.recv_many(ready, batch_size).await;
+                    ensure!(count > 0, "H3 UDP listener closed");
+                    let size = ready.iter().map(BytesMut::len).sum();
+                    queued_bytes.fetch_sub(size, Ordering::Relaxed);
                 }
+                receive_routed(ready, receive)?;
             }
         }
         Ok(())
     }
+}
+
+// Packets already removed by recv_many belong to this batch. Keep the
+// untouched suffix in wire order and consume it before polling the channel
+// again. Only a fresh batch releases queue capacity.
+fn receive_routed(
+    ready: &mut Vec<BytesMut>,
+    mut receive: impl FnMut(&mut [u8]) -> Result<bool>,
+) -> Result<()> {
+    for (index, packet) in ready.iter_mut().enumerate() {
+        if receive(packet)? {
+            ready.drain(..=index);
+            return Ok(());
+        }
+    }
+    ready.clear();
+    Ok(())
 }
 
 async fn handshake(conn: &mut Transport, io: &mut PacketIo, deadline: Duration) -> Result<()> {
@@ -795,6 +817,23 @@ fn on_timeout(conn: &mut Transport) {
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[test]
+    fn datagram_pressure_keeps_unprocessed_packets_in_order() -> Result<()> {
+        let mut ready: Vec<_> = (0..6u8).map(|i| BytesMut::from(&[i][..])).collect();
+        let mut delivered = Vec::new();
+        for remaining in [4, 2, 0] {
+            receive_routed(&mut ready, |packet| {
+                delivered.push(packet[0]);
+                // QUIC can modify a received packet in place.
+                packet[0] = 255;
+                Ok(delivered.len() == 2 || delivered.len() == 4)
+            })?;
+            assert_eq!(ready.len(), remaining);
+        }
+        assert_eq!(delivered, [0, 1, 2, 3, 4, 5]);
+        Ok(())
+    }
 
     #[test]
     fn queue_drops_count_overflow_but_exclude_closed_routes() {

@@ -98,13 +98,26 @@ There is no fragmentation or reassembly.
 On paths with a measured minimum round trip of 250 microseconds or less,
 the H3 driver temporarily limits large stream writes while it waits for
 acknowledgments. At a QUIC payload limit of 1,500 bytes or less it uses
-a shorter write turn. On macOS, sharing the connection with an enabled
-native UDP session also selects this shorter turn. A session change
-does not extend a pending pause. The driver takes up to eight ready native
-datagrams in one turn without waiting to fill the batch. Each still uses
-its own HTTP datagram. SOCKS relays keep pending packets in the existing
-per-target queue when the native send queue is full. The SDK retains
-its nonblocking send API.
+a shorter write turn. On macOS, the same short turn applies to connections
+sharing a server socket and to connections where an enabled native UDP
+session competes with other requests. A session change does not extend
+a pending pause.
+
+When such traffic competes on macOS, the server can service one admitted
+session with at least eight replies queued before preparing more stream
+data. It rotates between sessions and keeps control messages ahead of
+this work. Each send batch takes up to 16 ready native datagrams on macOS
+and eight on other platforms. There is no wait to fill a batch. Each
+payload still uses its own HTTP datagram. SOCKS relays keep pending
+packets in the existing per-target queue when the native send queue is
+full. The SDK retains its nonblocking send API.
+
+If a larger, previously usable packet size stops working before discovery
+finishes, two probe timeouts without further acknowledgments can trigger
+temporary recovery at 1,200 bytes. The application payload limit reflects
+this smaller size minus framing overhead. The driver still permits path
+probes and rechecks the result once discovery completes. The available
+payload can increase again on the same connection.
 
 A single encrypted packet can carry several HTTP datagrams. After
 processing an outer packet, the driver returns to request handling if

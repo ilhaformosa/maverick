@@ -355,7 +355,13 @@ async fn compare_delayed_duplex() -> Result<()> {
 // the same connection is carrying data. Only drop entire UDP datagrams.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn constrained_datagrams() -> Result<()> {
-    for initial in [1200, 1350, 8192, 16_320] {
+    for (initial, during_search) in [
+        (1200, false),
+        (1350, false),
+        (8192, false),
+        (16_320, false),
+        (5000, true),
+    ] {
         let fixture = Fixture::new()?;
         fixture.server_config_with_metrics(true)?;
         let (_server, address, metrics) = resilience::start_server(&fixture).await?;
@@ -368,6 +374,11 @@ async fn constrained_datagrams() -> Result<()> {
                 losses.fetch_add(1, Ordering::Relaxed);
                 None
             } else {
+                // Let one intermediate probe succeed, then reject packets
+                // at that size before discovery can converge.
+                if during_search && len > 1350 {
+                    limit.store(1350, Ordering::Relaxed);
+                }
                 Some(Duration::from_millis(1))
             }
         });
@@ -381,18 +392,35 @@ async fn constrained_datagrams() -> Result<()> {
             let mut bytes = vec![0; data.len()];
             tokio::try_join!(local.write_all(&data), remote.read_exact(&mut bytes))?;
             ensure!(data == bytes);
-            limit.fetch_min(1350, Ordering::Relaxed);
+            if !during_search {
+                limit.fetch_min(1350, Ordering::Relaxed);
+            }
             tokio::try_join!(
-                transfer(local, 512 * 1024, 512 * 1024),
-                transfer(remote, 512 * 1024, 512 * 1024)
-            )?;
+                async {
+                    transfer(local, 512 * 1024, 512 * 1024)
+                        .await
+                        .context("application end")
+                },
+                async {
+                    transfer(remote, 512 * 1024, 512 * 1024)
+                        .await
+                        .context("target end")
+                }
+            )
+            .with_context(|| {
+                format!("path ceiling initially {initial}, during search {during_search}")
+            })?;
+            ensure!(
+                limit.load(Ordering::Relaxed) == initial.min(1350),
+                "intermediate large packet missing"
+            );
             soak::wait_for_drained(metrics, true).await?;
             let stats = soak::metrics(metrics).await?;
             ensure!(stats["tcp_flows"] == 1);
             println!(
                 "path_ceiling {}",
                 serde_json::json!({
-                    "initial":initial,"final":limit.load(Ordering::Relaxed),
+                    "initial":initial,"during_search":during_search,"final":limit.load(Ordering::Relaxed),
                     "oversize":losses.load(Ordering::Relaxed),
                     "h3_packet_queue_drops":stats["h3_packet_queue_drops"],
                 })

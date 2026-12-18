@@ -22,30 +22,34 @@ channel. Use the published 1.5.0 binaries until the new release and its
 downloads have been verified. The automatic carrier policy, authentication
 checks and experimental status are unchanged.
 
-The [transport measurements](docs/TRANSPORT_1_6.zh-CN.md) cover UDP
-delivery, H3 batching, H2 short requests under load and processor costs.
-Each server connection can queue up to 256 packets within the existing
-1 MiB byte budget. The [local procedure](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
-compares file transfers, resource use and request latency. Neither low
-CPU use nor zero UDP loss is assured. The first main build missed 36 of
-4,000 replies under macOS saturation. The next revision reduced local
-queue losses. Its [macOS main check](https://github.com/ilhaformosa/maverick/actions/runs/50196623212/job/154807305181)
-stopped during a four-client 1.5.0 control with an unexplained reset.
-Neither build qualified for publication.
+The [transport report](docs/TRANSPORT_1_6.zh-CN.md) covers UDP delivery,
+H3 batching, H2 file transfers, CPU costs and previous failed checks.
+The [local procedure](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
+compares matched workloads. Each H2 endpoint now gives other work a
+turn after about 192 KiB of continuous reads. The macOS H3 server can
+send queued native replies before preparing more bulk data. It retains
+the 256-packet and 1 MiB limits per connection.
 
-On macOS the current revision uses shorter turns for large writes when
-native UDP shares the same H3 connection. Across eight scheduling trials,
-including controlled server pauses, the previous revision delivered 31,918
-of 32,000 replies and this revision delivered all 32,000. In the local
-timed, fixed-volume and delayed-sender checks at normal and lower
-priority all 16,000 replies arrived. Some short requests were slower.
+An [earlier main check](https://github.com/ilhaformosa/maverick/actions/runs/50211324659/job/154856397683)
+ended a TCP transfer before all bytes arrived when the path shrank.
+That build was withheld. A controlled early path change exposed an
+intermediate packet size in use before discovery finished. The new code
+can recover at 1,200 bytes without giving up later path probes. The old
+debug program stopped at 98,304 of 524,288 bytes in the added regression
+case. The revised program received all bytes. The original cause of
+separate four-client macOS interruptions remains unknown.
 
-All local variants passed. In the sustained comparison the two
-processes used 4.94 ms/MiB for H2, 7.12 for H3 and 7.33 for automatic.
-The ordinary mixed workload returned all 540,000 UDP replies without
-reported queue overflow. Review the exact native results, scans and
-all 15 previous releases on both platforms before publication.
-No deployment or field test is part of this milestone.
+All four local product checks passed. The release-mode program passed
+the first-datagram, path-capacity and 21 additional shrink and recovery
+cases. In the integrated run all 180,000 mixed UDP replies arrived
+and all three recovery rounds and idle reconnection passed. To keep
+the original clock after the path fix, each mixed mode ran for 60
+seconds. The 16-stream tests retained all 28 minutes. The two proxies
+together used 6.26, 10.30 and 10.26 ms/MiB for H2, H3 and automatic,
+above the low-rate targets. Review the exact native results, scans and
+15 historical releases on both platforms before publication.
+No field trials, deployment or system network changes are authorized.
+The long-term product phase is still on hold.
 
 ## Maverick 1.5.0
 

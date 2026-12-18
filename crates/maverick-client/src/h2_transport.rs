@@ -314,7 +314,7 @@ where
         }
     }
     let (client, connection) = builder
-        .handshake(H2ReadBudget::client(tls))
+        .handshake(H2ReadBudget::new(tls))
         .await
         .context("h2 handshake failed")?;
     let (closed_tx, closed_rx) = watch::channel(false);

@@ -9,32 +9,20 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub const CONTENT_TYPE: &str = "application/octet-stream";
 
-// A busy TLS connection can supply several MiB before the socket needs
-// to wait. Give the ready relay tasks a turn so they can consume DATA
-// while it is hot. Keep the peer-visible HTTP/2 settings unchanged.
-const READ_TURN: usize = 512 * 1024;
+// Let the relay tasks consume DATA between bursts on both ends of a
+// busy connection. This local scheduling hint leaves HTTP/2 settings alone.
+const READ_TURN: usize = 192 * 1024;
 
 pub struct H2ReadBudget<T> {
     inner: T,
-    turn: usize,
     left: usize,
 }
 
 impl<T> H2ReadBudget<T> {
-    pub fn server(inner: T) -> Self {
+    pub fn new(inner: T) -> Self {
         Self {
             inner,
             left: READ_TURN,
-            turn: READ_TURN,
-        }
-    }
-    pub fn client(inner: T) -> Self {
-        // Keep the socket driver from monopolizing a busy bidirectional pool.
-        let turn = 128 * 1024;
-        Self {
-            inner,
-            left: turn,
-            turn,
         }
     }
 }
@@ -46,14 +34,14 @@ impl<T: AsyncRead + Unpin> AsyncRead for H2ReadBudget<T> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         if self.left == 0 && buf.remaining() != 0 {
-            self.left = self.turn;
+            self.left = READ_TURN;
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
         let before = buf.filled().len();
         let result = Pin::new(&mut self.inner).poll_read(cx, buf);
         self.left = if result.is_pending() {
-            self.turn
+            READ_TURN
         } else {
             self.left.saturating_sub(buf.filled().len() - before)
         };
@@ -189,11 +177,8 @@ mod tests {
         use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
         use tokio::io::{AsyncRead, ReadBuf};
         let (socket, mut peer) = duplex(32);
-        let mut reader = H2ReadBudget {
-            inner: socket,
-            left: 2,
-            turn: READ_TURN,
-        };
+        let mut reader = H2ReadBudget::new(socket);
+        reader.left = 2;
         peer.write_all(b"busy").await?;
         let mut buf = [0; 2];
         reader.read_exact(&mut buf).await?;

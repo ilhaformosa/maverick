@@ -502,7 +502,7 @@ where
                     socket: Arc::clone(&socket), local, peer,
                     input: Input::Routed { incoming, queued_bytes, ready: Vec::new() }, connected: false,
                     counters: Some(Arc::clone(&counters)),
-                    sender: Arc::clone(&sender), peer_responded: true,
+                    sender: Arc::clone(&sender), peer_responded: true, recovering_mtu: false, last_probe_acked: None,
                     #[cfg(target_os = "macos")]
                     sending: None,
                 };
@@ -626,6 +626,9 @@ struct PacketIo {
     #[cfg(target_os = "macos")]
     sending: Option<batch::Submission>,
     peer_responded: bool,
+    // A previously working packet size failed before discovery settled.
+    recovering_mtu: bool,
+    last_probe_acked: Option<u64>,
 }
 
 impl PacketIo {
@@ -641,6 +644,8 @@ impl PacketIo {
             #[cfg(target_os = "macos")]
             sending: None,
             peer_responded: false,
+            recovering_mtu: false,
+            last_probe_acked: None,
             peer,
         })
     }
@@ -802,15 +807,24 @@ async fn handshake(conn: &mut Transport, io: &mut PacketIo, deadline: Duration) 
     }
 }
 
-// Only a probe timeout, not an ACK timer, is evidence that a previously
-// usable large packet might be black-holed. Revalidation immediately
-// returns normal sends to the QUIC minimum while quiche probes again.
-fn on_timeout(conn: &mut Transport) {
+// A probe timeout can signal a smaller path. ACK timers alone cannot.
+fn on_timeout(conn: &mut Transport, io: &mut PacketIo, validated: usize) {
     let pto = |c: &Transport| c.path_stats().find(|p| p.active).map(|p| p.total_pto_count);
     let before = pto(conn);
     conn.on_timeout();
-    if conn.pmtu().is_some_and(|mtu| mtu > 1200) && pto(conn) > before {
-        conn.revalidate_pmtu();
+    if pto(conn) > before {
+        match conn.pmtu() {
+            Some(mtu) if mtu > quiche::MIN_CLIENT_INITIAL_LEN => conn.revalidate_pmtu(),
+            // quiche 0.30 can use an intermediate successful size for
+            // data while pmtu() is None. Revalidation is a no-op then.
+            None if validated > quiche::MIN_CLIENT_INITIAL_LEN => {
+                // A lost exploratory probe is common on a working path.
+                // Wait for another probe timeout with no ACK progress.
+                let acked = conn.stats().acked_bytes;
+                io.recovering_mtu |= io.last_probe_acked.replace(acked) == Some(acked);
+            }
+            _ => {}
+        }
     }
 }
 

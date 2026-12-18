@@ -90,6 +90,11 @@ async fn endpoint(
     started: Instant,
     sender: u8,
 ) -> Result<()> {
+    let side = if sender == 0xa5 {
+        "application"
+    } else {
+        "target"
+    };
     let (mut reader, mut writer) = stream.into_split();
     let tx = async {
         let mut block = vec![sender; chunk];
@@ -102,9 +107,15 @@ async fn endpoint(
                     tokio::time::sleep_until((started + due).into()).await;
                 }
             }
-            writer.write_all(&block[..n]).await?;
+            writer
+                .write_all(&block[..n])
+                .await
+                .with_context(|| format!("{side} writing block at offset {offset} of {send}"))?;
         }
-        writer.shutdown().await?;
+        writer
+            .shutdown()
+            .await
+            .with_context(|| format!("{side} shutting down after {send} bytes"))?;
         Ok::<_, anyhow::Error>(())
     };
     let rx = async {
@@ -113,10 +124,17 @@ async fn endpoint(
         for offset in (0..receive).step_by(chunk) {
             let n = chunk.min(receive - offset);
             expected[..8].copy_from_slice(&(offset as u64).to_be_bytes());
-            reader.read_exact(&mut block[..n]).await?;
+            reader.read_exact(&mut block[..n]).await.with_context(|| {
+                format!("{side} reading block after {offset} verified bytes of {receive}")
+            })?;
             ensure!(block[..n] == expected[..n], "wrong payload or order");
         }
-        ensure!(reader.read(&mut [0]).await? == 0, "unexpected extra data");
+        ensure!(
+            reader.read(&mut [0]).await.with_context(|| format!(
+                "{side} waiting for EOF after {receive} verified bytes"
+            ))? == 0,
+            "unexpected extra data"
+        );
         Ok::<_, anyhow::Error>(())
     };
     tokio::try_join!(tx, rx)?;
@@ -133,7 +151,9 @@ async fn trial(
 ) -> Result<(f64, f64)> {
     let mut relays = JoinSet::new();
     let started = Instant::now();
-    let (a, b) = open(route, socks, tls, &mut relays).await?;
+    let (a, b) = open(route, socks, tls, &mut relays)
+        .await
+        .context("opening benchmark TCP connection")?;
     let setup_ms = started.elapsed().as_secs_f64() * 1000.0;
     let data = Instant::now();
     tokio::try_join!(

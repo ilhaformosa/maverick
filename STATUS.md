@@ -35,8 +35,15 @@ Local checks delivered all 540,000 ordinary UDP replies. H2 averaged
 5.86 ms/MiB. H3 and automatic remained above their low-rate targets at
 9.66 and 10.71. The [1.6.0 pin run](docs/LOCAL_VALIDATION.md#interpreting-failed-shared-runner-comparisons)
 failed two rotation checks on Linux and a timed UDP control on macOS.
-The new test diagnostics retain both deadlines. Use the published
-1.6.0 files until a verified stable update is available.
+The new test diagnostics retain both deadlines.
+
+During [qualification](docs/LOCAL_VALIDATION.md#timing-the-four-client-comparison),
+the 1.6.0 macOS control failed again in the four-client timed test.
+The merged revision `d47f4ee` did not qualify. That pair now starts
+before the other heavy transfers. The test records the longest interval
+between checks of the pending results. All data checks and time limits
+remain in force. Use the published 1.6.0 files until a verified stable
+update is available.
 The one-hour cumulative verification limit remains in force.
 
 ## Maverick 1.6.0

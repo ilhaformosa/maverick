@@ -11,8 +11,9 @@ contains the execution order, not a second history of completed pull requests.
    readers on a single client H3 connection. Retain the upload, control
    and per-request admission checks.
 2. Check the supported product builds, mixed traffic, memory and recovery.
-   Compare with 1.6.0 on both platforms. Inspect the extra sender-pause
-   counts in addition to the four regular saturation groups.
+   Compare with 1.6.0 on both platforms. Run the timed four-client
+   pair first. Inspect scheduling gaps alongside actual application
+   counts in all five pressure groups, including the sender pause.
 3. Apply the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
    Keep all 16 baselines and the old installation guides. Compare the six
    public files with the qualified builds before pinning a new release.

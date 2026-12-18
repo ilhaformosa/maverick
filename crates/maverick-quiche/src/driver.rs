@@ -350,6 +350,7 @@ pub(super) struct BulkBurst {
     paused: bool,
     short_burst: bool,
     competing: bool,
+    macos_upload: bool,
 }
 
 impl BulkBurst {
@@ -368,6 +369,16 @@ impl BulkBurst {
     // 3 ms to return ACKs. Let it drain a bulk burst before offering
     // another one next to native datagrams. ACKs can resume writes sooner.
     const PAUSE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 6 } else { 3 });
+
+    // Four simultaneous uploads can fill the same UDP receive buffer
+    // before the clients start sharing their connections with datagrams.
+    fn limit(&self) -> u64 {
+        if self.macos_upload {
+            320 * 1024
+        } else {
+            Self::LIMIT
+        }
+    }
 
     fn observe_requests(&mut self, streams: &[Request], shared_socket: bool) {
         // This is a scheduling hint. The datagram path independently checks
@@ -388,16 +399,19 @@ impl BulkBurst {
         if written < Self::LARGE {
             return;
         }
+        let still_full = self.macos_upload && self.bytes >= self.limit();
         self.bytes += written as u64;
         if self.until.is_some() {
             return;
         }
         // Stay with the budget that started a pause until it is over.
-        self.short_burst = packet_size <= 1500 || self.competing;
+        // A previous deadline allowed another write before the receiver
+        // caught up. Use the existing short turn until feedback arrives.
+        self.short_burst = packet_size <= 1500 || self.competing || still_full;
         let (limit, pause) = if self.short_burst {
             (Self::SMALL_LIMIT, Self::SMALL_PAUSE)
         } else {
-            (Self::LIMIT, Self::PAUSE)
+            (self.limit(), Self::PAUSE)
         };
         if self.bytes >= limit {
             self.until = Some(Instant::now() + pause);
@@ -415,21 +429,22 @@ impl BulkBurst {
     fn update(&mut self, acked: u64, min_rtt: Option<Duration>, now: Instant) {
         self.bytes = self.bytes.saturating_sub(acked.saturating_sub(self.acked));
         self.acked = acked;
-        // Long paths need their full growing QUIC flow-control windows.
-        // A lost ACK must never stall a body beyond the original deadline.
-        if self.until.is_none_or(|until| now >= until)
-            || min_rtt.is_none_or(|rtt| rtt > Self::FAST_FEEDBACK)
-        {
+        // An expired pause allows progress, but doesn't acknowledge a
+        // burst. Otherwise late ACKs could open another full upload burst
+        // while several clients are filling the same server socket.
+        let expired = self.until.is_none_or(|until| now >= until);
+        if min_rtt.is_none_or(|rtt| rtt > Self::FAST_FEEDBACK) || (expired && !self.macos_upload) {
             self.bytes = 0;
         }
         // With small packets, one new body can generate a full receive
         // turn. Wait for most of the previous burst to drain before allowing
         // that body. A single ACK otherwise immediately reopens the gate.
-        self.paused = if self.short_burst {
+        let full = if self.short_burst {
             self.bytes > Self::SMALL_RESUME
         } else {
-            self.bytes >= Self::LIMIT
+            self.bytes >= self.limit()
         };
+        self.paused = full && !expired;
         if !self.paused {
             self.until = None;
         }
@@ -473,7 +488,10 @@ impl Driver {
         let mut cursor = 0;
         let mut pending = None;
         let mut idle_since = None;
-        let mut burst = BulkBurst::default();
+        let mut burst = BulkBurst {
+            macos_upload: cfg!(target_os = "macos") && !server,
+            ..BulkBurst::default()
+        };
         let mut shared_turns = 0;
         let mut prioritized = false;
         let mut validated = self.conn.pmtu().unwrap_or(1200);
@@ -743,6 +761,64 @@ mod tests {
     }
 
     #[test]
+    fn expired_upload_allows_progress_without_crediting_late_acks_twice() {
+        let mut burst = BulkBurst {
+            macos_upload: true,
+            ..BulkBurst::default()
+        };
+        let rtt = Some(BulkBurst::FAST_FEEDBACK);
+        let chunk = 64 * 1024;
+        let limit = burst.limit();
+        assert_eq!(limit, 5 * chunk);
+        for _ in 0..limit / chunk {
+            burst.record(chunk as usize, 8192);
+        }
+        let first = burst.until.unwrap();
+        burst.update(0, rtt, first);
+        assert!(burst.permits(chunk as usize));
+        assert!(burst.until.is_none());
+
+        // Allow progress even without feedback, then give the receiver
+        // a short turn. ACKs for the first burst leave the new write due.
+        burst.record(chunk as usize, 8192);
+        assert!(burst.short_burst);
+        let next = burst.until.unwrap();
+        let before = next - Duration::from_millis(1);
+        burst.update(limit, rtt, before);
+        assert!(!burst.permits(chunk as usize));
+        assert!(burst.permits(4096));
+        assert_eq!(burst.until, Some(next));
+        burst.update(limit + chunk, rtt, before);
+        assert!(burst.permits(chunk as usize));
+        burst.record(chunk as usize, 8192);
+        assert!(!burst.short_burst);
+        assert!(burst.until.is_none());
+    }
+
+    #[test]
+    fn upload_deadlines_still_release_large_writes_without_feedback() {
+        let mut burst = BulkBurst {
+            macos_upload: true,
+            ..BulkBurst::default()
+        };
+        let rtt = Some(Duration::from_micros(60));
+        burst.record(burst.limit() as usize, 8192);
+        for _ in 0..3 {
+            let until = burst.until.unwrap();
+            burst.update(0, rtt, until - Duration::from_millis(1));
+            assert!(!burst.permits(65536));
+            burst.update(0, rtt, until);
+            assert!(burst.permits(65536));
+            burst.record(65536, 8192);
+        }
+        burst.update(0, None, burst.until.unwrap());
+        assert!(burst.permits(65536));
+        burst.record(65536, 8192);
+        assert!(!burst.short_burst);
+        assert!(burst.until.is_none());
+    }
+
+    #[test]
     fn concurrent_server_connections_use_short_turns_on_macos() {
         let mut burst = BulkBurst::default();
         burst.observe_requests(&[], true);
@@ -786,11 +862,17 @@ mod tests {
             Some(Duration::from_millis(1)),
             Some(Duration::from_millis(100)),
         ] {
-            let mut burst = BulkBurst::default();
-            burst.record(BulkBurst::LIMIT as usize, 8192);
-            burst.update(0, rtt, burst.until.unwrap() - Duration::from_millis(1));
-            assert!(burst.permits(65536));
-            assert!(burst.until.is_none());
+            for macos_upload in [false, true] {
+                let mut burst = BulkBurst {
+                    macos_upload,
+                    ..BulkBurst::default()
+                };
+                burst.record(burst.limit() as usize, 8192);
+                burst.update(0, rtt, burst.until.unwrap() - Duration::from_millis(1));
+                assert!(burst.permits(65536));
+                assert_eq!(burst.bytes, 0);
+                assert!(burst.until.is_none());
+            }
         }
     }
 }

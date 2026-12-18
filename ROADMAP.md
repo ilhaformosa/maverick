@@ -5,25 +5,22 @@ Date: 2026-12-18
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## After 1.6.1
+## Qualify the macOS H3 upload change
 
-Start with the [published results](docs/TRANSPORT_1_6.zh-CN.md#stable-161)
-and [recovery drill](docs/LOCAL_VALIDATION.md#published-161-packages).
-Keep the automatic policy and per-request authentication. Compare
-candidate changes using the same load in both orders.
+Check the [four-client transfer](docs/LOCAL_VALIDATION.md#macos-h3-uploads-in-162)
+without diagnostic switches. Review late replies, short requests and
+single-file throughput together. Retain the slow-reader, shrinking-path,
+authentication, cancellation and combined-load checks.
 
-1. Watch for incomplete UDP delivery and stalled TCP transfers. Check
-   both endpoint handoffs, socket counters where available and actual
-   receipts before changing a queue. Retain the slow-reader regression,
-   shrinking-path test and [mixed-load requirements](docs/LOCAL_VALIDATION.md#combined-local-acceptance).
-2. For sustained CPU, compare early and late intervals at the same
-   delivered rate. Record write timing and system time. Check short
-   requests alongside single-file speed. Keep 85% of direct throughput
-   as a research goal. Do not infer a field default from loopback.
-3. Preserve all 17 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
-   and 510 compatibility and recovery cases per platform. Apply the
-   [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
-   to the exact revision and downloads.
+1. Qualify the installed programs on Apple Silicon macOS and native
+   Ubuntu LTS x86_64 against all 17 historical releases, 510 cases per
+   platform. Inspect each direction of the pressure comparison.
+2. Apply the [stable release rules](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+   to the exact reviewed main revision. Compare all six public downloads
+   to their builds and pin the verified digests after publication.
+3. Keep the automatic policy. Evaluate low-rate CPU at equal delivered
+   volume and record write timing. The 85% direct single-file target
+   remains a research goal.
 
 The one-hour total limit remains in force. Independent devices, field
 trials, deployments and long-term product work remain on hold.

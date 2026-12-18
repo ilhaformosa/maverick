@@ -1,4 +1,4 @@
-Maverick 1.6.1
+Maverick 1.6.2
 
 This stable release supports Apple Silicon macOS and Linux x86_64.
 Maverick remains experimental. Qualification used local loopback. Real
@@ -9,7 +9,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.6.1 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.6.2 Git tag from a trusted checkout.
 Checksums detect changes. They do not establish the publisher's identity.
 
 Open a terminal in the extracted maverick-pilot folder and run the block.
@@ -96,15 +96,18 @@ For an H3 server with local metrics enabled, compare the queue peak,
 packet drops and native datagram drops. Check h3_inbound_datagram_drops
 for uploads lost between QUIC and target forwarding. Each endpoint can
 hold up to 192 inbound native datagrams per admitted request. Longer
-stalls can still cause drops.
+stalls can still cause drops. If the server receives fewer datagrams than
+the client sent, check client datagrams_lost alongside the target totals.
+The macOS client uses feedback from the server to limit bursts of large
+writes on very fast H3 connections. UDP delivery is still best effort.
 Compare both endpoints after the connection closes, when QUIC totals
 include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Save both 1.6.0 executables and their original private YAML before upgrading.
+Save both 1.6.1 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
 and rename it into place. Restore both programs and their saved YAML together
 for rollback. Restart and check a fresh TCP response and UDP reply.
-Both 1.6.0 endpoints have smaller native receive queues.
+Restoring the 1.6.1 macOS client also restores its earlier H3 upload pacing.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

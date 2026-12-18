@@ -103,6 +103,15 @@ sharing a server socket and to connections where an enabled native UDP
 session competes with other requests. A session change does not extend
 a pending pause.
 
+As of 1.6.2 the macOS client uses a 320 KiB ordinary upload turn
+instead of 384 KiB. A timeout allows the next large write without
+clearing the estimate of outstanding data. If at least one full turn is
+still outstanding, that write uses the same shorter turn as competing
+traffic. Feedback can release it early. Small writes and datagrams can
+still proceed. The estimate uses connection-wide acknowledgments.
+See the [controlled tests](TRANSPORT_1_6.zh-CN.md#udp-feedback) for
+the burst, throughput and latency tradeoffs.
+
 When such traffic competes on macOS, the server can service one admitted
 session with at least eight replies queued before preparing more stream
 data. It rotates between sessions and keeps control messages ahead of

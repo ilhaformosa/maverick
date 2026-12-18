@@ -31,7 +31,8 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 
 | Source | What you can rely on |
 |---|---|
-| `v1.6.1` | See the [native UDP fixes](docs/releases/v1.6.1.md) and [START_HERE.txt](docs/STABLE_START_HERE.txt). Keep your previous private YAML for rollback. |
+| `v1.6.2` | See [macOS H3 upload pacing](docs/releases/v1.6.2.md) and [START_HERE.txt](docs/STABLE_START_HERE.txt). Keep both programs and private YAML for rollback. |
+| `v1.6.1` | See the [native UDP fixes](docs/releases/v1.6.1.md) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.1.txt). |
 | `v1.6.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.0.txt) and [release notes](docs/releases/v1.6.0.md). |
 | `v1.5.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.5.0.txt) and [1.5.0 release notes](docs/releases/v1.5.0.md). |
 | `v1.4.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.4.0.txt) and [1.4.0 release notes](docs/releases/v1.4.0.md). |

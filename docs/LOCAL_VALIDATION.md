@@ -177,9 +177,10 @@ and twelve milliseconds delivered all 16,000. Six had the better
 single-stream result under lower priority and stayed within one percent
 of the original throughput in a separate normal-priority comparison.
 
-For macOS paths with QUIC payloads over 1,500 bytes the maximum pause
-for large writes is now six milliseconds. Other platforms keep three.
-Smaller payloads still use twelve. These limits apply only with a measured
+With QUIC payloads over 1,500 bytes, large writes on macOS can wait
+up to six milliseconds for feedback when no native UDP session competes.
+Other platforms keep three. Smaller packets and macOS connections
+shared with native UDP use twelve. These limits apply only with a measured
 minimum round trip of at most 250 microseconds. ACKs can reopen the
 window before the deadline. See [the measurements](TRANSPORT_1_6.zh-CN.md)
 for the separate upload, CPU and short-request tradeoffs.
@@ -224,9 +225,9 @@ Check `max_gap_us`, `sent_in_window`, the client handoff counters and
 the final reply count. This adds a case to the existing native check
 without a separate workflow or an additional build.
 
-### Local qualification of the final queue changes
+### Local qualification of the second queue revision
 
-The final release-mode source build verified 35,232,153,600 long-flow
+The release-mode build for #180 verified 35,232,153,600 long-flow
 bytes and 6,728 short requests under the same load settings as the
 first 1.6.0 comparison. CPU uses the baseline-to-drain interval. The
 last column compares CPU seconds in the first and last complete
@@ -259,6 +260,94 @@ catch-up case recorded a 165.95 ms maximum send gap and 1,000 of 1,000
 replies. The receive scheduling work used 55 minutes 5 seconds on
 one clock, including development comparisons, builds, all variants,
 the combined load, the added case and cleanup.
+
+### Separate large TCP transfers from competing UDP on macOS
+
+The [second native review](https://github.com/ilhaformosa/maverick/actions/runs/50193114455)
+showed the value of measuring every client. On macOS two clients each
+reported eight datagrams lost between QUIC endpoints. The server received
+3,984 of 4,000 and all 3,984 replies made it back. No internal queue
+eviction accounted for the remaining losses. The Linux peer delivered
+all 4,000 without observed dispatch or socket drops.
+
+To investigate delayed processing, use a controlled loopback experiment.
+Briefly suspend just the fixture's server process while the transfer
+continues, ten times starting around 140 ms into each 1.4-second timed
+case. Use 95 ms between pause starts. In separate normal and lower
+priority runs use 0, 10, 16 and 20 ms as the requested suspension.
+Actual scheduling can differ. This is a host scheduling experiment
+with isolated processes. It does not measure real packet transit time.
+
+The revised driver reuses the existing 96 KiB allowance, 24 KiB
+resume threshold and 12 ms maximum pause on macOS while native UDP
+shares a connection with other requests. The larger macOS budget for
+other traffic is 384 KiB, with a six-millisecond maximum pause. This
+does not allocate a buffer of that size. Other platforms, path discovery
+and the fast-feedback requirement are unchanged. The short setting also
+continues to apply at or below 1,500 bytes on all platforms. The local
+release configuration delivered 32,000 of 32,000 replies across all
+eight scheduling cases compared with 31,918 before the change.
+
+On the [next main run](https://github.com/ilhaformosa/maverick/actions/runs/50196623212/job/154807305181),
+the macOS fixed-volume comparison stopped with a connection reset in
+the 1.5.0 control using four clients. The failing operation could not
+be identified. This build did not qualify for release. Fixed-volume
+errors now distinguish TCP per client, short requests and UDP.
+
+Separately, a local lower-priority timed run failed to issue every
+request before the load ended. TCP and UDP previously shared a single
+task per client. The updated fixture schedules the TCP transfer in its
+own task, with the same start, deadline and byte checks. Missing the
+deadline still fails the test and now reports the sender, count and
+maximum gap. Exclude incomplete runs from delivery rates.
+
+After the change, the fixed-volume and timed cases with normal scheduling
+delivered 6,966 of 7,000 on 1.5.0 and 7,000 on the revision. With lower
+priority the counts were 6,980 and 7,000. Both additional catch-up cases
+delivered 1,000 replies. All 10,000 replies arrived in the separate
+single-client comparison with eight delayed sends. The server waited
+for capacity 58 times and recorded no internal evictions.
+
+In a separate uncapped H3 comparison using the published 1.5.0 as A and
+the revised program as B, run the transfer matrix in A B B A A B order.
+Take the median of the nine 256 MiB results for each direction. Compute
+CPU per GiB over each full uncapped matrix and take the median of the
+three combined endpoint costs per version. Download, upload and duplex
+rose from 13.27, 15.33 and 14.17 to 14.74, 15.74 and 15.52 Gbit/s.
+CPU fell from 1.191 to 1.059 seconds/GiB. The lower-priority 64 MiB
+comparison still showed higher CPU per GiB for H3. See the
+[per-case measurements](TRANSPORT_1_6.zh-CN.md) for short-request
+regressions and scheduling sensitivity.
+
+### Combined acceptance with separate write budgets
+
+The revised program used the same workload and recovery tests. Each
+row compares the first and last 150-second windows with complete
+process samples. Units and sampling boundaries match the #180 table.
+
+| Mode | CPU ms/MiB | Peak MiB | Idle MiB | CPU first and last |
+|---|---:|---:|---:|---:|
+| H3 | 7.12 | 42.92 | 42.77 | 21.17 → 21.59 |
+| Automatic | 7.33 | 44.03 | 44.00 | 19.80 → 22.96 |
+| H2 | 4.94 | 40.42 | 40.22 | 13.55 → 15.70 |
+
+The three modes verified 35,232,153,600 bytes and completed 6,728
+short requests. All 2,430 automatic admissions used H3. At idle the
+original connections had drained and a new client could transfer data.
+The same H2 path also ran at 3.59 ms/MiB in the earlier comparison.
+Compare the versions within one experiment before attributing a change
+to the program. Write groups per second went from 23.6 to 43.1 for H2,
+20.7 to 53.6 for automatic and 42.9 to 48.4 for fixed H3.
+
+All three ordinary mixed cases delivered 180,000 UDP replies and
+1,453 TCP replies each. Both H3 and automatic recorded a single
+outer connection and 1,453 reuses. No ingress, session or dispatch
+queue overflow was recorded. The original stream received the next
+verified data after 95, 109 and 216 ms following three simulated
+outages. Restart, expiry, resource release and 120-second idle
+reconnection checks passed. This verification took 53 minutes and
+59 seconds including preparation, all variants, the incomplete send
+window, corrections and comparisons, load, recovery and cleanup.
 
 ## Transport efficiency in 1.5.0
 

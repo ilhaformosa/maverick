@@ -169,12 +169,15 @@ async fn numbered(
     ensure!(!rtt.is_empty());
     rtt.sort_unstable();
     let overlapped = sent.iter().filter(|t| **t < start + LOAD).count();
-    ensure!(overlapped == MESSAGES, "incomplete pressure window");
     let max_gap_us = sent
         .windows(2)
         .map(|p| (p[1] - p[0]).as_micros())
         .max()
         .unwrap_or(0);
+    ensure!(
+        overlapped == MESSAGES,
+        "incomplete pressure window for source {source}: {overlapped}/{MESSAGES} sent, max gap {max_gap_us} us"
+    );
     if catch_up {
         ensure!(max_gap_us >= 150_000, "sender pause missing");
     }
@@ -210,7 +213,10 @@ pub(super) async fn run(
     let mut jobs = JoinSet::new();
     for (i, (a, b, app, target, pid)) in peers.into_iter().enumerate() {
         jobs.spawn(async move {
-            let bulk = async {
+            // A busy TCP writer must not consume the UDP sender's poll budget.
+            // Keep a common clock and cancel the transfer if its peer fails.
+            let mut bulk = JoinSet::new();
+            bulk.spawn(async move {
                 let (left, right) = tokio::try_join!(
                     transfer(a, start + LOAD, 2 * i as u8),
                     transfer(b, start + LOAD, 2 * i as u8 + 1)
@@ -221,9 +227,13 @@ pub(super) async fn run(
                     "pressure window TCP client {i} sent/received {left:?} and {right:?}"
                 );
                 Ok::<_, anyhow::Error>((left.0 + left.1, start.elapsed().as_secs_f64()))
-            };
+            });
             let (data, udp) = tokio::try_join!(
-                bulk,
+                async {
+                    bulk.join_next()
+                        .await
+                        .context("missing timed TCP result")??
+                },
                 numbered(app, target, start, (i * MESSAGES) as u32, catch_up)
             )?;
             let drops = pid

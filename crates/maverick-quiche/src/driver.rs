@@ -348,12 +348,15 @@ pub(super) struct BulkBurst {
     acked: u64,
     until: Option<Instant>,
     paused: bool,
-    small_packets: bool,
+    short_burst: bool,
+    shares_udp: bool,
 }
 
 impl BulkBurst {
     const LARGE: usize = 16 * 1024;
-    const LIMIT: u64 = 192 * 1024;
+    // More headroom for large TCP transfers on macOS. A connection
+    // sharing the socket path with native UDP uses the shorter turn below.
+    const LIMIT: u64 = if cfg!(target_os = "macos") { 384 } else { 192 } * 1024;
     const SMALL_LIMIT: u64 = 96 * 1024;
     const SMALL_RESUME: u64 = 24 * 1024;
     // Draining a four-client burst at 1200 bytes can take several ms.
@@ -365,6 +368,16 @@ impl BulkBurst {
     // 3 ms to return ACKs. Let it drain a bulk burst before offering
     // another one next to native datagrams. ACKs can resume writes sooner.
     const PAUSE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 6 } else { 3 });
+
+    fn observe_requests(&mut self, streams: &[Request]) {
+        // This is a scheduling hint. The datagram path independently checks
+        // the admitted stream when sending and receiving.
+        self.shares_udp = cfg!(target_os = "macos")
+            && streams.len() > 1
+            && streams
+                .iter()
+                .any(|s| s.app.datagrams.enabled.load(Ordering::Relaxed));
+    }
 
     pub(super) fn permits(&self, len: usize) -> bool {
         !self.paused || len < Self::LARGE
@@ -378,8 +391,9 @@ impl BulkBurst {
         if self.until.is_some() {
             return;
         }
-        self.small_packets = packet_size <= 1500;
-        let (limit, pause) = if self.small_packets {
+        // Stay with the budget that started a pause until it is over.
+        self.short_burst = packet_size <= 1500 || self.shares_udp;
+        let (limit, pause) = if self.short_burst {
             (Self::SMALL_LIMIT, Self::SMALL_PAUSE)
         } else {
             (Self::LIMIT, Self::PAUSE)
@@ -410,7 +424,7 @@ impl BulkBurst {
         // With small packets, one new body can generate a full receive
         // turn. Wait for most of the previous burst to drain before allowing
         // that body. A single ACK otherwise immediately reopens the gate.
-        self.paused = if self.small_packets {
+        self.paused = if self.short_burst {
             self.bytes > Self::SMALL_RESUME
         } else {
             self.bytes >= Self::LIMIT
@@ -529,6 +543,7 @@ impl Driver {
                 // on any particular reader would stall unrelated requests.
                 tokio::task::yield_now().await;
             }
+            burst.observe_requests(&streams);
             let resume = burst.begin_turn(&self.conn);
             let mut progress = false;
             let count = streams.len();
@@ -675,7 +690,7 @@ mod tests {
             burst.record(4096, 8192);
         }
         assert!(burst.until.is_none());
-        for _ in 0..3 {
+        for _ in 0..(BulkBurst::LIMIT / 65536) {
             burst.record(65536, 8192);
         }
         let until = burst.until.unwrap();
@@ -692,6 +707,34 @@ mod tests {
         assert!(!burst.permits(65536));
         burst.update(131072, rtt, burst.until.unwrap());
         assert!(burst.permits(65536));
+        assert!(burst.until.is_none());
+    }
+
+    #[test]
+    fn native_udp_shares_a_short_turn_only_while_active_on_macos() {
+        let (_tcp, tcp) = h3_channel::channel();
+        let (udp, transport) = h3_channel::channel();
+        let mut streams = vec![
+            Request::new(0, tcp, false),
+            Request::new(4, transport, false),
+        ];
+        let mut burst = BulkBurst::default();
+        burst.observe_requests(&streams);
+        assert!(!burst.shares_udp);
+        udp.datagrams.enable();
+        burst.observe_requests(&streams);
+        burst.record(BulkBurst::SMALL_LIMIT as usize, 8192);
+        assert_eq!(burst.until.is_some(), cfg!(target_os = "macos"));
+        let deadline = burst.until;
+        streams.pop();
+        burst.observe_requests(&streams);
+        assert!(!burst.shares_udp);
+        assert_eq!(burst.until, deadline);
+        if let Some(until) = deadline {
+            burst.update(0, Some(Duration::from_micros(50)), until);
+        }
+        burst.record(65536, 8192);
+        assert!(!burst.short_burst);
         assert!(burst.until.is_none());
     }
 

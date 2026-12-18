@@ -405,7 +405,11 @@ async fn pressure(
             }
         )?
     } else {
-        tokio::try_join!(fixed_bytes(proxies, tls.clone(), p.socks), small())?
+        tokio::try_join!(fixed_bytes(proxies, tls.clone(), p.socks), async {
+            small()
+                .await
+                .context("short requests during fixed transfer")
+        })?
     };
     let state = soak::metrics(p.metrics).await?;
     let os = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?).map(|(mut clients,server)| {
@@ -483,10 +487,12 @@ async fn fixed_bytes(
     let n = 256 * MIB / count;
     let mut jobs = JoinSet::new();
     let start = Instant::now();
-    for (addr, pid) in proxies {
+    for (index, (addr, pid)) in proxies.into_iter().enumerate() {
         let tls = tls.clone();
         jobs.spawn(async move {
-            trial("h3", Some(addr), &tls, n, n, 0).await?;
+            trial("h3", Some(addr), &tls, n, n, 0)
+                .await
+                .with_context(|| format!("fixed TCP transfer for client {index}"))?;
             let elapsed = start.elapsed();
             // Other clients can retire their idle sockets while the first
             // client still waits for UDP replies. Sample each one as soon
@@ -510,8 +516,11 @@ async fn fixed_bytes(
         }
         Ok::<_, anyhow::Error>((total.as_secs_f64(), others))
     };
-    let ((seconds, others), (udp, missing)) =
-        tokio::try_join!(bulk, crate::mixed_load::under_pressure(socks))?;
+    let ((seconds, others), (udp, missing)) = tokio::try_join!(bulk, async {
+        crate::mixed_load::under_pressure(socks)
+            .await
+            .context("UDP during fixed transfer")
+    })?;
     Ok((
         json!({"bulk_mbps":(count*n*2) as f64*8e-6/seconds,
         "sent_target_reply":udp,"first_last_missing_upload":missing}),

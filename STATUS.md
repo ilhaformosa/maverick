@@ -27,14 +27,25 @@ delivery, H3 batching, H2 short requests under load and processor costs.
 Each server connection can queue up to 256 packets within the existing
 1 MiB byte budget. The [local procedure](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
 compares file transfers, resource use and request latency. Neither low
-CPU use nor zero UDP loss is assured. The first main build still missed
-36 of 4,000 replies under macOS saturation. The follow-up improves local
-queue handling and returns dense QUIC batches to the request driver
-sooner. All local variants passed. The revised source delivered 540,000
-of 540,000 ordinary mixed UDP replies and all 10,000 additional burst
-test replies. The latter included eight delayed sends. Review the exact
-native results and all 15 previous releases on both platforms before
-publication. No deployment or field test is part of this milestone.
+CPU use nor zero UDP loss is assured. The first main build missed 36 of
+4,000 replies under macOS saturation. The next revision reduced local
+queue losses. Its [macOS main check](https://github.com/ilhaformosa/maverick/actions/runs/50196623212/job/154807305181)
+stopped during a four-client 1.5.0 control with an unexplained reset.
+Neither build qualified for publication.
+
+On macOS the current revision uses shorter turns for large writes when
+native UDP shares the same H3 connection. Across eight scheduling trials,
+including controlled server pauses, the previous revision delivered 31,918
+of 32,000 replies and this revision delivered all 32,000. In the local
+timed, fixed-volume and delayed-sender checks at normal and lower
+priority all 16,000 replies arrived. Some short requests were slower.
+
+All local variants passed. In the sustained comparison the two
+processes used 4.94 ms/MiB for H2, 7.12 for H3 and 7.33 for automatic.
+The ordinary mixed workload returned all 540,000 UDP replies without
+reported queue overflow. Review the exact native results, scans and
+all 15 previous releases on both platforms before publication.
+No deployment or field test is part of this milestone.
 
 ## Maverick 1.5.0
 

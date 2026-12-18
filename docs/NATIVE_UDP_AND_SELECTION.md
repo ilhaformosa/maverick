@@ -95,8 +95,12 @@ SOCKS packet and the first target reply can wait briefly for path
 discovery. A small path can still exclude a full 1200-byte payload.
 There is no fragmentation or reassembly.
 
-On fast paths the H3 driver temporarily limits large stream writes while
-it waits for acknowledgments. It can take up to eight ready native
+On paths with a measured minimum round trip of 250 microseconds or less,
+the H3 driver temporarily limits large stream writes while it waits for
+acknowledgments. At a QUIC payload limit of 1,500 bytes or less it uses
+a shorter write turn. On macOS, sharing the connection with an enabled
+native UDP session also selects this shorter turn. A session change
+does not extend a pending pause. The driver takes up to eight ready native
 datagrams in one turn without waiting to fill the batch. Each still uses
 its own HTTP datagram. SOCKS relays keep pending packets in the existing
 per-target queue when the native send queue is full. The SDK retains

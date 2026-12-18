@@ -152,7 +152,11 @@ jobs:
           components: rustfmt, clippy
       - name: Identify Linux and Rust compiler for dependency cache
         id: compiler
-        run: echo "key=$( { cat /etc/os-release; rustc -vV; } | sha256sum | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          compiler="$( { cat /etc/os-release; rustc -vV; } | sha256sum | cut -d ' ' -f 1)"
+          inputs="$(./scripts/inspect-project-cache.sh key)"
+          printf 'key=%s\ninputs=%s\n' "$compiler" "$inputs" >>"$GITHUB_OUTPUT"
       - name: Restore Rust dependencies and build tools
         id: rust-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,7 +174,7 @@ jobs:
             !**/incremental/**
             !**/target/**/maverick*
             !**/target/**/libmaverick*
-          key: product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'scripts/build-pilot.sh') }}
+          key: product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-${{ steps.compiler.outputs.inputs }}
           restore-keys: |
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx059-
@@ -361,7 +365,11 @@ jobs:
           toolchain: 1.100.0
       - name: Identify Rust compiler for dependency cache
         id: compiler
-        run: echo "key=$(rustc -vV | shasum -a 256 | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          compiler="$(rustc -vV | shasum -a 256 | cut -d ' ' -f 1)"
+          inputs="$(./scripts/inspect-project-cache.sh key)"
+          printf 'key=%s\ninputs=%s\n' "$compiler" "$inputs" >>"$GITHUB_OUTPUT"
       - name: Restore Rust dependencies and build tools
         id: rust-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -379,7 +387,7 @@ jobs:
             !**/incremental/**
             !**/target/**/maverick*
             !**/target/**/libmaverick*
-          key: product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'scripts/build-pilot.sh') }}
+          key: product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-${{ steps.compiler.outputs.inputs }}
           restore-keys: |
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx059-

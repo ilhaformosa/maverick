@@ -5,6 +5,34 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cargo_bin="${CARGO_BIN:-cargo}"
 stat_os="$(uname -s)"
 
+# Cargo removes workspace outputs before upload. Reuse dependencies
+# across changes to the product version and packaged guide.
+dependency_key() (
+  cd "$repo_root"
+  export LC_ALL=C
+  {
+    git ls-files -z -- Cargo.toml Cargo.lock '*/Cargo.toml' '*/Cargo.lock' |
+      while IFS= read -r -d '' path; do
+        printf '%s\0' "$path"
+        case "$path" in
+          Cargo.toml)
+            sed '/^\[workspace\.package\]$/,/^\[/{ /^version = "/d; }' "$path" ;;
+          Cargo.lock|*/Cargo.lock)
+            # Cargo writes the name and version together. Preserve registry
+            # and git packages, checksums, features and dependency lists.
+            awk 'BEGIN { RS=""; ORS="\n\n" }
+              /^\[\[package\]\]\nname = "maverick-/ && !/\nsource = / {
+                sub(/\nversion = "[^"]+"/, "")
+              }
+              { print }' "$path" ;;
+          *) cat "$path" ;;
+        esac
+      done
+    # Keep all build options, including path remapping, through compilation.
+    sed '/^binary_dir="\$build_dir\/release"$/,$d' scripts/build-pilot.sh
+  } | shasum -a 256 | cut -d' ' -f1
+)
+
 capture() (
   local output="$1" temp metadata target_dir workspace package label name source kind profile file hash
   local root_id root_count=0 i relative_source absolute_source dependencies matched
@@ -124,7 +152,8 @@ compare() {
 }
 
 case "${1:-}" in
+  key) [[ $# -eq 1 ]] && dependency_key ;;
   capture) [[ $# -eq 2 ]] && capture "$2" ;;
   compare) [[ $# -eq 3 ]] && compare "$2" "$3" ;;
-  *) echo 'usage: inspect-project-cache.sh capture OUTPUT | compare BEFORE AFTER' >&2; exit 2 ;;
+  *) echo 'usage: inspect-project-cache.sh key | capture OUTPUT | compare BEFORE AFTER' >&2; exit 2 ;;
 esac

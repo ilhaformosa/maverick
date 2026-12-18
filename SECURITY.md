@@ -139,7 +139,8 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-uses unsigned [1.6.1](docs/releases/v1.6.1.manifest),
+uses unsigned [1.6.2](docs/releases/v1.6.2.manifest),
+[1.6.1](docs/releases/v1.6.1.manifest),
 [1.6.0](docs/releases/v1.6.0.manifest),
 [1.5.0](docs/releases/v1.5.0.manifest),
 [1.4.0](docs/releases/v1.4.0.manifest),

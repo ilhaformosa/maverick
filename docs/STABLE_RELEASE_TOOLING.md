@@ -16,10 +16,19 @@ The installed CLI comparison uses the latest verified baseline in the
 same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
 Keep the previous guide unchanged in the 1.6.1 release fixture and
-verify the digest of the 1.6.2 guide separately. Run all 17 pinned
+verify the digest of the 1.6.2 guide separately. Run all 18 pinned
 baselines on each native target. Compare both the original fixed
 transfer and the fixed-duration mixed load. Inspect the actual delivered
 counts, per-client delay and queue drops even when both tests pass.
+
+### 1.6.2 qualification
+
+The [1.6.2 qualification](https://github.com/ilhaformosa/maverick/actions/runs/50332409109)
+passed 510 cases per platform using 17 earlier releases. The
+[tag run](https://github.com/ilhaformosa/maverick/actions/runs/50345917149)
+published the six files in the [unsigned manifest](releases/v1.6.2.manifest).
+See the [download drill](LOCAL_VALIDATION.md#published-162-packages)
+for verification of the archives and recovery from the previous version.
 
 ### 1.6.1 qualification
 
@@ -70,8 +79,8 @@ archive hash. Never treat a local rebuild as a published archive.
 
 The [download check](DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and the native recovery matrix share the archive digests for 1.3.2,
-1.3.3, 1.4.0, 1.5.0, 1.6.0 and 1.6.1. To prepare a new record, compare
-all six published files to the qualified run first. Verify the two archives and locked inventories.
+1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1 and 1.6.2. To prepare a new record,
+compare all six published files to the qualified run first. Verify the two archives and locked inventories.
 Generate the matching unsigned manifest with
 `scripts/pq-release-manifest.sh create "$version" "$commit" "$assets"`.
 Review it separately before adding that release to the recovery matrix.
@@ -81,9 +90,10 @@ The 1.4.0 qualification matrix contains thirteen published baselines from
 Subsequent checks include the [1.4.0 downloads](releases/v1.4.0.manifest)
 as the fourteenth stable baseline, giving 420 cases per platform.
 The 1.6.0 release was qualified against 15 baselines, 450 cases per
-platform. The 1.6.1 release used 16 baselines. With 1.6.1 pinned,
-subsequent checks cover 17 baselines and 510 cases per platform.
-Keep 1.3.3, 1.4.0, 1.5.0 and 1.6.0 for H3 requests in both directions.
+platform. The 1.6.1 release used 16 baselines. The 1.6.2 release
+used 17. With 1.6.2 pinned, subsequent checks cover 18 baselines and
+540 cases per platform. Keep 1.3.3, 1.4.0, 1.5.0, 1.6.0 and 1.6.1
+for H3 requests in both directions.
 Only 1.3.3 requires the single-stream compatibility path.
 Use the latest baseline for starter parity, native profiles and rollover.
 Use `scripts/test-stable-patch-interop.sh OLD_ARCHIVE NEW_ARCHIVE` for

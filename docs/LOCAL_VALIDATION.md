@@ -9,8 +9,9 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-For 1.6.2 see [macOS H3 uploads](#macos-h3-uploads-in-162) and
-[controlled comparisons](TRANSPORT_1_6.zh-CN.md#udp-feedback).
+For 1.6.2 see [macOS H3 uploads](#macos-h3-uploads-in-162),
+[installed packages](#published-162-packages) and the
+[release measurements](TRANSPORT_1_6.zh-CN.md#stable-162).
 For 1.6.1 see [native UDP delivery](#native-udp-reply-delivery-in-161),
 [installed programs](#published-161-packages) and the
 [Chinese results](TRANSPORT_1_6.zh-CN.md#stable-161).
@@ -176,6 +177,41 @@ Automatic mode produced 39 fewer writes. Both sides verified every
 byte sent. CPU figures use actual transferred bytes. H2 scheduling
 was unchanged. These independent runs cannot establish a reduction
 relative to 1.6.1.
+
+### Published 1.6.2 packages
+
+The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50332409109)
+passed 510 compatibility and recovery cases per platform. The
+[release workflow](https://github.com/ilhaformosa/maverick/actions/runs/50345917149)
+verified the annotated tag, the reviewed main revision and four locks
+against RustSec `d1dd20e`. Both inventories retained the components
+and dependency edges from 1.6.1. All six files downloaded from the
+[release](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.2)
+matched the qualified builds byte for byte. The GitHub digests and
+release notes matched. The one-commit approval was retired.
+
+The product and release checks include actual transfer volume, resource
+release, two orders of the single-file comparison and all four endpoint
+combinations. Short results varied with other activity on the host.
+Across the two matrices, median H3 upload at 256 MiB fell from 15.35
+to 14.15 Gbit/s. At 1 GiB it rose from 14.72 to 14.88. The H2 browser
+profile reached 18.27 Gbit/s on a 4 GiB download, 32.9% of direct.
+For timings, resource costs, measured regressions and controlled receiver
+interruptions, see the [release measurements](TRANSPORT_1_6.zh-CN.md#stable-162).
+Both the PR and the merged main jobs for 1.6.2 hit the dependency cache
+keys created before the version change. Neither platform saved another
+archive on the release commit.
+
+Both platforms passed full offline download verification. On Apple
+Silicon, the published 1.6.1 and 1.6.2 pair passed 30 mixed-version
+and restore cases. A second pair using 1.6.2 in both positions passed
+another 30, including fresh traffic after rollback. Bidirectional
+H3 and credential rollover passed. The same-version pressure drill
+delivered 7,000 and 8,000 replies, including 1,000 after a sender
+gap of 165.99 ms. The timed and catch-up groups reported no replies
+over 100 ms. This drill uses the published files for a local subset
+of the new 18-release, 540-case matrix. See the [unsigned manifest](releases/v1.6.2.manifest)
+and [offline verifier](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 ## Native UDP reply delivery in 1.6.1
 

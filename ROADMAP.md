@@ -5,22 +5,24 @@ Date: 2026-12-18
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## Qualify the macOS H3 upload change
+## After 1.6.2
 
-Check the [four-client transfer](docs/LOCAL_VALIDATION.md#macos-h3-uploads-in-162)
-without diagnostic switches. Review late replies, short requests and
-single-file throughput together. Retain the slow-reader, shrinking-path,
-authentication, cancellation and combined-load checks.
+Use the [installed results](docs/TRANSPORT_1_6.zh-CN.md#stable-162)
+and [download and recovery drill](docs/LOCAL_VALIDATION.md#published-162-packages).
+Keep the automatic selection policy and authentication for each request.
 
-1. Qualify the installed programs on Apple Silicon macOS and native
-   Ubuntu LTS x86_64 against all 17 historical releases, 510 cases per
-   platform. Inspect each direction of the pressure comparison.
-2. Apply the [stable release rules](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
-   to the exact reviewed main revision. Compare all six public downloads
-   to their builds and pin the verified digests after publication.
-3. Keep the automatic policy. Evaluate low-rate CPU at equal delivered
-   volume and record write timing. The 85% direct single-file target
+1. Track application receipts and short requests alongside full-speed
+   uploads. Distinguish a missed send window, QUIC loss, queue drops
+   and replies arriving after 100 ms. Retain cancellation, slow-reader,
+   shrinking-path and combined-load checks.
+2. Compare CPU per delivered MiB, actual write timing and system
+   time over equal intervals. Check single files with the same TLS
+   profile and connection count. The 85% direct throughput target
    remains a research goal.
+3. Preserve all 18 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
+   and 540 compatibility, upgrade and restore cases per platform.
+   Use the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+   for qualified changes.
 
 The one-hour total limit remains in force. Independent devices, field
 trials, deployments and long-term product work remain on hold.

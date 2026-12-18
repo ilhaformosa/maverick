@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Manual, one route at a time. Measure each binary twice per block.
+# Both CLIs must already have been verified. Use identical paths for A/A.
+set -euo pipefail
+set -C # Trial records are write-once, even after an interrupted command.
+SECONDS=0
+umask 077
+export LC_ALL=C
+if [[ $# -ne 5 ]]; then
+  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|paced blocks" >&2
+  exit 2
+fi
+absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$PWD" "$(basename "$1")"); }
+a=$(absolute "$1")
+b=$(absolute "$2")
+route=$3 workload=$4 blocks=$5
+cd "$(dirname "$0")/.."
+[[ -x "$a" && -x "$b" && -f "$a" && -f "$b" ]] || { echo "Missing executable" >&2; exit 2; }
+case "$route" in h2|h2-rustls|h3|auto) ;; *) exit 2 ;; esac
+case "$workload" in
+  bulk) test_name=bulk::transfer_matrix ;;
+  single) test_name=bulk::efficiency::single_streams ;;
+  file) test_name=bulk::efficiency::file_transfer ;;
+  paced)
+    [[ "$route" == h2 || "$route" == h3 ]] || exit 2
+    test_name="soak::paced_${route}_reference"
+    ;;
+  *) exit 2 ;;
+esac
+# Subtract any time spent preparing this comparison outside the script.
+budget=${MAVERICK_COMPARE_SECONDS:-3300}
+[[ "$budget" =~ ^[1-9][0-9]{0,3}$ && "$budget" -le 3300 ]] || exit 2
+[[ "$blocks" =~ ^([1-9]|1[0-2])$ ]] || exit 2
+if [[ "$workload" == paced ]]; then
+  duration=${MAVERICK_SOAK_SECONDS:-30}
+  [[ "$duration" =~ ^[1-9][0-9]{1,2}$ && "$duration" -ge 30 ]] || exit 2
+  (( 4 * blocks * (duration + 15) < budget )) || { echo "Paced plan exceeds budget" >&2; exit 2; }
+fi
+mkdir -p runtime-evidence
+out=$(mktemp -d runtime-evidence/transport.XXXXXXXX)
+echo "Private evidence in $out"
+bounded() {
+  local remaining=$((budget - SECONDS))
+  (( remaining > 0 )) || { echo "Comparison budget exhausted" >&2; return 1; }
+  timeout -s KILL "$remaining" "$@"
+}
+# Only aggregate numbers. Do not capture process arguments, paths or host names.
+context() {
+  if [[ "$OSTYPE" == darwin* ]]; then
+    local heat
+    heat=$(osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSProcessInfo.processInfo.thermalState' 2>/dev/null || echo unknown)
+    echo "thermal $heat"
+    echo "pressure $(sysctl -n kern.memorystatus_vm_pressure_level)"
+    vm_stat | awk '/^Swap(ins|outs):/{print $1,$2+0}'
+    iostat -Id | awk 'END{for(i=3;i<=NF;i+=3)mb+=$i;printf "disk_mb %.2f\n",mb}'
+  else
+    local kind
+    for kind in cpu memory io; do
+      if [[ -r /proc/pressure/$kind ]]; then
+        awk -v k="$kind" '$1=="some"{print k,$NF}' "/proc/pressure/$kind"
+      fi
+    done
+  fi
+}
+observe() {
+  # Distinguish the traffic generator from both CLI processes without
+  # identifying any other program. Handles short-lived children between reads.
+  # ps CPU percentages are approximate and have different averaging windows by OS.
+  while kill -0 "$1" 2>/dev/null; do
+    ps -A -o pid=,ppid=,state=,pcpu= | awk -v root="$1" -v t="$SECONDS" '
+      {parent[$1]=$2; busy[$1]=$3 ~ /^R/; cost[$1]=$4}
+      END{
+        for (p in cost)
+          if (parent[p]==root) generator+=cost[p]
+          else if (parent[parent[p]]==root) cli+=cost[p]
+          else {cpu+=cost[p]; running+=busy[p]}
+        printf "t=%d harness_cpu=%.1f cli_cpu=%.1f other_cpu=%.1f other_running=%d\n",t,generator,cli,cpu,running
+      }'
+    sleep 1
+  done
+}
+# cargo test also builds the CLI. Detect an input overwritten in the build
+# directory before spending a whole comparison measuring the wrong version.
+digests() {
+  for exe in "$a" "$b"; do shasum -a 256 <"$exe" | awk '{print $1}'; done
+}
+digests >"$out/executables.sha256"
+harness=$(bounded cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product --no-run --message-format=json-render-diagnostics |
+  jq -er 'select(.target.name=="h3_product" and .executable!=null) | .executable')
+digests | cmp -s "$out/executables.sha256" - || { echo "CLI changed during build" >&2; exit 1; }
+export MAVERICK_BULK_ROUTES="$route" MAVERICK_BULK_UNCAPPED_ONLY=1 MAVERICK_SINGLE_ROUTES="$route"
+# Balance the two possible orders in pairs. Save each actual order.
+flip=0
+for ((block=0; block<blocks; block++)); do
+  if (( block % 2 == 0 )); then flip=$((RANDOM % 2)); else flip=$((1-flip)); fi
+  order=(A B B A)
+  if (( flip )); then order=(B A A B); fi
+  for pos in 0 1 2 3; do
+    side=${order[pos]}
+    prefix="$out/$block-$pos-$side"
+    echo "${SECONDS}s $block $pos $side"
+    context >"$prefix.host"
+    if [[ "$side" == A ]]; then export MAVERICK_CANDIDATE_CLI="$a"; else export MAVERICK_CANDIDATE_CLI="$b"; fi
+    remaining=$((budget-SECONDS))
+    (( remaining > 0 )) || { echo "Comparison budget exhausted" >&2; exit 1; }
+    timeout -s KILL "$remaining" "$harness" --exact "$test_name" --ignored \
+      --test-threads=1 --nocapture >"$prefix.log" 2>&1 &
+    pid=$!
+    observe "$pid" >>"$prefix.host" &
+    watcher=$!
+    status=0
+    wait "$pid" || status=$?
+    wait "$watcher"
+    context >>"$prefix.host"
+    if (( status != 0 )) || ! grep -Fq 'test result: ok. 1 passed; 0 failed;' "$prefix.log"; then
+      echo "Incomplete trial in $prefix.log" >&2
+      exit 1
+    fi
+  done
+done
+if grep -Eh '^(thermal [^0]|pressure [^1])' "$out"/*.host >/dev/null; then
+  echo "Elevated or unknown thermal state or memory pressure. Inspect the samples." >&2
+fi
+bounded jq -nR --arg route "$route" --arg workload "$workload" --argjson blocks "$blocks" \
+  -f scripts/compare-transport.jq "$out"/*.log | tee "$out/summary.json"
+echo "Completed in ${SECONDS}s. Review host samples and correctness independently."

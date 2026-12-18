@@ -97,8 +97,8 @@ test_baseline() {
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
       {
         printf '\n### H3 native UDP under load (default workers)\n\n'
-        echo '| Program | Load | TCP clients | Sent | At target | App replies | Client handoff drops | Max test task gap (ms) |'
-        echo '|---|---|---:|---:|---:|---:|---:|---:|'
+        echo '| Program | Load | TCP clients | Sent | At target | App replies | Client handoff drops | Max task gap (ms) | Late from send | Late from plan | Short TCP in load |'
+        echo '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|'
         jq -enRr '
           def total: if all(.[]; type == "number") then add else null end;
           inputs | capture("native_(?<load>pressure|window|catchup) (?<data>[{].*[}])$")
@@ -110,12 +110,26 @@ test_baseline() {
           | (if .candidate then "Candidate" else "Baseline" end) as $program
           | ({pressure:"Fixed bytes", window:"Fixed time", catchup:"Sender pause"}[$load]) as $mode
           | (if .driver_gap_us then (.driver_gap_us / 1000 | round) else null end) as $gap
-          | ([.clients] + $counts + [$drops, $gap] | map(if type == "number" then tostring else "n/a" end))
+          | (if .samples then [([.samples[].udp.over_100ms] | total), ([.samples[].udp.scheduled_over_100ms] | total)]
+             else [null, null] end) as $late
+          | ([.clients] + $counts + [$drops, $gap] + $late + [.short_in_window] | map(if type == "number" then tostring else "n/a" end))
           | if $counts[0] != $counts[2] then .[3] = ("**" + .[3] + "**") else . end
           | "| " + (([$program, $mode] + .) | join(" | ")) + " |"
         ' "$scratch/installed"
         echo
-        echo 'Timed tests sample the waiting task every 100 ms. Packet delay is measured separately.'
+        echo 'Late counts are received replies over 100 ms from actual or planned send, including the intentional pause in the latter. Short TCP counts requests fully inside the load window out of 32.'
+        printf '\n### Single-stream repeatability (64 MiB, default workers)\n\n'
+        echo '| Mode | Program | Download (Mbps) | Upload (Mbps) | Duplex (Mbps) | CPU (ms/GiB) |'
+        echo '|---|---|---:|---:|---:|---:|'
+        jq -enRr '
+          inputs | capture("native_profile (?<data>[{].*[}])$").data | fromjson
+          | select(.client_workers==null and .server_workers==null)
+          | (if .candidate then "Candidate" else "Baseline" end) as $program
+          | [.carrier,$program,([.samples[].download_mbps]|sort|.[1]|round),
+             ([.samples[].upload_mbps]|sort|.[1]|round),([.samples[].duplex_mbps]|sort|.[1]|round),
+             ((.client_cpu_per_gib+.server_cpu_per_gib)*1000|round)]
+          | "| " + (map(tostring) | join(" | ")) + " |"
+        ' "$scratch/installed"
       } >>"$GITHUB_STEP_SUMMARY"
     fi
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff

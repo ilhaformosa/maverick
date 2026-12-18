@@ -65,6 +65,92 @@ also has one overall deadline across all requested delays, transports
 and directions. Do not combine the example commands into an extended
 campaign. No 24–72 hour work is scheduled.
 
+## Comparing programs on a shared machine
+
+Run [compare-transport.sh](../scripts/compare-transport.sh) once for a
+specific question. Supply two verified, immutable CLI paths outside the
+build output. The script compiles the release test harness and writes private
+trials, host samples and a JSON summary under `runtime-evidence/`. Include
+any prior setup in the [total budget](#one-hour-validation-limit) by reducing
+`MAVERICK_COMPARE_SECONDS` from its 3,300 second maximum. Leave time for
+review and cleanup. For example, with 20 minutes available for measurement,
+compare H3 at full speed with eight blocks.
+
+```sh
+MAVERICK_COMPARE_SECONDS=1200 ./scripts/compare-transport.sh "$baseline" "$candidate" h3 bulk 8
+```
+
+Choose one route (`h2`, `h2-rustls`, `h3`, `auto`) and workload.
+
+| Workload | Measurement |
+|---|---|
+| `bulk` | Three repeats of download, upload and duplex from 8 through 256 MiB. Includes the pool report and process CPU per GiB. |
+| `single` | 1 GiB in each direction, 4 GiB download and three source rates. The suffix is the source limit in Mbps, with 0 for uncapped. |
+| `file` | Three file downloads with sync and verified readback. `MAVERICK_FILE_MIB` selects 256 (default) or 1024. File reads and writes may overlap. |
+| `paced` | Fixed H2 or H3 with 16 duplex streams, 4 short requests per second and recovery. Use a small number of blocks. Each has four samples of at least 30 seconds plus setup, idle and recovery. |
+
+The paced reference defaults to the original independent timers. Set
+`MAVERICK_PACED_SHAPE` to `fixed` for one common schedule or `staggered` to
+spread the 16 streams over each period. Both accept `MAVERICK_PACED_KIB`
+of 4, 16, 64 or 128. They catch up only within the original time window.
+Compare actual bytes, late ticks, short requests, CPU time per delivered
+MiB and RSS. A missed write and a lost byte are different outcomes.
+
+Each block runs ABBA or BAAB with both orders represented in every two
+blocks. To measure noise alone use the same file twice. Take the median
+within each trial, the geometric mean of the two trials of each binary in
+one block, then the median of the block changes. Inspect the individual
+changes too. The repeat gap is the larger reading divided by the smaller
+one, minus one. The summary flags a median gap over 3% for throughput or
+5% for CPU. These are review hints, never thresholds to suppress failures.
+
+Keep the complete sample, including interruptions. Compare quiet and busy
+periods separately. Review thermal state, memory pressure, swap and disk
+activity on macOS or aggregate pressure stalls on Linux where available.
+The one-second CPU and runnable-task samples are approximate, particularly
+for subsecond transfers. Processor placement and other workload activity
+remain outside the test's control. Do not rank a change smaller than normal
+repeat variation. Preserve any corruption, authentication failures, missing
+replies, deadline failures or incomplete cleanup regardless of host state.
+
+### Calibrating against the two published programs
+
+The first calibration used the macOS executables extracted from the pinned
+1.6.1 and 1.6.2 archives. Four blocks swapped the starting version between
+blocks, with a shared randomized route order inside each block. Each block
+gave two adjacent version pairs and a repeat of each program. Count a trial
+once, using its three-transfer median for the 256 MiB and file cases. Long
+streams ran once per trial. All trials stayed in the comparison.
+
+| Workload | 1.6.1 | 1.6.2 | Median paired change | Median same-program gap |
+|---|---:|---:|---:|---:|
+| H2 4 GiB download | 19.51 | 19.67 | +1.2% | 1.8% |
+| H2 rustls 4 GiB download | 20.37 | 19.44 | −4.2% | 2.2% |
+| H2 256 MiB file including sync | 20.25 | 19.94 | −0.8% | 6.5% |
+| H3 256 MiB download | 14.33 | 14.46 | +0.7% | 1.5% |
+| H3 256 MiB upload | 15.45 | 15.62 | +1.5% | 0.5% |
+| H3 4 GiB download | 14.26 | 14.41 | +0.3% | 3.2% |
+| H3 256 MiB file including sync | 15.19 | 14.99 | −3.5% | 3.6% |
+
+Rates are application Gbit/s. The two version columns are trial medians.
+Pair changes are calculated before combining trials, so dividing the
+columns gives a different number. The 256 MiB H3 decline in the
+[earlier run](TRANSPORT_1_6.zh-CN.md#stable-162) did not repeat. The
+rustls long download was lower in seven of eight pairs despite unchanged
+H2 logic. Thermal and memory pressure stayed normal at the sampled
+boundaries. Other activity varied during the trials. Neither the earlier
+decline nor this improvement establishes the effect of the upload setting.
+
+For pressure comparisons, record how many of the 32 short TCP requests
+both started and finished under load. Timed UDP uses the scheduled start
+of each ten-packet burst, actual send completion, target receipt, echo
+submission and application receipt. Report upload and return delay,
+consecutive missing sequence numbers and the largest gap between observed
+replies. Percentiles of each stage are separate distributions. A missing
+reply is counted separately from a late reply. In an identical-program
+1.6.2 comparison all 1,000 sender-pause replies arrived within 100 ms
+of actual send, but 60 were over 100 ms from their intended send time.
+
 ## Reusing build dependencies between releases
 
 The [macOS qualification job](https://github.com/ilhaformosa/maverick/actions/runs/50288013533/job/155110874792)

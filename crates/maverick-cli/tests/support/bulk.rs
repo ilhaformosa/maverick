@@ -201,14 +201,28 @@ fn cpu(p: &soak::ObservedPair) -> Result<[f64; 2]> {
 
 #[cfg(not(target_os = "linux"))]
 fn cpu(pair: &soak::ObservedPair) -> Result<[f64; 2]> {
-    let seconds = |pid| {
-        soak::process_usage(pid)?["cpu_seconds"]
-            .as_f64()
-            .context("missing CPU time")
-    };
+    // Read both CPU clocks together. Running lsof between them was
+    // appreciable next to a short single-stream sample.
+    let ids = [pair.client.child.id(), pair.server.child.id()];
+    let out = Command::new("ps")
+        .args(["-p", &format!("{},{}", ids[0], ids[1]), "-o", "pid=,time="])
+        .output()?;
+    ensure!(out.status.success());
+    let mut times = [None; 2];
+    for line in std::str::from_utf8(&out.stdout)?.lines() {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next().context("missing PID")?.parse::<u32>()?;
+        let index = ids
+            .iter()
+            .position(|id| *id == pid)
+            .context("unexpected process")?;
+        times[index] = Some(soak::cpu_seconds(
+            fields.next().context("missing CPU time")?,
+        )?);
+    }
     Ok([
-        seconds(pair.client.child.id())?,
-        seconds(pair.server.child.id())?,
+        times[0].context("missing client")?,
+        times[1].context("missing server")?,
     ])
 }
 

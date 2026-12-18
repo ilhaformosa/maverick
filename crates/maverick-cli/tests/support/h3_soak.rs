@@ -188,7 +188,7 @@ pub(super) async fn wait_for_idle(
     .with_context(|| format!("completed flows retained server admission; last (flows, connections, admission): {last_observed:?}"))?
 }
 
-fn cpu_seconds(text: &str) -> Result<f64> {
+pub(super) fn cpu_seconds(text: &str) -> Result<f64> {
     text.split(':').try_fold(0.0, |seconds, component| {
         Ok(seconds * 60.0 + component.parse::<f64>()?)
     })
@@ -290,20 +290,66 @@ impl Pacing {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Schedule {
+    Natural,
+    Fixed,
+    Staggered,
+}
+
+impl Schedule {
+    // Compare equal *offered* rates. The natural soak still uses independent
+    // 100 ms timers. A fixed run never extends its end to replace missed data.
+    fn ticks(
+        self,
+        start: Instant,
+        index: usize,
+        count: usize,
+        bytes: usize,
+    ) -> tokio::time::Interval {
+        if matches!(self, Self::Natural) {
+            let mut ticks = interval(Duration::from_millis(100));
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            return ticks;
+        }
+        let period = Duration::from_millis(100) * bytes as u32 / (64 * 1024);
+        let phase = if matches!(self, Self::Staggered) {
+            period * index as u32 / count as u32
+        } else {
+            Duration::ZERO
+        };
+        tokio::time::interval_at((start + phase).into(), period)
+    }
+}
+
+#[tokio::test]
+async fn fixed_reference_preserves_original_deadlines_and_rate() {
+    // Poll late deliberately. No actual sleeps or host timing thresholds.
+    let start = Instant::now() - Duration::from_secs(1);
+    for kib in [4, 16, 64, 128] {
+        let period = Duration::from_micros(100_000 * kib as u64 / 64);
+        let mut aligned = Schedule::Fixed.ticks(start, 8, 16, kib * 1024);
+        let mut staggered = Schedule::Staggered.ticks(start, 8, 16, kib * 1024);
+        for n in 0..3 {
+            let deadline = start + period * n;
+            assert_eq!(aligned.tick().await.into_std(), deadline);
+            assert_eq!(staggered.tick().await.into_std(), deadline + period / 2);
+        }
+    }
+}
+
 async fn paced_transfer(
     stream: TcpStream,
     end: Deadline,
-    send_byte: u8,
-    receive_byte: u8,
+    (send_byte, receive_byte): (u8, u8),
     block_bytes: usize,
     start: Instant,
     pacing: &Pacing,
+    mut ticks: tokio::time::Interval,
 ) -> Result<(u64, u64)> {
     let (mut reader, mut writer) = stream.into_split();
     let send = async {
         let bytes = vec![send_byte; block_bytes];
-        let mut ticks = interval(Duration::from_millis(100));
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut sent = 0;
         while Deadline::now() < end {
             let due = ticks.tick().await;
@@ -360,6 +406,7 @@ async fn exercise(
     concurrency: usize,
     block_bytes: usize,
     resources: bool,
+    schedule: Schedule,
 ) -> Result<()> {
     // Keep room for short flows while all sustained H3 connections are active.
     let h3 = route.uses_h3();
@@ -395,15 +442,32 @@ async fn exercise(
         }
         let setup_seconds = setup_started.elapsed().as_secs_f64();
         let load_started = Instant::now();
-        let end = Deadline::now() + Duration::from_secs(seconds);
+        let end = Deadline::from_std(load_started) + Duration::from_secs(seconds);
         let mut long = tokio::task::JoinSet::new();
         let pacing = Arc::new(Pacing::default());
-        for (local, origin) in pairs {
+        for (i, (local, origin)) in pairs.into_iter().enumerate() {
             let pacing = Arc::clone(&pacing);
             long.spawn(async move {
+                let ticks = || schedule.ticks(load_started, i, concurrency, block_bytes);
                 let (local, origin) = tokio::try_join!(
-                    paced_transfer(local, end, 0x35, 0x6a, block_bytes, load_started, &pacing),
-                    paced_transfer(origin, end, 0x6a, 0x35, block_bytes, load_started, &pacing)
+                    paced_transfer(
+                        local,
+                        end,
+                        (0x35, 0x6a),
+                        block_bytes,
+                        load_started,
+                        &pacing,
+                        ticks()
+                    ),
+                    paced_transfer(
+                        origin,
+                        end,
+                        (0x6a, 0x35),
+                        block_bytes,
+                        load_started,
+                        &pacing,
+                        ticks()
+                    )
                 )?;
                 ensure!(
                     local.0 == origin.1 && local.1 == origin.0,
@@ -559,7 +623,7 @@ async fn active_carriers_outlive_idle_timeout_and_release_admission() -> Result<
         for route in [LoadRoute::H2, LoadRoute::H3] {
             // Preserve the former eight-flow aggregate rate (10 MiB/s) while
             // checking 32 sessions. Release measurements retain 64 KiB blocks.
-            exercise(route, 12, 1, 32, 16 * 1024, false).await?;
+            exercise(route, 12, 1, 32, 16 * 1024, false, Schedule::Natural).await?;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -616,9 +680,30 @@ async fn paced_reference(route: LoadRoute) -> Result<()> {
     let requested = soak_seconds()?.unwrap_or(30);
     ensure!(requested >= 30, "paced samples require at least 30 seconds");
     let (seconds, budget) = load_budget(Some(requested), 8, 8 * 45)?;
-    timeout(budget / 8, exercise(route, seconds, 1, 16, 64 * 1024, true))
-        .await
-        .context("paced comparison timed out")?
+    let shape = std::env::var("MAVERICK_PACED_SHAPE").unwrap_or_else(|_| "natural".into());
+    let schedule = match shape.as_str() {
+        "natural" => Schedule::Natural,
+        "fixed" => Schedule::Fixed,
+        "staggered" => Schedule::Staggered,
+        _ => bail!("expected natural, fixed or staggered pacing"),
+    };
+    let kib = std::env::var("MAVERICK_PACED_KIB")
+        .unwrap_or_else(|_| "64".into())
+        .parse::<usize>()?;
+    ensure!(
+        matches!(kib, 4 | 16 | 64 | 128) && (kib == 64 || shape != "natural"),
+        "unsupported reference write size"
+    );
+    println!(
+        "paced_reference {}",
+        json!({"shape":shape, "kib":kib,"planned_mib":20*seconds})
+    );
+    timeout(
+        budget / 8,
+        exercise(route, seconds, 1, 16, kib * 1024, true, schedule),
+    )
+    .await
+    .context("paced comparison timed out")?
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -643,7 +728,7 @@ async fn priority_load() -> Result<()> {
             (LoadRoute::Auto, 600),
             (LoadRoute::H2, 360),
         ] {
-            exercise(route, seconds, 1, 16, 64 * 1024, true).await?;
+            exercise(route, seconds, 1, 16, 64 * 1024, true, Schedule::Natural).await?;
             println!("load_complete {}", route.label());
         }
         Ok::<_, anyhow::Error>(())
@@ -658,7 +743,15 @@ async fn long_running_automatic() -> Result<()> {
     let (seconds, concurrency, budget) = soak_parameters(1)?;
     timeout(
         budget,
-        exercise(LoadRoute::Auto, seconds, 1, concurrency, 64 * 1024, true),
+        exercise(
+            LoadRoute::Auto,
+            seconds,
+            1,
+            concurrency,
+            64 * 1024,
+            true,
+            Schedule::Natural,
+        ),
     )
     .await
     .context("automatic path endurance test timed out")?
@@ -670,7 +763,16 @@ async fn long_running_carrier_resources() -> Result<()> {
     // Three H2 thirds and three H3 phases share a single deadline.
     let (seconds, concurrency, budget) = soak_parameters(4)?;
     timeout(budget, async {
-        exercise(LoadRoute::H3, seconds, 3, concurrency, 64 * 1024, true).await?;
+        exercise(
+            LoadRoute::H3,
+            seconds,
+            3,
+            concurrency,
+            64 * 1024,
+            true,
+            Schedule::Natural,
+        )
+        .await?;
         exercise(
             LoadRoute::H2,
             (seconds / 3).max(1),
@@ -678,6 +780,7 @@ async fn long_running_carrier_resources() -> Result<()> {
             concurrency,
             64 * 1024,
             true,
+            Schedule::Natural,
         )
         .await?;
         Ok::<_, anyhow::Error>(())

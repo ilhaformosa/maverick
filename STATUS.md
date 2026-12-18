@@ -17,23 +17,25 @@ No 24–72 hour tests are scheduled.
 
 ## Maverick 1.6.1 qualification
 
-The [1.6.1 candidate](docs/releases/v1.6.1.md) addresses the
-[1.6.0 post-release client losses](docs/LOCAL_VALIDATION.md#160-download-and-restore-drill).
-After a pause, a reader can get up to 192 native UDP replies per request
-before its queue fills. This changes only the client application handoff
-on first and reused H3 requests. The server, SDK send queues, QUIC
-queues, authentication and carrier policy retain their previous limits
-and behavior. A full client reply queue can hold 225 KiB of payload
-instead of 75 KiB. Native delivery is still best effort.
+The [1.6.1 candidate](docs/releases/v1.6.1.md) addresses both the
+[client reply loss](docs/LOCAL_VALIDATION.md#160-download-and-restore-drill)
+and a [server upload loss](docs/LOCAL_VALIDATION.md#server-upload-delivery).
+Both H3 endpoints can hold one burst of 192 native datagrams per
+admitted request. Each full application handoff can hold 225 KiB of
+payload, up from 75 KiB. Send queues and the QUIC library retain their
+previous limits. Authentication, user isolation, carrier policy and
+best-effort delivery are unchanged.
 
 The [SDK regression test](crates/maverick-sdk/tests/connector.rs)
 holds replies for one target while another continues on the same
 connection. The 1.6.0 control stalled after 64 deferred replies. Both
 targets completed 160 deferred and 160 immediate replies each with
 the change. See the [measurements](docs/TRANSPORT_1_6.zh-CN.md#udp-replies).
-Local checks delivered all 540,000 ordinary UDP replies. H2 averaged
-5.86 ms/MiB. H3 and automatic remained above their low-rate targets at
-9.66 and 10.71. The [1.6.0 pin run](docs/LOCAL_VALIDATION.md#interpreting-failed-shared-runner-comparisons)
+With [both fixes](docs/LOCAL_VALIDATION.md#combined-check-after-both-handoff-changes),
+all 540,000 ordinary UDP replies arrived. Low-rate CPU was 5.728
+ms/MiB for H2, 10.052 for H3 and 10.055 for automatic.
+
+The [1.6.0 pin run](docs/LOCAL_VALIDATION.md#interpreting-failed-shared-runner-comparisons)
 failed two rotation checks on Linux and a timed UDP control on macOS.
 The new test diagnostics retain both deadlines.
 
@@ -41,9 +43,12 @@ During [qualification](docs/LOCAL_VALIDATION.md#timing-the-four-client-compariso
 the 1.6.0 macOS control failed again in the four-client timed test.
 The merged revision `d47f4ee` did not qualify. That pair now starts
 before the other heavy transfers. The test records the longest interval
-between checks of the pending results. All data checks and time limits
-remain in force. Use the published 1.6.0 files until a verified stable
-update is available.
+between checks of the pending results. [The next main run](docs/LOCAL_VALIDATION.md#timing-the-endpoints-and-cleanup)
+also failed on that control, with a 108 ms maximum interval. Revision
+`0ef7b52` did not qualify. The test now schedules the two endpoints
+independently and records cleanup times. The other program still runs
+when time permits. A failure on either side rejects the comparison.
+Use the published 1.6.0 files until a verified stable update is available.
 The one-hour cumulative verification limit remains in force.
 
 ## Maverick 1.6.0

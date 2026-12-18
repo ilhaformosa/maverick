@@ -110,20 +110,12 @@ pub struct TransportChannel {
 }
 
 pub fn channel() -> (FrameChannel, TransportChannel) {
-    with_inbound_capacity(DATAGRAM_QUEUE)
-}
-
-/// A recovering client can receive the replies to an entire local burst
-/// before its application runs. Keep the extra room on the reply side.
-pub fn client_channel() -> (FrameChannel, TransportChannel) {
-    with_inbound_capacity(crate::frame::NATIVE_UDP_BURST)
-}
-
-fn with_inbound_capacity(slots: usize) -> (FrameChannel, TransportChannel) {
     let (send, outbound) = mpsc::channel(1);
     let (inbound, recv) = mpsc::channel(1);
     let (dgram_send, dgram_outbound) = mpsc::channel(DATAGRAM_QUEUE);
-    let (dgram_inbound, dgram_recv) = mpsc::channel(slots);
+    // The reader on either endpoint can briefly fall behind a local
+    // burst. Leave both sending and QUIC's own queues at DATAGRAM_QUEUE.
+    let (dgram_inbound, dgram_recv) = mpsc::channel(crate::frame::NATIVE_UDP_BURST);
     let (available_tx, available_rx) = watch::channel(None);
     let enabled = Arc::new(AtomicBool::new(false));
     (
@@ -206,27 +198,34 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     #[test]
-    fn only_client_replies_get_burst_capacity() {
-        let (server, incoming) = channel();
-        let (mut client, replies) = client_channel();
-        assert_eq!(server.datagrams.outbound.capacity(), DATAGRAM_QUEUE);
-        assert_eq!(incoming.datagrams.inbound.capacity(), DATAGRAM_QUEUE);
-        assert_eq!(client.datagrams.outbound.capacity(), DATAGRAM_QUEUE);
+    fn native_receivers_keep_one_bounded_burst_per_request() {
+        let (mut app, transport) = channel();
+        let (other, peer) = channel();
+        assert_eq!(app.datagrams.outbound.capacity(), 64);
+        assert_eq!(other.datagrams.outbound.capacity(), 64);
+        assert!(!transport.datagrams.enabled.load(Ordering::Acquire));
+        app.datagrams.enable();
+        assert!(transport.datagrams.enabled.load(Ordering::Acquire));
+        assert!(!peer.datagrams.enabled.load(Ordering::Acquire));
+        let inbound = &transport.datagrams.inbound;
         for id in 0..192u8 {
-            replies
-                .datagrams
-                .inbound
-                .try_send(Bytes::from(vec![id]))
+            inbound
+                .try_send(Bytes::from(vec![id; MAX_NATIVE_UDP_PAYLOAD]))
                 .unwrap();
         }
         assert!(matches!(
-            replies.datagrams.inbound.try_send(Bytes::new()),
+            inbound.try_send(Bytes::new()),
             Err(mpsc::error::TrySendError::Full(_))
         ));
+        assert_eq!(peer.datagrams.inbound.capacity(), 192);
+        assert_eq!(app.datagrams.outbound.capacity(), 64);
         for id in 0..192u8 {
-            assert_eq!(client.datagrams.inbound.try_recv().unwrap().as_ref(), &[id]);
+            assert_eq!(
+                app.datagrams.inbound.try_recv().unwrap().as_ref(),
+                &[id; MAX_NATIVE_UDP_PAYLOAD]
+            );
         }
-        assert_eq!(replies.datagrams.inbound.capacity(), 192);
+        assert_eq!(inbound.capacity(), 192);
     }
 
     #[tokio::test]

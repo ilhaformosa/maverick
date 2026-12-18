@@ -698,13 +698,17 @@ turn before sending. Other targets keep their own queues. The SDK's
 nonblocking send and the legacy H2 exchange are unchanged. A zero local
 drop count does not guarantee delivery.
 
-On the return path, the 1.6.1 H3 client can hold up to 192 native
-replies per admitted request before the application reads them. A full
-queue at 1,200 bytes per reply holds 225 KiB of payload, excluding
-bookkeeping. The 1.6.0 client held 64 replies. If the handoff fills,
-check `h3_datagrams.inbound_datagram_drops` against the application
-count. The sending side, server handoff and QUIC queues keep their
-previous bounds. This does not add retries or change the path limit.
+Starting with 1.6.1, both endpoints can hand off up to 192 inbound
+native datagrams per admitted request, up from 64 in 1.6.0. This covers
+the server's upload to the target and the client's delivery of replies.
+A full queue at 1,200 bytes per item holds up to 225 KiB of payload per
+endpoint, excluding bookkeeping. For example, 128 simultaneously full
+request queues on one server could hold 28.125 MiB of payload.
+
+Compare the server's `h3_inbound_datagram_drops` and `h3_to_target`
+with the client's `h3_datagrams.inbound_datagram_drops` and actual
+application receipts. The sending side and the QUIC queues keep their
+previous bounds. This adds no retries and does not change path limits.
 
 For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
 admission, a failure label at open failure, or `idle_timeout` after a local

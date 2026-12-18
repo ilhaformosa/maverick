@@ -93,7 +93,10 @@ Review counts and timings before sharing. Keep normal logs and private
 configuration files local. See docs/QUICKSTART.zh-CN.md for a Chinese guide.
 
 For an H3 server with local metrics enabled, compare the queue peak,
-packet drops and native datagram drops. A full queue can delay delivery.
+packet drops and native datagram drops. Check h3_inbound_datagram_drops
+for uploads lost between QUIC and target forwarding. Each endpoint can
+hold up to 192 inbound native datagrams per admitted request. Longer
+stalls can still cause drops.
 Compare both endpoints after the connection closes, when QUIC totals
 include the completed driver. Check actual replies at the application too.
 
@@ -102,6 +105,6 @@ include the completed driver. Check actual replies at the application too.
 Save both 1.6.0 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
 and rename it into place. Restore both programs and their saved YAML together
-for rollback. Restart and check a fresh TCP response and UDP reply. The
-1.6.0 client has a smaller native UDP reply queue.
+for rollback. Restart and check a fresh TCP response and UDP reply.
+Both 1.6.0 endpoints have smaller native receive queues.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

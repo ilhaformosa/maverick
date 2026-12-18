@@ -56,7 +56,10 @@ impl Running {
             .spawn()?;
         let mut lines = BufReader::new(child.stdout.take().context("missing CLI stdout")?).lines();
         let address = loop {
-            let line = lines.next_line().await?.context("missing CLI readiness")?;
+            let Some(line) = lines.next_line().await? else {
+                let status = child.wait().await?;
+                anyhow::bail!("packaged {role} exited before readiness ({status})");
+            };
             if line.contains(marker) {
                 let (_, port) = line
                     .split_once("127.0.0.1:")
@@ -269,6 +272,35 @@ impl Installation {
     }
 }
 
+// Reserve both protocols before assigning the DNS socket. A TCP port
+// selected by the OS can already be occupied on UDP. As in start_dual,
+// reselect only during setup and only on a UDP address conflict.
+async fn reserve_udp(tcp: &mut TcpListener) -> Result<UdpSocket> {
+    let mut remaining = 3;
+    loop {
+        match UdpSocket::bind(tcp.local_addr()?).await {
+            Ok(udp) => return Ok(udp),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && remaining > 0 => {
+                remaining -= 1;
+                *tcp = TcpListener::bind(LOOPBACK).await?;
+            }
+            Err(e) => return Err(e).context("reserve package UDP listener"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn package_origin_reserves_udp_before_dns() -> Result<()> {
+    let mut tcp = TcpListener::bind(LOOPBACK).await?;
+    let occupied = reserve_udp(&mut tcp).await?;
+    let selected = reserve_udp(&mut tcp).await?;
+    let dns = UdpSocket::bind(LOOPBACK).await?;
+    ensure!(selected.local_addr()? == tcp.local_addr()?);
+    ensure!(selected.local_addr()? != occupied.local_addr()?);
+    ensure!(selected.local_addr()? != dns.local_addr()?);
+    Ok(())
+}
+
 async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()> {
     let files = tempfile::tempdir()?;
     let root = files.path();
@@ -298,7 +330,13 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
         ]);
     }
     cli(old, root, &args).await?;
-    let origin = TcpListener::bind(LOOPBACK).await?.local_addr()?;
+    let mut tcp = TcpListener::bind(LOOPBACK).await?;
+    let udp = match name {
+        "direct-h3" | "auto-dual" | "auto-native" => Some(reserve_udp(&mut tcp).await?),
+        _ => None,
+    };
+    let origin = tcp.local_addr()?;
+    let mut reservation = Some((tcp, udp));
     let client = fs::read_to_string(root.join("client.generated.yaml"))?;
     let client = replace(&client, "127.0.0.1:1080", LOOPBACK)?;
     let client = replace(&client, "example.com:443", &origin.to_string())?;
@@ -374,14 +412,19 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
             .verify("server", if s { new } else { old }, s)
             .await?;
         let before = relay.as_ref().map(|r| r.capture.lock().unwrap().len());
-        let running = Running::start(&server.directory, "server", marker).await?;
+        // Every installation and rollback must still bind the original port.
+        drop(reservation.take());
+        let running = Running::start(&server.directory, "server", marker)
+            .await
+            .with_context(|| format!("{name} {phase} server startup"))?;
         ensure!(running.address == origin);
         let proxy = Running::start(
             &client.directory,
             "client",
             "Maverick SOCKS5 client listening",
         )
-        .await?;
+        .await
+        .with_context(|| format!("{name} {phase} client startup"))?;
         transfer(proxy.address)
             .await
             .with_context(|| format!("{name} {phase} transfer"))?;

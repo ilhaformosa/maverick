@@ -490,7 +490,7 @@ elif [[ "$expected_version" == 1.5.0 ]]; then
 elif [[ "$expected_version" == 1.6.0 ]]; then
   guide_sha256="925655eb1ed65683a710eb9dc3a4bf5bcfa295d23a97e390b07e39037b91ff78"
 elif [[ "$expected_version" == 1.6.1 ]]; then
-  guide_sha256="ff0e0646fb64b58e02f2b4ec3189b834128a1d920103e7a82b17c5f3bd201bf3"
+  guide_sha256="c8c0bf4124b948d18aac4d58bfb2c4631f7d85ca4014e4171a073195c1add5d9"
 elif [[ "$expected_version" == 1.4.0-beta.1 ]]; then
   guide_sha256="4f979ea83167aeeba1dce818417411da6333fa38e9eaf6d6b55533b4c405e2e3"
 fi

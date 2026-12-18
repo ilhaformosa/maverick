@@ -9,16 +9,29 @@ const WARM: Duration = Duration::from_millis(100);
 const LOAD: Duration = Duration::from_millis(1400);
 
 async fn transfer(stream: TcpStream, end: Instant, direction: u8) -> Result<(usize, usize)> {
+    let side = if direction & 1 == 0 {
+        "application"
+    } else {
+        "target"
+    };
     let (mut r, mut w) = stream.into_split();
     let tx = async {
         let mut block = vec![direction; BLOCK];
         let mut bytes = 0usize;
         while Instant::now() < end {
             block[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
-            w.write_all(&block).await?;
+            let writing = Instant::now();
+            w.write_all(&block).await.with_context(|| {
+                format!(
+                    "{side} writing after {bytes} bytes, waiting {} ms",
+                    writing.elapsed().as_millis()
+                )
+            })?;
             bytes += BLOCK;
         }
-        w.shutdown().await?;
+        w.shutdown()
+            .await
+            .with_context(|| format!("{side} shutdown after {bytes} bytes"))?;
         Ok::<_, anyhow::Error>(bytes)
     };
     let rx = async {
@@ -26,17 +39,21 @@ async fn transfer(stream: TcpStream, end: Instant, direction: u8) -> Result<(usi
         let mut expected = vec![direction ^ 1; BLOCK];
         let mut bytes = 0usize;
         loop {
-            let n = r.read(&mut data).await?;
+            let reading = Instant::now();
+            let n = r.read(&mut data).await.with_context(|| {
+                format!(
+                    "{side} reading after {bytes} verified bytes, waiting {} ms",
+                    reading.elapsed().as_millis()
+                )
+            })?;
             if n == 0 {
                 break;
             }
             r.read_exact(&mut data[n..]).await.with_context(|| {
-                let end = if direction & 1 == 0 {
-                    "application"
-                } else {
-                    "target"
-                };
-                format!("partial TCP block at {end} after {bytes} verified bytes")
+                format!(
+                    "partial TCP block at {side} after {bytes} verified bytes, waiting {} ms",
+                    reading.elapsed().as_millis()
+                )
             })?;
             expected[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             ensure!(
@@ -219,27 +236,34 @@ pub(super) async fn run(
     let mut jobs = JoinSet::new();
     for (i, (a, b, app, target, pid)) in peers.into_iter().enumerate() {
         jobs.spawn(async move {
-            // A busy TCP writer must not consume the UDP sender's poll budget.
-            // Keep a common clock and cancel the transfer if its peer fails.
+            // Keep the two bulk endpoints and the numbered UDP exchange
+            // independently schedulable. Both TCP directions share one deadline.
             let mut bulk = JoinSet::new();
-            bulk.spawn(async move {
-                let (left, right) = tokio::try_join!(
-                    transfer(a, start + LOAD, 2 * i as u8),
-                    transfer(b, start + LOAD, 2 * i as u8 + 1)
-                )
-                .with_context(|| format!("pressure window TCP client {i}"))?;
+            for (stream, direction) in [(a, 2 * i as u8), (b, 2 * i as u8 + 1)] {
+                bulk.spawn(async move {
+                    let counts = transfer(stream, start + LOAD, direction)
+                        .await
+                        .with_context(|| format!("pressure window TCP client {i}"))?;
+                    Ok::<_, anyhow::Error>((counts, start.elapsed().as_secs_f64()))
+                });
+            }
+            let tcp = async {
+                let (left, t1) = bulk
+                    .join_next()
+                    .await
+                    .context("missing first TCP endpoint")???;
+                let (right, t2) = bulk
+                    .join_next()
+                    .await
+                    .context("missing other TCP endpoint")???;
                 ensure!(
                     left.0 == right.1 && left.1 == right.0 && left.0 > 0 && left.1 > 0,
                     "pressure window TCP client {i} sent/received {left:?} and {right:?}"
                 );
-                Ok::<_, anyhow::Error>((left.0 + left.1, start.elapsed().as_secs_f64()))
-            });
+                Ok::<_, anyhow::Error>((left.0 + left.1, t1.max(t2)))
+            };
             let (data, udp) = tokio::try_join!(
-                async {
-                    bulk.join_next()
-                        .await
-                        .context("missing timed TCP result")??
-                },
+                tcp,
                 numbered(app, target, start, (i * MESSAGES) as u32, catch_up)
             )?;
             let drops = pid

@@ -5,11 +5,11 @@ Date: 2026-12-18
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## 1.6.1 reply delivery
+## 1.6.1 native UDP delivery
 
-1. Reproduce the return-path drop after a sender pause and verify independent
-   readers on a single client H3 connection. Retain the upload, control
-   and per-request admission checks.
+1. Check the upload and reply handoffs separately after a sender
+   pause. Verify independent readers on one H3 connection. Preserve
+   per-request admission, rate limits, control traffic and cleanup.
 2. Check the supported product builds, mixed traffic, memory and recovery.
    Compare with 1.6.0 on both platforms. Run the timed four-client
    pair first. Inspect scheduling gaps alongside actual application

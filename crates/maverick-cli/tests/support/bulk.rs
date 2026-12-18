@@ -48,6 +48,13 @@ where
     Ok(())
 }
 
+async fn socks_pair(proxy: SocketAddr) -> Result<(TcpStream, TcpStream)> {
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let (a, status) = socks_connect(proxy, target.local_addr()?).await?;
+    ensure!(status == 0, "local benchmark admission rejected");
+    Ok((a, target.accept().await?.0))
+}
+
 // Controls have the same three socket pairs as SOCKS / H2. Neither control
 // authenticates a Maverick user or encodes frames. TLS uses fresh TLS 1.3.
 async fn open(
@@ -57,10 +64,7 @@ async fn open(
     tasks: &mut JoinSet<Result<()>>,
 ) -> Result<(TcpStream, TcpStream)> {
     if let Some(proxy) = socks {
-        let target = TcpListener::bind("127.0.0.1:0").await?;
-        let (a, status) = socks_connect(proxy, target.local_addr()?).await?;
-        ensure!(status == 0, "local benchmark admission rejected");
-        return Ok((a, target.accept().await?.0));
+        return socks_pair(proxy).await;
     }
     let (a, b) = local_pair().await?;
     if route == "direct" {
@@ -151,20 +155,29 @@ async fn trial(
 ) -> Result<(f64, f64)> {
     let mut relays = JoinSet::new();
     let started = Instant::now();
-    let (a, b) = open(route, socks, tls, &mut relays)
+    let pair = open(route, socks, tls, &mut relays)
         .await
         .context("opening benchmark TCP connection")?;
     let setup_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let seconds = exchange(pair, upload, download, rate).await?;
+    while let Some(r) = relays.join_next().await {
+        r??;
+    }
+    Ok((setup_ms, seconds))
+}
+
+async fn exchange(
+    (a, b): (TcpStream, TcpStream),
+    upload: usize,
+    download: usize,
+    rate: u64,
+) -> Result<f64> {
     let data = Instant::now();
     tokio::try_join!(
         endpoint(a, upload, download, rate * 125_000, BLOCK, data, 0xa5),
         endpoint(b, download, upload, rate * 125_000, BLOCK, data, 0x5a)
     )?;
-    let seconds = data.elapsed().as_secs_f64();
-    while let Some(r) = relays.join_next().await {
-        r??;
-    }
-    Ok((setup_ms, seconds))
+    Ok(data.elapsed().as_secs_f64())
 }
 
 // Linux ps rounds short process CPU times to whole seconds. Read just the

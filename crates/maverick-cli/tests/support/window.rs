@@ -213,15 +213,13 @@ async fn numbered(
 
 pub(super) async fn run(
     proxies: &[(SocketAddr, Option<u32>)],
-    tls: &Tls,
     controls: &mut Vec<TcpStream>,
     catch_up: bool,
 ) -> Result<(serde_json::Value, SocketDrops)> {
     let mut peers = Vec::new();
     for &(socks, pid) in proxies {
-        let mut relays = JoinSet::new();
         let i = peers.len();
-        let (a, b) = open("h3", Some(socks), tls, &mut relays)
+        let (a, b) = pressure_pair(socks, proxies.len())
             .await
             .with_context(|| format!("pressure window TCP setup for client {i}"))?;
         let (control, app) = native_udp::socks_udp(socks)

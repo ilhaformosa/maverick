@@ -339,6 +339,43 @@ session or server dispatch drops were reported. Three one-second
 outages recovered in 118, 114 and 214 ms. The congestion,
 path change, restart, suspension and 120-second idle tests passed.
 
+### Four-client test senders
+
+On [main after #187](https://github.com/ilhaformosa/maverick/actions/runs/50279504493/job/155082009678)
+both timed macOS programs returned all 4,000 replies. In the fixed
+four-client group, the 1.6.0 control passed. The candidate target for
+client index 3 verified 38,928,384 of 67,108,864 upload bytes before
+early EOF. The 10,411 ms to failure included 96 ms of setup. Cleanup of
+a different client, index 2, took another 10,880 ms. The full trial
+took 21,303 ms. There was no complete UDP sample from that group.
+Revision `23f71c5` did not qualify. The [Linux job](https://github.com/ilhaformosa/maverick/actions/runs/50279504493/job/155082008977)
+passed all 480 cases and returned all 8,000 default pressure replies.
+With a manual one-worker override on both endpoints the server socket
+drop count rose by two during the first single-stream upload. All
+application bytes matched. The dispatch queue recorded no drops.
+
+Use the same two programs in both positions when checking the fixture.
+On macOS the four-client tests now set a 256 KiB TCP send buffer on
+each of the eight local generators. Both directions write continuously.
+Neither the proxy sockets nor the one-client speed tests change. Keep
+the same 64 MiB per client per direction for fixed transfers and the
+same 1.4-second window, UDP schedule, short requests, payload checks
+and deadlines for timed transfers. For shutdown delays of at least a
+second, inspect the separate signal, wait and log reader durations.
+
+In [local comparisons](TRANSPORT_1_6.zh-CN.md#pressure-senders) the
+median peak of sampled system network buffer use fell from 44.39 to
+16.08 MiB for the timed tests. The measurement sums in-use 2, 4 and
+16 KiB clusters across the machine. It cannot identify an individual
+socket or establish the cause of the remote failure. Keep the old
+measurements separate when comparing changes to the test senders.
+
+The unmodified and revised complete comparisons each delivered
+30,000 of 30,000 replies in alternating order. Pausing the test
+process for 2.7 and 12 seconds still failed the affected comparison.
+The shared transfer helper passed 252 uncapped and 84 paced transfers
+across direct, plain relay, TLS relay, both H2 variants, H3 and automatic.
+
 ## Transport efficiency in 1.6.0
 
 See the [Chinese measurements and tradeoffs](TRANSPORT_1_6.zh-CN.md).

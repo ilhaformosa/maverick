@@ -46,8 +46,20 @@ and all three recovery rounds and idle reconnection passed. To keep
 the original clock after the path fix, each mixed mode ran for 60
 seconds. The 16-stream tests retained all 28 minutes. The two proxies
 together used 6.26, 10.30 and 10.26 ms/MiB for H2, H3 and automatic,
-above the low-rate targets. Review the exact native results, scans and
-15 historical releases on both platforms before publication.
+above the low-rate targets.
+
+The [previous Linux package](https://github.com/ilhaformosa/maverick/actions/runs/50222228366/job/154892342198)
+received all 7,000 common stress replies. A separate late sender test
+then exposed 24 local ingress drops before the data reached QUIC.
+That revision was withheld. SOCKS now accepts up to 192 small packets
+per target when H3 is an option. The [packet and byte limits](CONFIG.md#local-connection-report)
+remain independent. Native relays yield while draining a backlog to avoid
+overrunning the receiver. The SDK and the remote queues are unchanged.
+
+All four product checks and the installed pair check passed after
+the ingress change. The full three-minute mixed runs delivered all
+540,000 UDP replies. Review both native package gates and exact-revision
+scans before publication.
 No field trials, deployment or system network changes are authorized.
 The long-term product phase is still on hold.
 

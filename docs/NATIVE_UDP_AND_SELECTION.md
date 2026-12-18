@@ -108,9 +108,16 @@ session with at least eight replies queued before preparing more stream
 data. It rotates between sessions and keeps control messages ahead of
 this work. Each send batch takes up to 16 ready native datagrams on macOS
 and eight on other platforms. There is no wait to fill a batch. Each
-payload still uses its own HTTP datagram. SOCKS relays keep pending
-packets in the existing per-target queue when the native send queue is
-full. The SDK retains its nonblocking send API.
+payload still uses its own HTTP datagram.
+
+On both platforms the SOCKS relay keeps a separate
+[bounded queue per target](../CONFIG.md#local-connection-report).
+If H3 is allowed at setup, up to 192 small datagrams can wait locally.
+Native-only targets also have a 128 KiB payload ceiling. The relay
+leaves packets there until its transport has room. When it takes a
+native packet and at least 32 more are pending, it yields to other
+ready work before sending. This limits bursts after a stalled reader
+resumes. The QUIC queues and SDK's nonblocking send API are unchanged.
 
 If a larger, previously usable packet size stops working before discovery
 finishes, two probe timeouts without further acknowledgments can trigger

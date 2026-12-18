@@ -193,6 +193,7 @@ pub(crate) async fn serve_udp_associate_with_pool(
             tunnel_pool,
             _flow_permit,
             control_peer,
+            route,
         )
         .await;
     }
@@ -389,8 +390,8 @@ fn encode_udp_response(packet: &UdpPacketPayload) -> Result<Bytes> {
     Ok(out.freeze())
 }
 
-// Reserve room for a burst of small packets during setup, with the
-// same payload byte ceiling as the old 32-datagram queue.
+// A paused sender can expose over 160 small packets in one socket drain.
+// Keep the reliable path's byte budget when H2 fallback is possible.
 type PendingPacket = (Bytes, OwnedSemaphorePermit);
 
 struct TargetQueue {
@@ -399,11 +400,16 @@ struct TargetQueue {
 }
 
 impl TargetQueue {
-    fn new() -> (Self, mpsc::Receiver<PendingPacket>) {
-        let (sender, incoming) = mpsc::channel(64);
-        let bytes = Arc::new(Semaphore::new(
-            32 * maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD,
-        ));
+    fn new(route: UdpRoute) -> (Self, mpsc::Receiver<PendingPacket>) {
+        const NATIVE_BURST: usize = 192;
+        const RELIABLE_BYTES: usize = 32 * maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD;
+        let (slots, limit) = match route {
+            UdpRoute::H3Native => (NATIVE_BURST, 128 * 1024),
+            UdpRoute::PreferNative => (NATIVE_BURST, RELIABLE_BYTES),
+            _ => (64, RELIABLE_BYTES),
+        };
+        let (sender, incoming) = mpsc::channel(slots);
+        let bytes = Arc::new(Semaphore::new(limit));
         (Self { sender, bytes }, incoming)
     }
 
@@ -430,6 +436,7 @@ async fn serve_session_udp_associate(
     pool: Arc<ClientTunnelPool>,
     flow_permit: OwnedSemaphorePermit,
     control_peer: Option<SocketAddr>,
+    route: UdpRoute,
 ) -> Result<()> {
     use std::collections::HashMap;
     const TARGET_LIMIT: usize = 64;
@@ -488,7 +495,7 @@ async fn serve_session_udp_associate(
                         }
                     };
                     if base { base_slot_free = false; }
-                    let (sender, mut incoming) = TargetQueue::new();
+                    let (sender, mut incoming) = TargetQueue::new(route);
                     children.insert(key.clone(), sender);
                     let child_pool = Arc::clone(&pool);
                     let local = Arc::clone(&socket);
@@ -504,7 +511,8 @@ async fn serve_session_udp_associate(
                             )
                             .await
                             .inspect_err(|_| observation.open_failed())?;
-                            observation.admitted(association.carrier().as_str());
+                            let carrier = association.carrier();
+                            observation.admitted(carrier.as_str());
                             let outbound = association.relay_outbound();
                             loop {
                                 tokio::select! {
@@ -518,6 +526,12 @@ async fn serve_session_udp_associate(
                                         incoming.recv().await
                                     } => {
                                         let Some((packet, _space)) = packet else { break };
+                                        // Draining a late burst all at once can overflow the
+                                        // peer's native datagram queue. Let the transport run
+                                        // between sends only while this target is backlogged.
+                                        if carrier == crate::udp_session::UdpCarrier::H3Native && incoming.len() >= 32 {
+                                            tokio::task::yield_now().await;
+                                        }
                                         let size = packet.len();
                                         match association.send(packet) {
                                             Ok(true) => child_pool.stats.counters().socks_udp.queued += 1,
@@ -566,7 +580,7 @@ async fn serve_session_udp_associate(
                     // A late socket read can expose more than a full queue at
                     // once. Offer the target worker a turn without blocking
                     // other targets on this one's queue or handshake.
-                    if target.sender.capacity() <= 16 {
+                    if target.sender.max_capacity() - target.sender.capacity() >= 48 {
                         tokio::task::yield_now().await;
                     }
                 }
@@ -591,22 +605,59 @@ mod tests {
 
     #[test]
     fn udp_target_queue_bounds_payload_bytes_and_releases_capacity() {
-        let (queue, mut pending) = TargetQueue::new();
-        let stats = crate::diagnostics::Observations::default();
-        let large = Bytes::from(vec![0; maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD]);
-        for _ in 0..32 {
-            queue.enqueue(large.clone(), &stats);
+        use maverick_core::frame::{MAX_NATIVE_UDP_PAYLOAD, MAX_RELIABLE_UDP_PAYLOAD};
+        for (route, size, bytes) in [
+            (
+                UdpRoute::H2Reliable,
+                MAX_RELIABLE_UDP_PAYLOAD,
+                32 * MAX_RELIABLE_UDP_PAYLOAD,
+            ),
+            (
+                UdpRoute::PreferNative,
+                MAX_RELIABLE_UDP_PAYLOAD,
+                32 * MAX_RELIABLE_UDP_PAYLOAD,
+            ),
+            (UdpRoute::H3Native, MAX_NATIVE_UDP_PAYLOAD, 128 * 1024),
+        ] {
+            let (queue, mut pending) = TargetQueue::new(route);
+            let stats = crate::diagnostics::Observations::default();
+            let large = Bytes::from(vec![0; size]);
+            for _ in 0..bytes / size {
+                queue.enqueue(large.clone(), &stats);
+            }
+            queue.enqueue(Bytes::from(vec![0; bytes % size + 1]), &stats);
+            assert_eq!(pending.len(), bytes / size);
+            assert_eq!(stats.counters().socks_udp.ingress_queue_full, 1);
+            drop(pending.try_recv().unwrap());
+            queue.enqueue(large, &stats);
+            assert_eq!(pending.len(), bytes / size);
+            assert_eq!(stats.counters().socks_udp.queue_full, 1);
+            drop(pending);
+            queue.enqueue(Bytes::new(), &stats);
+            assert_eq!(stats.counters().socks_udp.session_closed, 1);
         }
-        queue.enqueue(Bytes::from_static(b"x"), &stats);
-        assert_eq!(pending.len(), 32);
-        assert_eq!(stats.counters().socks_udp.ingress_queue_full, 1);
-        drop(pending.try_recv().unwrap());
-        queue.enqueue(large, &stats);
-        assert_eq!(pending.len(), 32);
-        assert_eq!(stats.counters().socks_udp.queue_full, 1);
-        drop(pending);
-        queue.enqueue(Bytes::new(), &stats);
-        assert_eq!(stats.counters().socks_udp.session_closed, 1);
+    }
+
+    #[test]
+    fn native_target_accepts_a_catch_up_burst_without_an_active_reader() {
+        for route in [UdpRoute::H3Native, UdpRoute::PreferNative] {
+            let (queue, mut pending) = TargetQueue::new(route);
+            let stats = crate::diagnostics::Observations::default();
+            // Use the same four sizes as the installed-package burst.
+            let packet = |i: usize| Bytes::from(vec![i as u8; [4, 256, 1024, 1100][i % 4]]);
+            for i in 0..192 {
+                queue.enqueue(packet(i), &stats);
+            }
+            assert_eq!(stats.counters().socks_udp.queue_full, 0);
+            queue.enqueue(packet(192), &stats);
+            assert_eq!(stats.counters().socks_udp.ingress_queue_full, 1);
+            for i in 0..192 {
+                assert_eq!(pending.try_recv().unwrap().0, packet(i));
+            }
+            queue.enqueue(packet(193), &stats);
+            assert_eq!(pending.try_recv().unwrap().0, packet(193));
+            assert_eq!(stats.counters().socks_udp.queue_full, 1);
+        }
     }
 
     fn retired_h3_config() -> ClientConfig {

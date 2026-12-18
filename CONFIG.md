@@ -680,11 +680,12 @@ and 2,096,224 bytes of payload, whichever fills first. This gives small
 datagrams more room while the session opens. The payload ceiling excludes
 queue bookkeeping. With the older implicit H3 policy, the 1,200-byte
 per-packet limit makes the effective maximum 76,800 bytes per target,
-up from 38,400. Once admitted, H2 takes the next datagram only when the
-tunnel has room. Other targets remain independent.
-Native H3 still drops on a full carrier queue. The SDK's nonblocking UDP
-send result and the legacy H2 exchange are unchanged. A zero local drop count
-does not guarantee delivery.
+up from 38,400. Once admitted, each SOCKS relay takes the next datagram
+only when its H2 or H3 send queue has room. Other targets remain independent.
+At 16 or fewer free slots the receiver offers the worker a turn. The
+per-target queue can still overflow, including during setup. The SDK's
+nonblocking UDP send result and the legacy H2 exchange are unchanged.
+A zero local drop count does not guarantee delivery.
 
 For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
 admission, a failure label at open failure, or `idle_timeout` after a local

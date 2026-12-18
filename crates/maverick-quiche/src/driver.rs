@@ -361,7 +361,10 @@ impl BulkBurst {
     // A fixed allowance already limits a 1 ms test path. Apply it only
     // when the path has actually delivered sub-millisecond feedback.
     const FAST_FEEDBACK: Duration = Duration::from_micros(250);
-    const PAUSE: Duration = Duration::from_millis(3);
+    // Under macOS scheduling pressure a receiver can need more than
+    // 3 ms to return ACKs. Let it drain a bulk burst before offering
+    // another one next to native datagrams. ACKs can resume writes sooner.
+    const PAUSE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 6 } else { 3 });
 
     pub(super) fn permits(&self, len: usize) -> bool {
         !self.paused || len < Self::LARGE
@@ -509,6 +512,7 @@ impl Driver {
                     validated = pmtu;
                 }
             }
+            let before = *extracted;
             if let Err(error) = datagram::update(
                 &mut streams,
                 &mut self.conn,
@@ -519,6 +523,11 @@ impl Driver {
             ) {
                 self.io.flush(&mut self.conn).await?;
                 return Err(error);
+            }
+            if *extracted - before >= super::DATAGRAM_TURN {
+                // Offer the application a turn after a dense batch. Waiting
+                // on any particular reader would stall unrelated requests.
+                tokio::task::yield_now().await;
             }
             let resume = burst.begin_turn(&self.conn);
             let mut progress = false;

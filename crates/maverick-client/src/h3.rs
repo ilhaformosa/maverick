@@ -424,6 +424,10 @@ impl NativeUdpAssociation {
             .min(self.datagrams.available.borrow().unwrap_or(0))
     }
 
+    pub(crate) fn relay_outbound(&self) -> tokio::sync::mpsc::Sender<Bytes> {
+        self.datagrams.outbound.clone()
+    }
+
     pub fn send(&self, payload: Bytes) -> Result<bool> {
         if payload.len() > self.max_payload() {
             return Ok(false);
@@ -486,6 +490,34 @@ mod tests {
                 flow_id: 1,
             },
         }
+    }
+
+    #[tokio::test]
+    async fn relay_observes_native_capacity_while_direct_sends_remain_nonblocking() -> Result<()> {
+        let (channel, mut transport) = h3_channel::channel();
+        transport.datagrams.available.send_replace(Some(32));
+        let t = tunnel(channel);
+        let session = crate::udp_session::DatagramSession::Native(Box::new(NativeUdpAssociation {
+            sender: t.sender,
+            receiver: t.receiver,
+            datagrams: t.datagrams,
+            max_payload: 32,
+        }));
+        let tx = session.relay_outbound();
+        for _ in 0..h3_channel::DATAGRAM_QUEUE {
+            assert!(session.send(Bytes::from_static(b"a"))?);
+        }
+        assert!(!session.send(Bytes::from_static(b"b"))?);
+        assert_eq!(tx.capacity(), 0);
+        let mut room = std::pin::pin!(tx.reserve());
+        assert!(poll!(room.as_mut()).is_pending());
+        assert_eq!(
+            transport.datagrams.outbound.recv().await.unwrap().as_ref(),
+            b"a"
+        );
+        drop(room.await?);
+        assert!(session.send(Bytes::from_static(b"b"))?);
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]

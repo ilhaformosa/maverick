@@ -27,11 +27,14 @@ delivery, H3 batching, H2 short requests under load and processor costs.
 Each server connection can queue up to 256 packets within the existing
 1 MiB byte budget. The [local procedure](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
 compares file transfers, resource use and request latency. Neither low
-CPU use nor zero UDP loss is assured. All local variants passed. The
-42-minute combined check delivered all 540,000 mixed UDP replies
-and completed all three recovery cycles. Native qualification includes the
-15 previous stable releases on both platforms. No deployment or field
-testing is part of this milestone.
+CPU use nor zero UDP loss is assured. The first main build still missed
+36 of 4,000 replies under macOS saturation. The follow-up improves local
+queue handling and returns dense QUIC batches to the request driver
+sooner. All local variants passed. The revised source delivered 540,000
+of 540,000 ordinary mixed UDP replies and all 10,000 additional burst
+test replies. The latter included eight delayed sends. Review the exact
+native results and all 15 previous releases on both platforms before
+publication. No deployment or field test is part of this milestone.
 
 ## Maverick 1.5.0
 

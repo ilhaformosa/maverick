@@ -164,11 +164,13 @@ impl DatagramSession {
         ))
     }
 
-    pub(crate) fn reliable_outbound(&self) -> Option<mpsc::Sender<Bytes>> {
+    // Only the SOCKS relay waits for queue capacity. SDK sends remain
+    // nonblocking and use the same size and admission checks as before.
+    pub(crate) fn relay_outbound(&self) -> mpsc::Sender<Bytes> {
         match self {
-            Self::Reliable(session) => Some(session.outgoing.clone()),
+            Self::Reliable(session) => session.outgoing.clone(),
             #[cfg(feature = "experimental-h3")]
-            Self::Native(_) => None,
+            Self::Native(session) => session.relay_outbound(),
         }
     }
 

@@ -505,16 +505,15 @@ async fn serve_session_udp_associate(
                             .await
                             .inspect_err(|_| observation.open_failed())?;
                             observation.admitted(association.carrier().as_str());
-                            let reliable = association.reliable_outbound();
+                            let outbound = association.relay_outbound();
                             loop {
                                 tokio::select! {
                                     packet = async {
-                                        // This worker is the only H2 producer. Wait before dequeue
-                                        // so replies and idle expiry stay live during backpressure.
-                                        if let Some(tx) = &reliable {
-                                            if tx.capacity() == 0 {
-                                                drop(tx.reserve().await);
-                                            }
+                                        // Each target has a single producer. Leave packets in its
+                                        // bounded queue until the transport can take one. Replies,
+                                        // cancellation and idle expiry can still interrupt the wait.
+                                        if outbound.capacity() == 0 {
+                                            drop(outbound.reserve().await);
                                         }
                                         incoming.recv().await
                                     } => {
@@ -562,8 +561,14 @@ async fn serve_session_udp_associate(
                         (child_key, base)
                     });
                 }
-                if let Some(sender) = children.get(&key) {
-                    sender.enqueue(packet.data, &pool.stats);
+                if let Some(target) = children.get(&key) {
+                    target.enqueue(packet.data, &pool.stats);
+                    // A late socket read can expose more than a full queue at
+                    // once. Offer the target worker a turn without blocking
+                    // other targets on this one's queue or handshake.
+                    if target.sender.capacity() <= 16 {
+                        tokio::task::yield_now().await;
+                    }
                 }
             }
         }

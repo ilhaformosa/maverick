@@ -145,6 +145,8 @@ required corruption, isolation, admission and ordinary delivery tests.
 
 ### 1.6.1 combined local acceptance
 
+This first pass covered the client fix before the later server change.
+
 The product, rustls, H3 and standalone quiche checks passed, including
 both regression tests, the product smoke check and the local harness.
 The same clock covered setup, all four checks, the full load, focused
@@ -268,6 +270,74 @@ and 12 seconds produced gaps of 2,799 and 12,095 ms. The first missed
 the send window and the second failed writing TCP. Cleanup took under
 two milliseconds per child in these local cases. Each paired candidate
 delivered 4,000 replies. Both complete comparisons failed as required.
+
+### Reserving the package endpoint
+
+The [first macOS run](https://github.com/ilhaformosa/maverick/actions/runs/50263118841/job/155026605525)
+stopped at the 1.5.0 automatic native UDP route before the CLI announced
+readiness. It did not reach the pressure comparison. The original fixture
+selected a TCP port without reserving the matching UDP port. Using the
+published 1.5.0 dual server locally, occupying that UDP port resulted in
+exit status 1 before readiness. Releasing the socket let the same binary
+and configuration start and stop on the same address. This demonstrates
+a possible cause. The original job had no exit status or role details.
+
+Reserve the needed sockets before preparing DNS and the rest of the
+fixture. Release them immediately before the first launch. Only a UDP
+address conflict during reservation permits another choice, with four
+attempts in total. Every actual process must still start on its first
+attempt and use the same endpoint through upgrades and restore. Both
+builds passed the occupied-port test. The native installation drill
+also passed all 30 cases with 1.5.0.
+
+### Server upload delivery
+
+In the [Linux comparison](https://github.com/ilhaformosa/maverick/actions/runs/50263118841/job/155026605587)
+the server counted all 1,000 QUIC datagrams after a 166 ms sender gap.
+The upload handoff rejected one 1,100-byte datagram. The target and
+application received 999 requests and replies. No dispatch, socket or
+QUIC eviction counter increased for that group. Separately, the forced
+one-worker profile had two server socket drops during upload.
+
+Keep the client fix. Repeat eight one-client trials per server setting,
+each with 1.4 seconds of bidirectional TCP and 1,000 numbered datagrams.
+Three trials have a paused sender only. Five also delay the server
+after it takes datagram 401 for 0.5 to 3 ms in a diagnostic build.
+Alternate the settings. Each received all 8,000 at QUIC. The 64-slot
+handoff dropped 505, or 448 when the driver yielded after four instead
+of 16 extracted datagrams. The 96-, 128- and 192-slot handoffs dropped
+355, 154 and zero. All drops occurred with a delayed reader. The median
+of the UDP p95 samples rose from 2.53 to 3.74 ms with 192 slots. A lost
+reply cannot contribute to the latency sample.
+
+Both endpoints now use the same [channel](../crates/maverick-core/src/h3_channel.rs).
+Check that 192 maximum-sized packets fit, a further send is refused,
+the other request retains all its slots, and capacity returns after
+draining. Each full application queue holds up to 225 KiB of payload
+instead of 75 KiB. Outbound queues, QUIC queues and admission rules
+remain unchanged. No delay or special scheduling flag is shipped.
+
+### Combined check after both handoff changes
+
+Run all four build checks and the full local load against the same
+product source. The load took 2,531 seconds with its release build.
+The server diagnostic trials, builds, product smoke, regression and
+load tests, guide verification and cleanup took 53 minutes 11 seconds
+on one clock. The slow-reader and queue boundary tests passed. The diagnostic controls
+were absent from the product executable.
+
+| Mode | Long data, MiB | Short requests | CPU ms/MiB | Peak / idle RSS, MiB |
+|---|---:|---:|---:|---:|
+| H3 | 14,400 | 2,884 | 10.052 | 43.23 / 43.05 |
+| Automatic | 12,000 | 2,404 | 10.055 | 41.91 / 41.78 |
+| H2 | 7,200 | 1,440 | 5.728 | 39.47 / 39.20 |
+
+All 2,434 automatic admissions used H3. Every mode drained and released
+its connections after idle. The three 180-second mixed tests delivered
+540,000 UDP replies and 4,359 simultaneous TCP replies. No ingress,
+session or server dispatch drops were reported. Three one-second
+outages recovered in 118, 114 and 214 ms. The congestion,
+path change, restart, suspension and 120-second idle tests passed.
 
 ## Transport efficiency in 1.6.0
 

@@ -675,17 +675,28 @@ console logs, profiles and credentials private.
 | `last_first_reply_ms` | From session opening through the first target reply, including setup. Missing observations are null. |
 | `automatic_selection` | H3 pre-response unavailability, skipped attempts during cooldown, and authenticated native-UDP capability absence permitting reliable H2. |
 
-For persistent SOCKS UDP, each local target queue accepts up to 64 datagrams
-and 2,096,224 bytes of payload, whichever fills first. This gives small
-datagrams more room while the session opens. The payload ceiling excludes
-queue bookkeeping. With the older implicit H3 policy, the 1,200-byte
-per-packet limit makes the effective maximum 76,800 bytes per target,
-up from 38,400. Once admitted, each SOCKS relay takes the next datagram
-only when its H2 or H3 send queue has room. Other targets remain independent.
-At 16 or fewer free slots the receiver offers the worker a turn. The
-per-target queue can still overflow, including during setup. The SDK's
-nonblocking UDP send result and the legacy H2 exchange are unchanged.
-A zero local drop count does not guarantee delivery.
+Persistent SOCKS UDP uses a separate queue for each target. Its two limits
+apply while opening the session and while forwarding. The first limit
+reached stops new packets from entering that queue.
+
+| Allowed transport at setup | Datagrams | Payload bytes |
+|---|---:|---:|
+| Reliable H2 only | 64 | 2,096,224 |
+| Native H3 only | 192 | 131,072 |
+| Native H3 with reliable H2 allowed | 192 | 2,096,224 |
+
+These are ceilings on pending payloads, excluding queue bookkeeping.
+The larger byte budget accommodates 32 maximum-size reliable datagrams.
+A native-only queue holds at most 109 full 1,200-byte payloads. More
+small packets can fit. Session admission and path capacity still
+determine whether an individual datagram can be sent.
+
+At 48 queued packets the receiver gives the target worker a turn.
+Each relay waits for room in its own transport. When 32 or more packets
+remain after taking a native packet, the worker gives the transport a
+turn before sending. Other targets keep their own queues. The SDK's
+nonblocking send and the legacy H2 exchange are unchanged. A zero local
+drop count does not guarantee delivery.
 
 For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
 admission, a failure label at open failure, or `idle_timeout` after a local

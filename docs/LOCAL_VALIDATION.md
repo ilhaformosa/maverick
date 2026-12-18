@@ -483,6 +483,67 @@ including server restart and client suspension. The three modes also
 reconnected after two idle minutes. See the [full measurements](TRANSPORT_1_6.zh-CN.md)
 for earlier results, mixed workload counts and limits.
 
+### A late sender at the SOCKS ingress queue
+
+The [Linux check after #182](https://github.com/ilhaformosa/maverick/actions/runs/50222228366/job/154892342198)
+passed the 450 historical cases and delivered 7,000 of 7,000 regular
+saturation replies. After the extra sender pause, 24 of 1,000 packets
+were rejected at the local target queue. The socket had received all
+1,000. The admitted session, QUIC, target and receiving application
+agreed on the remaining 976. The [macOS check](https://github.com/ilhaformosa/maverick/actions/runs/50222228366/job/154892342285)
+delivered all 8,000. Treat these pressure counters separately from the
+ordinary mixed check, which requires every reply.
+
+To isolate the failure, keep the same absolute send deadlines and the
+same 1.4 seconds of TCP pressure. In a private diagnostic build, delay
+the sender once before message 401 and optionally delay the target
+worker by 1 to 3 ms after it takes that message. Verify the source,
+target and receiver totals and inspect each queue, including the one
+between QUIC and the server application. This reproduces a class of
+loss on loopback. It does not identify the original scheduling sequence.
+
+| Local target queue | Local ingress drops | Server application drops | Replies / 6,000 |
+|---|---:|---:|---:|
+| 64 entries and 76,800 bytes | 400 | 0 | 5,600 |
+| 128 entries and 76,800 bytes | 144 | 22 | 5,834 |
+| 192 entries and 128 KiB | 0 | 107 | 5,893 |
+
+After increasing capacity only at the source, a recovering worker
+could overrun the next receiver. An additional 60 comparisons covered
+yields, short sleeps, batched reads and larger downstream queues. The
+next 40 comparisons included one, two and four workers. The selected
+approach delivered 10,000 of 10,000 in its ten cases. It keeps the
+64-entry application handoff and yields on a native upload when the
+target still has at least 32 pending datagrams. No new sleep, retry,
+protocol queue or transport setting is needed.
+
+The [configuration reference](../CONFIG.md#local-connection-report)
+lists the packet and byte ceilings. Unit tests fill the native-capable
+queues without a reader, check the first refusal and verify order and
+capacity recovery. Keep the original H2 startup check for 65 arrivals
+behind a held handshake.
+
+In twelve further matched runs without an artificial worker stall, both
+the program from #182 and the new release build received 24,000 of
+24,000. Each set included 16,000 requests in tests with sender pauses.
+The median of the slowest client's UDP p95 per group was 2.43 and
+2.59 ms respectively. The [full report](TRANSPORT_1_6.zh-CN.md)
+also covers the slower macOS H3 runner results and the alternatives
+that failed to improve them consistently.
+
+Following the ingress change, all four product checks and the installed
+pair checks passed. The new release build received the 7,000 common
+stress replies and all 1,000 after the sender pause. The slowest
+client's four-client UDP p95 fell from 11.13 ms on 1.5.0 to 2.03 ms.
+Fixed-time TCP throughput rose from 12.13 to 13.75 Gbit/s with four
+clients and fell from 14.25 to 12.54 Gbit/s with one.
+
+The UDP change was exercised with the full 180 seconds of mixed load
+per mode. All 540,000 replies and 4,359 TCP responses arrived without
+observed queue overflow. The checks and cleanup took 15 minutes and
+47 seconds. The TCP-only sustained measurements, fault recovery and
+idle checks above used the same TCP path before this UDP change.
+
 ## Transport efficiency in 1.5.0
 
 Use the existing matched matrix for comparisons with 1.4.0. The additional

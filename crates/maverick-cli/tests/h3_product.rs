@@ -251,10 +251,21 @@ impl Cli {
 
 impl Drop for Cli {
     fn drop(&mut self) {
+        let start = Instant::now();
         let _ = self.child.kill();
+        let signalled = Instant::now();
         let _ = self.child.wait();
+        let reaped = Instant::now();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if start.elapsed() >= Duration::from_secs(1) {
+            eprintln!(
+                "slow fixture cleanup signal_ms={} wait_ms={} reader_ms={}",
+                signalled.duration_since(start).as_millis(),
+                reaped.duration_since(signalled).as_millis(),
+                reaped.elapsed().as_millis()
+            );
         }
     }
 }

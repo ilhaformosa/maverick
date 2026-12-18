@@ -51,6 +51,12 @@ when time permits. A failure on either side rejects the comparison.
 Use the published 1.6.0 files until a verified stable update is available.
 The one-hour cumulative verification limit remains in force.
 
+On [main after #187](docs/LOCAL_VALIDATION.md#four-client-test-senders),
+both timed programs passed on macOS. A fixed-volume transfer then ended
+early on the candidate. Revision `23f71c5` did not qualify. The macOS
+four-client test now bounds TCP buffering in the traffic generators
+for both programs. Load, concurrency and failure criteria remain intact.
+
 ## Maverick 1.6.0
 
 [Maverick 1.6.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.0)

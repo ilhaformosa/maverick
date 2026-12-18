@@ -374,6 +374,19 @@ enum Pressure {
     CatchUp,
 }
 
+async fn pressure_pair(socks: SocketAddr, clients: usize) -> Result<(TcpStream, TcpStream)> {
+    let pair = socks_pair(socks).await?;
+    if cfg!(target_os = "macos") && clients > 1 {
+        // Eight loopback writers can grow their send buffers to several
+        // MiB each. Bound only the test producers to four blocks apiece.
+        // Both programs still send continuously with no rate limit.
+        for stream in [&pair.0, &pair.1] {
+            socket2::SockRef::from(stream).set_send_buffer_size(4 * BLOCK)?;
+        }
+    }
+    Ok(pair)
+}
+
 // Short requests share the first pool. Compare the original 512 MiB load
 // and a fixed-duration transfer with UDP on every independent client.
 async fn pressure(
@@ -404,7 +417,7 @@ async fn pressure(
         client.ready(HTTP_READY).await?;
         extra.push(client);
     }
-    let tls = Arc::new(identity()?);
+    let tls = identity()?;
     let small = || short_p95("h3", p.socks, &tls);
     for &(addr, _) in &proxies {
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
@@ -414,7 +427,7 @@ async fn pressure(
     let setup_ms = started.elapsed().as_millis();
     let result = if sustained {
         tokio::try_join!(
-            window::run(&proxies, &tls, &mut controls, mode == Pressure::CatchUp),
+            window::run(&proxies, &mut controls, mode == Pressure::CatchUp),
             async {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 small()
@@ -423,7 +436,7 @@ async fn pressure(
             }
         )
     } else {
-        tokio::try_join!(fixed_bytes(proxies, tls.clone(), p.socks), async {
+        tokio::try_join!(fixed_bytes(proxies, p.socks), async {
             small()
                 .await
                 .context("short requests during fixed transfer")
@@ -526,7 +539,6 @@ fn time_cleanup(role: &str, index: usize, mut child: Cli) {
 
 async fn fixed_bytes(
     proxies: Vec<(SocketAddr, Option<u32>)>,
-    tls: Arc<Tls>,
     socks: SocketAddr,
 ) -> Result<(serde_json::Value, SocketDrops)> {
     let count = proxies.len();
@@ -534,9 +546,11 @@ async fn fixed_bytes(
     let mut jobs = JoinSet::new();
     let start = Instant::now();
     for (index, (addr, pid)) in proxies.into_iter().enumerate() {
-        let tls = tls.clone();
         jobs.spawn(async move {
-            trial("h3", Some(addr), &tls, n, n, 0)
+            let pair = pressure_pair(addr, count)
+                .await
+                .with_context(|| format!("fixed TCP setup for client {index}"))?;
+            exchange(pair, n, n, 0)
                 .await
                 .with_context(|| format!("fixed TCP transfer for client {index}"))?;
             let elapsed = start.elapsed();

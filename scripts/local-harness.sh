@@ -110,6 +110,7 @@ release_manifests=(
   docs/releases/v1.4.0.manifest
   docs/releases/v1.5.0.manifest
   docs/releases/v1.6.0.manifest
+  docs/releases/v1.6.1.manifest
 )
 active_docs=(
   AGENTS.md

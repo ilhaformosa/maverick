@@ -5,39 +5,25 @@ Date: 2026-12-18
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## 1.6.1 native UDP delivery
+## After 1.6.1
 
-1. Check the upload and reply handoffs separately after a sender
-   pause. Verify independent readers on one H3 connection. Preserve
-   per-request admission, rate limits, control traffic and cleanup.
-2. Check the supported product builds, mixed traffic, memory and recovery.
-   Compare with 1.6.0 on both platforms. Run the timed four-client
-   pair first. Use the same test sender buffers for both programs.
-   Inspect scheduling gaps, cleanup times and actual application counts
-   in all five pressure groups, including the sender pause.
-3. Apply the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
-   Keep all 16 baselines and the old installation guides. Compare the six
-   public files with the qualified builds before pinning a new release.
+Start with the [published results](docs/TRANSPORT_1_6.zh-CN.md#stable-161)
+and [recovery drill](docs/LOCAL_VALIDATION.md#published-161-packages).
+Keep the automatic policy and per-request authentication. Compare
+candidate changes using the same load in both orders.
 
-## After 1.6.0
-
-Use the [1.6.0 measurements](docs/TRANSPORT_1_6.zh-CN.md) and the
-[1.5.0 comparison](docs/TRANSPORT_1_5.zh-CN.md) as the baseline.
-Keep the automatic selection and per-request authentication rules.
-
-1. Address the 16 return-path drops in the 1.6.0 post-release drill.
-   Compare what arrived at QUIC and at the application after a sender
-   pause. Verify both directions with the published programs.
-   Preserve the [ordinary mixed-load requirements](docs/LOCAL_VALIDATION.md#combined-local-acceptance)
-   and the regression for a shrinking path during discovery.
-2. Investigate remaining performance gaps with matched programs and
-   alternating order. Check short TCP requests alongside UDP delivery.
-   Separate the macOS runner's H3 slowdown from loopback results, and
-   compare low-rate CPU with write timing, system time and memory.
-   Keep the 85% single-stream comparison as a research goal.
-3. Keep all 16 [published baselines](docs/STABLE_RELEASE_TOOLING.md),
-   480 compatibility and recovery cases per platform, exact-revision
-   scans and the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
+1. Watch for incomplete UDP delivery and stalled TCP transfers. Check
+   both endpoint handoffs, socket counters where available and actual
+   receipts before changing a queue. Retain the slow-reader regression,
+   shrinking-path test and [mixed-load requirements](docs/LOCAL_VALIDATION.md#combined-local-acceptance).
+2. For sustained CPU, compare early and late intervals at the same
+   delivered rate. Record write timing and system time. Check short
+   requests alongside single-file speed. Keep 85% of direct throughput
+   as a research goal. Do not infer a field default from loopback.
+3. Preserve all 17 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
+   and 510 compatibility and recovery cases per platform. Apply the
+   [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+   to the exact revision and downloads.
 
 The one-hour total limit remains in force. Independent devices, field
 trials, deployments and long-term product work remain on hold.

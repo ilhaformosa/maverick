@@ -1,6 +1,6 @@
 # Server deployment preparation
 
-This runbook covers the Maverick 1.6.0 Linux server. Linux builds and
+This runbook covers the Maverick 1.6.1 Linux server. Linux builds and
 qualification use the latest Ubuntu LTS (currently 26.04) on x86_64.
 Release checks are local to each platform. Separate devices and real
 networks remain unverified. Deployment requires an independently authorized
@@ -9,7 +9,7 @@ environment.
 ## Select and verify the build
 
 Download the archive, checksum and matching `.cdx.json` software bill of
-materials from the entry tagged `v1.6.0` on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
+materials from the entry tagged `v1.6.1` on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
 Select `aarch64-apple-darwin` for Apple Silicon macOS or
 `x86_64-unknown-linux-gnu` for Linux x86_64. The `pilot` segment in the
 filename is retained for compatibility.
@@ -23,11 +23,11 @@ in a separate directory. From the checkout, pass the archive path to the
 offline verifier. This example uses a sibling downloads directory.
 
 ```sh
-./scripts/verify-download.sh ../downloads/maverick-1.6.0-pilot-aarch64-apple-darwin.tar.gz
+./scripts/verify-download.sh ../downloads/maverick-1.6.1-pilot-aarch64-apple-darwin.tar.gz
 ```
 
 Use a trusted checkout containing the manifest for the exact version,
-such as the [1.6.0 manifest](releases/v1.6.0.manifest). These files
+such as the [1.6.1 manifest](releases/v1.6.1.manifest). These files
 are added after publication and are absent at the release tag itself.
 The verifier supports Apple Silicon macOS and Linux x86_64. It requires Bash, Git, jq, tar, gzip, file, strings and a SHA-256
 tool. Linux packages also require GNU `readelf` or `greadelf`. The command
@@ -73,7 +73,7 @@ Stop on any error. For the dependency graph check, use `full` in place of
 `structural` with a local Cargo cache. Extract a checked archive into an
 empty directory. Follow its [START_HERE.txt](releases/v1.4.0-beta.1-START_HERE.txt)
 for the two local smoke tests, configuration exercise and rollback.
-The remaining deployment examples use 1.6.0.
+The remaining deployment examples use 1.6.1.
 
 ### Extract the checked archive
 
@@ -81,16 +81,16 @@ For example, on Linux run the following in the download directory. Extract
 into an empty directory after the first check succeeds.
 
 ```sh
-sha256sum -c maverick-1.6.0-pilot-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
-mkdir maverick-1.6.0 &&
-tar -xzf maverick-1.6.0-pilot-x86_64-unknown-linux-gnu.tar.gz -C maverick-1.6.0 &&
-cd maverick-1.6.0/maverick-pilot &&
+sha256sum -c maverick-1.6.1-pilot-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
+mkdir maverick-1.6.1 &&
+tar -xzf maverick-1.6.1-pilot-x86_64-unknown-linux-gnu.tar.gz -C maverick-1.6.1 &&
+cd maverick-1.6.1/maverick-pilot &&
 sha256sum -c SHA256SUMS
 ```
 
 On macOS use the Apple Silicon filename and `shasum -a 256 -c` for both checks.
-In `SOURCE.txt`, check the target and version (`1.6.0`). Compare the full
-`git_revision` to the output of `git rev-parse 'v1.6.0^{commit}'` in a source
+In `SOURCE.txt`, check the target and version (`1.6.1`). Compare the full
+`git_revision` to the output of `git rev-parse 'v1.6.1^{commit}'` in a source
 checkout containing the release tag. Use that commit for SDK clients.
 
 For a local source-build check on Linux x86_64, run:

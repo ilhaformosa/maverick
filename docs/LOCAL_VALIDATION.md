@@ -9,6 +9,9 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+For 1.6.1 see [native UDP delivery](#native-udp-reply-delivery-in-161),
+[installed programs](#published-161-packages) and the
+[Chinese results](TRANSPORT_1_6.zh-CN.md#stable-161).
 For 1.6.0 see [transport efficiency](#transport-efficiency-in-160) and the
 [Chinese report](TRANSPORT_1_6.zh-CN.md).
 For 1.5.0 see [transport efficiency](#transport-efficiency-in-150) and the
@@ -375,6 +378,61 @@ The unmodified and revised complete comparisons each delivered
 process for 2.7 and 12 seconds still failed the affected comparison.
 The shared transfer helper passed 252 uncapped and 84 paced transfers
 across direct, plain relay, TLS relay, both H2 variants, H3 and automatic.
+
+### Published 1.6.1 packages
+
+The [final PR](https://github.com/ilhaformosa/maverick/actions/runs/50284683350)
+and [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50288013533)
+each passed 480 compatibility and recovery cases per platform.
+Both returned all 8,000 default pressure replies on each platform
+with the candidate, including 1,000 after the sending pause. Review
+Linux socket drops separately from dispatch and application counters.
+These two runs had no recorded Linux drops in the default or worker
+comparisons. The earlier single-worker observation still stands.
+
+Use the verified Apple Silicon programs with the same release-mode
+`h3_product` test driver. For the adjacent comparison, alternate the
+order of the 1.6.0 and 1.6.1 programs across four complete
+`bulk::installed::compare_packages` pairs. Each version must run twice
+in the second position to exercise the extra sender pause. Of 30,000
+requests per version, 1.6.0 returned 29,995 and 1.6.1 returned 30,000.
+All five missing replies had reached client QUIC. The older client's
+application handoff dropped them.
+
+Use a separate Cargo target directory for modified diagnostic sources.
+Check the compiled test list and the expected driver before using
+measurements. A cached diagnostic executable in the
+[earlier study](TRANSPORT_1_6.zh-CN.md#pressure-senders) required
+rebuilding the original test driver. Keep such starts in the time
+budget and out of valid sample counts.
+
+Repeat the [packaged measurements](#published-160-packages) with
+1.5.0 and 1.6.1, then compare adjacent versions. Keep the two
+orders separate in the raw records. For both paced references set
+`MAVERICK_SOAK_SECONDS` to 30 and use 180 for the longer comparison
+against 1.5.0. Inspect actual writes, received bytes, short requests and
+recovery. Compare process time from baseline to drain with samples
+taken during transfer. Do not infer a constant cost per byte from the
+first 30 seconds. The [measurements](TRANSPORT_1_6.zh-CN.md#stable-161)
+include slower runs, memory and processor tradeoffs.
+
+The [tag workflow](https://github.com/ilhaformosa/maverick/actions/runs/50299517493)
+reused the qualified builds from `0e30171`. Both locked inventories
+matched the 1.6.0 third-party components and edges. Four locks passed
+the refreshed RustSec audit. All six public files matched the original
+builds byte for byte and the repository approval was retired.
+The [unsigned manifest](releases/v1.6.1.manifest) is stored separately.
+
+Run the full offline verifier against both public archives. On Apple
+Silicon the 1.6.0 / 1.6.1 and 1.6.1 / 1.6.1 pairs each passed 30
+compatibility and recovery cases and bidirectional H3. Both positions
+of the same-version comparison delivered all 7,000 shared replies.
+The extra group delivered 1,000 of 1,000 after a 166.01 ms sending
+gap, with no recorded handoff, queue or eviction loss. Credential
+rollover passed. With identical programs the two 64 MiB H3 download
+medians were 12.96 and 14.19 Gbps. Keep this variability in mind when
+reviewing short comparisons. The updated native matrix covers 17
+published baselines and 510 cases per platform.
 
 ## Transport efficiency in 1.6.0
 

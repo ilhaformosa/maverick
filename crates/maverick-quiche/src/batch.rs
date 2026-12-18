@@ -297,11 +297,16 @@ impl Sender {
         let mut packets = 0;
         let mut total = 0;
         let mut burst_full = false;
+        let mut probe_turn = false;
         loop {
             let slots = self.state.max_gso_segments().min(quinn_udp::BATCH_SIZE);
             let mut used = 0;
             let mut done = false;
-            let mut stride = limit;
+            let mut stride = if io.recovering_mtu && !probe_turn {
+                quiche::MIN_CLIENT_INITIAL_LEN
+            } else {
+                limit
+            };
             for i in 0..slots.min(super::RECEIVE_BATCH - packets) {
                 // Check before generating a packet. A post-send check can
                 // overshoot the budget by almost a full additional batch.
@@ -317,6 +322,10 @@ impl Sender {
                         ensure!(info.to == io.peer, "unexpected QUIC peer");
                         used += len;
                         packets += 1;
+                        if probe_turn {
+                            done = true;
+                            break;
+                        }
                         // GSO requires equal lengths except for the last packet.
                         // A short first ACK must not constrain later data/probes.
                         if i == 0 && len >= 1200 {
@@ -361,7 +370,12 @@ impl Sender {
                 }
             }
             if done {
-                return Ok(true);
+                if !io.recovering_mtu || probe_turn {
+                    return Ok(true);
+                }
+                // After minimum-sized packets drain, offer one normal
+                // buffer so a pending size probe can still go out.
+                probe_turn = true;
             }
             total += used;
             if burst_full || packets >= super::RECEIVE_BATCH || total >= turn_bytes {

@@ -349,13 +349,13 @@ pub(super) struct BulkBurst {
     until: Option<Instant>,
     paused: bool,
     short_burst: bool,
-    shares_udp: bool,
+    competing: bool,
 }
 
 impl BulkBurst {
     const LARGE: usize = 16 * 1024;
-    // More headroom for large TCP transfers on macOS. A connection
-    // sharing the socket path with native UDP uses the shorter turn below.
+    // Allow longer bursts on macOS for large packets without competition.
+    // Multiple server connections can share the same UDP socket.
     const LIMIT: u64 = if cfg!(target_os = "macos") { 384 } else { 192 } * 1024;
     const SMALL_LIMIT: u64 = 96 * 1024;
     const SMALL_RESUME: u64 = 24 * 1024;
@@ -369,14 +369,15 @@ impl BulkBurst {
     // another one next to native datagrams. ACKs can resume writes sooner.
     const PAUSE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 6 } else { 3 });
 
-    fn observe_requests(&mut self, streams: &[Request]) {
+    fn observe_requests(&mut self, streams: &[Request], shared_socket: bool) {
         // This is a scheduling hint. The datagram path independently checks
         // the admitted stream when sending and receiving.
-        self.shares_udp = cfg!(target_os = "macos")
-            && streams.len() > 1
-            && streams
-                .iter()
-                .any(|s| s.app.datagrams.enabled.load(Ordering::Relaxed));
+        self.competing = cfg!(target_os = "macos")
+            && (shared_socket
+                || (streams.len() > 1
+                    && streams
+                        .iter()
+                        .any(|s| s.app.datagrams.enabled.load(Ordering::Relaxed))));
     }
 
     pub(super) fn permits(&self, len: usize) -> bool {
@@ -392,7 +393,7 @@ impl BulkBurst {
             return;
         }
         // Stay with the budget that started a pause until it is over.
-        self.short_burst = packet_size <= 1500 || self.shares_udp;
+        self.short_burst = packet_size <= 1500 || self.competing;
         let (limit, pause) = if self.short_burst {
             (Self::SMALL_LIMIT, Self::SMALL_PAUSE)
         } else {
@@ -491,7 +492,8 @@ impl Driver {
             // socket owners are just a scheduling hint, never an admission
             // decision. Give other busy connections a turn as well as
             // competing requests inside this one.
-            let shared = streams.len() > 1 || (server && Arc::strong_count(&self.io.socket) > 2);
+            let shared_socket = server && Arc::strong_count(&self.io.socket) > 2;
+            let shared = streams.len() > 1 || shared_socket;
             if shared && !self.io.backlogged() {
                 shared_turns += 1;
                 if shared_turns >= 2 {
@@ -521,6 +523,12 @@ impl Driver {
                     &mut streams,
                 );
             }
+            if self.io.recovering_mtu && self.conn.pmtu().is_some() {
+                // The search may have converged on a size that only
+                // worked before the path shrank. Check it afresh.
+                self.conn.revalidate_pmtu();
+                self.io.recovering_mtu = false;
+            }
             while let Some(event) = self.conn.path_event_next() {
                 if let quiche::PathEvent::PmtuUpdated { pmtu, .. } = event {
                     validated = pmtu;
@@ -531,7 +539,11 @@ impl Driver {
                 &mut streams,
                 &mut self.conn,
                 &self.h3,
-                validated,
+                if self.io.recovering_mtu {
+                    quiche::MIN_CLIENT_INITIAL_LEN
+                } else {
+                    validated
+                },
                 extracted,
                 self.io.counters.as_deref(),
             ) {
@@ -543,9 +555,29 @@ impl Driver {
                 // on any particular reader would stall unrelated requests.
                 tokio::task::yield_now().await;
             }
-            burst.observe_requests(&streams);
+            burst.observe_requests(&streams, shared_socket);
             let resume = burst.begin_turn(&self.conn);
             let mut progress = false;
+            // When transfers share a socket or connection on macOS,
+            // service one queued reply burst before preparing more data.
+            // The normal turn still handles ACKs, cancellation and input.
+            if server && burst.competing && !closing && !self.conn.is_dgram_send_queue_full() {
+                for offset in 0..streams.len() {
+                    let index = (cursor + offset) % streams.len();
+                    let stream = &mut streams[index];
+                    if let Some(packet) = stream.take_queued_reply() {
+                        datagram::send_ready(
+                            &mut self.conn,
+                            stream,
+                            &packet,
+                            self.io.counters.as_deref(),
+                        )?;
+                        cursor = index + 1;
+                        progress = true;
+                        break;
+                    }
+                }
+            }
             let count = streams.len();
             streams.retain_mut(|stream| {
                 if !stream.reset {
@@ -636,7 +668,7 @@ impl Driver {
                         state.received.fetch_add(1, Ordering::Release);
                     }
                 }
-                _ = tokio::time::sleep(wait) => if protocol_timer {on_timeout(&mut self.conn)},
+                _ = tokio::time::sleep(wait) => if protocol_timer {on_timeout(&mut self.conn, &mut self.io, validated)},
                 (index, action) = poll_fn(|cx| next_action(&mut streams, &mut cursor, server, datagram_space, cx)) => {
                     let stream = &mut streams[index];
                     match stream.action(action, server, self.max_frame_size) {
@@ -711,6 +743,15 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_server_connections_use_short_turns_on_macos() {
+        let mut burst = BulkBurst::default();
+        burst.observe_requests(&[], true);
+        assert_eq!(burst.competing, cfg!(target_os = "macos"));
+        burst.observe_requests(&[], false);
+        assert!(!burst.competing);
+    }
+
+    #[test]
     fn native_udp_shares_a_short_turn_only_while_active_on_macos() {
         let (_tcp, tcp) = h3_channel::channel();
         let (udp, transport) = h3_channel::channel();
@@ -719,16 +760,16 @@ mod tests {
             Request::new(4, transport, false),
         ];
         let mut burst = BulkBurst::default();
-        burst.observe_requests(&streams);
-        assert!(!burst.shares_udp);
+        burst.observe_requests(&streams, false);
+        assert!(!burst.competing);
         udp.datagrams.enable();
-        burst.observe_requests(&streams);
+        burst.observe_requests(&streams, false);
         burst.record(BulkBurst::SMALL_LIMIT as usize, 8192);
         assert_eq!(burst.until.is_some(), cfg!(target_os = "macos"));
         let deadline = burst.until;
         streams.pop();
-        burst.observe_requests(&streams);
-        assert!(!burst.shares_udp);
+        burst.observe_requests(&streams, false);
+        assert!(!burst.competing);
         assert_eq!(burst.until, deadline);
         if let Some(until) = deadline {
             burst.update(0, Some(Duration::from_micros(50)), until);

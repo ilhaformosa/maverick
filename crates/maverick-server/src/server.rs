@@ -636,7 +636,7 @@ async fn handle_tcp(
     // idle expiry must wake the reader even without an explicit shutdown.
     let (source, sink) = tokio::io::duplex(relay::H2_WRITE_BATCH);
     let connection = serve_h2(
-        tokio::io::join(maverick_core::h2_io::H2ReadBudget::server(read), sink),
+        tokio::io::join(maverick_core::h2_io::H2ReadBudget::new(read), sink),
         peer,
         state,
         pre_auth_permit,

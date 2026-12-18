@@ -3,6 +3,7 @@
 use super::stream::Request;
 use super::*;
 const H3_DATAGRAM_ERROR: u64 = 0x33;
+pub(super) const READY_BURST: usize = 8;
 
 fn prefix(id: u64) -> (usize, u8) {
     match id >> 2 {
@@ -44,7 +45,12 @@ pub(super) fn send_ready(
     counters: Option<&TransportCounters>,
 ) -> Result<()> {
     send(conn, stream, first, counters)?;
-    for _ in 1..8 {
+    let limit = if cfg!(target_os = "macos") {
+        super::DATAGRAM_TURN
+    } else {
+        READY_BURST
+    };
+    for _ in 1..limit {
         if conn.is_dgram_send_queue_full() || !stream.app.outbound.is_empty() {
             break;
         }

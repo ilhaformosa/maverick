@@ -1,6 +1,7 @@
 //! State for one bidirectional HTTP/3 request. Keep all waits local to the
 //! request. A stalled consumer must not block the connection's packet loop.
 use super::*;
+use crate::datagram::READY_BURST;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
@@ -68,6 +69,30 @@ impl Request {
         }
     }
 
+    fn accepts_datagrams(&self) -> bool {
+        self.datagrams_open && self.can_send && !self.fin_sent
+    }
+
+    // Only take an existing burst from an admitted association. Leave
+    // sparse traffic, pending control and closure to the normal poll.
+    pub fn take_queued_reply(&mut self) -> Option<Bytes> {
+        if !self.accepts_datagrams()
+            || self.app.datagrams.outbound.len() < READY_BURST
+            || self.reset
+            || !self.headers
+            || self.datagram_limit.is_none()
+            || self.peer_fin
+            || self.end_out
+            || !self.wire_out.is_empty()
+            || !self.app.outbound.is_empty()
+            || self.app.outbound.is_closed()
+            || !self.app.datagrams.enabled.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        self.app.datagrams.outbound.try_recv().ok()
+    }
+
     // Keep the closed and backpressure futures registered across select!
     // iterations. Recreating a pending reservation would lose its wakeup.
     pub fn poll_app(
@@ -92,7 +117,7 @@ impl Request {
                 return Poll::Ready(Action::Frame(frame));
             }
         }
-        if datagram_space && self.datagrams_open && self.can_send && !self.fin_sent {
+        if datagram_space && self.accepts_datagrams() {
             if let Poll::Ready(packet) = self.app.datagrams.outbound.poll_recv(cx) {
                 return Poll::Ready(Action::Datagram(packet));
             }
@@ -242,6 +267,38 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_burst_waits_for_admission_and_yields_to_control() {
+        let (app, transport) = h3_channel::channel();
+        let mut stream = Request::new(0, transport, true);
+        let enqueue = || {
+            app.datagrams
+                .outbound
+                .try_send(Bytes::from_static(b"reply"))
+                .unwrap()
+        };
+        for _ in 0..READY_BURST {
+            enqueue();
+        }
+        assert!(stream.take_queued_reply().is_none());
+        stream.headers = true;
+        stream.can_send = true;
+        assert!(stream.take_queued_reply().is_none());
+        app.datagrams.enable();
+        assert!(stream.take_queued_reply().is_none());
+        stream.datagram_limit = Some(1200);
+        stream.peer_fin = true;
+        assert!(stream.take_queued_reply().is_none());
+        stream.peer_fin = false;
+        assert_eq!(stream.take_queued_reply().unwrap().as_ref(), b"reply");
+        assert!(stream.take_queued_reply().is_none());
+        enqueue();
+        let close = Frame::new(maverick_core::FrameType::CloseFlow, 0, 1, Bytes::new());
+        app.outbound.try_send((close, true)).unwrap();
+        assert!(stream.take_queued_reply().is_none());
+        assert_eq!(stream.app.datagrams.outbound.len(), READY_BURST);
+    }
 
     #[test]
     fn full_datagram_queue_leaves_packets_in_place_and_control_live() {

@@ -64,9 +64,8 @@ See the [Chinese measurements and tradeoffs](TRANSPORT_1_6.zh-CN.md).
 The control for local version comparisons is the verified 1.5.0 Apple
 Silicon executable. The candidate used the release build settings. Keep
 the two runs on the same host. Compare medians within each workload.
-The final H2 client limits a continuous read turn to approximately
-128 KiB. The server retains 512 KiB. These are scheduling thresholds,
-not peer settings. Accepted TCP frames can be written together, up to
+Both H2 endpoints limit a continuous read turn to approximately
+192 KiB. This is a local scheduling threshold. Peer settings are unchanged. Accepted TCP frames can be written together, up to
 four without waiting for another frame. Compare short requests under
 load as well as large transfers.
 
@@ -261,7 +260,7 @@ replies. The receive scheduling work used 55 minutes 5 seconds on
 one clock, including development comparisons, builds, all variants,
 the combined load, the added case and cleanup.
 
-### Separate large TCP transfers from competing UDP on macOS
+### Separating large TCP transfers from competing UDP in #181
 
 The [second native review](https://github.com/ilhaformosa/maverick/actions/runs/50193114455)
 showed the value of measuring every client. On macOS two clients each
@@ -278,7 +277,7 @@ priority runs use 0, 10, 16 and 20 ms as the requested suspension.
 Actual scheduling can differ. This is a host scheduling experiment
 with isolated processes. It does not measure real packet transit time.
 
-The revised driver reuses the existing 96 KiB allowance, 24 KiB
+The #181 driver reuses the existing 96 KiB allowance, 24 KiB
 resume threshold and 12 ms maximum pause on macOS while native UDP
 shares a connection with other requests. The larger macOS budget for
 other traffic is 384 KiB, with a six-millisecond maximum pause. This
@@ -319,7 +318,7 @@ comparison still showed higher CPU per GiB for H3. See the
 [per-case measurements](TRANSPORT_1_6.zh-CN.md) for short-request
 regressions and scheduling sensitivity.
 
-### Combined acceptance with separate write budgets
+### Combined acceptance before merging #181
 
 The revised program used the same workload and recovery tests. Each
 row compares the first and last 150-second windows with complete
@@ -348,6 +347,141 @@ outages. Restart, expiry, resource release and 120-second idle
 reconnection checks passed. This verification took 53 minutes and
 59 seconds including preparation, all variants, the incomplete send
 window, corrections and comparisons, load, recovery and cleanup.
+
+### Scheduling for H2 requests alongside a busy file transfer
+
+Seven of the eight paired native H2 comparisons across the first two
+1.6.0 pull requests and main builds completed every short request
+during the load. In six of those seven the candidate had higher
+95th-percentile latency than the published 1.5.0.
+
+Compare three programs with the same fixture and rotate through all
+six orders. The control is 1.5.0. The earlier client and server used
+128 and 512 KiB read turns. The revised pair uses 192 KiB on each end.
+The threshold gives other work a turn when the transport keeps returning
+data. One read can cross the threshold. The HTTP/2 settings are unchanged.
+
+| Browser-compatible H2 | 1.5.0 | Earlier | Revised |
+|---|---:|---:|---:|
+| Median loaded short request p95, ms | 18.56 | 20.61 | 12.18 |
+| Concurrent duplex, Gbit/s | 20.58 | 23.68 | 24.51 |
+| Lower priority, groups completed within load | 4/4 | 0/4 | 4/4 |
+| 256 MiB download, Gbit/s | 18.36 | 19.97 | 20.39 |
+| 256 MiB upload, Gbit/s | 19.69 | 21.28 | 20.92 |
+| 256 MiB duplex, Gbit/s | 19.44 | 21.51 | 21.46 |
+| Uncapped CPU, seconds/GiB | 0.873 | 0.801 | 0.801 |
+| One 4 GiB download, Gbit/s | 17.99 | 19.74 | 20.16 |
+| File including sync, Gbit/s | 18.71 | 20.57 | 20.90 |
+
+Only the normal-priority short-request and simultaneous duplex
+figures use the six-order comparison. For the lower-priority case
+change just the two proxy processes. The revised 95th percentile was
+56.26 ms against 49.69 ms for 1.5.0. Exclude the earlier incomplete
+samples from latency comparisons. Keep them in the completion counts.
+
+The 256 MiB rows are medians of nine separate transfers per direction.
+Compute CPU per GiB over each of the three full uncapped matrices and
+take the median of their two-process totals. The file row uses nine
+transfers per program and includes destination sync. The single 4 GiB
+result was 39.8% of direct. In isolated 2 MiB transfers with 20 to
+200 ms of simulated round-trip delay, the revised budgets did not
+consistently improve throughput. The [Chinese report](TRANSPORT_1_6.zh-CN.md)
+also covers rustls, file variability and the limits of these tests.
+
+### Reply scheduling under contention on macOS
+
+The [first macOS attempt](https://github.com/ilhaformosa/maverick/actions/runs/50205671518/job/154837525560)
+for #181 stopped with a broken pipe on the first candidate client in
+the four-client fixed-volume H3 comparison. No TCP content or closure
+check failed in 56 additional local cases. The targeted
+[macOS retry](https://github.com/ilhaformosa/maverick/actions/runs/50205671518/job/154848580831)
+and the [Linux check](https://github.com/ilhaformosa/maverick/actions/runs/50205671518/job/154837525525)
+passed 450 historical checks each. The candidate received 8,000 of
+8,000 default UDP replies on each platform. The cause of the broken
+pipe remains unknown. Subsequent benchmark failures include the side,
+operation and starting byte offset when available.
+
+In additional lower-priority comparisons, the server sometimes waited
+hundreds of milliseconds to enqueue a reply. Compare the volumes sent,
+seen at the target, read by the server, sent through QUIC and received
+by the application. A queued response can still be outstanding when
+the test stops listening one second after its last UDP send.
+
+Compare with and without nine brief pauses of the isolated server
+process. Keep all four clients and the original 512 MiB transfer.
+For each of seven settings, use two runs each with zero, 22 and 36 ms
+requested pauses and vary the order. In these heavily constrained runs,
+the previous configuration delivered 2,493 of 6,000 replies. The
+combined change delivered 5,980. All 20 missing requests failed to
+reach the target. The median of the maximum reply waits fell from
+563.59 to 5.05 ms. The median short TCP request p95 increased from
+about 1,572 to 1,675 ms.
+
+Without experimental settings the new program delivered 8,000 of
+8,000, compared with 7,894 on #181. Two runs used ordinary priority
+and six used lower priority. Median TCP p95 went from 193.25 to
+134.87 ms. The worst group went from about 470 to 660 ms. See the
+[full comparison](TRANSPORT_1_6.zh-CN.md) for the differing operating
+conditions, the partial results and outstanding limitations.
+
+### Path size changes during discovery
+
+The [next main check](https://github.com/ilhaformosa/maverick/actions/runs/50211324659/job/154856397683)
+ended a 512 KiB TCP transfer early after the path limit changed from
+8,192 to 1,350 bytes. This revision did not qualify for release. Fifteen
+local attempts with the original four scenarios completed. A separate
+controlled comparison reproduced truncation in seven of nine cases by
+changing when the smaller limit took effect.
+
+The [regression case](../crates/maverick-cli/tests/support/delayed_path.rs)
+starts with a 5,000-byte limit, passes the first packet larger than
+1,350 bytes and then lowers the ceiling to 1,350. This isolates the
+interval before discovery completes. The older debug program stopped
+at 98,304 of 524,288 bytes. A release build of that revision completed
+with 352 rejected oversized packets. The revised release build completed
+with 86. The relay rejects exploratory probes as well as oversized data.
+
+After two probe timeouts without ACK progress during an unfinished
+search with an intermediate size above 1,200 bytes, the driver uses
+minimum-sized sends to drain data and makes room for further probes.
+An early version triggered on the first timeout and failed the native
+UDP capacity and first-datagram checks. Both pass with the revised
+condition. The release-mode program passed all nine shrink scenarios,
+eight larger transfers with 8 MiB each way and four continuing traffic
+checks. On each of the three paths that still allowed 1,350 bytes,
+the same connection later carried packets larger than 1,200 bytes in
+both directions. The 1,200-byte path did not. No timeout was extended.
+
+### Integrated run after the path repair
+
+We stopped testing the earlier revision when the main check exposed
+the path failure. We kept the original start time and repeated the
+affected checks on the repaired program. All four product variants,
+the path checks, the integrated workload and cleanup took 55 minutes 34 seconds.
+A local copy of the load script used 60 seconds per mixed mode instead
+of 180 to fit the remaining time. The repository default is unchanged.
+The 16-stream tests kept their full length, including four new short
+requests per second.
+
+| Mode | Load seconds | CPU ms/MiB | First to last 150 s, change | Peak RSS MiB | UDP returned |
+|---|---:|---:|---:|---:|---:|
+| H3 | 720 | 10.30 | 14.9% | 43.50 | 60,000 / 60,000 |
+| Automatic | 600 | 10.26 | 8.7% | 44.36 | 60,000 / 60,000 |
+| H2 | 360 | 6.26 | 8.6% | 39.09 | 60,000 / 60,000 |
+
+Use both proxy processes from baseline to drain for CPU and concurrent
+samples for the memory peak. In the last 162 seconds sampled separately
+during H3, system time accounted for about 1.74 of the 2.00 ms/MiB
+increase between the first and last thirds of that interval. The
+instruction count rose about 2.7%. These counters cannot identify
+the specific kernel activity or isolate a version effect. Compare the
+same packaged programs in alternating order before drawing conclusions.
+
+Automatic used H3 for all admitted TCP flows. No measured queue overflow
+occurred in the ordinary runs. All three rounds of recovery passed,
+including server restart and client suspension. The three modes also
+reconnected after two idle minutes. See the [full measurements](TRANSPORT_1_6.zh-CN.md)
+for earlier results, mixed workload counts and limits.
 
 ## Transport efficiency in 1.5.0
 

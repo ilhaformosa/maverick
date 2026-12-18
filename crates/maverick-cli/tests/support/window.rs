@@ -166,23 +166,29 @@ async fn numbered(
             }
         }
     }
-    ensure!(!rtt.is_empty());
-    rtt.sort_unstable();
+    let at_target = received.iter().filter(|v| **v).count();
     let overlapped = sent.iter().filter(|t| **t < start + LOAD).count();
     let max_gap_us = sent
         .windows(2)
         .map(|p| (p[1] - p[0]).as_micros())
         .max()
         .unwrap_or(0);
+    // If the sender misses the window entirely there may be no RTT samples.
+    // Report both counts before rejecting either kind of incomplete trial.
     ensure!(
-        overlapped == MESSAGES,
-        "incomplete pressure window for source {source}: {overlapped}/{MESSAGES} sent, max gap {max_gap_us} us"
+        overlapped == MESSAGES && !rtt.is_empty(),
+        "incomplete pressure window for source {source}: {overlapped}/{MESSAGES} sent in time, \
+         {at_target} at target, {} replies, first send {} us after start, max gap {max_gap_us} us, elapsed {} ms",
+        rtt.len(),
+        sent[0].duration_since(start).as_micros(),
+        start.elapsed().as_millis(),
     );
+    rtt.sort_unstable();
     if catch_up {
         ensure!(max_gap_us >= 150_000, "sender pause missing");
     }
     Ok(
-        json!({"sizes":sizes,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":received.iter().filter(|v|**v).count(),"replies":rtt.len(),
+        json!({"sizes":sizes,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":rtt.len(),
         "unanswered_by_size":missing,"missing_up_by_size":missed_upload,"p95_us":rtt[(rtt.len()*95).div_ceil(100)-1],
         "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>100_000).count()}),
     )

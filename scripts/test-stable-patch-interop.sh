@@ -91,6 +91,30 @@ test_baseline() {
       --test h3_product -- bulk::installed:: --ignored --test-threads=1 --nocapture |
       tee "$scratch/installed"
     grep -Fq 'test result: ok. 2 passed; 0 failed;' "$scratch/installed"
+    # Package compatibility can pass even when a pressure trial loses replies.
+    # Reuse the recorded trials. The fixed transfer sends UDP from one client.
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+      {
+        printf '\n### H3 native UDP under load (default workers)\n\n'
+        echo '| Program | Load | TCP clients | Sent | At target | App replies | Client handoff drops |'
+        echo '|---|---|---:|---:|---:|---:|---:|'
+        jq -enRr '
+          def total: if all(.[]; type == "number") then add else null end;
+          inputs | capture("native_(?<load>pressure|window|catchup) (?<data>[{].*[}])$")
+          | .load as $load | .data | fromjson | select(.workers == [null, null])
+          | (.sent_target_reply // [([.samples[].udp.sent_in_window] | total),
+              ([.samples[].udp.at_target] | total), ([.samples[].udp.replies] | total)]) as $counts
+          | (if .samples then [.samples[].client.quic.inbound_datagram_drops] | total
+             else .primary_datagrams.inbound_datagram_drops end) as $drops
+          | (if .candidate then "Candidate" else "Baseline" end) as $program
+          | ({pressure:"Fixed bytes", window:"Fixed time", catchup:"Sender pause"}[$load]) as $mode
+          | ([.clients] + $counts + [$drops] | map(if type == "number" then tostring else "n/a" end))
+          | if $counts[0] != $counts[2] then .[3] = ("**" + .[3] + "**") else . end
+          | "| " + (([$program, $mode] + .) | join(" | ")) + " |"
+        ' "$scratch/installed"
+        echo
+      } >>"$GITHUB_STEP_SUMMARY"
+    fi
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test config_handoff portable_profile::starter_settings_match_full_templates -- --exact --ignored |

@@ -6,8 +6,6 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-## Maverick 1.6.0
-
 **Temporary validation limit, effective 2026-12-12.** Routine endurance
 work has one hour in total. Every verification task must finish within
 one hour, including all its stages, repeated attempts and cleanup.
@@ -16,6 +14,32 @@ the clock by splitting or restarting tasks. This remains in force until
 the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
+
+## Maverick 1.6.1 qualification
+
+The [1.6.1 candidate](docs/releases/v1.6.1.md) addresses the
+[1.6.0 post-release client losses](docs/LOCAL_VALIDATION.md#160-download-and-restore-drill).
+After a pause, a reader can get up to 192 native UDP replies per request
+before its queue fills. This changes only the client application handoff
+on first and reused H3 requests. The server, SDK send queues, QUIC
+queues, authentication and carrier policy retain their previous limits
+and behavior. A full client reply queue can hold 225 KiB of payload
+instead of 75 KiB. Native delivery is still best effort.
+
+The [SDK regression test](crates/maverick-sdk/tests/connector.rs)
+holds replies for one target while another continues on the same
+connection. The 1.6.0 control stalled after 64 deferred replies. Both
+targets completed 160 deferred and 160 immediate replies each with
+the change. See the [measurements](docs/TRANSPORT_1_6.zh-CN.md#udp-replies).
+Local checks delivered all 540,000 ordinary UDP replies. H2 averaged
+5.86 ms/MiB. H3 and automatic remained above their low-rate targets at
+9.66 and 10.71. The [1.6.0 pin run](docs/LOCAL_VALIDATION.md#interpreting-failed-shared-runner-comparisons)
+failed two rotation checks on Linux and a timed UDP control on macOS.
+The new test diagnostics retain both deadlines. Use the published
+1.6.0 files until a verified stable update is available.
+The one-hour cumulative verification limit remains in force.
+
+## Maverick 1.6.0
 
 [Maverick 1.6.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.0)
 was published as Stable and Latest from `6790307`. The first

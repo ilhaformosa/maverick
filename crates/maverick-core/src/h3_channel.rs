@@ -110,10 +110,20 @@ pub struct TransportChannel {
 }
 
 pub fn channel() -> (FrameChannel, TransportChannel) {
+    with_inbound_capacity(DATAGRAM_QUEUE)
+}
+
+/// A recovering client can receive the replies to an entire local burst
+/// before its application runs. Keep the extra room on the reply side.
+pub fn client_channel() -> (FrameChannel, TransportChannel) {
+    with_inbound_capacity(crate::frame::NATIVE_UDP_BURST)
+}
+
+fn with_inbound_capacity(slots: usize) -> (FrameChannel, TransportChannel) {
     let (send, outbound) = mpsc::channel(1);
     let (inbound, recv) = mpsc::channel(1);
     let (dgram_send, dgram_outbound) = mpsc::channel(DATAGRAM_QUEUE);
-    let (dgram_inbound, dgram_recv) = mpsc::channel(DATAGRAM_QUEUE);
+    let (dgram_inbound, dgram_recv) = mpsc::channel(slots);
     let (available_tx, available_rx) = watch::channel(None);
     let enabled = Arc::new(AtomicBool::new(false));
     (
@@ -194,6 +204,30 @@ pub async fn read_frame(
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn only_client_replies_get_burst_capacity() {
+        let (server, incoming) = channel();
+        let (mut client, replies) = client_channel();
+        assert_eq!(server.datagrams.outbound.capacity(), DATAGRAM_QUEUE);
+        assert_eq!(incoming.datagrams.inbound.capacity(), DATAGRAM_QUEUE);
+        assert_eq!(client.datagrams.outbound.capacity(), DATAGRAM_QUEUE);
+        for id in 0..192u8 {
+            replies
+                .datagrams
+                .inbound
+                .try_send(Bytes::from(vec![id]))
+                .unwrap();
+        }
+        assert!(matches!(
+            replies.datagrams.inbound.try_send(Bytes::new()),
+            Err(mpsc::error::TrySendError::Full(_))
+        ));
+        for id in 0..192u8 {
+            assert_eq!(client.datagrams.inbound.try_recv().unwrap().as_ref(), &[id]);
+        }
+        assert_eq!(replies.datagrams.inbound.capacity(), 192);
+    }
 
     #[tokio::test]
     async fn busy_reads_keep_order_and_respect_small_limits() -> std::io::Result<()> {

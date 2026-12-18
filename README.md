@@ -30,7 +30,8 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 
 | Source | What you can rely on |
 |---|---|
-| `v1.6.0` | Follow [START_HERE.txt](docs/STABLE_START_HERE.txt) and keep your previous private YAML for rollback. |
+| `v1.6.1` | See the [client UDP fix](docs/releases/v1.6.1.md) and [START_HERE.txt](docs/STABLE_START_HERE.txt). Keep your previous private YAML for rollback. |
+| `v1.6.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.0.txt) and [release notes](docs/releases/v1.6.0.md). |
 | `v1.5.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.5.0.txt) and [1.5.0 release notes](docs/releases/v1.5.0.md). |
 | `v1.4.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.4.0.txt) and [1.4.0 release notes](docs/releases/v1.4.0.md). |
 | `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |

@@ -154,7 +154,11 @@ pub type RunningEndpoint = (oneshot::Sender<()>, JoinHandle<Result<()>>);
 
 pub fn spawn_established(endpoint: EstablishedEndpoint) -> Result<(FrameChannel, RunningEndpoint)> {
     let io = PacketIo::direct(endpoint.socket, endpoint.peer)?;
-    let (channel, app) = h3_channel::channel();
+    let (channel, app) = if endpoint.server {
+        h3_channel::channel()
+    } else {
+        h3_channel::client_channel()
+    };
     let (stop, stopped) = oneshot::channel();
     let driver = Driver {
         conn: endpoint.conn,
@@ -252,7 +256,7 @@ pub async fn connect_observed(
     let stop = Arc::new(tokio::sync::Notify::new());
     let (role, requester) = Role::client(&conn, server_name, binding, stop.clone());
     ensure!(stream == 0, "unexpected first H3 stream");
-    let (channel, app) = h3_channel::channel();
+    let (channel, app) = h3_channel::client_channel();
     tokio::spawn(
         Driver {
             conn,

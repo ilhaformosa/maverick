@@ -148,7 +148,7 @@ pack_payload() {
 # Keep fixture expectations independent of the production classifier.
 fixture_has_full_profile() {
   case "$1" in
-    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.0) return 0 ;;
+    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[01]) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -274,9 +274,9 @@ make_payload() {
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.2.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.3.3 ]]; then
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.3.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 ]]; then
+  elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.0 ]]; then
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.$version.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.6.0 ]]; then
+  elif [[ "$version" == 1.6.1 ]]; then
     cp "$repo_root/docs/STABLE_START_HERE.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.4.0-beta.1 ]]; then
     cp "$repo_root/docs/releases/v1.4.0-beta.1-START_HERE.txt" "$root/START_HERE.txt"
@@ -1064,7 +1064,10 @@ publication_case 1.5.1 "$TEST_REVISION" denied
 publication_case 1.6.0 '' denied
 publication_case 1.6.0 2222222222222222222222222222222222222222 denied
 publication_case 1.6.0 "$TEST_REVISION" stable
-publication_case 1.6.1 "$TEST_REVISION" denied
+publication_case 1.6.1 '' denied
+publication_case 1.6.1 2222222222222222222222222222222222222222 denied
+publication_case 1.6.1 "$TEST_REVISION" stable
+publication_case 1.6.2 "$TEST_REVISION" denied
 publication_case 1.4.1 "$TEST_REVISION" denied
 publication_case 1.2.9 "$TEST_REVISION" denied
 publication_case 1.2.0+build "$TEST_REVISION" denied
@@ -1249,7 +1252,7 @@ expect_artifact_pass positive-native "$current_archive" "$current_target" native
 
 for supported_version in \
   "$TEST_BETA_ONE_VERSION" "$TEST_BETA_MULTIDIGIT_VERSION" \
-  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0"; do
+  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1"; do
   supported_binary="$test_root/native-maverick-$supported_version"
   compile_fixture_binary "$supported_binary" 0 "" "$supported_version"
   new_artifact_case "supported-$supported_version" "$supported_binary" \
@@ -1262,7 +1265,7 @@ for supported_version in \
   fi
 done
 
-for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0; do
+for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0 1.6.1; do
   for full_candidate_mode in 7 8 9; do
     full_candidate_label="full-candidate-$full_candidate_version-$full_candidate_mode"
     full_candidate_binary="$test_root/$full_candidate_label"
@@ -1825,7 +1828,7 @@ expect_tag_pass annotated-rc-main "$tag_repo" "v$TEST_RC_VERSION" \
   "$second_commit" "$TEST_RC_VERSION" main
 
 for release_version in \
-  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0"; do
+  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1"; do
   git -C "$tag_repo" tag -a "v$release_version" \
     -m "annotated multi-digit fixture" "$second_commit"
   expect_tag_pass "annotated-$release_version" "$tag_repo" \

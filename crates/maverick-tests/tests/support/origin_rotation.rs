@@ -169,6 +169,7 @@ async fn private_ml_dsa_origin_migration_and_rollback() -> Result<()> {
 }
 
 async fn rotation(migrate: bool) -> Result<()> {
+    let mut phase = "setting up the original origin";
     let drill = async {
         let dir = tempfile::tempdir()?;
         let web = dir.path().join("public");
@@ -261,26 +262,31 @@ async fn rotation(migrate: bool) -> Result<()> {
         }
         let tcp = TcpListener::bind(loopback).await?;
         let udp = UdpSocket::bind(loopback).await?;
+        phase = "original pair";
         exercise(client.path(), cert.path(), &tcp, &udp, true)
             .await
-            .context("original pair")?;
+            .context(phase)?;
+        phase = "installing the replacement";
         origin.shutdown().await?;
         fs::write(ca_file.path(), &overlap_ca)?;
         replacement.install(cert.path(), key.path())?;
         let load_server =
             || -> Result<ServerConfig> { parse_server(&fs::read_to_string(server_file.path())?) };
         origin = maverick_server::start_server(load_server()?).await?;
+        phase = "old pin against replacement";
         exercise(client.path(), cert.path(), &tcp, &udp, false)
             .await
-            .context("old pin against replacement")?;
+            .context(phase)?;
         ensure!(original_client.matches(&original.pin).count() == 1);
         fs::write(
             client.path(),
             original_client.replacen(&original.pin, &replacement.pin, 1),
         )?;
+        phase = "replacement pair";
         exercise(client.path(), cert.path(), &tcp, &udp, true)
             .await
-            .context("replacement pair")?;
+            .context(phase)?;
+        phase = "restoring the original origin";
         origin.shutdown().await?;
         fs::copy(cert_backup.path(), cert.path())?;
         fs::copy(key_backup.path(), key.path())?;
@@ -291,9 +297,10 @@ async fn rotation(migrate: bool) -> Result<()> {
             "original certificate/key bytes were not restored"
         );
         origin = maverick_server::start_server(load_server()?).await?;
+        phase = "replacement pin against restored origin";
         exercise(client.path(), cert.path(), &tcp, &udp, false)
             .await
-            .context("replacement pin against restored origin")?;
+            .context(phase)?;
         fs::write(ca_file.path(), &original_ca)?;
         fs::copy(client_backup.path(), client.path())?;
         ensure!(
@@ -301,13 +308,15 @@ async fn rotation(migrate: bool) -> Result<()> {
                 && fs::read_to_string(server_file.path())? == server_yaml,
             "original config bytes were not restored"
         );
+        phase = "restored pair";
         exercise(client.path(), cert.path(), &tcp, &udp, true)
             .await
-            .context("restored pair")?;
+            .context(phase)?;
+        phase = "final shutdown";
         drop(relay);
         origin.shutdown().await
     };
     timeout(DEADLINE, drill)
         .await
-        .context("protected origin rotation drill timed out")?
+        .with_context(|| format!("protected origin rotation drill timed out during {phase}"))?
 }

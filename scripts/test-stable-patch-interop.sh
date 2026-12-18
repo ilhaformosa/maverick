@@ -27,7 +27,7 @@ baselines=(
   "1.3.1 72caf06e70b64067d711a393892d5822c31bf3f4 886f5429c87f9f2a79b516a0c5a4e413b6e879bc590e0b042266f547fd832783 db23543dddad9117d51eb7e5d815becbf3b1c3db4f54ece5ef6a18c87535f609"
 )
 # Use the same pins as the offline download check for recent releases.
-for release in 1.3.2 1.3.3 1.4.0 1.5.0 1.6.0; do
+for release in 1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1; do
   manifest="$script_dir/../docs/releases/v$release.manifest"
   revision="$(awk '$1 == "commit" {print $2}' "$manifest")"
   mac_sha="$(awk -v version="$release" '$2 == "maverick-" version "-pilot-aarch64-apple-darwin.tar.gz" {print $1}' "$manifest")"
@@ -74,9 +74,10 @@ test_baseline() {
       --test config_handoff "$migration" -- --exact --ignored | tee "$scratch/migration"
     grep -Fxq "test $migration ... ok" "$scratch/migration"
   fi
-  # Reuse verified downloads for the last single-stream peer, the first
-  # multiplexed peer and the previous stable release in the H3 drill.
-  if [[ "$baseline_version" == 1.3.3 || "$baseline_version" == 1.4.0 || "$baseline_version" == 1.5.0 ]]; then
+  # Reuse the last single-stream peer and earlier multiplexed releases
+  # for bidirectional H3. The latest peer also runs the native profiles.
+  if [[ "$baseline_version" == 1.3.3 || "$baseline_version" == 1.4.0 ||
+        "$baseline_version" == 1.5.0 || "$baseline_version" == 1.6.0 ]]; then
     local legacy=bulk::installed::h3_in_both_directions
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test h3_product "$legacy" -- --exact --ignored | tee "$scratch/legacy"

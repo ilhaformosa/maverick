@@ -15,9 +15,20 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.6.1 qualification
+## Maverick 1.6.1
 
-The [1.6.1 candidate](docs/releases/v1.6.1.md) addresses both the
+[Maverick 1.6.1](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.1)
+is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50288013533)
+for `0e30171` passed 480 compatibility, upgrade and restore cases
+per platform against 16 releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50299517493)
+audited four locks against RustSec `d1dd20e`. Both platforms retained
+the third-party components and dependency relationships from 1.6.0.
+All six downloads matched the qualified files byte for byte. The
+single-commit approval has been retired. Use the [unsigned manifest](docs/releases/v1.6.1.manifest)
+with the [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
+Subsequent checks include 17 baselines and 510 cases per platform.
+
+The [patch](docs/releases/v1.6.1.md) addresses both the
 [client reply loss](docs/LOCAL_VALIDATION.md#160-download-and-restore-drill)
 and a [server upload loss](docs/LOCAL_VALIDATION.md#server-upload-delivery).
 Both H3 endpoints can hold one burst of 192 native datagrams per
@@ -35,27 +46,21 @@ With [both fixes](docs/LOCAL_VALIDATION.md#combined-check-after-both-handoff-cha
 all 540,000 ordinary UDP replies arrived. Low-rate CPU was 5.728
 ms/MiB for H2, 10.052 for H3 and 10.055 for automatic.
 
+The [release comparison](docs/TRANSPORT_1_6.zh-CN.md#stable-161)
+delivered all 30,000 native replies with 1.6.1 and 29,995 with 1.6.0.
+Some H3 transfers and low-rate CPU measurements regressed. See the
+[download drill](docs/LOCAL_VALIDATION.md#published-161-packages)
+and the per-workload results before choosing a transport.
+
 The [1.6.0 pin run](docs/LOCAL_VALIDATION.md#interpreting-failed-shared-runner-comparisons)
-failed two rotation checks on Linux and a timed UDP control on macOS.
-The new test diagnostics retain both deadlines.
-
-During [qualification](docs/LOCAL_VALIDATION.md#timing-the-four-client-comparison),
-the 1.6.0 macOS control failed again in the four-client timed test.
-The merged revision `d47f4ee` did not qualify. That pair now starts
-before the other heavy transfers. The test records the longest interval
-between checks of the pending results. [The next main run](docs/LOCAL_VALIDATION.md#timing-the-endpoints-and-cleanup)
-also failed on that control, with a 108 ms maximum interval. Revision
-`0ef7b52` did not qualify. The test now schedules the two endpoints
-independently and records cleanup times. The other program still runs
-when time permits. A failure on either side rejects the comparison.
-Use the published 1.6.0 files until a verified stable update is available.
-The one-hour cumulative verification limit remains in force.
-
-On [main after #187](docs/LOCAL_VALIDATION.md#four-client-test-senders),
-both timed programs passed on macOS. A fixed-volume transfer then ended
-early on the candidate. Revision `23f71c5` did not qualify. The macOS
-four-client test now bounds TCP buffering in the traffic generators
-for both programs. Load, concurrency and failure criteria remain intact.
+had Linux rotation timeouts and a macOS pressure failure. Subsequent
+macOS [timed comparisons](docs/LOCAL_VALIDATION.md#timing-the-four-client-comparison)
+of the control and a [fixed-volume candidate transfer](docs/LOCAL_VALIDATION.md#four-client-test-senders)
+also stopped early. Revisions `d47f4ee`, `0ef7b52` and `23f71c5` did
+not qualify. The tests now separate endpoint and cleanup timing and
+bound memory in the macOS test writers. Both programs must complete
+with all deadlines and content checks intact. The original cause of
+the interruptions remains uncertain.
 
 ## Maverick 1.6.0
 
@@ -70,7 +75,7 @@ the third-party components and dependency relationships in 1.5.0.
 The one-commit approval was retired. Use the
 [unsigned manifest](docs/releases/v1.6.0.manifest) with the
 [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
-Subsequent checks cover 16 baselines and 480 cases per platform.
+This brought the matrix to 16 baselines and 480 cases per platform.
 
 The [transport report](docs/TRANSPORT_1_6.zh-CN.md) and
 [validation record](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)

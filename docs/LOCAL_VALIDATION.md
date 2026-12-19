@@ -259,6 +259,32 @@ onto all long-running sessions. H3 short-request p95 rose in 16 of
 24 pairs under the fixed-volume single-client load. Keep the timed
 and fixed-volume measurements separate.
 
+### First 1.7.0 native comparison
+
+The [macOS job](https://github.com/ilhaformosa/maverick/actions/runs/50426510605/job/155589377078)
+failed in the unpaused 16-target window for both executables. The
+first failing source sent all 1,000 requests on time and its target
+got none. Waiting for client exit took a further 28 to 60 seconds.
+The cause on that host is unknown. The [memory comparison](TRANSPORT_1_7.zh-CN.md#限制测试发流端占用)
+found that system-wide network buffer use increased substantially
+when the test expanded from four to sixteen writers per direction.
+
+The macOS generator now divides the same 1 MiB send-buffer budget per
+direction across the test writers. With 16 pairs each writer requests
+64 KiB. Keep the original deadlines, traffic and receipt checks. This
+does not set a transfer rate or change a proxy socket. On failure, look
+for the server's H3 counters before cleanup. The revised local comparison
+received 174,982 of 176,000 shared replies with 1.6.2 and all 176,000
+with the candidate. Intentionally stalling the generator for 2.72 seconds
+still failed the timing check.
+
+The [Linux job](https://github.com/ilhaformosa/maverick/actions/runs/50426510605/job/155589377066)
+passed the historical cases. In the shared test with server interruptions,
+1,334 of 128,000 replies were missing with the first candidate. Review
+both the per-socket counters and the server's packet queue. See the
+[scheduler comparison](TRANSPORT_1_7.zh-CN.md#linux-多路发送与确认)
+and [current feedback policy](NATIVE_UDP_AND_SELECTION.md).
+
 ## macOS H3 uploads in 1.6.2
 
 The [macOS run after pinning 1.6.1](https://github.com/ilhaformosa/maverick/actions/runs/50307676444/job/155177691910)

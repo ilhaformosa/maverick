@@ -25,6 +25,8 @@ Both macOS endpoints limit large writes during a sudden increase in
 latency alongside recent native UDP. The macOS IPv4 H3 server can use
 [a second UDP socket](docs/NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
 on the original port, with temporary reuse during startup.
+Linux H3 endpoints also check for progress within a shared transfer
+and can defer new datagram batches while acknowledgments are stalled.
 See the [measurements and limits](docs/TRANSPORT_1_7.zh-CN.md) and
 [experimental adapter migration](docs/INTEGRATION.md#low-level-h3-adapters).
 Automatic selection, the wire protocol and the supported SDK calls

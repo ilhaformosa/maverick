@@ -416,14 +416,14 @@ async fn compare_shared_uploads() -> Result<()> {
     .await?
 }
 
-async fn pressure_pair(socks: SocketAddr, clients: usize) -> Result<(TcpStream, TcpStream)> {
+async fn pressure_pair(socks: SocketAddr, pairs: usize) -> Result<(TcpStream, TcpStream)> {
     let pair = socks_pair(socks).await?;
-    if cfg!(target_os = "macos") && clients > 1 {
-        // Eight loopback writers can grow their send buffers to several
-        // MiB each. Bound only the test producers to four blocks apiece.
-        // Both programs still send continuously with no rate limit.
+    if cfg!(target_os = "macos") && pairs > 1 {
+        // Share the original four-client budget (16 blocks per direction)
+        // across the test writers. Keep writing without a rate limit.
+        let send_bytes = 16 * BLOCK / pairs;
         for stream in [&pair.0, &pair.1] {
-            socket2::SockRef::from(stream).set_send_buffer_size(4 * BLOCK)?;
+            socket2::SockRef::from(stream).set_send_buffer_size(send_bytes)?;
         }
     }
     Ok(pair)
@@ -503,6 +503,14 @@ async fn pressure(
                 "pressure failure candidate={candidate} setup_ms={setup_ms} before_cleanup_ms={}",
                 started.elapsed().as_millis()
             );
+            // A single target with no replies ends the trial. Preserve
+            // aggregate delivery counts before tearing down the other flows.
+            if let Ok(state) = soak::metrics(p.metrics).await {
+                eprintln!(
+                    "pressure failure server counters {}",
+                    transport_metrics(&state)
+                );
+            }
             drop(controls);
             for (i, client) in extra.into_iter().enumerate() {
                 time_cleanup("client", i + 1, client);

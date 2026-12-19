@@ -377,6 +377,29 @@ impl NativeRecovery {
     }
 }
 
+// On very fast Linux paths, many native senders can fill the peer's
+// socket while it is stalled, even after bulk writers yield. Check for
+// ACK progress after one queue of sends, or resume at the deadline. The
+// existing per-request queues retain their own bounds and order.
+#[derive(Default)]
+struct DatagramFeedback {
+    acked: u64,
+    sent: usize,
+    deadline: Option<Instant>,
+}
+
+impl DatagramFeedback {
+    fn wait_until(&mut self, now: Instant, acked: u64, sent: usize) -> Option<Instant> {
+        if acked != self.acked || self.deadline.is_none_or(|at| now >= at) {
+            self.acked = acked;
+            self.sent = sent;
+            self.deadline = Some(now + NativeRecovery::INTERVAL);
+        }
+        self.deadline
+            .filter(|_| sent.saturating_sub(self.sent) >= h3_channel::DATAGRAM_QUEUE)
+    }
+}
+
 // The QUIC congestion window can grow past the peer's UDP socket capacity on
 // a low-latency path. Give incoming packets a turn after a few large writes.
 // This is a scheduling hint for bulk bodies only. Connection-wide ACKs also
@@ -390,6 +413,7 @@ pub(super) struct BulkBurst {
     short_burst: bool,
     competing: bool,
     macos_upload: bool,
+    linux_shared: bool,
 }
 
 impl BulkBurst {
@@ -419,25 +443,37 @@ impl BulkBurst {
         }
     }
 
-    // A wake after a deadline can still have a full upload outstanding.
-    // Give it one large write. Otherwise recheck ACKs once two ordinary
-    // bursts have accumulated in a turn shared by many ready streams.
-    fn check_shared_upload(&self, overdue: bool) -> bool {
-        self.macos_upload
-            && !self.paused
-            && self.until.is_some()
-            && (overdue || self.bytes >= 2 * self.limit())
+    fn keep_outstanding(&self) -> bool {
+        self.macos_upload || self.linux_shared
+    }
+
+    // On Linux the shared turn can otherwise admit a whole frame per
+    // writer before checking ACKs. Recheck at the current burst boundary.
+    // macOS uploads can use two ordinary bursts, or one overdue write.
+    fn recheck_feedback(&self, overdue: bool) -> bool {
+        if self.paused || self.until.is_none() || !self.keep_outstanding() {
+            return false;
+        }
+        let checkpoint = if self.macos_upload {
+            2 * self.limit()
+        } else if self.competing {
+            Self::SMALL_LIMIT
+        } else {
+            Self::LIMIT
+        };
+        overdue || self.bytes >= checkpoint
     }
 
     fn observe_requests(&mut self, streams: &[Request], shared_socket: bool) {
         // This is a scheduling hint. The datagram path independently checks
         // the admitted stream when sending and receiving.
-        self.competing = cfg!(target_os = "macos")
-            && (shared_socket
-                || (streams.len() > 1
-                    && streams
-                        .iter()
-                        .any(|s| s.app.datagrams.enabled.load(Ordering::Relaxed))));
+        self.linux_shared = cfg!(target_os = "linux") && streams.len() > 1;
+        self.competing = (cfg!(target_os = "macos") && shared_socket)
+            || (cfg!(any(target_os = "macos", target_os = "linux"))
+                && streams.len() > 1
+                && streams
+                    .iter()
+                    .any(|s| s.app.datagrams.enabled.load(Ordering::Relaxed)));
     }
 
     pub(super) fn permits(&self, len: usize) -> bool {
@@ -448,7 +484,7 @@ impl BulkBurst {
         if written < Self::LARGE {
             return;
         }
-        let still_full = self.macos_upload && self.bytes >= self.limit();
+        let still_full = self.keep_outstanding() && self.bytes >= self.limit();
         self.bytes += written as u64;
         if self.until.is_some() {
             return;
@@ -483,7 +519,9 @@ impl BulkBurst {
         // burst. Otherwise late ACKs could open another full upload burst
         // while several clients are filling the same server socket.
         let expired = self.until.is_none_or(|until| now >= until);
-        if min_rtt.is_none_or(|rtt| rtt > Self::FAST_FEEDBACK) || (expired && !self.macos_upload) {
+        if min_rtt.is_none_or(|rtt| rtt > Self::FAST_FEEDBACK)
+            || (expired && !self.keep_outstanding())
+        {
             self.bytes = 0;
         }
         // With small packets, one new body can generate a full receive
@@ -543,6 +581,7 @@ impl Driver {
             ..BulkBurst::default()
         };
         let mut recovery = NativeRecovery::default();
+        let mut datagram_feedback = DatagramFeedback::default();
         let mut shared_turns = 0;
         let mut prioritized = false;
         let mut validated = self.conn.pmtu().unwrap_or(1200);
@@ -627,10 +666,33 @@ impl Driver {
             burst.observe_requests(&streams, shared_socket);
             let mut resume = burst.begin_turn(&self.conn);
             let mut progress = false;
-            // When transfers share a socket or connection on macOS,
+            let mut allow_datagrams = true;
+            if burst.linux_shared && burst.competing && !closing {
+                let stats = self.conn.stats();
+                let hold = datagram_feedback.wait_until(
+                    Instant::now(),
+                    stats.acked_bytes,
+                    stats.dgram_sent,
+                );
+                if let Some(at) = hold.filter(|_| {
+                    self.conn.path_stats().any(|p| {
+                        p.active && p.min_rtt.is_some_and(|r| r <= BulkBurst::FAST_FEEDBACK)
+                    })
+                }) {
+                    allow_datagrams = false;
+                    burst.paused = true;
+                    resume = Some(resume.map_or(at, |current| current.min(at)));
+                }
+            }
+            // When transfers share a socket or connection,
             // service one queued reply burst before preparing more data.
             // The normal turn still handles ACKs, cancellation and input.
-            if server && burst.competing && !closing && !self.conn.is_dgram_send_queue_full() {
+            if allow_datagrams
+                && server
+                && burst.competing
+                && !closing
+                && !self.conn.is_dgram_send_queue_full()
+            {
                 for offset in 0..streams.len() {
                     let index = (cursor + offset) % streams.len();
                     let stream = &mut streams[index];
@@ -660,7 +722,7 @@ impl Driver {
             }
             let count = streams.len();
             let overdue = recovering
-                || (burst.macos_upload && resume.is_none() && burst.bytes >= burst.limit());
+                || (burst.keep_outstanding() && resume.is_none() && burst.bytes >= burst.limit());
             let mut kept = 0;
             let mut next = 0;
             streams.retain_mut(|stream| {
@@ -678,7 +740,7 @@ impl Driver {
                             && !burst.paused
                             && burst.until.is_some()
                             && burst.bytes >= BulkBurst::SMALL_LIMIT;
-                        if count > 1 && (burst.check_shared_upload(overdue) || short_turn) {
+                        if count > 1 && (burst.recheck_feedback(overdue) || short_turn) {
                             if overdue {
                                 burst.paused = true;
                                 resume = burst.until;
@@ -759,7 +821,7 @@ impl Driver {
             // A full QUIC datagram queue is temporary. Keep the next UDP
             // message at its source while still servicing stream events,
             // ACKs, cancellation and other requests.
-            let datagram_space = !self.conn.is_dgram_send_queue_full();
+            let datagram_space = allow_datagrams && !self.conn.is_dgram_send_queue_full();
             tokio::select! {
                 _ = &mut stop => break,
                 offer = self.role.next(), if can_open => {
@@ -795,6 +857,56 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_datagram_burst_waits_only_for_progress_or_its_original_deadline() {
+        let start = Instant::now();
+        let end = start + NativeRecovery::INTERVAL;
+        let mut feedback = DatagramFeedback::default();
+        let batch = h3_channel::DATAGRAM_QUEUE;
+        assert_eq!(feedback.wait_until(start, 10, 7), None);
+        assert_eq!(feedback.wait_until(start, 10, 7 + batch - 1), None);
+        assert_eq!(feedback.wait_until(start, 10, 7 + batch), Some(end));
+        let almost = end - Duration::from_micros(1);
+        assert_eq!(feedback.wait_until(almost, 10, 7 + batch + 3), Some(end));
+        assert_eq!(feedback.wait_until(end, 10, 7 + batch + 3), None);
+        assert_eq!(
+            feedback.wait_until(end, 10, 10 + 2 * batch),
+            Some(end + NativeRecovery::INTERVAL)
+        );
+        assert_eq!(feedback.wait_until(end, 11, 10 + 2 * batch), None);
+    }
+
+    #[test]
+    fn shared_linux_writers_check_both_directions_at_the_burst_boundary() {
+        let mut burst = BulkBurst {
+            linux_shared: true,
+            competing: true,
+            ..BulkBurst::default()
+        };
+        let block = 64 * 1024;
+        let fast = Some(Duration::from_micros(50));
+        burst.record(block, 8192);
+        assert!(!burst.recheck_feedback(false));
+        burst.record(block, 8192);
+        assert!(burst.recheck_feedback(false));
+        let due = burst.until.unwrap();
+        burst.update(0, fast, due - Duration::from_millis(1));
+        assert!(!burst.permits(block));
+        assert!(burst.permits(1024));
+        burst.update(0, fast, due);
+        assert!(burst.permits(block));
+        assert_eq!(burst.bytes, 2 * block as u64);
+        burst.record(block, 8192);
+        assert!(burst.recheck_feedback(false));
+        burst.update(3 * block as u64, fast, due);
+        assert_eq!(burst.bytes, 0);
+        assert!(burst.until.is_none());
+        burst.record(2 * block, 8192);
+        burst.update(3 * block as u64, Some(Duration::from_millis(5)), due);
+        assert!(burst.permits(block));
+        assert!(!burst.recheck_feedback(false));
+    }
 
     #[test]
     fn native_delay_never_extends_a_wait_and_releases_on_recovery() {
@@ -915,22 +1027,22 @@ mod tests {
         let rtt = Some(Duration::from_micros(75));
         for _ in 0..9 {
             burst.record(chunk, 8192);
-            assert!(!burst.check_shared_upload(false));
+            assert!(!burst.recheck_feedback(false));
         }
         burst.record(chunk, 8192);
-        assert!(burst.check_shared_upload(false));
+        assert!(burst.recheck_feedback(false));
         let until = burst.until.unwrap();
         burst.update(0, rtt, until - Duration::from_millis(1));
-        assert!(!burst.check_shared_upload(false));
+        assert!(!burst.recheck_feedback(false));
         assert!(!burst.permits(chunk));
         assert!(burst.permits(1024));
 
         // Expiry offers one large write, even when no ACK has arrived.
         burst.update(0, rtt, until);
         assert!(burst.permits(chunk));
-        assert!(!burst.check_shared_upload(true));
+        assert!(!burst.recheck_feedback(true));
         burst.record(chunk, 8192);
-        assert!(burst.check_shared_upload(true));
+        assert!(burst.recheck_feedback(true));
         burst.update(11 * chunk as u64, rtt, until);
         assert!(burst.permits(chunk));
         assert!(burst.until.is_none());
@@ -938,11 +1050,11 @@ mod tests {
         // The same backlog on a slower path must not impose a local cap.
         burst.record(10 * chunk, 8192);
         burst.update(11 * chunk as u64, Some(Duration::from_millis(2)), until);
-        assert!(!burst.check_shared_upload(false));
+        assert!(!burst.recheck_feedback(false));
         assert!(burst.permits(chunk));
         burst.macos_upload = false;
         burst.record(10 * chunk, 8192);
-        assert!(!burst.check_shared_upload(false));
+        assert!(!burst.recheck_feedback(false));
     }
 
     #[test]
@@ -978,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn native_udp_shares_a_short_turn_only_while_active_on_macos() {
+    fn native_udp_shares_a_short_turn_with_concurrent_requests() {
         let (_tcp, tcp) = h3_channel::channel();
         let (udp, transport) = h3_channel::channel();
         let mut streams = vec![
@@ -987,14 +1099,19 @@ mod tests {
         ];
         let mut burst = BulkBurst::default();
         burst.observe_requests(&streams, false);
+        assert_eq!(burst.linux_shared, cfg!(target_os = "linux"));
         assert!(!burst.competing);
         udp.datagrams.enable();
         burst.observe_requests(&streams, false);
         burst.record(BulkBurst::SMALL_LIMIT as usize, 8192);
-        assert_eq!(burst.until.is_some(), cfg!(target_os = "macos"));
+        assert_eq!(
+            burst.until.is_some(),
+            cfg!(any(target_os = "macos", target_os = "linux"))
+        );
         let deadline = burst.until;
         streams.pop();
         burst.observe_requests(&streams, false);
+        assert!(!burst.linux_shared);
         assert!(!burst.competing);
         assert_eq!(burst.until, deadline);
         if let Some(until) = deadline {

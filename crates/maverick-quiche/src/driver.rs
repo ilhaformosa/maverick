@@ -338,6 +338,45 @@ fn next_action(
     Poll::Pending
 }
 
+// A stalled receiver can have many large writes ready when it resumes.
+// Only restrict them during recent native UDP traffic on a previously
+// fast path. No per-packet sleep, retry or extra application queue.
+#[derive(Default)]
+struct NativeRecovery {
+    sent: usize,
+    active_until: Option<Instant>,
+    next_bulk: Option<Instant>,
+}
+
+impl NativeRecovery {
+    const INTERVAL: Duration = Duration::from_millis(18);
+
+    fn check(&mut self, conn: &crate::Transport, now: Instant) -> Option<Instant> {
+        let sent = conn.stats().dgram_sent;
+        if sent != self.sent || conn.dgram_send_queue_len() != 0 {
+            self.sent = sent;
+            self.active_until = Some(now + Self::INTERVAL);
+        }
+        let delayed = self.active_until.is_some_and(|until| now < until)
+            && conn.path_stats().any(|p| {
+                p.active
+                    && p.min_rtt.is_some_and(|rtt| rtt <= BulkBurst::FAST_FEEDBACK)
+                    && p.rtt > Duration::from_millis(9)
+            });
+        self.window(now, delayed)
+    }
+
+    // A deadline in the past permits one short turn now. Observing the
+    // same delay again cannot push a waiting writer's deadline forward.
+    fn window(&mut self, now: Instant, delayed: bool) -> Option<Instant> {
+        let next = self.next_bulk.unwrap_or(now);
+        if !delayed || next <= now {
+            self.next_bulk = Some(now + Self::INTERVAL);
+        }
+        delayed.then_some(next)
+    }
+}
+
 // The QUIC congestion window can grow past the peer's UDP socket capacity on
 // a low-latency path. Give incoming packets a turn after a few large writes.
 // This is a scheduling hint for bulk bodies only. Connection-wide ACKs also
@@ -380,6 +419,16 @@ impl BulkBurst {
         }
     }
 
+    // A wake after a deadline can still have a full upload outstanding.
+    // Give it one large write. Otherwise recheck ACKs once two ordinary
+    // bursts have accumulated in a turn shared by many ready streams.
+    fn check_shared_upload(&self, overdue: bool) -> bool {
+        self.macos_upload
+            && !self.paused
+            && self.until.is_some()
+            && (overdue || self.bytes >= 2 * self.limit())
+    }
+
     fn observe_requests(&mut self, streams: &[Request], shared_socket: bool) {
         // This is a scheduling hint. The datagram path independently checks
         // the admitted stream when sending and receiving.
@@ -419,6 +468,7 @@ impl BulkBurst {
     }
 
     fn begin_turn(&mut self, conn: &crate::Transport) -> Option<Instant> {
+        self.paused = false;
         self.until?;
         let acked = conn.stats().acked_bytes;
         let local_delay = conn.path_stats().find(|p| p.active).and_then(|p| p.min_rtt);
@@ -492,6 +542,7 @@ impl Driver {
             macos_upload: cfg!(target_os = "macos") && !server,
             ..BulkBurst::default()
         };
+        let mut recovery = NativeRecovery::default();
         let mut shared_turns = 0;
         let mut prioritized = false;
         let mut validated = self.conn.pmtu().unwrap_or(1200);
@@ -574,7 +625,7 @@ impl Driver {
                 tokio::task::yield_now().await;
             }
             burst.observe_requests(&streams, shared_socket);
-            let resume = burst.begin_turn(&self.conn);
+            let mut resume = burst.begin_turn(&self.conn);
             let mut progress = false;
             // When transfers share a socket or connection on macOS,
             // service one queued reply burst before preparing more data.
@@ -596,7 +647,22 @@ impl Driver {
                     }
                 }
             }
+            let mut recovering = false;
+            if burst.competing && !closing {
+                let now = Instant::now();
+                if let Some(at) = recovery.check(&self.conn, now) {
+                    recovering = true;
+                    if at > now && !burst.paused {
+                        burst.paused = true;
+                        resume = Some(at);
+                    }
+                }
+            }
             let count = streams.len();
+            let overdue = recovering
+                || (burst.macos_upload && resume.is_none() && burst.bytes >= burst.limit());
+            let mut kept = 0;
+            let mut next = 0;
             streams.retain_mut(|stream| {
                 if !stream.reset {
                     if let Ok(advanced) = stream.pump(
@@ -606,7 +672,24 @@ impl Driver {
                         &mut burst,
                     ) {
                         progress |= advanced;
-                        return (closing && advanced) || !stream.drained(&mut self.conn);
+                        let keep = (closing && advanced) || !stream.drained(&mut self.conn);
+                        kept += usize::from(keep);
+                        let short_turn = recovering
+                            && !burst.paused
+                            && burst.until.is_some()
+                            && burst.bytes >= BulkBurst::SMALL_LIMIT;
+                        if count > 1 && (burst.check_shared_upload(overdue) || short_turn) {
+                            if overdue {
+                                burst.paused = true;
+                                resume = burst.until;
+                            } else {
+                                resume = burst.begin_turn(&self.conn);
+                            }
+                            if burst.paused {
+                                next = kept;
+                            }
+                        }
+                        return keep;
                     }
                 }
                 // A reset, bad application frame or cancelled consumer affects
@@ -614,6 +697,12 @@ impl Driver {
                 reset(&mut self.conn, stream.id, CANCELLED);
                 false
             });
+            // The first blocked writer gets the next chance. Keep the
+            // application cursor on the same request across the rotation.
+            if next != 0 && next < streams.len() {
+                streams.rotate_left(next);
+                cursor = (cursor + streams.len() - next) % streams.len();
+            }
             if streams.len() != count {
                 self.role.active(streams.len());
             }
@@ -708,6 +797,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_delay_never_extends_a_wait_and_releases_on_recovery() {
+        let start = Instant::now();
+        let mut recovery = NativeRecovery::default();
+        assert_eq!(recovery.window(start, false), None);
+        let due = start + NativeRecovery::INTERVAL;
+        for ms in [1, 9, 17] {
+            assert_eq!(
+                recovery.window(start + Duration::from_millis(ms), true),
+                Some(due)
+            );
+        }
+        assert_eq!(recovery.window(due, true), Some(due));
+        assert_eq!(
+            recovery.window(due + Duration::from_millis(1), true),
+            Some(due + NativeRecovery::INTERVAL)
+        );
+        assert_eq!(recovery.window(due + Duration::from_millis(2), false), None);
+    }
+
+    #[test]
     fn small_packets_wait_for_a_useful_amount_of_feedback() {
         for size in [1200, 1280, 1350, 1452, 1500] {
             let mut burst = BulkBurst::default();
@@ -793,6 +902,47 @@ mod tests {
         burst.record(chunk as usize, 8192);
         assert!(!burst.short_burst);
         assert!(burst.until.is_none());
+    }
+
+    #[test]
+    fn concurrent_uploads_recheck_feedback_in_the_same_turn() {
+        let mut burst = BulkBurst {
+            macos_upload: true,
+            competing: true,
+            ..BulkBurst::default()
+        };
+        let chunk = 64 * 1024;
+        let rtt = Some(Duration::from_micros(75));
+        for _ in 0..9 {
+            burst.record(chunk, 8192);
+            assert!(!burst.check_shared_upload(false));
+        }
+        burst.record(chunk, 8192);
+        assert!(burst.check_shared_upload(false));
+        let until = burst.until.unwrap();
+        burst.update(0, rtt, until - Duration::from_millis(1));
+        assert!(!burst.check_shared_upload(false));
+        assert!(!burst.permits(chunk));
+        assert!(burst.permits(1024));
+
+        // Expiry offers one large write, even when no ACK has arrived.
+        burst.update(0, rtt, until);
+        assert!(burst.permits(chunk));
+        assert!(!burst.check_shared_upload(true));
+        burst.record(chunk, 8192);
+        assert!(burst.check_shared_upload(true));
+        burst.update(11 * chunk as u64, rtt, until);
+        assert!(burst.permits(chunk));
+        assert!(burst.until.is_none());
+
+        // The same backlog on a slower path must not impose a local cap.
+        burst.record(10 * chunk, 8192);
+        burst.update(11 * chunk as u64, Some(Duration::from_millis(2)), until);
+        assert!(!burst.check_shared_upload(false));
+        assert!(burst.permits(chunk));
+        burst.macos_upload = false;
+        burst.record(10 * chunk, 8192);
+        assert!(!burst.check_shared_upload(false));
     }
 
     #[test]

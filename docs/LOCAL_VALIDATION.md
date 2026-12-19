@@ -9,6 +9,8 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+For the 1.7.0 source see [listener and queue checks](#macos-h3-server-in-170)
+and the [workload comparisons](TRANSPORT_1_7.zh-CN.md).
 For 1.6.2 see [macOS H3 uploads](#macos-h3-uploads-in-162),
 [installed packages](#published-162-packages) and the
 [release measurements](TRANSPORT_1_6.zh-CN.md#stable-162).
@@ -95,6 +97,10 @@ spread the 16 streams over each period. Both accept `MAVERICK_PACED_KIB`
 of 4, 16, 64 or 128. They catch up only within the original time window.
 Compare actual bytes, late ticks, short requests, CPU time per delivered
 MiB and RSS. A missed write and a lost byte are different outcomes.
+For each CPU result the summary reports the two processes together
+(`cpu_`) and separately (`client_cpu_` and `server_cpu_`). The combined
+cost is computed for each trial before grouping. Adding the two separate
+medians can produce a different number.
 
 Each block runs ABBA or BAAB with both orders represented in every two
 blocks. To measure noise alone use the same file twice. Take the median
@@ -103,10 +109,24 @@ one block, then the median of the block changes. Inspect the individual
 changes too. The repeat gap is the larger reading divided by the smaller
 one, minus one. The summary flags a median gap over 3% for throughput or
 5% for CPU. These are review hints, never thresholds to suppress failures.
+Check `change_within_repeat_gap` before attributing a small change to code.
+Look for `block_drift` too. It compares the highest and lowest block
+centers of each executable against the same thresholds. The whole
+machine can slow down between blocks even with little variation inside
+a block. This flag calls for separate analysis of the paired changes.
+For paced comparisons, `worst_rate_error_pct` uses the least accurate
+individual trial and `rate_mismatch` flags more than 0.5% deviation from
+the planned volume. `short_flow_mismatch` flags trials that did not
+complete the intended four short requests per second. The generator
+stops launching batches at the deadline even if the final interval tick
+arrives with the stop timer. Compare like schedules and check timing
+separately.
 
 Keep the complete sample, including interruptions. Compare quiet and busy
 periods separately. Review thermal state, memory pressure, swap and disk
 activity on macOS or aggregate pressure stalls on Linux where available.
+Long trials repeat these observations about every 15 seconds. Input
+digests are checked after compilation and after the entire comparison.
 The one-second CPU and runnable-task samples are approximate, particularly
 for subsecond transfers. Processor placement and other workload activity
 remain outside the test's control. Do not rank a change smaller than normal
@@ -190,6 +210,54 @@ after verification. The Linux save took 30 seconds for about 2,059 MiB
 and the macOS save took 157 seconds for about 5,244 MiB. These are the
 costs of writing the new entries. Restoring, building the workspace
 and running the checks still take time even on an exact hit.
+
+## macOS H3 server in 1.7.0
+
+On macOS, both configured H3 and dual IPv4 servers can use the
+[same-port batch sender](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets).
+The application prepares at most one extra UDP socket. No network
+configuration change is needed. Check ordinary single-client load,
+four independent clients and the 16-target shared connection separately.
+Check server queue drops and application receipts separately too.
+
+The normal H3 checks include the following regressions on macOS.
+
+- `batch::peer::tests::same_port_remains_exclusive_and_routes_both_peers`
+  verifies both reuse flags after preparation. It checks conflicting binds,
+  alternates destinations, verifies source addresses and payloads through
+  both receive paths, retires the extra sender and rebinds after shutdown.
+- `bulk::exiting_peer_during_download_keeps_shared_listener_live`
+  reaps a second client after it receives 512 KiB of a continuous download.
+  The original client must still make a new bidirectional transfer and
+  reach server metrics. This reproduced a listener failure in the first
+  development implementation.
+- `selection::dual_server_both_carriers_share_user_limit_and_release_listeners`
+  exercises the linked server library. Rebuild the test executable when
+  that library changes. Selecting an installed CLI alone cannot update it.
+
+For the actual interruption windows and the two timing references, see
+[the installed comparison](#transport-efficiency-in-160). In the local
+release-configuration comparison the application received 158,764 of
+160,000 replies with 1.6.2 and all 160,000 with the 1.7.0 candidate.
+These runs leave at least 45 ms between server pauses. Shorter recovery
+intervals in the [overload study](TRANSPORT_1_7.zh-CN.md#7-udp-交付与过载边界)
+can still cause loss. Preserve both sets of observations.
+
+The full local checks and [combined acceptance](#combined-local-acceptance)
+took 2,928 seconds together. The client and server returned to the
+initial descriptor counts after idle on all three routes. Application
+receipts matched all 540,000 mixed UDP requests. The 720-second H3,
+600-second automatic and 360-second H2 runs used 10.30, 9.71 and 5.51
+CPU ms per delivered MiB. Costs rose within each run. The timing of the
+independent senders changed too.
+
+The separate [comparison with the 1.6.2 executable](TRANSPORT_1_7.zh-CN.md#10-量化目标的口径)
+took 3,401 seconds total. Across four synchronized blocks H3 saved
+12.27% CPU per MiB and H2 changed by −0.01%. With independent timers
+neither difference exceeded repeat variation. Do not project savings
+onto all long-running sessions. H3 short-request p95 rose in 16 of
+24 pairs under the fixed-volume single-client load. Keep the timed
+and fixed-volume measurements separate.
 
 ## macOS H3 uploads in 1.6.2
 
@@ -678,7 +746,8 @@ The control for local version comparisons is the verified 1.5.0 Apple
 Silicon executable. The candidate used the release build settings. Keep
 the two runs on the same host. Compare medians within each workload.
 Both H2 endpoints limit a continuous read turn to approximately
-192 KiB. This is a local scheduling threshold. Peer settings are unchanged. Accepted TCP frames can be written together, up to
+256 KiB in 1.7.0, up from 192 KiB. This is a local scheduling threshold.
+Peer settings are unchanged. Accepted TCP frames can be written together, up to
 four without waiting for another frame. Compare short requests under
 load as well as large transfers.
 
@@ -705,6 +774,22 @@ cargo test --locked --release -p maverick-cli --no-default-features \
   each client. A reply over 100 ms is counted separately. An unanswered
   request may have failed in either direction. Do not add missing uploads
   to unanswered requests.
+- `native_shared` uses 16 bidirectional transfers and 16 numbered UDP
+  exchanges to distinct targets through one H3 client. Check for one
+  outer connection and 111 reuses across warmup, load and short requests.
+  Sum application replies over the 16 samples. The primary transport
+  counters already cover all of them.
+- To reproduce the receiver interruption separately, use the same command
+  with `bulk::installed::compare_shared_uploads` in place of
+  `bulk::installed::compare_packages`. It runs both programs in both
+  orders without a pause, then with 10, 20, 40 and 60 ms requested pauses.
+  Both native gates also run this comparison against the latest verified
+  archive. It stops and resumes its own server process eight times per
+  interrupted window. Each resume gets at least 45 ms before
+  the next stop. Inspect `server_pauses_us` for measured signal intervals.
+  Compare delivery, late replies from both clocks and the slowest TCP
+  stream against the fastest one. A successful exit checks the workload
+  and integrity. Inspect missing or late replies separately.
 - Compare the H3 transport counters after the connection closes. Linux
   socket counters distinguish client SOCKS, client QUIC, server QUIC and
   target sockets while those sockets are open. Missing counters are unknown.
@@ -2045,6 +2130,11 @@ numeric loopback endpoints through the test client.
 After all groups pass, `summary.json` in the private output directory
 shows CPU time from baseline through drain divided by verified long-flow
 MiB. This includes the short requests, cancellation and recovery work.
+The summary also reports separate client and server CPU seconds and
+three interior intervals. Each interval uses the number of bytes that
+started at the generator between sample boundaries. Some may still be
+in transit. Use these approximate costs to investigate changes over
+time, and the full verified byte total for the overall result.
 Peak RSS is the largest sampled sum of both processes. Compare the write
 groups and late ticks with the time series in `load.log`. The mixed UDP
 counts come from the separate application test. No throughput target is

@@ -317,6 +317,21 @@ where
         }
     };
     let downstream = async {
+        if !policy.padding.is_enabled()
+            && policy.rate_limiter.is_none()
+            && !policy.cover_traffic.is_enabled()
+        {
+            h3_channel::forward_tcp(
+                &mut read,
+                &outbound,
+                flow_id,
+                max,
+                policy.idle_timeout,
+                || activity.mark(),
+            )
+            .await?;
+            return Ok(());
+        }
         // Fill native send batches on the download path without changing
         // the byte budget per paced or padded read.
         let chunk = if !policy.padding.is_enabled() && policy.rate_limiter.is_none() {
@@ -380,6 +395,7 @@ pub(super) async fn start(config: ServerConfig) -> Result<ServerHandle> {
     let server = Server::new(config.clone())?;
     let socket = tokio::net::UdpSocket::bind(config.listen).await?;
     let local_addr = socket.local_addr()?;
+    let socket = maverick_quiche::ServerSocket::prepare(socket)?;
     let metrics_listener = bind_metrics_listener(&config).await?;
     let metrics_addr = metrics_listener
         .as_ref()
@@ -432,6 +448,7 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
     let state = server_state(config)?;
     let (tcp, udp, local_addr) =
         bind_dual(state.config.listen, tokio::net::UdpSocket::bind).await?;
+    let udp = maverick_quiche::ServerSocket::prepare(udp)?;
     let metrics = bind_metrics_listener(&state.config).await?;
     let metrics_addr = metrics.as_ref().map(TcpListener::local_addr).transpose()?;
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
@@ -486,7 +503,7 @@ pub(super) async fn start_dual(config: ServerConfig) -> Result<ServerHandle> {
 }
 
 async fn serve_listener(
-    socket: tokio::net::UdpSocket,
+    socket: maverick_quiche::ServerSocket,
     tls: boring::ssl::SslContextBuilder,
     server: Server,
     metrics_listener: Option<TcpListener>,
@@ -921,7 +938,7 @@ mod tests {
         assert!(transport.datagrams.outbound.is_closed());
         assert!(transport.datagrams.inbound.is_closed());
         let (fin, ended) = transport.outbound.try_recv()?;
-        assert_eq!(fin.frame_type, FrameType::TcpFin);
+        assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
         assert!(ended);
         // The driver closes this receiver after sending the response FIN.
         // The target's read direction must still accept the client's upload.
@@ -1025,7 +1042,7 @@ mod tests {
                     .map_err(|_| anyhow::anyhow!("cannot queue test ClientHello"))?;
                 assert!(poll!(serving.as_mut()).is_pending());
                 let (hello, ended) = transport.outbound.try_recv()?;
-                assert_eq!(hello.frame_type, FrameType::ServerHello);
+                assert_eq!(hello.decode(65_536)?.frame_type, FrameType::ServerHello);
                 assert!(!ended);
 
                 let open = OpenTcpPayload::new(
@@ -1119,7 +1136,7 @@ mod tests {
             .recv()
             .await
             .context("missing target FIN")?;
-        assert_eq!(fin.frame_type, FrameType::TcpFin);
+        assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
         assert!(ended);
         assert!(transport.outbound.recv().await.is_none());
         assert!(transport.inbound.is_closed());

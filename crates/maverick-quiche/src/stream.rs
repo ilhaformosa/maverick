@@ -26,10 +26,11 @@ pub(super) struct Request {
     end_out: bool,
     fin_sent: bool,
     datagrams_open: bool,
+    large_tcp: bool,
 }
 
 pub(super) enum Action {
-    Frame(Option<(Frame, bool)>),
+    Frame(Option<(h3_channel::WireFrame, bool)>),
     Datagram(Option<Bytes>),
     Delivered,
     ReceiverClosed,
@@ -57,6 +58,7 @@ impl Request {
             end_out: false,
             fin_sent: false,
             datagrams_open: true,
+            large_tcp: false,
         }
     }
 
@@ -128,7 +130,7 @@ impl Request {
     pub fn action(&mut self, action: Action, server: bool, max: usize) -> Result<Option<Bytes>> {
         match action {
             Action::Frame(Some((frame, end))) => {
-                self.wire_out = frame.encode(max)?;
+                self.wire_out = frame.into_bytes(max)?;
                 self.end_out = end;
             }
             Action::Frame(None) => self.reset = true,
@@ -155,6 +157,9 @@ impl Request {
 
     fn deliver(&mut self, frame: Option<Frame>) {
         self.eof_delivered = frame.is_none();
+        self.large_tcp = frame.as_ref().is_some_and(|f| {
+            f.frame_type == maverick_core::FrameType::TcpData && f.payload.len() >= 16 * 1024
+        });
         match self.app.inbound.try_send(Ok(frame)) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Closed(_)) => self.eof_delivered = true,
@@ -228,17 +233,42 @@ impl Request {
                 // Keep the negotiated cap even when a partial frame is held.
                 let capacity =
                     (64 * 1024 + FRAME_HEADER_LEN).min(max + FRAME_HEADER_LEN - self.wire_in.len());
+                // A complete large TCP frame predicts another fragmented
+                // body. Grow once, never on the strength of a length header
+                // alone, and keep the negotiated read bound below.
+                if self.large_tcp {
+                    let block = max.min(64 * 1024) + FRAME_HEADER_LEN;
+                    self.wire_in
+                        .reserve(block.saturating_sub(self.wire_in.len()));
+                }
                 let buf = bytes::BufMut::limit(&mut self.wire_in, capacity);
                 match h3.recv_body_buf(conn, self.id, buf) {
-                    Ok(0) | Err(h3::Error::Done) => self.readable = false,
+                    Ok(0) | Err(h3::Error::Done) => {
+                        self.readable = false;
+                        progress = true;
+                    }
                     Ok(_) => {
-                        if let Some(frame) = Frame::decode_from(&mut self.wire_in, max)? {
+                        let frame = Frame::decode_from(&mut self.wire_in, max)?;
+                        let buffered = frame.is_some() && !self.wire_in.is_empty();
+                        if let Some(frame) = frame {
                             self.deliver(Some(frame));
                         }
+                        // Rearm the HTTP/3 DATA event here if the transport
+                        // has run dry. A whole extra driver turn just to see
+                        // Done would rescan every idle request. A partial
+                        // frame has room for at least one more byte.
+                        if !buffered && !conn.stream_readable(self.id) {
+                            let next = bytes::BufMut::limit(&mut self.wire_in, 1);
+                            match h3.recv_body_buf(conn, self.id, next) {
+                                Ok(0) | Err(h3::Error::Done) => self.readable = false,
+                                Ok(_) => {}
+                                Err(error) => return Err(error.into()),
+                            }
+                        }
+                        progress |= self.readable || self.peer_fin || conn.stream_finished(self.id);
                     }
                     Err(error) => return Err(error.into()),
                 }
-                progress = true;
             } else if self.peer_fin {
                 ensure!(self.wire_in.is_empty(), "truncated Maverick frame");
                 self.deliver(None);
@@ -295,7 +325,9 @@ mod tests {
         assert!(stream.take_queued_reply().is_none());
         enqueue();
         let close = Frame::new(maverick_core::FrameType::CloseFlow, 0, 1, Bytes::new());
-        app.outbound.try_send((close, true)).unwrap();
+        app.outbound
+            .try_send((h3_channel::WireFrame::encode(close, 1024).unwrap(), true))
+            .unwrap();
         assert!(stream.take_queued_reply().is_none());
         assert_eq!(stream.app.datagrams.outbound.len(), READY_BURST);
     }
@@ -311,7 +343,9 @@ mod tests {
             .unwrap();
         assert!(stream.poll_app(&mut cx, false, false).is_pending());
         let control = Frame::new(maverick_core::FrameType::CloseFlow, 0, 1, Bytes::new());
-        app.outbound.try_send((control, true)).unwrap();
+        app.outbound
+            .try_send((h3_channel::WireFrame::encode(control, 1024).unwrap(), true))
+            .unwrap();
         assert!(matches!(
             stream.poll_app(&mut cx, false, false),
             Poll::Ready(Action::Frame(Some((_, true))))

@@ -175,6 +175,22 @@ impl H3ClientTunnel {
         let max = sender.max_frame_size;
         let activity = RelayActivity::default();
         let upload = async {
+            if !sender.padding.is_enabled()
+                && !sender.batcher.is_enabled()
+                && !sender.cover.is_enabled()
+            {
+                h3_channel::forward_tcp(
+                    &mut read,
+                    &sender.channel,
+                    flow_id,
+                    max,
+                    sender.stall_timeout,
+                    || activity.mark(),
+                )
+                .await?;
+                sender.request_ended = true;
+                return Ok(());
+            }
             // Unshaped uploads can fill a batch on either native platform.
             let chunk = if !sender.padding.is_enabled() {
                 64 * 1024
@@ -623,6 +639,7 @@ mod tests {
             let binding = TlsChannelBinding::new([7; 32]);
             let authenticate = async {
                 let (frame, end) = transport.outbound.recv().await.context("missing hello")?;
+                let frame = frame.decode(65_536)?;
                 assert_eq!(frame.frame_type, FrameType::ClientHello);
                 assert!(!end);
                 let hello = ClientHello::decode(&frame.payload)?;
@@ -655,9 +672,8 @@ mod tests {
             let receive = async {
                 let mut frames = Vec::new();
                 loop {
-                    let frame = transport.outbound.recv().await.context("missing frame")?;
-                    let end = frame.1;
-                    frames.push(frame);
+                    let (frame, end) = transport.outbound.recv().await.context("missing frame")?;
+                    frames.push((frame.decode(65_536)?, end));
                     if end {
                         return Ok::<_, anyhow::Error>(frames);
                     }
@@ -733,7 +749,15 @@ mod tests {
                 .await?;
             assert!(task.await?.is_err());
             assert_eq!(
-                transport.outbound.recv().await.unwrap().0.payload.as_ref(),
+                transport
+                    .outbound
+                    .recv()
+                    .await
+                    .unwrap()
+                    .0
+                    .decode(65_536)?
+                    .payload
+                    .as_ref(),
                 b"queued"
             );
             assert!(transport.outbound.recv().await.is_none());
@@ -761,12 +785,19 @@ mod tests {
             app.read_exact(&mut first).await?;
             assert_eq!(&first, b"r"); // remaining response cannot fit the local buffer.
             app.write_all(b"x").await?;
-            let sent = transport.outbound.recv().await.unwrap().0;
+            let sent = transport.outbound.recv().await.unwrap().0.decode(65_536)?;
             assert_eq!(sent.frame_type, FrameType::TcpData);
             assert_eq!(sent.payload.as_ref(), b"x");
             app.shutdown().await?;
             assert_eq!(
-                transport.outbound.recv().await.unwrap().0.frame_type,
+                transport
+                    .outbound
+                    .recv()
+                    .await
+                    .unwrap()
+                    .0
+                    .decode(65_536)?
+                    .frame_type,
                 FrameType::TcpFin
             );
             let mut rest = [0; 4];
@@ -795,7 +826,7 @@ mod tests {
             .recv()
             .await
             .context("missing upload FIN")?;
-        assert_eq!(fin.frame_type, FrameType::TcpFin);
+        assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
         assert!(end);
 
         // Sending request FIN closes the driver's upload receiver while the
@@ -843,7 +874,7 @@ mod tests {
             .recv()
             .await
             .context("missing upload FIN")?;
-        assert_eq!(fin.frame_type, FrameType::TcpFin);
+        assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
         assert!(end);
         transport
             .inbound

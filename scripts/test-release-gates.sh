@@ -148,7 +148,7 @@ pack_payload() {
 # Keep fixture expectations independent of the production classifier.
 fixture_has_full_profile() {
   case "$1" in
-    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[012]) return 0 ;;
+    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[012] | 1.7.0) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -274,9 +274,9 @@ make_payload() {
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.2.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.3.3 ]]; then
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.3.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[01] ]]; then
+  elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[012] ]]; then
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.$version.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.6.2 ]]; then
+  elif [[ "$version" == 1.7.0 ]]; then
     cp "$repo_root/docs/STABLE_START_HERE.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.4.0-beta.1 ]]; then
     cp "$repo_root/docs/releases/v1.4.0-beta.1-START_HERE.txt" "$root/START_HERE.txt"
@@ -1071,6 +1071,10 @@ publication_case 1.6.2 '' denied
 publication_case 1.6.2 2222222222222222222222222222222222222222 denied
 publication_case 1.6.2 "$TEST_REVISION" stable
 publication_case 1.6.3 "$TEST_REVISION" denied
+publication_case 1.7.0 '' denied
+publication_case 1.7.0 2222222222222222222222222222222222222222 denied
+publication_case 1.7.0 "$TEST_REVISION" stable
+publication_case 1.7.1 "$TEST_REVISION" denied
 publication_case 1.4.1 "$TEST_REVISION" denied
 publication_case 1.2.9 "$TEST_REVISION" denied
 publication_case 1.2.0+build "$TEST_REVISION" denied
@@ -1255,7 +1259,7 @@ expect_artifact_pass positive-native "$current_archive" "$current_target" native
 
 for supported_version in \
   "$TEST_BETA_ONE_VERSION" "$TEST_BETA_MULTIDIGIT_VERSION" \
-  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2"; do
+  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0"; do
   supported_binary="$test_root/native-maverick-$supported_version"
   compile_fixture_binary "$supported_binary" 0 "" "$supported_version"
   new_artifact_case "supported-$supported_version" "$supported_binary" \
@@ -1268,15 +1272,29 @@ for supported_version in \
   fi
 done
 
-for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2; do
-  for full_candidate_mode in 7 8 9; do
+# Negative smoke fixtures use distinct C sources by mode and distinct
+# archives and logs by mode and version. Wait for every mode, including
+# on failure, before the parent can clean up the fixture directory.
+check_negative_smoke_profiles() {
+  local full_candidate_mode=$1 full_candidate_version full_candidate_label full_candidate_binary
+  for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0; do
     full_candidate_label="full-candidate-$full_candidate_version-$full_candidate_mode"
     full_candidate_binary="$test_root/$full_candidate_label"
     compile_fixture_binary "$full_candidate_binary" "$full_candidate_mode" "" "$full_candidate_version"
     new_artifact_case "$full_candidate_label" "$full_candidate_binary" "$native_target" "$full_candidate_version"
     expect_artifact_fail "$full_candidate_label" "$current_archive" "$current_target" native "" "$full_candidate_version"
   done
+}
+smoke_checks=()
+for mode in 7 8 9; do
+  check_negative_smoke_profiles "$mode" &
+  smoke_checks+=("$!")
 done
+smoke_status=0
+for pid in "${smoke_checks[@]}"; do
+  wait "$pid" || smoke_status=1
+done
+(( smoke_status == 0 )) || fail_test
 
 while IFS='|' read -r unsupported_label unsupported_version; do
   unsupported_binary="$test_root/unsupported-$unsupported_label-binary"
@@ -1831,7 +1849,7 @@ expect_tag_pass annotated-rc-main "$tag_repo" "v$TEST_RC_VERSION" \
   "$second_commit" "$TEST_RC_VERSION" main
 
 for release_version in \
-  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2"; do
+  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0"; do
   git -C "$tag_repo" tag -a "v$release_version" \
     -m "annotated multi-digit fixture" "$second_commit"
   expect_tag_pass "annotated-$release_version" "$tag_repo" \

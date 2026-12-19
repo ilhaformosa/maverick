@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-18
+Date: 2026-12-19
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -14,6 +14,31 @@ the clock by splitting or restarting tasks. This remains in force until
 the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
+
+## Maverick 1.7.0 source
+
+The [1.7.0 candidate](docs/releases/v1.7.0.md) reduces H2 fragment
+copies and reports a truncated response as an error. H3 avoids a full
+TCP payload copy on unshaped sends. The macOS client checks delayed
+acknowledgments while serving multiple uploads on one connection.
+Both macOS endpoints limit large writes during a sudden increase in
+latency alongside recent native UDP. The macOS IPv4 H3 server can use
+[a second UDP socket](docs/NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
+on the original port, with temporary reuse during startup.
+See the [measurements and limits](docs/TRANSPORT_1_7.zh-CN.md) and
+[experimental adapter migration](docs/INTEGRATION.md#low-level-h3-adapters).
+Automatic selection, the wire protocol and the supported SDK calls
+are unchanged. Publication requires exact main qualification and
+review of both native artifacts.
+
+Local product checks, sustained load, all 540,000 mixed UDP exchanges,
+three recovery passes and idle reconnect passed in 2,928 seconds. The
+[paired comparison](docs/TRANSPORT_1_7.zh-CN.md#10-量化目标的口径)
+took 3,401 seconds including setup and cleanup. H3 improved most on
+macOS. H2 file throughput remains below the direct-speed target.
+Synchronized H3 saved CPU time. The sustained runs exceeded the CPU
+targets and some short requests took longer. Extreme receiver stalls
+can still lose native datagrams.
 
 ## Maverick 1.6.2
 

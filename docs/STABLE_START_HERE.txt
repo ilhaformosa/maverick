@@ -1,4 +1,4 @@
-Maverick 1.6.2
+Maverick 1.7.0
 
 This stable release supports Apple Silicon macOS and Linux x86_64.
 Maverick remains experimental. Qualification used local loopback. Real
@@ -9,7 +9,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.6.2 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.7.0 Git tag from a trusted checkout.
 Checksums detect changes. They do not establish the publisher's identity.
 
 Open a terminal in the extracted maverick-pilot folder and run the block.
@@ -69,6 +69,12 @@ Native UDP requires H3. Add --udp-policy native_required to automatic or
 fixed H3 generation to forbid reliable UDP compatibility. Failed identity
 or authentication checks never authorize fallback.
 
+On macOS, an IPv4 H3 or dual server can bind a second UDP socket on the
+same port. It briefly enables port reuse during startup, then restores
+exclusive binding before reporting readiness. A local program requesting
+reuse at the same time could divert encrypted traffic. Avoid starting
+another service on that port. No extra port or firewall change is needed.
+
 Only traffic explicitly sent to the proxy uses it. DNS lookups performed
 by the application beforehand remain outside the tunnel. Keep using HTTPS.
 Read CONFIG.md and THREAT_MODEL.md at the matching tag before relying on
@@ -99,15 +105,17 @@ hold up to 192 inbound native datagrams per admitted request. Longer
 stalls can still cause drops. If the server receives fewer datagrams than
 the client sent, check client datagrams_lost alongside the target totals.
 The macOS client uses feedback from the server to limit bursts of large
-writes on very fast H3 connections. UDP delivery is still best effort.
+writes on very fast H3 connections. When several transfers share one
+connection, the client checks for delayed acknowledgments during the
+upload and rotates between writers. UDP delivery is still best effort.
 Compare both endpoints after the connection closes, when QUIC totals
 include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Save both 1.6.1 executables and their original private YAML before upgrading.
+Save both 1.6.2 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
 and rename it into place. Restore both programs and their saved YAML together
 for rollback. Restart and check a fresh TCP response and UDP reply.
-Restoring the 1.6.1 macOS client also restores its earlier H3 upload pacing.
+Restoring 1.6.2 also restores its earlier H2 and H3 transfer behavior.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

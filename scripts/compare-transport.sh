@@ -66,6 +66,7 @@ observe() {
   # Distinguish the traffic generator from both CLI processes without
   # identifying any other program. Handles short-lived children between reads.
   # ps CPU percentages are approximate and have different averaging windows by OS.
+  local next_context=$((SECONDS + 15))
   while kill -0 "$1" 2>/dev/null; do
     ps -A -o pid=,ppid=,state=,pcpu= | awk -v root="$1" -v t="$SECONDS" '
       {parent[$1]=$2; busy[$1]=$3 ~ /^R/; cost[$1]=$4}
@@ -76,6 +77,10 @@ observe() {
           else {cpu+=cost[p]; running+=busy[p]}
         printf "t=%d harness_cpu=%.1f cli_cpu=%.1f other_cpu=%.1f other_running=%d\n",t,generator,cli,cpu,running
       }'
+    if (( SECONDS >= next_context )); then
+      context
+      next_context=$((SECONDS + 15))
+    fi
     sleep 1
   done
 }
@@ -114,11 +119,20 @@ for ((block=0; block<blocks; block++)); do
     wait "$watcher"
     context >>"$prefix.host"
     if (( status != 0 )) || ! grep -Fq 'test result: ok. 1 passed; 0 failed;' "$prefix.log"; then
-      echo "Incomplete trial in $prefix.log" >&2
+      reason="test failed or missing completion record"
+      if (( status == 124 || status == 137 )); then
+        reason="timeout or killed process"
+      elif grep -Eqi 'corrupt|payload mismatch|bad UDP|duplicate' "$prefix.log"; then
+        reason="data integrity check"
+      elif grep -Eqi 'timed out|deadline|incomplete pressure window' "$prefix.log"; then
+        reason="time or send window check"
+      fi
+      echo "Incomplete trial ($reason, exit $status) in $prefix.log" >&2
       exit 1
     fi
   done
 done
+digests | cmp -s "$out/executables.sha256" - || { echo "CLI changed during comparison" >&2; exit 1; }
 if grep -Eh '^(thermal [^0]|pressure [^1])' "$out"/*.host >/dev/null; then
   echo "Elevated or unknown thermal state or memory pressure. Inspect the samples." >&2
 fi

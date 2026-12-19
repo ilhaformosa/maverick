@@ -91,7 +91,8 @@ test_baseline() {
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test h3_product -- bulk::installed:: --ignored --test-threads=1 --nocapture |
       tee "$scratch/installed"
-    grep -Fq 'test result: ok. 2 passed; 0 failed;' "$scratch/installed"
+    # Package profiles, interrupted shared uploads and both upgrade directions.
+    grep -Fq 'test result: ok. 3 passed; 0 failed;' "$scratch/installed"
     # Package compatibility can pass even when a pressure trial loses replies.
     # Reuse the recorded trials. The fixed transfer sends UDP from one client.
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -101,14 +102,15 @@ test_baseline() {
         echo '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|'
         jq -enRr '
           def total: if all(.[]; type == "number") then add else null end;
-          inputs | capture("native_(?<load>pressure|window|catchup) (?<data>[{].*[}])$")
+          inputs | capture("native_(?<load>pressure|window|catchup|shared) (?<data>[{].*[}])$")
           | .load as $load | .data | fromjson | select(.workers == [null, null])
           | (.sent_target_reply // [([.samples[].udp.sent_in_window] | total),
               ([.samples[].udp.at_target] | total), ([.samples[].udp.replies] | total)]) as $counts
-          | (if .samples then [.samples[].client.quic.inbound_datagram_drops] | total
+          | (if .samples and $load != "shared" then [.samples[].client.quic.inbound_datagram_drops] | total
              else .primary_datagrams.inbound_datagram_drops end) as $drops
           | (if .candidate then "Candidate" else "Baseline" end) as $program
-          | ({pressure:"Fixed bytes", window:"Fixed time", catchup:"Sender pause"}[$load]) as $mode
+          | ({pressure:"Fixed bytes", window:"Fixed time", catchup:"Sender pause",
+              shared:"16 targets, 1 connection, \(.requested_pause_ms // 0) ms server pause"}[$load]) as $mode
           | (if .driver_gap_us then (.driver_gap_us / 1000 | round) else null end) as $gap
           | (if .samples then [([.samples[].udp.over_100ms] | total), ([.samples[].udp.scheduled_over_100ms] | total)]
              else [null, null] end) as $late

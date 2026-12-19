@@ -56,6 +56,21 @@ check idle 190 mixed_load::idle_and_reconnect
 bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$out/summary.json"
   def cpu: .client.cpu_seconds + .server.cpu_seconds;
   def hundredths: . * 100 | round / 100;
+  # Pair each in-load CPU sample with the pacing record just before it.
+  # Omit setup, the first interval, drain and the unmatched final tick.
+  def intervals($bytes):
+    map(select(.phase=="load-0")) as $s |
+    map(select(.writes!=null)) as $t |
+    ($s|length) as $n |
+    if $n < 5 or ($t|length) != $n+1 then error("incomplete in-load samples") else
+      [range(4) | 1 + (. * ($n-2) / 3 | round)] as $at |
+      [range(3) as $i |
+        $at[$i] as $a | $at[$i+1] as $b |
+        (($t[$b].writes-$t[$a].writes) * $bytes / 1048576) as $mib |
+        {from_s: ($t[$a].seconds|hundredths), to_s: ($t[$b].seconds|hundredths),
+         started_mib: $mib, groups: ($t[$b].groups-$t[$a].groups),
+         cpu_ms_per_started_mib: ((($s[$b]|cpu)-($s[$a]|cpu))*1000/$mib|hundredths)}]
+    end;
   [inputs | capture("(?:^| )(?:soak|pacing|mixed_load) (?<row>[{].*[}])$").row | fromjson]
   | group_by(.configured // .carrier)
   | map(
@@ -67,6 +82,9 @@ bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$
       | {
           carrier: $load.carrier, seconds: $load.load_seconds, short_flows: $load.short_flows,
           cpu_ms_per_mib: ((($end|cpu) - ($start|cpu)) * 1000 / ($load.long_bytes / 1048576) | hundredths),
+          client_cpu_s: ($end.client.cpu_seconds-$start.client.cpu_seconds|hundredths),
+          server_cpu_s: ($end.server.cpu_seconds-$start.server.cpu_seconds|hundredths),
+          intervals: intervals($load.block_bytes),
           peak_rss_mib: (map(select(.client != null) | .client.rss_kib + .server.rss_kib) | max / 1024 | hundredths),
           writes: $ticks.writes, groups: $ticks.groups, late_over_5ms: $ticks.over_5ms,
           load_queue_drops: $end.h3_packet_queue_drops,

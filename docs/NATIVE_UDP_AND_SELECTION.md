@@ -112,12 +112,49 @@ still proceed. The estimate uses connection-wide acknowledgments.
 See the [controlled tests](TRANSPORT_1_6.zh-CN.md#udp-feedback) for
 the burst, throughput and latency tradeoffs.
 
+On a macOS client, several streams can have large bodies ready together.
+The driver checks acknowledgments again during that round once its estimate
+reaches 640 KiB. This is a checkpoint. A single write can cross it. When a
+deadline expires with at least 320 KiB still outstanding, only one more
+large write can pass before the next feedback check. If other writers had
+to wait, the next round begins with the following stream. This preserves
+the existing datagram semantics, per-request admission and queue limits.
+
+In 1.7.0 both macOS endpoints check for a recent increase in round-trip
+time during contention. On a path that previously had feedback within
+250 microseconds, a smoothed round trip over 9 ms can hold large writes
+if native datagrams are queued or were sent in the last 18 ms. One short
+turn can proceed at the 18 ms deadline even if the delay persists. This
+does not delay ACK handling, cancellation or small writes. The ordinary
+QUIC congestion window still applies.
+
 When such traffic competes on macOS, the server can service one admitted
 session with at least eight replies queued before preparing more stream
 data. It rotates between sessions and keeps control messages ahead of
 this work. Each send batch takes up to 16 ready native datagrams on macOS
 and eight on other platforms. There is no wait to fill a batch. Each
 payload still uses its own HTTP datagram.
+
+### macOS IPv4 server sockets
+
+For fixed H3 and dual H2/H3 servers, the primary UDP socket binds first.
+Before reporting readiness, the server briefly enables `SO_REUSEPORT`
+to bind one more UDP socket to the same address and port. It turns reuse
+off immediately. Failure to restore exclusivity on the primary aborts
+startup. Another local process explicitly requesting reuse at the same
+time could compete for encrypted packets. Do not run a competing service
+on that port. No additional external port or firewall rule is needed.
+
+The [batch sender](../crates/maverick-quiche/src/batch/peer.rs) selects
+the peer and submits an encrypted batch under the existing sender lock.
+Both sockets feed the same connection ID and source checks, per-connection
+queue, TLS verification and request admission. The extra socket is shared
+across all connections. It adds one descriptor, receive buffers and a
+kernel socket queue. It does not multiply with the number of clients.
+Late unreachable errors from a disconnected peer must leave the server
+and other clients live. The primary path also handles setup failure of
+the optional socket, path-size errors and ordinary single packets.
+Linux and IPv6 keep the single listener.
 
 On both platforms the SOCKS relay keeps a separate
 [bounded queue per target](../CONFIG.md#local-connection-report).

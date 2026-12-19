@@ -1,8 +1,10 @@
 //! Bounded frame handoff for the opt-in H3 experiment. The transport owns
-//! TLS, HTTP/3, byte framing, and stream completion; sessions own policy.
+//! TLS, HTTP/3 and stream completion. Sessions own policy. Only complete
+//! Maverick frames enter the outbound channel.
 
+use crate::frame::FRAME_HEADER_LEN;
 use crate::{Error, Frame, FrameType, Result};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -18,10 +20,19 @@ pub const DATAGRAM_QUEUE: usize = 64;
 /// delay a ready read or exceed the caller's frame and shaping limits.
 pub async fn read_tcp_frame<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
-    buf: &mut bytes::BytesMut,
+    buf: &mut BytesMut,
     flow_id: u64,
     limit: usize,
 ) -> std::io::Result<Frame> {
+    let n = read_block(reader, buf, limit).await?;
+    Ok(Frame::new(tcp_kind(n), 0, flow_id, buf.split().freeze()))
+}
+
+async fn read_block<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut BytesMut,
+    limit: usize,
+) -> std::io::Result<usize> {
     use std::future::{poll_fn, Future};
     use std::pin::pin;
     use tokio::io::AsyncReadExt;
@@ -29,18 +40,85 @@ pub async fn read_tcp_frame<R: tokio::io::AsyncRead + Unpin>(
     let full = limit.min(64 * 1024);
     buf.reserve(full);
     let mut chunk = full.min(65_000);
-    let count = poll_fn(|cx| {
+    poll_fn(|cx| {
         let mut dst = bytes::BufMut::limit(&mut *buf, chunk);
         chunk = full;
         pin!(reader.read_buf(&mut dst)).poll(cx)
     })
-    .await?;
-    let kind = if count == 0 {
+    .await
+}
+
+fn tcp_kind(count: usize) -> FrameType {
+    if count == 0 {
         FrameType::TcpFin
     } else {
         FrameType::TcpData
-    };
-    Ok(Frame::new(kind, 0, flow_id, buf.split().freeze()))
+    }
+}
+
+/// One complete frame. Raw bytes cannot bypass the frame encoder. The
+/// transport still checks its own limit before submitting the body.
+pub struct WireFrame(Bytes);
+
+impl WireFrame {
+    pub fn encode(frame: Frame, max: usize) -> Result<Self> {
+        frame.encode(max).map(Self)
+    }
+
+    pub fn into_bytes(self, max: usize) -> Result<Bytes> {
+        let length = self.0.len() - FRAME_HEADER_LEN;
+        if length > max {
+            return Err(Error::FrameTooLarge { length, max });
+        }
+        Ok(self.0)
+    }
+
+    pub fn decode(mut self, max: usize) -> Result<Frame> {
+        Frame::decode_contiguous(&mut self.0, max)?
+            .ok_or(Error::MalformedFrame("incomplete H3 frame"))
+    }
+}
+
+/// Only for a TCP direction without padding, batching, rate limiting
+/// or cover traffic. Reserve the header before reading the payload.
+pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    sender: &FrameSender,
+    flow_id: u64,
+    max: usize,
+    idle: std::time::Duration,
+    mark_activity: impl Fn(),
+) -> Result<()> {
+    let mut buf = BytesMut::new();
+    loop {
+        buf.clear();
+        buf.reserve(FRAME_HEADER_LEN + max.min(64 * 1024));
+        buf.resize(FRAME_HEADER_LEN, 0);
+        let n = tokio::select! {
+            _ = sender.closed() => return Err(Error::Io(std::io::ErrorKind::BrokenPipe.into())),
+            n = read_block(reader, &mut buf, max) => n?,
+        };
+        mark_activity();
+        Frame::put_header(
+            &mut &mut buf[..FRAME_HEADER_LEN],
+            tcp_kind(n),
+            0,
+            flow_id,
+            n,
+        );
+        let wire = if n < 1024 {
+            Bytes::copy_from_slice(&buf)
+        } else {
+            std::mem::take(&mut buf).freeze()
+        };
+        tokio::time::timeout(idle, sender.send((WireFrame(wire), n == 0)))
+            .await
+            .map_err(|_| Error::Io(std::io::ErrorKind::TimedOut.into()))?
+            .map_err(|_| Error::Io(std::io::ErrorKind::BrokenPipe.into()))?;
+        if n == 0 {
+            return Ok(());
+        }
+    }
 }
 
 pub struct DatagramChannel {
@@ -94,7 +172,7 @@ pub struct DatagramTransport {
     pub enabled: Arc<AtomicBool>,
 }
 
-pub type FrameSender = mpsc::Sender<(Frame, bool)>;
+pub type FrameSender = mpsc::Sender<(WireFrame, bool)>;
 pub type FrameReceiver = mpsc::Receiver<Result<Option<Frame>>>;
 
 pub struct FrameChannel {
@@ -104,7 +182,7 @@ pub struct FrameChannel {
 }
 
 pub struct TransportChannel {
-    pub outbound: mpsc::Receiver<(Frame, bool)>,
+    pub outbound: mpsc::Receiver<(WireFrame, bool)>,
     pub inbound: mpsc::Sender<Result<Option<Frame>>>,
     pub datagrams: DatagramTransport,
 }
@@ -158,12 +236,7 @@ pub async fn send_frame(
     end_stream: bool,
     max_frame_size: usize,
 ) -> Result<()> {
-    if frame.payload.len() > max_frame_size {
-        return Err(Error::FrameTooLarge {
-            length: frame.payload.len(),
-            max: max_frame_size,
-        });
-    }
+    let frame = WireFrame::encode(frame, max_frame_size)?;
     sender
         .send((frame, end_stream))
         .await
@@ -226,6 +299,56 @@ mod tests {
             );
         }
         assert_eq!(inbound.capacity(), 192);
+    }
+
+    #[tokio::test]
+    async fn direct_tcp_writes_match_the_frame_encoder_through_fin() -> Result<()> {
+        let source: Vec<_> = (0..=u16::MAX).map(|n| n as u8).collect();
+        for max in [768, 65_536] {
+            let mut read = source.as_slice();
+            let (app, mut transport) = channel();
+            let check = async {
+                for chunk in source.chunks(max.min(65_000)) {
+                    let (wire, end) = transport.outbound.recv().await.unwrap();
+                    assert!(!end);
+                    let frame = Frame::new(FrameType::TcpData, 0, 7, Bytes::copy_from_slice(chunk));
+                    assert_eq!(wire.into_bytes(max)?, frame.encode(max)?);
+                }
+                let (fin, end) = transport.outbound.recv().await.unwrap();
+                assert!(end);
+                assert_eq!(
+                    fin.decode(max)?,
+                    Frame::new(FrameType::TcpFin, 0, 7, Bytes::new())
+                );
+                Ok::<_, Error>(())
+            };
+            tokio::try_join!(
+                forward_tcp(
+                    &mut read,
+                    &app.outbound,
+                    7,
+                    max,
+                    std::time::Duration::from_secs(1),
+                    || {}
+                ),
+                check
+            )?;
+            assert!(read.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn outbound_frames_obey_both_size_limits() {
+        let frame = Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"four"));
+        assert!(matches!(
+            WireFrame::encode(frame.clone(), 3),
+            Err(Error::FrameTooLarge { length: 4, max: 3 })
+        ));
+        assert!(matches!(
+            WireFrame::encode(frame, 4).unwrap().into_bytes(3),
+            Err(Error::FrameTooLarge { length: 4, max: 3 })
+        ));
     }
 
     #[tokio::test]

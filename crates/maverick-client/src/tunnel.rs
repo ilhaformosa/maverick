@@ -192,6 +192,24 @@ impl H2Sender<'_> {
 }
 
 impl H2Receiver<'_> {
+    pub(crate) async fn read_tcp_batch(
+        &mut self,
+        flow_id: u64,
+        deferred: &mut Option<h2::Error>,
+    ) -> Result<Option<maverick_core::grpc::TcpWriteBatch<16>>> {
+        let result = maverick_core::grpc::receive_tcp_batch(
+            self.recv_stream,
+            self.recv_buf,
+            flow_id,
+            self.max_frame_size,
+            deferred,
+        )
+        .await
+        .map_err(Into::into);
+        record_h2_runtime_failure(self.lease, &result);
+        result
+    }
+
     pub(crate) async fn read_next_frame(&mut self) -> Result<Option<Frame>> {
         let result = read_next_h2_frame(self).await;
         record_h2_runtime_failure(self.lease, &result);
@@ -785,6 +803,9 @@ async fn read_next_h2_frame(tunnel: &mut H2Receiver<'_>) -> Result<Option<Frame>
                 }
             }
             Some(Err(err)) => return Err(err.into()),
+            None if !tunnel.recv_buf.is_empty() => {
+                bail!("gRPC response ended with incomplete data");
+            }
             None => return Ok(None),
         }
     }
@@ -924,7 +945,7 @@ mod tests {
     }
 
     async fn test_h2_tunnel(
-        terminal_frame: Frame,
+        first_message: Bytes,
         trailing_padding: bool,
         end_with_data: bool,
         trailers: Option<HeaderMap>,
@@ -953,10 +974,7 @@ mod tests {
                 .header("content-type", "application/grpc")
                 .body(())?;
             let mut response_body = respond.send_response(response, false)?;
-            response_body.send_data(
-                encode_grpc_frame(terminal_frame, DEFAULT_MAX_FRAME_SIZE)?,
-                end_with_data,
-            )?;
+            response_body.send_data(first_message, end_with_data)?;
             if trailing_padding {
                 response_body.send_data(
                     encode_grpc_frame(
@@ -979,7 +997,11 @@ mod tests {
             Ok(())
         });
 
-        let (mut sender, connection) = h2::client::handshake(client_io).await?;
+        // Force a large test response to consume multiple stream windows.
+        let (mut sender, connection) = h2::client::Builder::new()
+            .initial_window_size(4096)
+            .handshake(client_io)
+            .await?;
         let client = tokio::spawn(async move {
             connection.await?;
             Result::<()>::Ok(())
@@ -1019,6 +1041,68 @@ mod tests {
             .await
             .context("test H2 client did not stop")???;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn fragmented_download_returns_credit_before_the_message_is_complete() -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let bytes: Vec<u8> = (0..32768).map(|i| (i / 97) as u8).collect();
+        let (mut tunnel, server, client) = test_h2_tunnel(
+            encode_grpc_frame(
+                Frame::new(FrameType::TcpData, 0, 1, bytes.clone()),
+                DEFAULT_MAX_FRAME_SIZE,
+            )?,
+            false,
+            true,
+            None,
+            None,
+        )
+        .await?;
+        let ClientTunnel::H2(ref mut inner) = tunnel else {
+            unreachable!()
+        };
+        let (_, mut receiver) = inner.split(None);
+        let idle = Duration::from_secs(2);
+        let mut deferred = None;
+        let batch = timeout(idle, receiver.read_tcp_batch(1, &mut deferred))
+            .await??
+            .context("expected a complete fragmented response")?;
+        assert!(deferred.is_none());
+        let (mut writer, mut reader) = tokio::io::duplex(97);
+        let mut received = vec![0; bytes.len()];
+        timeout(idle, async {
+            tokio::try_join!(
+                batch.write_all(&mut writer, idle, "test stalled", None),
+                reader.read_exact(&mut received)
+            )
+        })
+        .await??;
+        assert_eq!(received, bytes);
+        assert!(receiver.read_tcp_batch(1, &mut deferred).await?.is_none());
+        finish_test_h2_tasks(tunnel, server, client).await
+    }
+
+    #[tokio::test]
+    async fn a_truncated_download_is_not_an_empty_successful_response() -> Result<()> {
+        let data = Frame::new(FrameType::TcpData, 0, 1, vec![7; 16384]);
+        let prefix = encode_grpc_frame(data, DEFAULT_MAX_FRAME_SIZE)?.slice(..8192);
+        let (mut tunnel, server, client) = test_h2_tunnel(prefix, false, true, None, None).await?;
+        let ClientTunnel::H2(ref mut inner) = tunnel else {
+            unreachable!()
+        };
+        let (_, mut receiver) = inner.split(None);
+        let mut deferred = None;
+        timeout(Duration::from_secs(2), async {
+            assert!(receiver.read_tcp_batch(1, &mut deferred).await?.is_none());
+            let error = receiver
+                .read_next_frame()
+                .await
+                .expect_err("incomplete response");
+            assert!(error.to_string().contains("incomplete data"));
+            Result::<()>::Ok(())
+        })
+        .await??;
+        finish_test_h2_tasks(tunnel, server, client).await
     }
 
     #[test]
@@ -1187,7 +1271,10 @@ mod tests {
         trailers.insert("grpc-status", HeaderValue::from_static("0"));
         let (release_trailer, wait_for_release) = tokio::sync::oneshot::channel();
         let (mut tunnel, server, client) = test_h2_tunnel(
-            Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()),
+            encode_grpc_frame(
+                Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()),
+                DEFAULT_MAX_FRAME_SIZE,
+            )?,
             true,
             false,
             Some(trailers),
@@ -1211,7 +1298,10 @@ mod tests {
     #[tokio::test]
     async fn h2_finish_accepts_alpha3_data_end_stream_without_trailer() -> Result<()> {
         let (mut tunnel, server, client) = test_h2_tunnel(
-            Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()),
+            encode_grpc_frame(
+                Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()),
+                DEFAULT_MAX_FRAME_SIZE,
+            )?,
             false,
             true,
             None,
@@ -1238,7 +1328,10 @@ mod tests {
             HeaderValue::from_static("private upstream detail"),
         );
         let (mut tunnel, server, client) = test_h2_tunnel(
-            Frame::new(FrameType::Error, 0, 1, Bytes::new()),
+            encode_grpc_frame(
+                Frame::new(FrameType::Error, 0, 1, Bytes::new()),
+                DEFAULT_MAX_FRAME_SIZE,
+            )?,
             false,
             false,
             Some(trailers),
@@ -1269,7 +1362,10 @@ mod tests {
             HeaderValue::from_static("private upstream detail"),
         );
         let (mut tunnel, server, client) = test_h2_tunnel(
-            Frame::new(FrameType::Error, 0, 1, Bytes::new()),
+            encode_grpc_frame(
+                Frame::new(FrameType::Error, 0, 1, Bytes::new()),
+                DEFAULT_MAX_FRAME_SIZE,
+            )?,
             false,
             false,
             Some(trailers),

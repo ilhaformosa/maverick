@@ -139,6 +139,7 @@ active_docs=(
   docs/CORE_TRANSPORT_1_4.zh-CN.md
   docs/TRANSPORT_1_5.zh-CN.md
   docs/TRANSPORT_1_6.zh-CN.md
+  docs/TRANSPORT_1_7.zh-CN.md
   docs/QUICKSTART.zh-CN.md
   "${release_manifests[@]}"
   docs/DEPLOYMENT.md
@@ -161,7 +162,9 @@ rg -q "$active_privacy_pattern" \
   docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md "$release_note" \
   docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt docs/releases/v1.4.0-beta.1-START_HERE.txt \
   docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/QUICKSTART.zh-CN.md docs/DEPLOYMENT.md deploy/maverick.service \
-  docs/LOCAL_RESULTS.zh-CN.md docs/CORE_TRANSPORT_1_4.zh-CN.md docs/TRANSPORT_1_5.zh-CN.md docs/TRANSPORT_1_6.zh-CN.md scripts/check-local-load.sh \
+  docs/LOCAL_RESULTS.zh-CN.md docs/CORE_TRANSPORT_1_4.zh-CN.md docs/TRANSPORT_1_5.zh-CN.md \
+  docs/TRANSPORT_1_6.zh-CN.md docs/TRANSPORT_1_7.zh-CN.md scripts/check-local-load.sh \
+  scripts/test-stable-patch-interop.sh scripts/test-n-minus-one-release-drill.sh \
   scripts/compare-transport.sh scripts/compare-transport.jq \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \

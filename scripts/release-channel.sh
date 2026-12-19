@@ -11,7 +11,7 @@ if [[ $# -eq 2 && "$1" == --profile ]]; then
 fi
 [[ $# -eq 1 ]] || { echo "release channel verification failed" >&2; exit 1; }
 version="$1"
-if [[ "$version" == 1.2.[012345678] || "$version" == 1.3.[0123] || "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[012] ]]; then
+if [[ "$version" == 1.2.[012345678] || "$version" == 1.3.[0123] || "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[012] || "$version" == 1.7.0 ]]; then
   channel=stable
   profile=full
 elif [[ "$version" == 1.4.0-beta.1 ]]; then

@@ -11,7 +11,7 @@ use tokio::net::UdpSocket;
 type Workers = [Option<usize>; 2];
 
 #[path = "window.rs"]
-mod window;
+pub(super) mod window;
 
 fn program(exe: &OsStr, workers: Option<usize>) -> Command {
     let mut program = Command::new(exe);
@@ -412,19 +412,6 @@ async fn compare_shared_uploads() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await?
-}
-
-async fn pressure_pair(socks: SocketAddr, pairs: usize) -> Result<(TcpStream, TcpStream)> {
-    let pair = socks_pair(socks).await?;
-    if cfg!(target_os = "macos") && pairs > 1 {
-        // Share the original four-client budget (16 blocks per direction)
-        // across the test writers. Keep writing without a rate limit.
-        let send_bytes = 16 * BLOCK / pairs;
-        for stream in [&pair.0, &pair.1] {
-            socket2::SockRef::from(stream).set_send_buffer_size(send_bytes)?;
-        }
-    }
-    Ok(pair)
 }
 
 // Short requests share the first pool. Compare the original 512 MiB load

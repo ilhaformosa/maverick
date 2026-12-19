@@ -5,11 +5,11 @@ Date: 2026-12-19
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## After 1.7.0
+## Qualifying 1.8.0
 
 Use [1.7.0](docs/releases/v1.7.0.manifest) as the packaged control.
 Keep the [comparison methods](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
-and [results by workload](docs/TRANSPORT_1_7.md) together.
+and [results by workload](docs/TRANSPORT_1_8.md) together.
 
 1. Start with [same-program variation](docs/LOCAL_VALIDATION.md#reading-a-comparison).
    Check the delivery path, generator timing and host references before
@@ -21,7 +21,11 @@ and [results by workload](docs/TRANSPORT_1_7.md) together.
    single-connection comparison and the independent four-client test.
 3. For CPU or throughput work, compare the two endpoints at matched
    pacing. Report files, memory, capped links and low-rate CPU separately.
-   Keep both H2 TLS choices, H3, automatic selection and the SDK covered.
+   Check [short-request timing under load](docs/LOCAL_VALIDATION.md#scheduled-short-requests)
+   and progress while two destinations stop reading. Keep both H2 TLS
+   choices, H3, automatic selection and the SDK covered. Require a
+   measured end-to-end gain before replacing a protocol library or
+   adding workers.
 4. Retain all 19 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
    and 570 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
    for security review, qualification, publication and recovery.

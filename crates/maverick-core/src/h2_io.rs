@@ -9,6 +9,11 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub const CONTENT_TYPE: &str = "application/octet-stream";
 
+/// A longer path needs more data in flight before the next credit update.
+pub const BULK_STREAM_WINDOW: u32 = 6 * 1024 * 1024;
+/// Leave credit for a new request when two full streams stop reading.
+pub const BULK_CONNECTION_WINDOW: u32 = 2 * BULK_STREAM_WINDOW + 256 * 1024;
+
 // Let the relay tasks consume DATA between bursts on both ends of a
 // busy connection. This local scheduling hint leaves HTTP/2 settings alone.
 // Four ordinary TCP messages fit in one receive turn. The relay can
@@ -18,6 +23,7 @@ const READ_TURN: usize = 256 * 1024;
 pub struct H2ReadBudget<T> {
     inner: T,
     left: usize,
+    blocked_write_turn: usize,
 }
 
 impl<T> H2ReadBudget<T> {
@@ -25,7 +31,22 @@ impl<T> H2ReadBudget<T> {
         Self {
             inner,
             left: READ_TURN,
+            blocked_write_turn: READ_TURN,
         }
+    }
+
+    /// Limit the next read burst when a full output pipe needs draining.
+    /// Reads can still make progress even if the peer stops reading.
+    pub fn with_write_backpressure(mut self, pipe_capacity: usize) -> Self {
+        self.blocked_write_turn = pipe_capacity.max(1);
+        self
+    }
+
+    fn after_write(&mut self, result: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
+        if result.is_pending() {
+            self.left = self.left.min(self.blocked_write_turn);
+        }
+        result
     }
 }
 
@@ -57,7 +78,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for H2ReadBudget<T> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.after_write(result)
     }
     fn is_write_vectored(&self) -> bool {
         self.inner.is_write_vectored()
@@ -67,7 +89,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for H2ReadBudget<T> {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+        let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        self.after_write(result)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_flush(cx)
@@ -171,6 +194,50 @@ impl AsyncWrite for H2Io {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_blocked_writer_shortens_one_read_turn_without_stopping_reads() -> std::io::Result<()>
+    {
+        use super::{H2ReadBudget, READ_TURN};
+        use std::io::IoSlice;
+        use std::pin::Pin;
+        use std::task::{Context, Waker};
+        use tokio::io::{duplex, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+
+        let (socket, mut peer) = duplex(4);
+        let mut io = H2ReadBudget::new(socket).with_write_backpressure(4);
+        io.write_all(b"full").await?;
+        assert_eq!(io.left, READ_TURN);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut io).poll_write(&mut cx, b"next").is_pending());
+        assert_eq!(io.left, 4);
+        peer.write_all(b"data").await?;
+        let mut buf = [0; 4];
+        io.read_exact(&mut buf[..2]).await?;
+        assert!(Pin::new(&mut io)
+            .poll_write_vectored(&mut cx, &[IoSlice::new(b"next")])
+            .is_pending());
+        assert_eq!(io.left, 2);
+        io.read_exact(&mut buf[2..]).await?;
+        assert_eq!(&buf, b"data");
+        peer.write_all(b"more").await?;
+        assert!(Pin::new(&mut io)
+            .poll_read(&mut cx, &mut ReadBuf::new(&mut buf))
+            .is_pending());
+        assert_eq!(io.left, READ_TURN);
+        io.read_exact(&mut buf).await?;
+        assert_eq!(&buf, b"more");
+        assert!(Pin::new(&mut io)
+            .poll_write_vectored(&mut cx, &[IoSlice::new(b"next")])
+            .is_pending());
+        assert_eq!(io.left, 4);
+        peer.read_exact(&mut buf).await?;
+        assert_eq!(&buf, b"full");
+        io.write_all(b"next").await?;
+        peer.read_exact(&mut buf).await?;
+        assert_eq!(&buf, b"next");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn busy_reads_give_way_without_losing_data_or_delaying_writes() -> std::io::Result<()> {
         use super::{H2ReadBudget, READ_TURN};

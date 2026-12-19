@@ -353,3 +353,229 @@ async fn connection_memory() -> Result<()> {
     .await
     .context("connection sampling timed out")?
 }
+
+// An echo after the request FIN measures application progress through the
+// whole proxy, including setup. Give each request its own target and ID.
+async fn timed_echo(socks: SocketAddr, id: u64, due: Instant) -> Result<[Instant; 5]> {
+    let start = Instant::now();
+    let (mut app, mut peer) = socks_pair(socks).await?;
+    let connected = Instant::now();
+    let mut data = vec![0x57; 4096];
+    data[..8].copy_from_slice(&id.to_be_bytes());
+    let echo = async {
+        let mut buf = vec![0; data.len()];
+        peer.read_exact(&mut buf).await?;
+        ensure!(peer.read(&mut [0]).await? == 0 && buf == data);
+        peer.write_all(&buf).await?;
+        peer.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let receive = async {
+        app.write_all(&data).await?;
+        app.shutdown().await?;
+        let mut reply = vec![0; data.len()];
+        reply[0] = app.read_u8().await?;
+        let first = Instant::now();
+        app.read_exact(&mut reply[1..]).await?;
+        ensure!(app.read(&mut [0]).await? == 0 && reply == data);
+        Ok::<_, anyhow::Error>([due, start, connected, first, Instant::now()])
+    };
+    let (_, times) = tokio::try_join!(echo, receive)?;
+    Ok(times)
+}
+
+async fn request_window(route: LoadRoute, streams: u8) -> Result<()> {
+    use installed::window::transfer;
+    const COUNT: usize = 400;
+    let f = Fixture::for_transport(route.uses_h3(), 64)?;
+    let mut pair = soak::start_observed_pair(&f, route, true).await?;
+    let socks = pair.socks;
+    timed_echo(socks, 0, Instant::now()).await?;
+    let mut prepared = Vec::new();
+    for _ in 0..streams {
+        prepared.push(pressure_pair(socks, streams.into()).await?);
+    }
+
+    let mut load = JoinSet::new();
+    let mut requests = JoinSet::new();
+    let start = Instant::now();
+    let end = start + Duration::from_secs(5);
+    for (i, (a, b)) in prepared.into_iter().enumerate() {
+        load.spawn(async move {
+            let tag = 2 * i as u8;
+            let (l, r) = tokio::try_join!(transfer(a, end, tag), transfer(b, end, tag + 1))?;
+            ensure!(l.0 == r.1 && l.1 == r.0 && l.0 > 0 && l.1 > 0);
+            Ok::<_, anyhow::Error>((i, [l.0, l.1], Instant::now()))
+        });
+    }
+    // A slow reply must never postpone the next scheduled request.
+    for i in 0..COUNT as u64 {
+        let at = start + Duration::from_millis(250 + 11 * i);
+        tokio::time::sleep_until(at.into()).await;
+        requests.spawn(timed_echo(socks, i + 1, at));
+    }
+    let mut times = Vec::with_capacity(COUNT);
+    while let Some(done) = requests.join_next().await {
+        times.push(done??);
+    }
+    ensure!(times.len() == COUNT);
+    let mut by_stream = vec![[0, 0]; usize::from(streams)];
+    let mut drained = start;
+    while let Some(done) = load.join_next().await {
+        let (index, counts, at) = done??;
+        by_stream[index] = counts;
+        drained = drained.max(at);
+    }
+    let state = soak::metrics(pair.metrics).await?;
+    pair.client.stop("-TERM").await?;
+    soak::wait_for_drained(pair.metrics, true).await?;
+    pair.server.stop("-TERM").await?;
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.directory.path().join("stats.json"))?)?;
+    let tcp = &report["tcp"];
+    let expected = 1 + usize::from(streams) + COUNT;
+    let carrier = if route.uses_h3() {
+        "h3_admitted"
+    } else {
+        "h2_admitted"
+    };
+    ensure!(
+        state["tcp_flows"] == expected
+            && tcp[carrier] == expected
+            && tcp["flows_with_reply"] == expected
+            && tcp["open_failures"] == 0,
+        "unexpected carrier or missing reply in scheduled requests"
+    );
+    let summary = |from: usize, to: usize| {
+        let v: Vec<_> = times
+            .iter()
+            .map(|t| (t[to] - t[from]).as_secs_f64() * 1000.0)
+            .collect();
+        [50, 95, 99, 100].map(|p| percentile(&v, p))
+    };
+    println!(
+        "scheduled_requests {}",
+        json!({
+            "route":route.label(), "bulk_streams":streams, "requests":times.len(),
+            "window_seconds":(end-start).as_secs(),
+            "started_in_window":times.iter().filter(|t| t[1] < end).count(),
+            "in_window":times.iter().filter(|t| t[4] <= end).count(),
+            "percentiles":[50,95,99,100], "start_delay_ms":summary(0,1),
+            "setup_ms":summary(1,2), "first_byte_ms":summary(1,3),
+            "first_from_plan_ms":summary(0,3),
+            "elapsed_ms":summary(1,4), "from_plan_ms":summary(0,4),
+            "verified_bytes":by_stream.iter().flatten().sum::<usize>(),
+            "bulk_upload_download_bytes":by_stream,
+            "bulk_seconds":(drained-start).as_secs_f64(),
+            "connections_after_load":state["active_connections"],
+            "h2_admitted":tcp["h2_admitted"], "h3_admitted":tcp["h3_admitted"],
+            "queue_drops":state["h3_packet_queue_drops"]
+        })
+    );
+    ensure!(state["active_connections"] == 1, "unexpected pool size");
+    if route.uses_h3() {
+        let pool = &report["h3_pool"];
+        ensure!(
+            pool["connections_created"] == 1 && pool["streams_reused"] == expected - 1,
+            "expected every request on the warm H3 connection"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual independent request schedule with zero, one and four busy streams"]
+async fn scheduled_requests() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    timeout(Duration::from_secs(180), async {
+        let carriers: Vec<_> = routes()?.into_iter().flatten().collect();
+        ensure!(!carriers.is_empty(), "select a proxy route");
+        for route in carriers {
+            for count in [0, 1, 4] {
+                request_window(route, count).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "native H2 progress with two paused readers on one connection"]
+async fn paused_readers() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SIZE: usize = 32 * MIB;
+    timeout(Duration::from_secs(60), async {
+        for route in [LoadRoute::H2, LoadRoute::H2Rustls] {
+            let f = Fixture::for_transport(false, 16)?;
+            let mut p = soak::start_observed_pair(&f, route, true).await?;
+            for upload in [true, false] {
+                let established = socks_pair(p.socks).await?;
+                let progress = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+                let mut tasks = JoinSet::new();
+                let mut readers = Vec::new();
+                for (i, tag) in [0xa5u8, 0xc3].into_iter().enumerate() {
+                    let (app, target) = pressure_pair(p.socks, 2).await?;
+                    let (mut tx, rx) = if upload { (app, target) } else { (target, app) };
+                    readers.push((rx, !tag));
+                    let counts = progress.clone();
+                    tasks.spawn(async move {
+                        let mut block = vec![tag; BLOCK];
+                        for offset in (0..SIZE).step_by(BLOCK) {
+                            block[..8].copy_from_slice(&(offset as u64).to_be_bytes());
+                            tx.write_all(&block).await?;
+                            counts[i].store(offset + BLOCK, Ordering::Relaxed);
+                        }
+                        tx.shutdown().await?;
+                        ensure!(tx.read(&mut [0]).await? == 0);
+                        Ok::<_, anyhow::Error>(())
+                    });
+                }
+
+                // Verify that both producers really stopped making progress.
+                // Leave both readers open and unread until the probes finish.
+                let counts = || progress.each_ref().map(|v| v.load(Ordering::Relaxed));
+                loop {
+                    let before = counts();
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if let Some(done) = tasks.try_join_next() {
+                        done??;
+                        bail!("early writer exit");
+                    }
+                    ensure!(!before.contains(&SIZE), "reader never exerted backpressure");
+                    if before == counts() && before.iter().all(|&n| n >= MIB) {
+                        break;
+                    }
+                }
+                let start = Instant::now();
+                tokio::try_join!(
+                    exchange(established, 4096, 4096, 0),
+                    timed_echo(p.socks, 1, start)
+                )?;
+                let state = soak::metrics(p.metrics).await?;
+                ensure!(state["active_connections"] == 1);
+                println!(
+                    "paused_readers {}",
+                    json!({
+                        "route":route.label(), "upload":upload, "bytes_before_resume":counts(),
+                        "probe_ms":start.elapsed().as_secs_f64()*1000.
+                    })
+                );
+                for (rx, tag) in readers {
+                    tasks.spawn(endpoint(rx, 0, SIZE, 0, BLOCK, Instant::now(), tag));
+                }
+                while let Some(done) = tasks.join_next().await {
+                    done??;
+                }
+                soak::wait_for_drained(p.metrics, false).await?;
+            }
+            p.client.stop("-TERM").await?;
+            soak::wait_for_drained(p.metrics, true).await?;
+            p.server.stop("-TERM").await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("H2 sharing or recovery timed out with two paused readers")?
+}

@@ -2996,7 +2996,18 @@ service:
             )
         };
 
-        let client = ClientConfig::from_yaml_str(&read_example("client.example.yaml")).unwrap();
+        let mut example = read_example("client.example.yaml");
+        if !browser_tls_profile_supported() {
+            assert_eq!(
+                client_yaml_error(&example),
+                "configuration error: advanced.stealth.tls_fingerprint=browser_mimic requires a browser TLS backend"
+            );
+            example = example.replace(
+                "tls_fingerprint: \"browser_mimic\"",
+                "tls_fingerprint: rustls_default",
+            );
+        }
+        let client = ClientConfig::from_yaml_str(&example).unwrap();
         assert_eq!(client.server.credential_id, "u_example");
         assert!(client.local.dns.is_none());
         assert!(client.auth.channel_binding.enabled);

@@ -13,7 +13,6 @@ use std::future::poll_fn;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -382,8 +381,11 @@ pub async fn relay_target_and_tunnel(
     relay_halves_and_tunnel(
         target.into_split(),
         send_stream,
-        recv_stream,
-        recv_buf,
+        H2Upload {
+            stream: recv_stream,
+            buffered: recv_buf,
+            demand: None,
+        },
         max_frame_size,
         TcpFlow {
             id: flow_id,
@@ -394,11 +396,16 @@ pub async fn relay_target_and_tunnel(
     .await
 }
 
+pub(super) struct H2Upload {
+    pub stream: h2::RecvStream,
+    pub buffered: BytesMut,
+    pub demand: Option<Arc<tokio::sync::Notify>>,
+}
+
 pub(super) async fn relay_halves_and_tunnel<R, W>(
     (mut target_read, target_write): (R, W),
     mut send_stream: h2::SendStream<Bytes>,
-    mut recv_stream: h2::RecvStream,
-    mut recv_buf: BytesMut,
+    upload: H2Upload,
     max_frame_size: usize,
     mut flow: TcpFlow,
     policy: TunnelRelayPolicy,
@@ -407,9 +414,18 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let H2Upload {
+        stream: mut recv_stream,
+        buffered: mut recv_buf,
+        mut demand,
+    } = upload;
+    // Ordinary requests never need to compete for the extra window.
+    let mut until_bulk = 1024 * 1024usize;
     let flow_id = flow.id;
     let mut target_write = Some(target_write);
-    let mut pending_target_write: Option<Pin<Box<dyn Future<Output = Result<W>> + Send>>> = None;
+    // Only one write can own the target at a time. Keep its future in
+    // the relay so a partial write survives a turn in the other direction.
+    let mut pending_target_write = std::pin::pin!(None);
     let paced = policy.padding.is_enabled() || policy.rate_limiter.is_some();
     let unshaped = !paced && !policy.cover_traffic.is_enabled();
     let mut deferred = None;
@@ -447,11 +463,13 @@ where
                 break;
             }
 
-            written = async { pending_target_write.as_mut().expect("pending target write").await },
+            written = async {
+                pending_target_write.as_mut().as_pin_mut().expect("pending target write").await
+            },
                 if pending_target_write.is_some() =>
             {
                 target_write = Some(written?);
-                pending_target_write = None;
+                pending_target_write.set(None);
             }
 
             capacity = async {
@@ -535,11 +553,17 @@ where
                                     || read_next_frame(&mut recv_stream, &mut recv_buf, max_frame_size).now_or_never(),
                                     &mut deferred,
                                 );
-                                // Keep a single bounded write pending. The response
-                                // direction and peer resets can still make progress.
-                                pending_target_write = Some(Box::pin(async move {
+                                if demand.is_some() {
+                                    until_bulk = until_bulk.saturating_sub(batch.payload_bytes());
+                                    if until_bulk == 0 {
+                                        if let Some(notify) = demand.take() {
+                                            notify.notify_one();
+                                        }
+                                    }
+                                }
+                                pending_target_write.set(Some(async move {
                                     batch.write_all(&mut writer, idle_timeout, "target relay write timed out", None).await?;
-                                    Ok(writer)
+                                    Ok::<_, io::Error>(writer)
                                 }));
                             }
                             FrameType::TcpFin | FrameType::CloseFlow => {
@@ -2105,8 +2129,11 @@ mod tests {
                     let result = super::relay_halves_and_tunnel(
                         tokio::io::split(target),
                         send_stream,
-                        request.into_body(),
-                        BytesMut::new(),
+                        super::H2Upload {
+                            stream: request.into_body(),
+                            buffered: BytesMut::new(),
+                            demand: None,
+                        },
                         65_536,
                         super::TcpFlow {
                             id: 1,
@@ -2232,8 +2259,11 @@ mod tests {
                     let result = super::relay_halves_and_tunnel(
                         (target_read, BlockedWriter(Some(blocked_tx))),
                         send_stream,
-                        request.into_body(),
-                        BytesMut::new(),
+                        super::H2Upload {
+                            stream: request.into_body(),
+                            buffered: BytesMut::new(),
+                            demand: None,
+                        },
                         65_536,
                         super::TcpFlow {
                             id: 1,

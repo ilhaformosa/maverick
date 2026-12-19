@@ -9,6 +9,9 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+For 1.8.0 see [H2 credit sharing](TRANSPORT_1_8.md#direct-h2-receive-credit),
+[scheduled requests](#scheduled-short-requests) and
+[network buffer accounting](#diagnosing-socket-memory-pressure).
 For 1.7.0 see [listener and queue checks](#macos-h3-server-in-170),
 [published packages](#published-170-packages) and the
 [workload comparisons](TRANSPORT_1_7.md).
@@ -178,6 +181,73 @@ excludes its child processes. File times include sync but exclude
 readback. The proxy CPU sample brackets the copy and its verification,
 so the two clocks have slightly different boundaries.
 
+### Scheduled short requests
+
+Keep the 32 sequential requests in package qualification. For a deeper
+comparison, send 400 independent requests during each five-second window.
+Set `MAVERICK_CANDIDATE_CLI` to the verified executable or omit it to
+build and use the current CLI. Run one pair of programs at a time.
+
+```sh
+MAVERICK_SINGLE_ROUTES=h2,h2-rustls,h3,auto \
+  cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product -- bulk::efficiency::scheduled_requests \
+  --exact --ignored --nocapture --test-threads=1
+```
+
+For a paired comparison, use the same launch and verification rules as
+for bulk traffic. Each block runs four trials with three windows apiece.
+The example budget includes the harness build and controls. Deduct
+any preparation already performed for the comparison.
+
+```sh
+MAVERICK_COMPARE_SECONDS=600 ./scripts/compare-transport.sh "$baseline" "$candidate" h2 requests 4
+```
+
+The summary pairs first-byte and completion times from the planned
+start for each load and percentile. Lower latency is better. Compare
+upload, download and the sum alongside latency. Check
+`slower_share_pct`, the smaller direction as a percentage of all bytes.
+In these saturated duplex windows, a value near 50% means both directions
+made similar progress. With four busy streams, `smallest_to_largest_pct`
+compares the least and most bytes delivered across streams, counting
+both directions. These measures describe this offered traffic. Applications
+with unequal demand need not split the capacity evenly.
+
+The `timing` array preserves actual start and setup times, per-stream
+delivery counts and queue drops by trial.
+Check `late_start_or_finish` and `queue_drops` before interpreting the
+paired changes. A slow trial contributes to the result even if its
+last reply arrives outside the window.
+
+The clock starts after warming the connection and opening zero, one or
+four bulk streams. Each bulk stream transfers ordered data in both
+directions. The first request is due at 250 ms and the remaining requests
+are due 11 ms apart, even if earlier replies are still pending. Each new
+target echoes 4 KiB after the request side closes. The client verifies
+the contents and EOF. The report must account for the warmup, bulk and
+short flows on the selected carrier. The healthy automatic fixture uses
+H3. A missed time slot stays in the results.
+
+Each timing array shows the median, 95th and 99th percentiles and maximum
+in milliseconds. Compare both the planned and actual start clocks for
+first byte and completion. Check start delay, the counts started and
+completed inside the window, verified bulk bytes through drain and the
+queue counters. The per-stream counts list upload then download in bytes.
+Verify the number of TCP flows at both ends, one active outer connection
+at the end of the load and full H3 reuse on the H3 and automatic routes.
+Late starts can hide waiting in an otherwise fast result.
+Treat the entire window as one observation when comparing programs.
+
+Native qualification runs a separate H2 sharing check on the candidate.
+To run it locally, use the same Cargo command with the test name
+`bulk::efficiency::paused_readers`. It covers both H2 profiles in both
+directions. Each producer sends 32 MiB of numbered blocks. After both
+stop making progress, an existing and a new request must finish before
+either reader resumes. Verify content, order, half-close, one open
+connection and complete drain. The test reports the amount queued by
+the producers. Those counts include TCP buffers outside the proxy.
+
 ### Diagnosing native workflow failures
 
 In a review of 43 product runs ending at [the 1.7.0 pin](https://github.com/ilhaformosa/maverick/actions/runs/50452060610),
@@ -220,6 +290,42 @@ input accepted all 1,000, QUIC reported ten lost, and 990 reached the
 target and application. There were no application queue drops. Both
 roles received every shared reply across all 128 requested interruptions.
 This check could not assign the ten missing uploads to a specific socket.
+
+### Diagnosing socket memory pressure
+
+During a separate manual check, 16 bidirectional TCP streams with
+unrestricted sender buffers repeatedly lost their H3 connection on macOS.
+The failure affected both ends running 1.7.0 as well as mixed development
+pairs. One-way controls and shorter writes completed. Both network workers
+sampled in `sendmsg_x` while progress stopped. At one observation 10,693
+of 10,923 large network clusters were in use. The host's cumulative
+count of denied allocations rose. An endpoint can block in the OS even
+while process memory, thermal state and paging look normal.
+
+Stop on pressure, retain the error, and check that resources return.
+The original generator comparison stopped after the eighth affected
+H3 or automatic combination. Additional diagnostic runs included a
+manual stop. Neither a different server socket nor single-packet server
+sends solved the problem. These observations cannot locate each denied
+allocation or establish what went wrong on earlier CI hosts.
+
+Reuse the native pressure helper on macOS. Multiple busy test writers
+share 1 MiB per direction in requested local TCP send buffers. This leaves
+the actual proxies, transfer sizes, concurrency, deadlines and integrity
+checks alone. It can change the offered pace. Compare the new results
+only to other runs with that same setup. Across four blocks of both H2
+profiles, H3 and automatic, with each old/new client and server pairing,
+all 192 bounded scenarios at 1, 4 and 16 flows verified the irregular
+payloads in both directions. Sampled system network clusters peaked
+at 29.01 MiB with no new denial during these checks and their two controls.
+
+Native package tests log system-wide cluster use and denied allocations
+before and after the comparison, including when the test command fails.
+A change in the cumulative denied count warrants investigation. Two
+snapshots cannot establish peak use. Unknown counters stay unknown.
+Preserve the original test status regardless of these observations.
+Local paired comparisons also record `network_denied` on macOS. A change
+triggers a warning. A constant counter above zero can predate the test.
 
 ### Calibrating against the two published programs
 

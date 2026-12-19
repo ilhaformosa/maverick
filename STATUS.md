@@ -15,6 +15,24 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Maverick 1.8.0 candidate
+
+The [1.8.0 candidate](docs/releases/v1.8.0.md) changes how much data a
+direct H2 peer can have in flight. The server makes additional credit
+available to admitted bulk uploads within a shared budget. Two stalled
+destinations leave room for another request. Three can still exhaust
+the connection. See [measurements and tradeoffs](docs/TRANSPORT_1_8.md)
+and the [transport path](docs/TRANSPORT_ARCHITECTURE.md#h2-flow-control).
+
+Current 1.7.0 profiles need no changes. Browser-reference H2 settings,
+authentication, automatic selection, supported SDK calls and the
+number of outer connections are unchanged. The [combined loopback
+check](docs/TRANSPORT_1_8.md#combined-local-acceptance) passed in 2,982
+seconds. All 44,800 scheduled requests in the release-build comparison
+completed inside their windows. The file and CPU results still vary.
+Retain the existing channel
+until both native packages qualify and their publication is verified.
+
 ## Transport comparison
 
 The [measurement guide](docs/LOCAL_VALIDATION.md#reading-a-comparison)

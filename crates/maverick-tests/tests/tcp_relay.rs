@@ -364,6 +364,138 @@ async fn tcp_relay_roundtrip() -> Result<()> {
     Ok(())
 }
 
+async fn fixture_tls(
+    fixture: &MaverickHarness,
+    alpn: &[u8],
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let config = fixture.client_config();
+    let ca_path = config.server.ca_cert.as_ref().context("missing CA cert")?;
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_file_iter(ca_path)?.collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut roots = RootCertStore::empty();
+    let (added, _) = roots.add_parsable_certificates(certs);
+    assert!(added > 0);
+    let mut tls_config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls_config.alpn_protocols = vec![alpn.to_vec()];
+    let connector = TlsConnector::from(Arc::new(tls_config));
+    let tcp = TcpStream::connect(fixture.server.local_addr).await?;
+    let server_name = ServerName::try_from("localhost".to_owned())?;
+    Ok(connector.connect(server_name, tcp).await?)
+}
+
+// Read the peer's actual per-stream credit on a fresh request. Reserving
+// space on an existing stream would also count earlier data and updates.
+async fn stream_credit(sender: &mut h2::client::SendRequest<Bytes>) -> Result<usize> {
+    std::future::poll_fn(|cx| sender.poll_ready(cx)).await?;
+    let (response, mut stream) = sender.send_request(Request::get("/").body(())?, false)?;
+    stream.reserve_capacity(8 * 1024 * 1024);
+    let grant = std::future::poll_fn(|cx| stream.poll_capacity(cx))
+        .await
+        .context("missing stream credit")??;
+    stream.reserve_capacity(0);
+    stream.send_data(Bytes::new(), true)?;
+    let mut body = response.await?.into_body();
+    while let Some(chunk) = body.data().await {
+        body.flow_control().release_capacity(chunk?.len())?;
+    }
+    Ok(grant)
+}
+
+#[tokio::test]
+async fn direct_h2_bulk_windows_require_traffic_and_release_their_budget() -> Result<()> {
+    use maverick_core::frame::{OpenTcpPayload, TargetAddr};
+
+    const MIB: usize = 1024 * 1024;
+    const BASE: usize = 4 * MIB - 128 * 1024;
+    const BULK: usize = 6 * MIB;
+
+    let fixture = MaverickHarness::start_with_features(None, true, false).await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let config = fixture.client_config();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let open = OpenTcpPayload {
+        target: TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+        port: listener.local_addr()?.port(),
+        initial_data: Bytes::new(),
+    };
+    let mut drivers = tokio::task::JoinSet::new();
+    timeout(Duration::from_secs(20), async {
+        let mut held = Vec::new();
+        // At 4.25 MiB extra credit each, 15 connections fit under 64 MiB.
+        // The sixteenth must still work. Reclaim one slot for the next peer.
+        for index in 0..17 {
+            if index == 16 {
+                drop(held.swap_remove(0));
+                wait_for_metric_value(metrics, "active_connections", 15).await?;
+            }
+            let tls = fixture_tls(&fixture, b"h2").await?;
+            let (mut sender, driver) = h2::client::Builder::new()
+                .max_send_buffer_size(8 * MIB)
+                .handshake(tls)
+                .await?;
+            drivers.spawn(driver);
+            let request = Request::post(config.server.tunnel_path.as_str())
+                .header("content-type", "application/grpc")
+                .header("te", "trailers")
+                .body(())?;
+            let (response, mut tx) = sender.send_request(request, false)?;
+            let hello = ClientHello::new(
+                config.server.credential_id.clone(),
+                &config.server.secret,
+                &config.server.tunnel_path,
+                config.mode,
+                0,
+            )?;
+            let encode = |frame| encode_grpc_frame(frame, 65_536);
+            tx.send_data(
+                encode(Frame::new(FrameType::ClientHello, 0, 0, hello.encode()))?,
+                false,
+            )?;
+            let mut body = response.await?.into_body();
+            tx.send_data(
+                encode(Frame::new(FrameType::OpenTcp, 0, 1, open.encode()?))?,
+                false,
+            )?;
+            let (mut target, _) = listener.accept().await?;
+
+            let payload = vec![0x91; 65_536];
+            let frame = encode(Frame::new(FrameType::TcpData, 0, 1, payload.clone()))?;
+            let mut received = vec![0; payload.len()];
+            for block in 0..16 {
+                tx.send_data(frame.clone(), false)?;
+                target.read_exact(&mut received).await?;
+                assert!(received == payload, "incorrect upload on peer {index}");
+                if block == 14 {
+                    assert_eq!(stream_credit(&mut sender).await?, BASE);
+                }
+            }
+            tx.send_data(
+                encode(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))?,
+                true,
+            )?;
+            assert_eq!(target.read(&mut [0]).await?, 0);
+            target.shutdown().await?;
+            let (_, trailers) = collect_h2_response(&mut body).await?;
+            assert_grpc_status_ok(&trailers);
+            let expected = if index == 15 { BASE } else { BULK };
+            assert_eq!(stream_credit(&mut sender).await?, expected, "peer {index}");
+            held.push(sender);
+        }
+        drop(held);
+        while let Some(result) = drivers.join_next().await {
+            result??;
+        }
+        wait_for_metric_value(metrics, "active_connections", 0).await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("H2 credit check timed out")??;
+    fixture.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn tcp_relay_large_roundtrip_exceeds_h2_window() -> Result<()> {
     let fixture = MaverickHarness::start().await?;
@@ -566,21 +698,7 @@ async fn cloudflare_ws_rejects_non_tunnel_path() -> Result<()> {
         ..HarnessOptions::default()
     })
     .await?;
-    let config = fixture.client_config();
-    let ca_path = config.server.ca_cert.as_ref().context("missing CA cert")?;
-    let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_file_iter(ca_path)?.collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut roots = RootCertStore::empty();
-    let (added, _) = roots.add_parsable_certificates(certs);
-    assert!(added > 0);
-    let mut tls_config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let connector = TlsConnector::from(Arc::new(tls_config));
-    let tcp = TcpStream::connect(fixture.server.local_addr).await?;
-    let server_name = ServerName::try_from("localhost".to_owned())?;
-    let tls = connector.connect(server_name, tcp).await?;
+    let tls = fixture_tls(&fixture, b"http/1.1").await?;
 
     let result = timeout(
         Duration::from_secs(2),

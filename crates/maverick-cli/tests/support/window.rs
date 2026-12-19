@@ -341,6 +341,7 @@ pub(super) async fn run(
     // Only the manual comparison suspends its own child. Leave time for
     // recovery between stops and measure the actual signal intervals.
     let mut pauses_us = Vec::new();
+    let mut stop_lag_us = Vec::new();
     let mut next_stop = start + WARM;
     while !jobs.is_empty() {
         let event = tokio::select! {
@@ -350,6 +351,7 @@ pub(super) async fn run(
                 let (server, ms) = pause.unwrap();
                 server.signal("-STOP")?;
                 let stopped = Instant::now();
+                stop_lag_us.push(stopped.duration_since(next_stop).as_micros());
                 tokio::time::sleep(Duration::from_millis(ms)).await;
                 server.signal("-CONT")?;
                 pauses_us.push(stopped.elapsed().as_micros());
@@ -376,12 +378,16 @@ pub(super) async fn run(
     if pause.is_some() {
         ensure!(
             pauses_us.len() == 8 && next_stop <= start + LOAD,
-            "incomplete server pauses"
+            "incomplete server pauses: durations_us={pauses_us:?} stop_lag_us={stop_lag_us:?} \
+             recovery_end_us={} load_us={}",
+            next_stop.duration_since(start).as_micros(),
+            LOAD.as_micros()
         );
     }
     Ok((
         json!({"bulk_mbps":bytes as f64*8e-6/elapsed,"samples":by_client,"driver_gap_us":max_gap.as_micros(),
-            "requested_pause_ms":pause.map(|(_,ms)|ms), "server_pauses_us":pauses_us}),
+            "requested_pause_ms":pause.map(|(_,ms)|ms), "server_pauses_us":pauses_us,
+            "server_stop_lag_us":stop_lag_us}),
         others,
         start,
         start + LOAD,

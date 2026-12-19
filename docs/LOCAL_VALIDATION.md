@@ -285,6 +285,23 @@ both the per-socket counters and the server's packet queue. See the
 [scheduler comparison](TRANSPORT_1_7.zh-CN.md#linux-多路发送与确认)
 and [current feedback policy](NATIVE_UDP_AND_SELECTION.md).
 
+### Timing the server interruptions
+
+The [next macOS comparison](https://github.com/ilhaformosa/maverick/actions/runs/50432289975/job/155608562810)
+received all 48,000 unpaused shared replies per program. One candidate
+window still had 4,616 replies more than 100 ms after sending. The
+60 ms interruption test failed the check for eight pauses and recovery
+within 1.4 seconds. Starting a utility for every stop and resume can
+use up the measured window. A 30 ms delay on each of those commands
+reproduced the failure locally.
+
+Unix tests now signal only their own child through the existing locked
+`rustix` library. Keep the original time budget and the 45 ms minimum
+recovery after each pause. Review `server_stop_lag_us` for delays before
+each stop and `server_pauses_us` for the measured signal intervals.
+Neither measures how soon the OS schedules the server after resuming.
+See the [controlled comparison](TRANSPORT_1_7.zh-CN.md#第二次原生验收与暂停计时).
+
 ## macOS H3 uploads in 1.6.2
 
 The [macOS run after pinning 1.6.1](https://github.com/ilhaformosa/maverick/actions/runs/50307676444/job/155177691910)

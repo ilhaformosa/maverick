@@ -9,8 +9,9 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-For the 1.7.0 source see [listener and queue checks](#macos-h3-server-in-170)
-and the [workload comparisons](TRANSPORT_1_7.zh-CN.md).
+For 1.7.0 see [listener and queue checks](#macos-h3-server-in-170),
+[published packages](#published-170-packages) and the
+[workload comparisons](TRANSPORT_1_7.zh-CN.md).
 For 1.6.2 see [macOS H3 uploads](#macos-h3-uploads-in-162),
 [installed packages](#published-162-packages) and the
 [release measurements](TRANSPORT_1_6.zh-CN.md#stable-162).
@@ -324,6 +325,51 @@ All 540,000 mixed UDP replies, 4,359 TCP replies, three recovery cycles
 and idle reconnect passed. Each endpoint's descriptor count returned to
 its baseline. [Sustained CPU costs](TRANSPORT_1_7.zh-CN.md#客户端调度修订后的综合验收)
 remained above target on all three paths.
+
+### Published 1.7.0 packages
+
+[PR #194](https://github.com/ilhaformosa/maverick/pull/194) and the
+[merged main run](https://github.com/ilhaformosa/maverick/actions/runs/50446438107)
+each passed 540 compatibility, upgrade and restore cases on each platform.
+The reviewed trees matched. The two code analyses and open alerts were
+checked on both revisions. The combined PR and main review took 2,696 seconds.
+
+All four native jobs received 176,000 of 176,000 shared candidate replies
+with no client or server queue drops. The Linux default and limited
+worker tests recorded zero candidate socket drops. On macOS we cannot
+attribute system-wide socket drops to one endpoint. Review counts and
+delays separately. The main macOS package had 4,088 late shared replies
+after actual transmission, including 4,066 in a single window. The
+longest measured stop in that window was 86.35 ms for a requested 20 ms.
+In a separate four-client window, 38 of 4,000 replies were late. See the
+[full comparison](TRANSPORT_1_7.zh-CN.md#105-正式安装包核验).
+
+Both hosted macOS jobs also recorded slower H2 downloads at 64 MiB.
+We compared the actual main binaries for macOS with the published
+1.6.2 programs locally. Four blocks balanced both orders. For 64 MiB
+the download change in H2 was smaller than the same-program variation.
+For 4 GiB all eight paired H2 and H3 downloads were faster on this host.
+Median H2 throughput rose from 19.71 to 20.44 Gbit/s and H3 from 14.64
+to 17.29 Gbit/s. A 256 MiB file took H2 to about 58% of direct speed
+with an explicit sync and readback verification. These results cannot
+establish the cause of the hosted results.
+
+The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50449358397)
+rechecked four locks against RustSec `5d94d31` and reused the exact
+qualified archives. The [release](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0)
+is Stable and Latest. All six public files matched byte for byte.
+Both offline package checks passed with full dependency verification.
+The [unsigned manifest](releases/v1.7.0.manifest) was created after publication.
+
+On Apple Silicon, the two published packages passed 30 paired cases
+including upgrade and restore. A second comparison used 1.7.0 on
+both sides and passed the same 30 cases. Both comparisons exercised
+credential rollover and recovery. Comparing 1.6.2 with 1.7.0 in a shared
+connection, the old program received 174,972 of 176,000 replies and
+the new one received all 176,000. In the same-version comparison each
+side received 176,000 replies. No shared reply in either local comparison
+took longer than 100 ms. With 1.7.0 pinned, the next native jobs cover
+19 baselines and 570 cases per platform.
 
 ## macOS H3 uploads in 1.6.2
 

@@ -5,25 +5,23 @@ Date: 2026-12-19
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## 1.7.0 qualification
+## After 1.7.0
 
-Use [1.6.2](docs/releases/v1.6.2.manifest) as the packaged control.
+Use [1.7.0](docs/releases/v1.7.0.manifest) as the packaged control.
 Keep the [comparison methods](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
 and [results by workload](docs/TRANSPORT_1_7.zh-CN.md) together.
 
-1. Check the uninstrumented CLI and SDK, both H2 TLS choices, H3 and
-   automatic selection. Retain per-request authentication and isolation.
-   Separate capped transfers, uncapped single streams and actual files.
-2. Check shared H3 uploads alongside the four-client window. Inspect
-   send timing, receipts, short requests, late replies and queue counts.
-   Keep the mixed-load, slow-reader, cancellation, interrupted path,
-   restart and resource checks.
-3. Require the exact PR and main security reviews and both native
-   qualifications. Keep all 18 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
-   and 540 compatibility, upgrade and restore cases per platform.
-4. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
-   Compare the public files with the qualified artifacts, run recovery
-   against 1.6.2 and pin 1.7.0 only after those checks.
+1. Start with same-program variation on the current host. Check the
+   delivery path and keep the test generator's workload separate.
+2. For changes to shared H3, inspect both late replies and losses at
+   each handoff. Preserve bounded queues, short-request progress, the
+   single-connection comparison and the independent four-client test.
+3. For CPU or throughput work, compare the two endpoints at matched
+   pacing. Report files, memory, capped links and low-rate CPU separately.
+   Keep both H2 TLS choices, H3, automatic selection and the SDK covered.
+4. Retain all 19 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
+   and 570 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+   for security review, qualification, publication and recovery.
 
 The one-hour total limit remains in force. Independent devices, field
 trials, deployments and long-term product work remain on hold.

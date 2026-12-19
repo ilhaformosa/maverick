@@ -15,9 +15,21 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.7.0 source
+## Maverick 1.7.0
 
-The [1.7.0 candidate](docs/releases/v1.7.0.md) reduces H2 fragment
+[Maverick 1.7.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0)
+is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50446438107)
+for `775bf32` passed 540 compatibility, upgrade and restore cases
+per platform against 18 previous releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50449358397)
+checked four lockfiles against RustSec `5d94d31`. Both platform
+inventories retain the external components and dependencies from 1.6.2.
+The six downloads matched the reviewed main artifacts byte for byte.
+The one-commit approval has been retired. See the [unsigned manifest](docs/releases/v1.7.0.manifest),
+[offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+and [download and restore checks](docs/LOCAL_VALIDATION.md#published-170-packages).
+With 1.7.0 pinned, the matrix covers 19 releases and 570 cases per platform.
+
+The [1.7.0 release](docs/releases/v1.7.0.md) reduces H2 fragment
 copies and reports a truncated response as an error. H3 avoids a full
 TCP payload copy on unshaped sends. The macOS client checks delayed
 acknowledgments while serving multiple uploads on one connection.
@@ -33,8 +45,8 @@ and can defer new datagram batches while acknowledgments are stalled.
 See the [measurements and limits](docs/TRANSPORT_1_7.zh-CN.md) and
 [experimental adapter migration](docs/INTEGRATION.md#low-level-h3-adapters).
 Automatic selection, the wire protocol and the supported SDK calls
-are unchanged. Publication requires exact main qualification and
-review of both native artifacts.
+are unchanged. Maverick remains experimental. Independent devices,
+field networks, hardware sleep and multi-day use remain unverified.
 
 Local product checks, sustained load, all 540,000 mixed UDP exchanges,
 three recovery passes and idle reconnect passed in 2,928 seconds before
@@ -50,7 +62,7 @@ can still lose native datagrams.
 ## Maverick 1.6.2
 
 [Maverick 1.6.2](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.2)
-is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50332409109)
+was published as Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50332409109)
 for `cf41691` passed 510 compatibility, upgrade and restore cases
 per platform against 17 releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50345917149)
 audited four locks against RustSec `d1dd20e`. Both platforms retained
@@ -58,7 +70,7 @@ the third-party components and dependency relationships from 1.6.1.
 All six downloads matched the qualified files byte for byte. The
 single-commit approval has been retired. Use the [unsigned manifest](docs/releases/v1.6.2.manifest)
 and [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
-Subsequent checks cover 18 baselines and 540 cases per platform.
+Pinning 1.6.2 brought the matrix to 18 baselines and 540 cases per platform.
 
 The [macOS H3 client](docs/releases/v1.6.2.md) now limits bursts on
 very fast paths when uploads outpace acknowledgments. The Linux

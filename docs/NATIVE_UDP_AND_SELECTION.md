@@ -122,11 +122,12 @@ the existing datagram semantics, per-request admission and queue limits.
 
 In 1.7.0 both endpoints on macOS and Linux check for an increase in
 round-trip time during contention. On a path that had feedback within
-250 microseconds, a smoothed round trip over 9 ms can hold large writes
-if native datagrams are queued or were sent in the last 18 ms. One short
-turn can proceed at the 18 ms deadline even if the delay persists. This
-does not delay ACK handling, cancellation or small writes. The ordinary
-QUIC congestion window still applies.
+250 microseconds, a smoothed round trip over 3 ms on macOS or 9 ms
+on Linux can hold large writes if native datagrams are queued or were
+sent in the last 18 ms. One short turn can proceed at the 18 ms
+deadline even if the delay persists. This does not delay ACK handling,
+cancellation or small writes. The ordinary QUIC congestion window
+still applies.
 
 Linux rechecks acknowledgments during a shared turn in both directions
 after 192 KiB of bulk writes, or 96 KiB during native UDP contention.
@@ -141,12 +142,15 @@ input, control messages, cancellations and small writes. This can
 reduce peak bulk throughput during contention. One request on a
 connection retains the previous Linux scheduling behavior.
 
-When such traffic competes on macOS or Linux, the server can service one admitted
-session with at least eight replies queued before preparing more stream
-data. It rotates between sessions and keeps control messages ahead of
-this work. Each send batch takes up to 16 ready native datagrams on macOS
-and eight on other platforms. There is no wait to fill a batch. Each
-payload still uses its own HTTP datagram.
+During contention the server on either platform can service one
+admitted session with at least eight queued replies before preparing
+more stream data. The macOS client can do the same for requests. This
+keeps more space available in the upload queues when a busy client
+gets little time to run. The driver rotates between sessions and
+keeps control messages ahead of this work. Each batch takes up to
+16 ready native datagrams on macOS and eight on other platforms.
+There is no wait to fill a batch. Each payload still uses its own
+HTTP datagram.
 
 ### macOS IPv4 server sockets
 

@@ -302,6 +302,29 @@ each stop and `server_pauses_us` for the measured signal intervals.
 Neither measures how soon the OS schedules the server after resuming.
 See the [controlled comparison](TRANSPORT_1_7.zh-CN.md#第二次原生验收与暂停计时).
 
+### Shared client queues
+
+Both native jobs [passed on the third PR revision](https://github.com/ilhaformosa/maverick/actions/runs/50434652198).
+The counts still showed a problem. In one unpaused macOS window
+the full client ingress queue rejected 306 of 16,000 requests.
+The server queue recorded no drops. The test also recorded 10,570
+replies over 100 ms after actual transmission.
+
+Compare the number sent, received locally, queued, received at the
+target and delivered to the application. Keep missing and late counts
+separate. A loss before the local receive counter cannot be assigned
+to a particular macOS socket. The [client scheduling comparison](TRANSPORT_1_7.zh-CN.md#在同一台机器上重现积压)
+includes separate tests with less execution time for the fixture
+processes. Those tests retain the UDP deadlines. They do not measure
+the scheduling conditions of the original hosted job.
+
+After the macOS client scheduling change, the full local checks and
+manual load shared one 2,849 second budget including setup and cleanup.
+All 540,000 mixed UDP replies, 4,359 TCP replies, three recovery cycles
+and idle reconnect passed. Each endpoint's descriptor count returned to
+its baseline. [Sustained CPU costs](TRANSPORT_1_7.zh-CN.md#客户端调度修订后的综合验收)
+remained above target on all three paths.
+
 ## macOS H3 uploads in 1.6.2
 
 The [macOS run after pinning 1.6.1](https://github.com/ilhaformosa/maverick/actions/runs/50307676444/job/155177691910)

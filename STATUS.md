@@ -25,6 +25,9 @@ Both macOS endpoints limit large writes during a sudden increase in
 latency alongside recent native UDP. The macOS IPv4 H3 server can use
 [a second UDP socket](docs/NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
 on the original port, with temporary reuse during startup.
+When a macOS client falls behind, an admitted native UDP upload can
+take a turn before large stream writes. Repeated interruptions can
+still cause late or missing replies.
 Linux H3 endpoints also check for progress within a shared transfer
 and can defer new datagram batches while acknowledgments are stalled.
 See the [measurements and limits](docs/TRANSPORT_1_7.zh-CN.md) and
@@ -34,7 +37,9 @@ are unchanged. Publication requires exact main qualification and
 review of both native artifacts.
 
 Local product checks, sustained load, all 540,000 mixed UDP exchanges,
-three recovery passes and idle reconnect passed in 2,928 seconds. The
+three recovery passes and idle reconnect passed in 2,928 seconds before
+the native comparison. The [revised client](docs/TRANSPORT_1_7.zh-CN.md#客户端调度修订后的综合验收)
+passed the combined checks in 2,849 seconds. The
 [paired comparison](docs/TRANSPORT_1_7.zh-CN.md#10-量化目标的口径)
 took 3,401 seconds including setup and cleanup. H3 improved most on
 macOS. H2 file throughput remains below the direct-speed target.

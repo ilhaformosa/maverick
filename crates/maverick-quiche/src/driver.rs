@@ -350,6 +350,9 @@ struct NativeRecovery {
 
 impl NativeRecovery {
     const INTERVAL: Duration = Duration::from_millis(18);
+    // Shared uploads on a busy Mac can already be backing up below
+    // 9 ms. Only react on a previously fast path.
+    const DELAY: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 3 } else { 9 });
 
     fn check(&mut self, conn: &crate::Transport, now: Instant) -> Option<Instant> {
         let sent = conn.stats().dgram_sent;
@@ -361,7 +364,7 @@ impl NativeRecovery {
             && conn.path_stats().any(|p| {
                 p.active
                     && p.min_rtt.is_some_and(|rtt| rtt <= BulkBurst::FAST_FEEDBACK)
-                    && p.rtt > Duration::from_millis(9)
+                    && p.rtt > Self::DELAY
             });
         self.window(now, delayed)
     }
@@ -684,11 +687,12 @@ impl Driver {
                     resume = Some(resume.map_or(at, |current| current.min(at)));
                 }
             }
-            // When transfers share a socket or connection,
-            // service one queued reply burst before preparing more data.
+            // Give one backlogged association a turn before preparing
+            // more stream data. On macOS this also protects uploads
+            // when the client has little time to drain its local queues.
             // The normal turn still handles ACKs, cancellation and input.
             if allow_datagrams
-                && server
+                && (server || cfg!(target_os = "macos"))
                 && burst.competing
                 && !closing
                 && !self.conn.is_dgram_send_queue_full()
@@ -696,7 +700,7 @@ impl Driver {
                 for offset in 0..streams.len() {
                     let index = (cursor + offset) % streams.len();
                     let stream = &mut streams[index];
-                    if let Some(packet) = stream.take_queued_reply() {
+                    if let Some(packet) = stream.take_queued_datagram(server) {
                         datagram::send_ready(
                             &mut self.conn,
                             stream,

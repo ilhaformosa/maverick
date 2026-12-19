@@ -119,7 +119,9 @@ fn transport_metrics(state: &serde_json::Value) -> serde_json::Value {
 
 async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Workers) -> Result<()> {
     let fixture = Fixture::for_transport(route.uses_h3(), 16)?;
-    let mut p = pair(&fixture, route, exe, exe, candidate, workers).await?;
+    // Only the latest stable peer runs the profile. Use the same YAML and
+    // report flag on both sides. Older packages use mixed_versions alone.
+    let mut p = pair(&fixture, route, exe, exe, true, workers).await?;
     let tls = identity()?;
     let run = async |up, down| trial(route.label(), Some(p.socks), &tls, up, down, 0).await;
     let (first, _) = run(BLOCK, BLOCK).await?;
@@ -176,21 +178,15 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     soak::wait_for_drained(p.metrics, true).await?;
     let closed = soak::metrics(p.metrics).await?;
     ensure!(state["tcp_flows"] == expected);
-    // Older releases may lack --report. Validate their admissions at the server.
-    let stats: serde_json::Value = if candidate {
-        serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?
-    } else {
-        serde_json::Value::Null
-    };
+    let stats: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
     let carrier = if route.uses_h3() {
         "h3_admitted"
     } else {
         "h2_admitted"
     };
-    if candidate {
-        ensure!(stats["tcp"][carrier] == expected && stats["tcp"]["open_failures"] == 0);
-    }
-    if candidate && route.uses_h3() {
+    ensure!(stats["tcp"][carrier] == expected && stats["tcp"]["open_failures"] == 0);
+    if route.uses_h3() {
         ensure!(
             stats["h3_pool"]["streams_reused"]
                 .as_u64()
@@ -258,13 +254,15 @@ async fn compare_packages() -> Result<()> {
             .await
             .context("native H3 sender catch-up")?;
 
-        for route in [LoadRoute::H2, LoadRoute::H3] {
-            profile(&old, route, false, [None; 2]).await?;
-            profile(&new, route, true, [None; 2]).await?;
-            // Reverse the order on the same runner. Two measurements of
-            // each executable expose drift even when the CLI code is identical.
-            profile(&new, route, true, [None; 2]).await?;
-            profile(&old, route, false, [None; 2]).await?;
+        // Give each role both the inner and outer positions on this host.
+        // Keep the full samples for within-block and between-block checks.
+        for outer in [false, true] {
+            for route in [LoadRoute::H2, LoadRoute::H3] {
+                for candidate in [outer, !outer, !outer, outer] {
+                    let exe = if candidate { &new } else { &old };
+                    profile(exe, route, candidate, [None; 2]).await?;
+                }
+            }
         }
         // A missing override now exercises the dedicated H3 default.
         // Include the former host-sized runtime explicitly as a control.
@@ -478,10 +476,18 @@ async fn pressure(
         _ => None,
     };
     let result = if sustained {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         tokio::try_join!(
-            window::run(&proxies, &mut controls, mode == Pressure::CatchUp, pause),
+            window::run(
+                &proxies,
+                &mut controls,
+                mode == Pressure::CatchUp,
+                pause,
+                started_tx
+            ),
             async {
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                let start = started_rx.await.context("pressure window did not start")?;
+                tokio::time::sleep_until((start + Duration::from_millis(150)).into()).await;
                 small()
                     .await
                     .context("short requests during the pressure window")

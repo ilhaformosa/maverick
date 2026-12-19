@@ -93,6 +93,15 @@ test_baseline() {
       tee "$scratch/installed"
     # Package profiles, interrupted shared uploads and both upgrade directions.
     grep -Fq 'test result: ok. 3 passed; 0 failed;' "$scratch/installed"
+    # Check the planned comparison, never set a hosted throughput threshold.
+    jq -eRn '
+      [inputs | capture("native_profile (?<data>[{].*[}])$").data | fromjson
+       | select(.client_workers==null and .server_workers==null)]
+      | group_by(.carrier)
+      | map(.[0].carrier) == ["h2","h3"] and
+        all(.[]; map(.candidate)==[false,true,true,false,true,false,false,true]
+                 and all(.[]; (.samples|length)==3))
+    ' "$scratch/installed" >/dev/null
     # Package compatibility can pass even when a pressure trial loses replies.
     # Reuse the recorded trials. The fixed transfer sends UDP from one client.
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -121,6 +130,11 @@ test_baseline() {
         echo
         echo 'Late counts are received replies over 100 ms from actual or planned send, including the intentional pause in the latter. Short TCP counts requests fully inside the load window out of 32.'
         printf '\n### Single-stream repeatability (64 MiB, default workers)\n\n'
+        if cmp -s "$MAVERICK_BASELINE_CLI" "$MAVERICK_CANDIDATE_CLI"; then
+          echo 'Both roles used identical executables. Any difference measures variation.'
+        fi
+        echo 'Each mode ran ABBA then BAAB. Both programs use the same reporting options.'
+        echo
         echo '| Mode | Program | Download (Mbps) | Upload (Mbps) | Duplex (Mbps) | CPU (ms/GiB) |'
         echo '|---|---|---:|---:|---:|---:|'
         jq -enRr '

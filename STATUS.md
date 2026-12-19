@@ -15,6 +15,16 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Transport comparison
+
+The [measurement guide](docs/LOCAL_VALIDATION.md#reading-a-comparison)
+covers independent host references, paired launch order, delivery timing
+and separate CPU observations for the generator and both proxies.
+[Native job review](docs/LOCAL_VALIDATION.md#diagnosing-native-workflow-failures)
+records incomplete trials and a same-program difference on hosted macOS.
+The package profile uses the same reporting and admission checks on both
+sides. Only the latest published peer runs this performance comparison.
+
 ## Maverick 1.7.0
 
 [Maverick 1.7.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0)
@@ -42,7 +52,7 @@ take a turn before large stream writes. Repeated interruptions can
 still cause late or missing replies.
 Linux H3 endpoints also check for progress within a shared transfer
 and can defer new datagram batches while acknowledgments are stalled.
-See the [measurements and limits](docs/TRANSPORT_1_7.zh-CN.md) and
+See the [measurements and limits](docs/TRANSPORT_1_7.md) and
 [experimental adapter migration](docs/INTEGRATION.md#low-level-h3-adapters).
 Automatic selection, the wire protocol and the supported SDK calls
 are unchanged. Maverick remains experimental. Independent devices,
@@ -50,9 +60,9 @@ field networks, hardware sleep and multi-day use remain unverified.
 
 Local product checks, sustained load, all 540,000 mixed UDP exchanges,
 three recovery passes and idle reconnect passed in 2,928 seconds before
-the native comparison. The [revised client](docs/TRANSPORT_1_7.zh-CN.md#客户端调度修订后的综合验收)
+the native comparison. The [revised client](docs/TRANSPORT_1_7.md#sustained-load)
 passed the combined checks in 2,849 seconds. The
-[paired comparison](docs/TRANSPORT_1_7.zh-CN.md#10-量化目标的口径)
+[paired comparison](docs/TRANSPORT_1_7.md#workload-comparisons)
 took 3,401 seconds including setup and cleanup. H3 improved most on
 macOS. H2 file throughput remains below the direct-speed target.
 Synchronized H3 saved CPU time. The sustained runs exceeded the CPU
@@ -74,10 +84,10 @@ Pinning 1.6.2 brought the matrix to 18 baselines and 540 cases per platform.
 
 The [macOS H3 client](docs/releases/v1.6.2.md) now limits bursts on
 very fast paths when uploads outpace acknowledgments. The Linux
-client and server scheduling are unchanged. In the [local comparison](docs/TRANSPORT_1_6.zh-CN.md#upload-acceptance)
+client and server scheduling are unchanged. In the [local comparison](docs/TRANSPORT_1_6.md#upload-acceptance)
 the application received 59,990 of 60,000 replies with 1.6.1 and all
 60,000 with 1.6.2. Short requests took slightly longer without
-interruptions. See the [release results](docs/TRANSPORT_1_6.zh-CN.md#stable-162)
+interruptions. See the [release results](docs/TRANSPORT_1_6.md#stable-162)
 and [download drill](docs/LOCAL_VALIDATION.md#published-162-packages).
 Native UDP is still best effort. Maverick remains experimental.
 
@@ -107,12 +117,12 @@ The [SDK regression test](crates/maverick-sdk/tests/connector.rs)
 holds replies for one target while another continues on the same
 connection. The 1.6.0 control stalled after 64 deferred replies. Both
 targets completed 160 deferred and 160 immediate replies each with
-the change. See the [measurements](docs/TRANSPORT_1_6.zh-CN.md#udp-replies).
+the change. See the [measurements](docs/TRANSPORT_1_6.md#udp-replies).
 With [both fixes](docs/LOCAL_VALIDATION.md#combined-check-after-both-handoff-changes),
 all 540,000 ordinary UDP replies arrived. Low-rate CPU was 5.728
 ms/MiB for H2, 10.052 for H3 and 10.055 for automatic.
 
-The [release comparison](docs/TRANSPORT_1_6.zh-CN.md#stable-161)
+The [release comparison](docs/TRANSPORT_1_6.md#stable-161)
 delivered all 30,000 native replies with 1.6.1 and 29,995 with 1.6.0.
 Some H3 transfers and low-rate CPU measurements regressed. See the
 [download drill](docs/LOCAL_VALIDATION.md#published-161-packages)
@@ -143,7 +153,7 @@ The one-commit approval was retired. Use the
 [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
 This brought the matrix to 16 baselines and 480 cases per platform.
 
-The [transport report](docs/TRANSPORT_1_6.zh-CN.md) and
+The [transport report](docs/TRANSPORT_1_6.md) and
 [validation record](docs/LOCAL_VALIDATION.md#transport-efficiency-in-160)
 include the interrupted comparisons, recovery tests and measured limits.
 The H3 driver now recovers when a path shrinks during packet size
@@ -184,7 +194,7 @@ the same third-party components and dependencies as 1.4.0. The one-commit
 approval was retired. Use the [unsigned manifest](docs/releases/v1.5.0.manifest)
 with the [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
-See the [seven-part review](docs/TRANSPORT_1_5.zh-CN.md) and
+See the [workload review](docs/TRANSPORT_1_5.md) and
 [local measurements](docs/LOCAL_VALIDATION.md#transport-efficiency-in-150).
 H3 bulk speed and H2 upload improved locally. H2 download changed little.
 Both sustained low-rate CPU targets remain unmet. The dedicated Linux
@@ -240,8 +250,8 @@ recorded server queue drops at saturation. A one-worker override on
 both ends helped one dedicated pair. General Linux defaults are unchanged.
 
 See [local measurements and scope](docs/LOCAL_VALIDATION.md#stable-140-measurements),
-[六项核对与性能结果](docs/CORE_TRANSPORT_1_4.zh-CN.md) and
-[中文入门](docs/QUICKSTART.zh-CN.md). The required [scanning review](SECURITY.md#code-scanning-review)
+[transport decisions](docs/CORE_TRANSPORT_1_4.md) and
+[Quick start](docs/QUICKSTART.md). The required [scanning review](SECURITY.md#code-scanning-review)
 checks both the commit analyzed and outstanding findings. The tag
 workflow also checks the main inventory before publication.
 
@@ -250,7 +260,7 @@ workflow also checks the main inventory before publication.
 The [preview](docs/releases/v1.4.0-beta.1.md) retained 1.3.3 as Latest
 at the time. Its original results and scope follow.
 [Package verification](docs/DEPLOYMENT.md#check-the-140-beta1-preview) and
-[Chinese quick start](docs/QUICKSTART.zh-CN.md).
+[Quick start](docs/QUICKSTART.md).
 
 [Preview results](docs/LOCAL_VALIDATION.md#preview-transport-results)
 compare the preceding development runtime with the new one on Apple
@@ -298,7 +308,7 @@ The subsequent duration guards were checked separately.
 All eight earlier validation groups stopped at the owner's request.
 Existing results were retained. The
 longest run had already reached about 2 hours 45 minutes. The unfinished
-cycles do not qualify as passes. [Results in Chinese](docs/LOCAL_RESULTS.zh-CN.md)
+cycles do not qualify as passes. [Local results](docs/LOCAL_RESULTS.md)
 and [measurements and stop record](docs/LOCAL_VALIDATION.md#owner-requested-stop).
 
 That development CLI compared matched direct and SOCKS workloads. The smoke

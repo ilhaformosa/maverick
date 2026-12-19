@@ -68,6 +68,8 @@ bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$
         $at[$i] as $a | $at[$i+1] as $b |
         (($t[$b].writes-$t[$a].writes) * $bytes / 1048576) as $mib |
         {from_s: ($t[$a].seconds|hundredths), to_s: ($t[$b].seconds|hundredths),
+         received_mib: (($t[$b].received_bytes-$t[$a].received_bytes)/1048576),
+         generator_ms_per_started_mib: (($s[$b].generator_cpu_seconds-$s[$a].generator_cpu_seconds)*1000/$mib|hundredths),
          started_mib: $mib, groups: ($t[$b].groups-$t[$a].groups),
          cpu_ms_per_started_mib: ((($s[$b]|cpu)-($s[$a]|cpu))*1000/$mib|hundredths)}]
     end;
@@ -84,7 +86,8 @@ bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$
           cpu_ms_per_mib: ((($end|cpu) - ($start|cpu)) * 1000 / ($load.long_bytes / 1048576) | hundredths),
           client_cpu_s: ($end.client.cpu_seconds-$start.client.cpu_seconds|hundredths),
           server_cpu_s: ($end.server.cpu_seconds-$start.server.cpu_seconds|hundredths),
-          intervals: intervals($load.block_bytes),
+          generator_cpu_s: ($end.generator_cpu_seconds-$start.generator_cpu_seconds|hundredths),
+          timing: $load.timing, intervals: intervals($load.block_bytes),
           peak_rss_mib: (map(select(.client != null) | .client.rss_kib + .server.rss_kib) | max / 1024 | hundredths),
           writes: $ticks.writes, groups: $ticks.groups, late_over_5ms: $ticks.over_5ms,
           load_queue_drops: $end.h3_packet_queue_drops,

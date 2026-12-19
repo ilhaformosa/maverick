@@ -16,7 +16,10 @@ grep -Fqx 'auth_v2_private_client_rejects_rustls_fingerprint: test' \
   <<<"${retirement_tests}"
 cargo test --locked -p maverick-tests --no-default-features \
   --test tcp_relay
-cargo test --locked -p maverick-tests --no-default-features --test end_to_end
+# The two origin rotation drills have independent ten-second deadlines.
+# Both expired in the same Linux job. Keep the deadlines and run these
+# fixtures one at a time. Each drill still runs its full transport stack.
+cargo test --locked -p maverick-tests --no-default-features --test end_to_end -- --test-threads=1
 cargo test --locked -p maverick-tests --no-default-features --test tls_record_fragmentation
 cargo test --locked -p maverick-sdk --no-default-features --test connector
 cargo run --locked --quiet -p maverick-sdk --no-default-features --example connector_loopback -- h2

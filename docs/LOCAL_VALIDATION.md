@@ -11,17 +11,17 @@ not a field qualification or a promise about Internet performance.
 
 For 1.7.0 see [listener and queue checks](#macos-h3-server-in-170),
 [published packages](#published-170-packages) and the
-[workload comparisons](TRANSPORT_1_7.zh-CN.md).
+[workload comparisons](TRANSPORT_1_7.md).
 For 1.6.2 see [macOS H3 uploads](#macos-h3-uploads-in-162),
 [installed packages](#published-162-packages) and the
-[release measurements](TRANSPORT_1_6.zh-CN.md#stable-162).
+[release measurements](TRANSPORT_1_6.md#stable-162).
 For 1.6.1 see [native UDP delivery](#native-udp-reply-delivery-in-161),
 [installed programs](#published-161-packages) and the
-[Chinese results](TRANSPORT_1_6.zh-CN.md#stable-161).
+[workload results](TRANSPORT_1_6.md#stable-161).
 For 1.6.0 see [transport efficiency](#transport-efficiency-in-160) and the
-[Chinese report](TRANSPORT_1_6.zh-CN.md).
+[transport report](TRANSPORT_1_6.md).
 For 1.5.0 see [transport efficiency](#transport-efficiency-in-150) and the
-[Chinese report](TRANSPORT_1_5.zh-CN.md). For 1.4.0 see [measurements](#stable-140-measurements)
+[transport report](TRANSPORT_1_5.md). For 1.4.0 see [measurements](#stable-140-measurements)
 and [local acceptance](#stable-140-acceptance). The new settings replace
 earlier experimental choices. Historical results below keep their tested
 versions and original limits.
@@ -94,8 +94,9 @@ Choose one route (`h2`, `h2-rustls`, `h3`, `auto`) and workload.
 
 The paced reference defaults to the original independent timers. Set
 `MAVERICK_PACED_SHAPE` to `fixed` for one common schedule or `staggered` to
-spread the 16 streams over each period. Both accept `MAVERICK_PACED_KIB`
-of 4, 16, 64 or 128. They catch up only within the original time window.
+spread the 16 streams over each period. `clusters` repeats an uneven
+four-group plan at 0, 1/8, 3/8 and 7/8 of each period. All three
+fixed plans accept `MAVERICK_PACED_KIB` of 4, 16, 64 or 128. They catch up only within the original time window.
 Compare actual bytes, late ticks, short requests, CPU time per delivered
 MiB and RSS. A missed write and a lost byte are different outcomes.
 For each CPU result the summary reports the two processes together
@@ -134,6 +135,92 @@ remain outside the test's control. Do not rank a change smaller than normal
 repeat variation. Preserve any corruption, authentication failures, missing
 replies, deadline failures or incomplete cleanup regardless of host state.
 
+### Reading a comparison
+
+The comparison records executable and driver digests. The
+`identical_binaries` flag marks a same-program control, even when the
+two paths differ. Use this before interpreting a candidate. Check the
+raw sample order, each block, the repeat gaps and the host observations
+together. `repeat_tier` uses these review bands.
+
+| Measurement | Tight | Review | High variation |
+|---|---:|---:|---:|
+| Rate or elapsed time | up to 2% | above 2% through 5% | above 5% |
+| CPU | up to 5% | above 5% through 10% | above 10% |
+
+The historical `noisy` and `block_drift` flags retain their thresholds.
+Use `rate_review` above 0.2% volume error. Over 0.5% or a mismatch in
+short requests rules out a fine comparison. A tight repeat gap alone
+cannot rule out bias. Never discard failures or subtract a reference
+cost from the program's time.
+
+`controls` contains a fixed calculation, memory copy, verified ordinary
+TCP forwarding, paced TCP and process CPU before the first block and
+after each block. File comparisons also exercise a 64 MiB synced copy.
+These short controls reveal drift and can fluctuate individually.
+Keep build, lint and any profiling jobs outside the timed work.
+
+For paced transfers the summary keeps actual write counts, occupied
+one-millisecond slots, peak starts per slot, receive calls and the
+fraction of writes over 5 ms late. The latency arrays give p50, p95 and
+p99 as **lower edges** of power-of-two microsecond buckets. The first
+bucket covers sub-microsecond events, the last begins at 4,194,304 µs.
+Measure write duration separately from lateness at the start of the
+write. At 4 KiB a staggered plan has just 391 µs between adjacent streams.
+Timer granularity can collapse several intended events into one burst.
+A completed byte count alone cannot establish matching schedules.
+
+The generator and endpoints have separate CPU clocks. Each sample reads
+these clocks before inspecting descriptors. The end-to-end load divides
+the sum of the two proxy times by bytes verified after drain. Interior
+windows show both started and received volume. The generator cost
+excludes its child processes. File times include sync but exclude
+readback. The proxy CPU sample brackets the copy and its verification,
+so the two clocks have slightly different boundaries.
+
+### Diagnosing native workflow failures
+
+In a review of 43 product runs ending at [the 1.7.0 pin](https://github.com/ilhaformosa/maverick/actions/runs/50452060610),
+nine ended in failure. Three more had a failed first attempt followed by
+a successful retry. All twelve had a macOS failure. One also had Linux
+origin rotation timeouts. The aggregate required check reports downstream
+failures too, so count the underlying jobs only once. None of these
+failures was a job that never started.
+
+- The [four-client control](https://github.com/ilhaformosa/maverick/actions/runs/50258604695/job/155011547181)
+  lost a TCP connection mid-block. Other jobs saw broken pipes or
+  early EOF. The total includes teardown. See [endpoint timing](#timing-the-endpoints-and-cleanup).
+  A shared upload also saw [zero target receipts](#first-170-native-comparison)
+  with all packets submitted on time. Keep TCP integrity and UDP window
+  requirements independent of host performance.
+- Separate issues involved [reserving the package port](#reserving-the-package-endpoint),
+  [path discovery](#path-size-changes-during-discovery), [pause timing](#timing-the-server-interruptions)
+  and [rotation timeouts](#interpreting-failed-shared-runner-comparisons).
+  Review the failing phase before changing a test. The earlier timeout
+  records do not establish a cause. The rustls-only gate now runs the
+  end-to-end fixtures in series, retaining the two ten-second rotation
+  deadlines and all verification steps.
+- Native timed pressure now prepares all numbered datagrams before the
+  common start. The short-request driver uses the same clock as bulk
+  transfer and UDP. All send, reply, interruption and recovery deadlines
+  remain in force. No failed sample gets a replacement.
+- The [pin PR](https://github.com/ilhaformosa/maverick/actions/runs/50450331194)
+  and main used byte-identical macOS executables. Yet the candidate role
+  measured 24.3% and 20.5% slower on 64 MiB H2 downloads, respectively.
+  Old profiling assigned both central positions and the reporting
+  configuration to one role. Those observations cannot isolate a code
+  change. Both latest-version roles now use identical report options,
+  verify admissions and alternate ABBA with BAAB on each runner.
+  Historical handoff tests retain their version-specific options.
+
+In the first local installation-harness control, the H2 download role
+differences were −5.38% and −1.88% by block. Under four-client timed
+pressure, one role lost ten consecutive uploads at one client. Its local
+input accepted all 1,000, QUIC reported ten lost, and 990 reached the
+target and application. There were no application queue drops. Both
+roles received every shared reply across all 128 requested interruptions.
+This check could not assign the ten missing uploads to a specific socket.
+
 ### Calibrating against the two published programs
 
 The first calibration used the macOS executables extracted from the pinned
@@ -156,7 +243,7 @@ streams ran once per trial. All trials stayed in the comparison.
 Rates are application Gbit/s. The two version columns are trial medians.
 Pair changes are calculated before combining trials, so dividing the
 columns gives a different number. The 256 MiB H3 decline in the
-[earlier run](TRANSPORT_1_6.zh-CN.md#stable-162) did not repeat. The
+[earlier run](TRANSPORT_1_6.md#stable-162) did not repeat. The
 rustls long download was lower in seven of eight pairs despite unchanged
 H2 logic. Thermal and memory pressure stayed normal at the sampled
 boundaries. Other activity varied during the trials. Neither the earlier
@@ -241,7 +328,7 @@ For the actual interruption windows and the two timing references, see
 release-configuration comparison the application received 158,764 of
 160,000 replies with 1.6.2 and all 160,000 with the 1.7.0 candidate.
 These runs leave at least 45 ms between server pauses. Shorter recovery
-intervals in the [overload study](TRANSPORT_1_7.zh-CN.md#7-udp-交付与过载边界)
+intervals in the [overload study](TRANSPORT_1_7.md#udp-and-overload)
 can still cause loss. Preserve both sets of observations.
 
 The full local checks and [combined acceptance](#combined-local-acceptance)
@@ -252,7 +339,7 @@ receipts matched all 540,000 mixed UDP requests. The 720-second H3,
 CPU ms per delivered MiB. Costs rose within each run. The timing of the
 independent senders changed too.
 
-The separate [comparison with the 1.6.2 executable](TRANSPORT_1_7.zh-CN.md#10-量化目标的口径)
+The separate [comparison with the 1.6.2 executable](TRANSPORT_1_7.md#workload-comparisons)
 took 3,401 seconds total. Across four synchronized blocks H3 saved
 12.27% CPU per MiB and H2 changed by −0.01%. With independent timers
 neither difference exceeded repeat variation. Do not project savings
@@ -266,7 +353,7 @@ The [macOS job](https://github.com/ilhaformosa/maverick/actions/runs/50426510605
 failed in the unpaused 16-target window for both executables. The
 first failing source sent all 1,000 requests on time and its target
 got none. Waiting for client exit took a further 28 to 60 seconds.
-The cause on that host is unknown. The [memory comparison](TRANSPORT_1_7.zh-CN.md#限制测试发流端占用)
+The cause on that host is unknown. The [memory comparison](TRANSPORT_1_7.md#generator-memory)
 found that system-wide network buffer use increased substantially
 when the test expanded from four to sixteen writers per direction.
 
@@ -283,7 +370,7 @@ The [Linux job](https://github.com/ilhaformosa/maverick/actions/runs/50426510605
 passed the historical cases. In the shared test with server interruptions,
 1,334 of 128,000 replies were missing with the first candidate. Review
 both the per-socket counters and the server's packet queue. See the
-[scheduler comparison](TRANSPORT_1_7.zh-CN.md#linux-多路发送与确认)
+[scheduler comparison](TRANSPORT_1_7.md#linux-progress)
 and [current feedback policy](NATIVE_UDP_AND_SELECTION.md).
 
 ### Timing the server interruptions
@@ -301,7 +388,7 @@ Unix tests now signal only their own child through the existing locked
 recovery after each pause. Review `server_stop_lag_us` for delays before
 each stop and `server_pauses_us` for the measured signal intervals.
 Neither measures how soon the OS schedules the server after resuming.
-See the [controlled comparison](TRANSPORT_1_7.zh-CN.md#第二次原生验收与暂停计时).
+See the [controlled comparison](TRANSPORT_1_7.md#pause-timing).
 
 ### Shared client queues
 
@@ -314,7 +401,7 @@ replies over 100 ms after actual transmission.
 Compare the number sent, received locally, queued, received at the
 target and delivered to the application. Keep missing and late counts
 separate. A loss before the local receive counter cannot be assigned
-to a particular macOS socket. The [client scheduling comparison](TRANSPORT_1_7.zh-CN.md#在同一台机器上重现积压)
+to a particular macOS socket. The [client scheduling comparison](TRANSPORT_1_7.md#shared-client-queues)
 includes separate tests with less execution time for the fixture
 processes. Those tests retain the UDP deadlines. They do not measure
 the scheduling conditions of the original hosted job.
@@ -323,7 +410,7 @@ After the macOS client scheduling change, the full local checks and
 manual load shared one 2,849 second budget including setup and cleanup.
 All 540,000 mixed UDP replies, 4,359 TCP replies, three recovery cycles
 and idle reconnect passed. Each endpoint's descriptor count returned to
-its baseline. [Sustained CPU costs](TRANSPORT_1_7.zh-CN.md#客户端调度修订后的综合验收)
+its baseline. [Sustained CPU costs](TRANSPORT_1_7.md#sustained-load)
 remained above target on all three paths.
 
 ### Published 1.7.0 packages
@@ -342,7 +429,7 @@ delays separately. The main macOS package had 4,088 late shared replies
 after actual transmission, including 4,066 in a single window. The
 longest measured stop in that window was 86.35 ms for a requested 20 ms.
 In a separate four-client window, 38 of 4,000 replies were late. See the
-[full comparison](TRANSPORT_1_7.zh-CN.md#105-正式安装包核验).
+[full comparison](TRANSPORT_1_7.md#package-qualification).
 
 Both hosted macOS jobs also recorded slower H2 downloads at 64 MiB.
 We compared the actual main binaries for macOS with the published
@@ -382,7 +469,7 @@ groups completed with every reply. The Linux run received 8,000 of
 8,000. Earlier 1.6.0 loss also produced 984 replies, but all 1,000
 had already reached the client's QUIC receiver in that case.
 
-For the [local comparisons](TRANSPORT_1_6.zh-CN.md#udp-feedback),
+For the [local comparisons](TRANSPORT_1_6.md#udp-feedback),
 use the same fixed and timed four-client transfers. Measure end-to-end
 receipts, late replies, short TCP requests and QUIC losses separately.
 Vary the scheduling of the test processes without changing the network.
@@ -429,7 +516,7 @@ processes at normal priority and compared uninterrupted transfers
 with requested stops of 14, 28 and 42 ms.
 Out of 60,000 requests per version, the application received
 59,990 with 1.6.1 and 60,000 with 1.6.2. See the
-[paired results](TRANSPORT_1_6.zh-CN.md#upload-acceptance) for late
+[paired results](TRANSPORT_1_6.md#upload-acceptance) for late
 replies, throughput and latency.
 
 The missing requests in 1.6.1 were numbers 430 through 439 in one
@@ -463,7 +550,7 @@ Across the two matrices, median H3 upload at 256 MiB fell from 15.35
 to 14.15 Gbit/s. At 1 GiB it rose from 14.72 to 14.88. The H2 browser
 profile reached 18.27 Gbit/s on a 4 GiB download, 32.9% of direct.
 For timings, resource costs, measured regressions and controlled receiver
-interruptions, see the [release measurements](TRANSPORT_1_6.zh-CN.md#stable-162).
+interruptions, see the [release measurements](TRANSPORT_1_6.md#stable-162).
 Both the PR and the merged main jobs for 1.6.2 hit the dependency cache
 keys created before the version change. Neither platform saved another
 archive on the release commit.
@@ -485,7 +572,7 @@ The [1.6.0 restore drill](#160-download-and-restore-drill) showed
 16 missing replies. The client QUIC connection received them, but
 `h3_datagrams.inbound_datagram_drops` increased by 16. The client
 ingress queue and the server application handoff had no drops.
-The [comparison and memory tradeoffs](TRANSPORT_1_6.zh-CN.md#udp-replies)
+The [comparison and memory tradeoffs](TRANSPORT_1_6.md#udp-replies)
 cover this distinct return path.
 
 Run the SDK's `native_udp_slow_reader_keeps_replies_on_its_own_stream`
@@ -783,7 +870,7 @@ same 1.4-second window, UDP schedule, short requests, payload checks
 and deadlines for timed transfers. For shutdown delays of at least a
 second, inspect the separate signal, wait and log reader durations.
 
-In [local comparisons](TRANSPORT_1_6.zh-CN.md#pressure-senders) the
+In [local comparisons](TRANSPORT_1_6.md#pressure-senders) the
 median peak of sampled system network buffer use fell from 44.39 to
 16.08 MiB for the timed tests. The measurement sums in-use 2, 4 and
 16 KiB clusters across the machine. It cannot identify an individual
@@ -819,7 +906,7 @@ application handoff dropped them.
 Use a separate Cargo target directory for modified diagnostic sources.
 Check the compiled test list and the expected driver before using
 measurements. A cached diagnostic executable in the
-[earlier study](TRANSPORT_1_6.zh-CN.md#pressure-senders) required
+[earlier study](TRANSPORT_1_6.md#pressure-senders) required
 rebuilding the original test driver. Keep such starts in the time
 budget and out of valid sample counts.
 
@@ -830,7 +917,7 @@ orders separate in the raw records. For both paced references set
 against 1.5.0. Inspect actual writes, received bytes, short requests and
 recovery. Compare process time from baseline to drain with samples
 taken during transfer. Do not infer a constant cost per byte from the
-first 30 seconds. The [measurements](TRANSPORT_1_6.zh-CN.md#stable-161)
+first 30 seconds. The [measurements](TRANSPORT_1_6.md#stable-161)
 include slower runs, memory and processor tradeoffs.
 
 The [tag workflow](https://github.com/ilhaformosa/maverick/actions/runs/50299517493)
@@ -853,7 +940,7 @@ published baselines and 510 cases per platform.
 
 ## Transport efficiency in 1.6.0
 
-See the [Chinese measurements and tradeoffs](TRANSPORT_1_6.zh-CN.md).
+See the [measurements and tradeoffs](TRANSPORT_1_6.md).
 The control for local version comparisons is the verified 1.5.0 Apple
 Silicon executable. The candidate used the release build settings. Keep
 the two runs on the same host. Compare medians within each workload.
@@ -991,7 +1078,7 @@ up to six milliseconds for feedback when no native UDP session competes.
 Other platforms keep three. Smaller packets and macOS connections
 shared with native UDP use twelve. These limits apply only with a measured
 minimum round trip of at most 250 microseconds. ACKs can reopen the
-window before the deadline. See [the measurements](TRANSPORT_1_6.zh-CN.md)
+window before the deadline. See [the measurements](TRANSPORT_1_6.md)
 for the separate upload, CPU and short-request tradeoffs.
 
 ### Client and receiver bursts
@@ -1057,7 +1144,7 @@ The unmodified executable delivered 14,000 replies in the ordinary
 and lower-priority saturation comparisons. Ten extra single-client
 cases delivered 10,000 replies including eight cases with a late sender.
 No ingress, session or protocol eviction counter rose. The server recorded
-75 waits for output capacity. See the [Chinese report](TRANSPORT_1_6.zh-CN.md)
+75 waits for output capacity. See the [transport report](TRANSPORT_1_6.md)
 for earlier failures and the slower H3 single-stream results under
 scheduling pressure.
 
@@ -1125,7 +1212,7 @@ three combined endpoint costs per version. Download, upload and duplex
 rose from 13.27, 15.33 and 14.17 to 14.74, 15.74 and 15.52 Gbit/s.
 CPU fell from 1.191 to 1.059 seconds/GiB. The lower-priority 64 MiB
 comparison still showed higher CPU per GiB for H3. See the
-[per-case measurements](TRANSPORT_1_6.zh-CN.md) for short-request
+[per-case measurements](TRANSPORT_1_6.md) for short-request
 regressions and scheduling sensitivity.
 
 ### Combined acceptance before merging #181
@@ -1195,7 +1282,7 @@ take the median of their two-process totals. The file row uses nine
 transfers per program and includes destination sync. The single 4 GiB
 result was 39.8% of direct. In isolated 2 MiB transfers with 20 to
 200 ms of simulated round-trip delay, the revised budgets did not
-consistently improve throughput. The [Chinese report](TRANSPORT_1_6.zh-CN.md)
+consistently improve throughput. The [transport report](TRANSPORT_1_6.md)
 also covers rustls, file variability and the limits of these tests.
 
 ### Reply scheduling under contention on macOS
@@ -1231,7 +1318,7 @@ Without experimental settings the new program delivered 8,000 of
 8,000, compared with 7,894 on #181. Two runs used ordinary priority
 and six used lower priority. Median TCP p95 went from 193.25 to
 134.87 ms. The worst group went from about 470 to 660 ms. See the
-[full comparison](TRANSPORT_1_6.zh-CN.md) for the differing operating
+[full comparison](TRANSPORT_1_6.md) for the differing operating
 conditions, the partial results and outstanding limitations.
 
 ### Path size changes during discovery
@@ -1290,7 +1377,7 @@ same packaged programs in alternating order before drawing conclusions.
 Automatic used H3 for all admitted TCP flows. No measured queue overflow
 occurred in the ordinary runs. All three rounds of recovery passed,
 including server restart and client suspension. The three modes also
-reconnected after two idle minutes. See the [full measurements](TRANSPORT_1_6.zh-CN.md)
+reconnected after two idle minutes. See the [full measurements](TRANSPORT_1_6.md)
 for earlier results, mixed workload counts and limits.
 
 ### A late sender at the SOCKS ingress queue
@@ -1337,7 +1424,7 @@ In twelve further matched runs without an artificial worker stall, both
 the program from #182 and the new release build received 24,000 of
 24,000. Each set included 16,000 requests in tests with sender pauses.
 The median of the slowest client's UDP p95 per group was 2.43 and
-2.59 ms respectively. The [full report](TRANSPORT_1_6.zh-CN.md)
+2.59 ms respectively. The [full report](TRANSPORT_1_6.md)
 also covers the slower macOS H3 runner results and the alternatives
 that failed to improve them consistently.
 
@@ -1578,7 +1665,7 @@ four. The one-client case lost request number 100 before it reached
 the target. The four-client case returned more replies than the old
 build (945), while the dispatch count rose from 146 to 349 and kernel
 drops rose from 33 to 77. Both macOS cases delivered every UDP reply.
-No field conditions were tested. The [full results](TRANSPORT_1_5.zh-CN.md)
+No field conditions were tested. The [full results](TRANSPORT_1_5.md)
 include CPU, throughput, latency and regressions by transfer direction.
 
 ## Stable 1.4.0 measurements
@@ -1721,7 +1808,7 @@ congestion and processor time.
   Group ready sends only when supported, within 65,507 bytes total.
   The 1.4 server yielded under queue pressure and retained up to 128
   packets per connection. See the [current limits](../CONFIG.md#metrics)
-  and [1.6.0 comparisons](TRANSPORT_1_6.zh-CN.md) for later changes.
+  and [1.6.0 comparisons](TRANSPORT_1_6.md) for later changes.
   Zero local queue drops alone cannot establish delivery.
 - Path size. Discovery starts conservatively when the socket can
   prevent fragmentation. Cap probes by the peer and at 8,192 bytes.
@@ -3076,8 +3163,8 @@ client shutdown. All counters must drain after shutdown.
 
 At `becb654` the four local groups reported 1,390 passing executions
 and 28 ignored entries, including feature combinations. The local Apple
-Silicon archive passed both native smoke checks. The Chinese and packaged
-English exercises restored a generated client file byte for byte. The
+Silicon archive passed both native smoke checks. The quick start and packaged
+exercises restored a generated client file byte for byte. The
 installed 1.3.3 comparison passed all 30 cases. These checks used a
 developer-built package. Independent installation remains open.
 
@@ -3129,7 +3216,7 @@ archive is a different artifact.
   upgrade and rollback. Both archived platform sets for 1.3.2 and 1.3.3
   passed static download checks and full inventory checks. This local
   study did not execute the Linux binary.
-- The [Chinese walkthrough](QUICKSTART.zh-CN.md) ran in a temporary home.
+- The [Quick start walkthrough](QUICKSTART.md) ran in a temporary home.
   All six local smoke checks passed. Five generated files had private
   permissions, and the restored starter matched the original byte for
   byte. Four software-decoded QR profiles paired successfully. This

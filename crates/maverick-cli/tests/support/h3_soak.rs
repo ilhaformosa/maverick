@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use tokio::time::{interval, sleep, sleep_until, Instant as Deadline, MissedTickBehavior};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -194,18 +194,67 @@ pub(super) fn cpu_seconds(text: &str) -> Result<f64> {
     })
 }
 
+// Linux ps rounds short process CPU times to whole seconds. Read just the
+// two process tick counts from /proc (stat fields 14 and 15).
+#[cfg(target_os = "linux")]
+pub(super) fn process_times<const N: usize>(ids: [u32; N]) -> Result<[f64; N]> {
+    let result = Command::new("getconf").arg("CLK_TCK").output()?;
+    ensure!(result.status.success());
+    let hz = std::str::from_utf8(&result.stdout)?.trim().parse::<u64>()?;
+    ensure!(hz > 0);
+    let read = |pid| -> Result<f64> {
+        let raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        let (_, fields) = raw.rsplit_once(')').context("missing process counters")?;
+        let mut counters = fields.split_whitespace().skip(11);
+        let user: u64 = counters.next().context("missing user time")?.parse()?;
+        let sys: u64 = counters.next().context("missing system time")?.parse()?;
+        Ok((user + sys) as f64 / hz as f64)
+    };
+    let mut measured = [0.0; N];
+    for (pid, seconds) in ids.into_iter().zip(&mut measured) {
+        *seconds = read(pid)?;
+    }
+    Ok(measured)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn process_times<const N: usize>(ids: [u32; N]) -> Result<[f64; N]> {
+    // Read all CPU clocks together. Running lsof between them was
+    // appreciable next to a short single-stream sample.
+    let selection = ids.map(|pid| pid.to_string()).join(",");
+    let out = Command::new("ps")
+        .args(["-p", &selection, "-o", "pid=,time="])
+        .output()?;
+    ensure!(out.status.success());
+    let mut times = [None; N];
+    for line in std::str::from_utf8(&out.stdout)?.lines() {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next().context("missing PID")?.parse::<u32>()?;
+        let index = ids
+            .iter()
+            .position(|id| *id == pid)
+            .context("unexpected process")?;
+        times[index] = Some(cpu_seconds(fields.next().context("missing CPU time")?)?);
+    }
+    ensure!(
+        times.iter().all(Option::is_some),
+        "missing process CPU sample"
+    );
+    Ok(times.map(Option::unwrap))
+}
+
 pub(super) fn process_usage(pid: u32) -> Result<Value> {
+    let [cpu] = process_times([pid])?;
+    resources_at(pid, cpu)
+}
+
+fn resources_at(pid: u32, cpu: f64) -> Result<Value> {
     // Read only numeric process data; never collect command lines or file names.
     let ps = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "rss=", "-o", "time="])
+        .args(["-p", &pid.to_string(), "-o", "rss="])
         .output()?;
     ensure!(ps.status.success(), "measured process is no longer running");
-    let fields: Vec<_> = std::str::from_utf8(&ps.stdout)?
-        .split_whitespace()
-        .collect();
-    ensure!(fields.len() == 2, "unexpected ps resource output");
-    let rss_kib: u64 = fields[0].parse()?;
-    let cpu = cpu_seconds(fields[1])?;
+    let rss_kib: u64 = std::str::from_utf8(&ps.stdout)?.trim().parse()?;
     let files = Command::new("lsof")
         .args(["-nP", "-a", "-p", &pid.to_string(), "-F", "f"])
         .output()?;
@@ -241,14 +290,27 @@ async fn snapshot(
     if resources {
         let server_pid = server.child.id();
         let client_pid = client.map(|c| c.child.id());
-        let (server_usage, client_usage, host) = tokio::task::spawn_blocking(move || {
+        let (server_usage, client_usage, tool_cpu, host) = tokio::task::spawn_blocking(move || {
+            // Read all clocks before the slower descriptor and memory checks.
+            let tool = std::process::id();
+            let (server_cpu, client_cpu, tool_cpu) = if let Some(pid) = client_pid {
+                let [s, c, t] = process_times([server_pid, pid, tool])?;
+                (s, Some((pid, c)), t)
+            } else {
+                let [s, t] = process_times([server_pid, tool])?;
+                (s, None, t)
+            };
             Ok::<_, anyhow::Error>((
-                process_usage(server_pid)?,
-                client_pid.map(process_usage).transpose()?,
+                resources_at(server_pid, server_cpu)?,
+                client_cpu
+                    .map(|(pid, cpu)| resources_at(pid, cpu))
+                    .transpose()?,
+                tool_cpu,
                 host_context::sample().context("read host benchmark context")?,
             ))
         })
         .await??;
+        row["generator_cpu_seconds"] = json!(tool_cpu);
         row["server"] = server_usage;
         row["client"] = client_usage.unwrap_or(Value::Null);
         row["host"] = host;
@@ -265,10 +327,44 @@ struct Pacing {
     groups: AtomicU64,
     late: AtomicU64,
     last_us: AtomicU64,
+    // Keep only counts, never payloads. One slot per ms of the bounded
+    // trial lets us see starts closer together than the old 1.5 ms gap.
+    starts: Vec<AtomicU32>,
+    late_us: [AtomicU64; 24],
+    write_us: [AtomicU64; 24],
+    received: AtomicU64,
+    reads: AtomicU64,
+}
+
+fn bucket(time: Duration) -> usize {
+    let us = time.as_micros();
+    (u128::BITS - us.leading_zeros()).min(23) as usize
+}
+
+// Bucket n covers [2^(n-1), 2^n) microseconds. Zero is sub-microsecond.
+// Return the bucket's lower edge, including for the last open bucket.
+fn percentile_us(bins: &[AtomicU64; 24], percentile: u64) -> Option<u64> {
+    let mut rank =
+        (bins.iter().map(|b| b.load(Ordering::Relaxed)).sum::<u64>() * percentile).div_ceil(100);
+    if rank == 0 {
+        return None;
+    }
+    for (n, bin) in bins.iter().enumerate() {
+        let count = bin.load(Ordering::Relaxed);
+        if rank <= count {
+            return Some((1_u64 << n) >> 1);
+        }
+        rank -= count;
+    }
+    None
 }
 
 impl Pacing {
     fn observe(&self, elapsed: Duration, late: Duration) {
+        if let Some(slot) = self.starts.get(elapsed.as_millis() as usize) {
+            slot.fetch_add(1, Ordering::Relaxed);
+        }
+        self.late_us[bucket(late)].fetch_add(1, Ordering::Relaxed);
         let us = elapsed.as_micros() as u64 + 1;
         let previous = self.last_us.fetch_max(us, Ordering::Relaxed);
         if previous == 0 || us.saturating_sub(previous) > 1_500 {
@@ -280,12 +376,37 @@ impl Pacing {
         self.writes.fetch_add(1, Ordering::Relaxed);
     }
 
+    fn summary(&self, block_bytes: usize, delivered: u64) -> Result<Value> {
+        let mut active = 0;
+        let mut peak = 0;
+        let mut recorded = 0;
+        for ms in &self.starts {
+            let count = ms.load(Ordering::Relaxed);
+            active += usize::from(count > 0);
+            peak = peak.max(count);
+            recorded += u64::from(count);
+        }
+        let writes = self.writes.load(Ordering::Relaxed);
+        ensure!(
+            recorded == writes
+                && writes * block_bytes as u64 == delivered
+                && self.received.load(Ordering::Relaxed) == delivered,
+            "incomplete paced transfer accounting"
+        );
+        let percentiles = |bins| [50, 95, 99].map(|q| percentile_us(bins, q));
+        Ok(json!({"active_ms":active,"peak_writes_per_ms":peak,
+            "reads":self.reads.load(Ordering::Relaxed),
+            "lateness_us_lower":percentiles(&self.late_us),
+            "write_us_lower":percentiles(&self.write_us)}))
+    }
+
     fn report(&self, route: LoadRoute, cycle: usize, start: Instant, short_flows: usize) {
         println!(
             "pacing {}",
             json!({"carrier":route.label(), "cycle":cycle, "seconds":start.elapsed().as_secs_f64(),
                 "writes":self.writes.load(Ordering::Relaxed), "groups":self.groups.load(Ordering::Relaxed),
-                "over_5ms":self.late.load(Ordering::Relaxed), "short_flows":short_flows})
+                "over_5ms":self.late.load(Ordering::Relaxed), "short_flows":short_flows,
+                "received_bytes":self.received.load(Ordering::Relaxed)})
         );
     }
 }
@@ -295,6 +416,7 @@ enum Schedule {
     Natural,
     Fixed,
     Staggered,
+    Clusters,
 }
 
 impl Schedule {
@@ -313,10 +435,11 @@ impl Schedule {
             return ticks;
         }
         let period = Duration::from_millis(100) * bytes as u32 / (64 * 1024);
-        let phase = if matches!(self, Self::Staggered) {
-            period * index as u32 / count as u32
-        } else {
-            Duration::ZERO
+        let phase = match self {
+            Self::Staggered => period * index as u32 / count as u32,
+            // Four uneven groups, fixed across programs and repetitions.
+            Self::Clusters => period * [0, 0, 1, 3, 0, 7, 1, 0][index % 8] / 8,
+            _ => Duration::ZERO,
         };
         tokio::time::interval_at((start + phase).into(), period)
     }
@@ -330,8 +453,10 @@ async fn fixed_reference_preserves_original_deadlines_and_rate() {
         let period = Duration::from_micros(100_000 * kib as u64 / 64);
         let mut aligned = Schedule::Fixed.ticks(start, 8, 16, kib * 1024);
         let mut staggered = Schedule::Staggered.ticks(start, 8, 16, kib * 1024);
+        let mut clustered = Schedule::Clusters.ticks(start, 5, 16, kib * 1024);
         for n in 0..3 {
             let deadline = start + period * n;
+            assert_eq!(clustered.tick().await.into_std(), deadline + period * 7 / 8);
             assert_eq!(aligned.tick().await.into_std(), deadline);
             assert_eq!(staggered.tick().await.into_std(), deadline + period / 2);
         }
@@ -357,8 +482,14 @@ async fn paced_transfer(
             if now >= end {
                 break;
             }
-            pacing.observe(start.elapsed(), now.saturating_duration_since(due));
+            // Derive the time slot and the deadline check from the same
+            // clock reading, including writes very close to the end.
+            pacing.observe(
+                now.into_std().saturating_duration_since(start),
+                now.saturating_duration_since(due),
+            );
             writer.write_all(&bytes).await?;
+            pacing.write_us[bucket(now.elapsed())].fetch_add(1, Ordering::Relaxed);
             sent += bytes.len() as u64;
         }
         writer.shutdown().await?;
@@ -376,6 +507,8 @@ async fn paced_transfer(
                 bytes[..count].iter().all(|byte| *byte == receive_byte),
                 "long-flow payload corruption"
             );
+            pacing.received.fetch_add(count as u64, Ordering::Relaxed);
+            pacing.reads.fetch_add(1, Ordering::Relaxed);
             received += count as u64;
         }
         Ok::<_, anyhow::Error>(received)
@@ -441,10 +574,13 @@ async fn exercise(
             pairs.push((local, origin));
         }
         let setup_seconds = setup_started.elapsed().as_secs_f64();
+        let mut long = tokio::task::JoinSet::new();
+        let pacing = Arc::new(Pacing {
+            starts: (0..seconds * 1000).map(|_| AtomicU32::new(0)).collect(),
+            ..Default::default()
+        });
         let load_started = Instant::now();
         let end = Deadline::from_std(load_started) + Duration::from_secs(seconds);
-        let mut long = tokio::task::JoinSet::new();
-        let pacing = Arc::new(Pacing::default());
         for (i, (local, origin)) in pairs.into_iter().enumerate() {
             let pacing = Arc::clone(&pacing);
             long.spawn(async move {
@@ -521,6 +657,7 @@ async fn exercise(
         .context("long-flow completion timed out")??;
         let transfer_seconds = load_started.elapsed().as_secs_f64();
         pacing.report(route, cycle, load_started, short_flows);
+        let timing = pacing.summary(block_bytes, long_bytes)?;
         cancelled_local_flow(proxy).await?;
         interrupt_flows(proxy, 4).await?;
         flow_batch(proxy, &target, 8, 64 * 1024).await?;
@@ -537,7 +674,7 @@ async fn exercise(
         .await?;
         println!(
             "soak {}",
-            json!({"carrier":route.label(), "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "recovery":"passed"})
+            json!({"carrier":route.label(), "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "timing":timing, "recovery":"passed"})
         );
         if resources {
             sleep(Duration::from_secs(15)).await;
@@ -693,7 +830,8 @@ async fn paced_reference(route: LoadRoute) -> Result<()> {
         "natural" => Schedule::Natural,
         "fixed" => Schedule::Fixed,
         "staggered" => Schedule::Staggered,
-        _ => bail!("expected natural, fixed or staggered pacing"),
+        "clusters" => Schedule::Clusters,
+        _ => bail!("expected natural, fixed, staggered or clusters pacing"),
     };
     let kib = std::env::var("MAVERICK_PACED_KIB")
         .unwrap_or_else(|_| "64".into())
@@ -806,6 +944,26 @@ fn pacing_counts_groups_and_late_ticks_without_rewinding() {
     assert_eq!(pacing.writes.load(Ordering::Relaxed), 5);
     assert_eq!(pacing.groups.load(Ordering::Relaxed), 2);
     assert_eq!(pacing.late.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn timing_separates_bursts_from_total_volume() -> Result<()> {
+    let p = Pacing {
+        starts: (0..5).map(|_| AtomicU32::new(0)).collect(),
+        ..Default::default()
+    };
+    assert_eq!(percentile_us(&p.late_us, 95), None);
+    for (start, late) in [(0, 0), (390, 3), (780, 5), (1_170, 10), (3_100, 10_000)] {
+        p.observe(Duration::from_micros(start), Duration::from_micros(late));
+    }
+    assert!(p.summary(4096, 20480).is_err());
+    p.received.store(20480, Ordering::Relaxed);
+    let row = p.summary(4096, 20480)?;
+    assert_eq!(row["active_ms"], 3);
+    assert_eq!(row["peak_writes_per_ms"], 3);
+    assert_eq!(row["lateness_us_lower"], json!([4, 8192, 8192]));
+    assert!(p.summary(4096, 20479).is_err());
+    Ok(())
 }
 
 #[test]

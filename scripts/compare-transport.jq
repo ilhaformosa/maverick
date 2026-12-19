@@ -12,7 +12,36 @@ def measure:
   if $workload=="bulk" and ($route=="h3" or $route=="auto")
     and any(.[]; .h3_pool and (.h3_pool.connections_created!=1 or .h3_pool.streams_reused!=36))
   then error("not a single reused H3 connection") else . end |
-  if $workload == "paced" then
+  if $workload == "requests" then
+    if (map(.bulk_streams) | sort) != [0,1,4] or any(.[];
+        .requests != 400 or .window_seconds != 5 or .connections_after_load != 1
+        or .percentiles != [50,95,99,100]
+        or (.bulk_upload_download_bytes | length) != .bulk_streams
+        or any(.bulk_upload_download_bytes[];
+          length != 2 or any(.[]; type!="number" or .<=0))
+        or ((.bulk_upload_download_bytes | flatten | add) // 0) != .verified_bytes
+        or .in_window < 0 or .in_window > .started_in_window or .started_in_window > .requests
+        or (if $route=="h3" or $route=="auto" then .h3_admitted else .h2_admitted end)
+           != 401+.bulk_streams)
+    then error("incomplete scheduled requests") else . end |
+    .[] | ("busy_"+(.bulk_streams|tostring)+"_") as $prefix |
+    (range(4) as $i | (.percentiles[$i]|tostring) as $p |
+      metric($prefix+"first_p"+$p+"_ms"; .first_from_plan_ms[$i]),
+      metric($prefix+"complete_p"+$p+"_ms"; .from_plan_ms[$i])),
+    (if .bulk_streams > 0 then
+      # The sum can hide a slow direction or one poorly served target.
+      (.bulk_upload_download_bytes | map(.[0]) | add) as $up |
+      (.bulk_upload_download_bytes | map(.[1]) | add) as $down |
+      (.bulk_upload_download_bytes | map(add)) as $flows |
+      metric($prefix+"bulk_gbps"; .verified_bytes*8/1e9/.bulk_seconds),
+      metric($prefix+"upload_gbps"; $up*8/1e9/.bulk_seconds),
+      metric($prefix+"download_gbps"; $down*8/1e9/.bulk_seconds),
+      metric($prefix+"slower_share_pct"; ([$up,$down]|min)*100/.verified_bytes),
+      (if .bulk_streams > 1 then
+        metric($prefix+"smallest_to_largest_pct"; ($flows|min)*100/($flows|max))
+       else empty end)
+     else empty end)
+  elif $workload == "paced" then
     (map(select(.phase=="baseline")) | first) as $start |
     (map(select(.phase=="drained-0")) | first) as $end |
     (map(select(.recovery=="passed")) | first) as $load |
@@ -43,14 +72,16 @@ def paired:
   if (map(length)!=[2,2]) or any(.[][]; type!="number" or .<=0) then error("invalid block") else . end |
   map({center:((.[0]*.[1])|sqrt),drift:(max/min)}) |
   {a:.[0].center,b:.[1].center,change:(.[1].center/.[0].center),aa:.[0].drift,bb:.[1].drift};
-[inputs | capture("(?:^| )(?:bulk|bulk_cpu|single|file_copy|soak|pacing|paced_reference) (?<data>\\{.*\\})$") |
+[inputs | capture("(?:^| )(?:bulk|bulk_cpu|single|file_copy|soak|pacing|paced_reference|scheduled_requests) (?<data>\\{.*\\})$") |
   (input_filename | split("/") | last | split("-")) as $file |
   {block:($file[0]|tonumber),pos:$file[1],side:$file[2][0:1],row:(.data|fromjson)}]
 | group_by([.block,.pos])
 | if length != 4*$blocks then error("incomplete trial set") else . end
 | if any(.[][]; (.row.route // .row.carrier // $route) != $route)
   then error("unexpected transport") else . end
-| (if $workload=="paced" then
+| (if $workload=="requests" then
+    map(.[] | {block,pos,side} + .row)
+   elif $workload=="paced" then
     map(.[0] as $r | map(.row) |
       (map(select(.shape))|first) as $plan |
       (map(select(.recovery=="passed"))|first) as $load |
@@ -87,7 +118,7 @@ def paired:
                 elif $gap <= (if $threshold==5 then 10 else 5 end) then "review"
                 else "high variation" end)}
 )
-| if length!=({"bulk":15,"single":19,"file":5,"paced":5}[$workload])
+| if length!=({"bulk":15,"single":19,"file":5,"paced":5,"requests":33}[$workload])
   then error("incomplete metric set") else . end
 | if ($controls|length)!=$blocks+1 then error("missing host reference") else . end
 | ($controls[0] | keys | map(. as $key | [$controls[][$key]] |
@@ -96,7 +127,11 @@ def paired:
     else {metric:$key,samples:.,range_pct:span_pct} end)) as $drift
 | {route:$route,workload:$workload,blocks:$blocks,identical_binaries:$identical,
    controls:$drift,measurements:.}
-| if $workload=="paced" then
+| if $workload=="requests" then
+    . + {timing:$timing,late_start_or_finish:any($timing[];
+           .started_in_window != .requests or .in_window != .requests),
+         queue_drops:($timing|map(.queue_drops)|add)}
+  elif $workload=="paced" then
     if $rate_error==null then error("missing delivery rate")
     else . + {worst_rate_error_pct:($rate_error*10000|round/100),rate_mismatch:($rate_error>0.005),
               short_flow_mismatch:$short_mismatch,rate_review:($rate_error>0.002),timing:$timing}

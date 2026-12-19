@@ -9,7 +9,11 @@ const BURST: usize = 10;
 const WARM: Duration = Duration::from_millis(100);
 const LOAD: Duration = Duration::from_millis(1400);
 
-async fn transfer(stream: TcpStream, end: Instant, direction: u8) -> Result<(usize, usize)> {
+pub(in crate::bulk) async fn transfer(
+    stream: TcpStream,
+    end: Instant,
+    direction: u8,
+) -> Result<(usize, usize)> {
     let side = if direction & 1 == 0 {
         "application"
     } else {

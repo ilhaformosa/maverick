@@ -10,7 +10,7 @@ use bytes::Bytes;
 use h2::client::SendRequest;
 use maverick_core::auth::{TlsChannelBinding, TLS_CHANNEL_BINDING_EXPORTER_LABEL};
 use maverick_core::config::{EndToEndClientConfig, TlsFingerprintMode};
-use maverick_core::h2_io::H2ReadBudget;
+use maverick_core::h2_io::{H2ReadBudget, BULK_CONNECTION_WINDOW, BULK_STREAM_WINDOW};
 use maverick_core::ClientConfig;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime};
@@ -157,8 +157,12 @@ async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
     handshake.check("outer_h2", config.advanced.tls_key_exchange)?;
     let channel_binding =
         rustls_client_channel_binding(tls.get_ref().1, end_to_end_channel_binding_enabled(config))?;
-    let (sender, connection_closed) =
-        finish_h2_handshake(tls, H2FingerprintProfile::MaverickDefault).await?;
+    let profile = if direct_h2(config) {
+        H2FingerprintProfile::DirectRustls
+    } else {
+        H2FingerprintProfile::MaverickDefault
+    };
+    let (sender, connection_closed) = finish_h2_handshake(tls, profile).await?;
     Ok(H2Connection {
         transport: H2TunnelRequestSender {
             sender,
@@ -204,10 +208,16 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
         .configure()
         .context("configure browser TLS connector")?;
     connect_config.set_enable_ech_grease(true);
-    // BoringSSL can write several TLS records for one H2 DATA frame.
-    // Coalesce ready records up to a full frame plus overhead. H2 flushes
-    // the transport even for a short request, without waiting for a timer.
-    let buffered = tokio::io::BufStream::with_capacity(64 * 1024, 68 * 1024, tcp);
+    // Collect more ready ciphertext per read on Apple Silicon. The
+    // buffer is shared by all streams on this outer connection.
+    let read_size = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        128 * 1024
+    } else {
+        64 * 1024
+    };
+    // Keep room for all TLS records from one upload plus their overhead.
+    // H2 flushes even a short request without waiting for a timer.
+    let buffered = tokio::io::BufStream::with_capacity(read_size, 68 * 1024, tcp);
     let tls = tokio_boring::connect(connect_config, &config.server.server_name, buffered)
         .await
         .context(OpenFailure::Tls)
@@ -229,8 +239,10 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
     handshake.check("outer_h2", config.advanced.tls_key_exchange)?;
     let channel_binding =
         boring_client_channel_binding(tls.ssl(), end_to_end_channel_binding_enabled(config))?;
-    let (sender, connection_closed) =
-        finish_h2_handshake(tls, H2FingerprintProfile::ChromeReference).await?;
+    let profile = H2FingerprintProfile::ChromeReference {
+        direct: direct_h2(config),
+    };
+    let (sender, connection_closed) = finish_h2_handshake(tls, profile).await?;
     Ok(H2Connection {
         transport: H2TunnelRequestSender {
             sender,
@@ -281,11 +293,18 @@ pub(crate) fn end_to_end_channel_binding_enabled(config: &ClientConfig) -> bool 
     config.auth.channel_binding.enabled && !config.advanced.tls_terminating_fronting_enabled()
 }
 
+fn direct_h2(config: &ClientConfig) -> bool {
+    config.advanced.end_to_end.is_none() && !config.advanced.tls_terminating_fronting_enabled()
+}
+
 #[derive(Clone, Copy)]
 enum H2FingerprintProfile {
     MaverickDefault,
+    DirectRustls,
     #[cfg(feature = "browser-tls")]
-    ChromeReference,
+    ChromeReference {
+        direct: bool,
+    },
 }
 
 async fn finish_h2_handshake<T>(
@@ -296,22 +315,36 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut builder = h2::client::Builder::new();
-    match profile {
+    let direct = match profile {
+        H2FingerprintProfile::DirectRustls => {
+            builder
+                .max_frame_size(64 * 1024)
+                .initial_window_size(BULK_STREAM_WINDOW)
+                .initial_connection_window_size(BULK_CONNECTION_WINDOW);
+            true
+        }
         H2FingerprintProfile::MaverickDefault => {
             builder
                 .max_frame_size(64 * 1024)
                 .initial_window_size(4 * 1024 * 1024)
                 .initial_connection_window_size(8 * 1024 * 1024);
+            false
         }
         #[cfg(feature = "browser-tls")]
-        H2FingerprintProfile::ChromeReference => {
+        H2FingerprintProfile::ChromeReference { direct } => {
             builder
                 .header_table_size(65_536)
                 .enable_push(false)
                 .initial_window_size(6 * 1024 * 1024)
                 .max_header_list_size(256 * 1024)
                 .initial_connection_window_size(15 * 1024 * 1024);
+            direct
         }
+    };
+    if direct && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        // Leave room for six complete upload messages in the local queue.
+        // This does not change the advertised HTTP/2 receive settings.
+        builder.max_send_buffer_size(6 * maverick_core::grpc::H2_REQUEST_MESSAGE);
     }
     let (client, connection) = builder
         .handshake(H2ReadBudget::new(tls))

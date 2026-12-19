@@ -1,6 +1,6 @@
 # Stable release tooling preparation
 
-## Stable 1.7.0
+## Stable 1.8.0
 
 Follow the [stable release policy](V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
 Only a green first-attempt main run for the precise reviewed commit qualifies.
@@ -15,15 +15,19 @@ and retire the one-commit approval after confirming it is still yours.
 The installed CLI comparison uses the latest verified baseline in the
 same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
-Keep the previous guide unchanged in the 1.6.2 release fixture and
-verify the digest of the 1.7.0 guide separately. Run all 19 pinned
+Keep the previous guide unchanged in the 1.7.0 release fixture and
+verify the digest of the 1.8.0 guide separately. Run all 19 pinned
 baselines on each native target. Compare both the original fixed
 transfer and the fixed-duration mixed load. Inspect the actual delivered
 counts, per-client delay and queue drops even when both tests pass.
 For 16 targets using a single connection, check 111 reuses and count
 the shared transport drops once. Inspect the unpaused windows and the
 10, 20, 40 and 60 ms receiver interruptions separately. Preserve the
-separate four-client test.
+separate four-client test. The candidate must also complete an existing
+and a new H2 request while two other readers remain paused, then deliver
+all retained data. Check both directions on both TLS profiles. Review the
+[macOS network memory counters](LOCAL_VALIDATION.md#diagnosing-socket-memory-pressure)
+alongside any connection resets.
 
 ### 1.7.0 qualification
 

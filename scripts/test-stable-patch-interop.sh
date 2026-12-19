@@ -55,6 +55,21 @@ mkdir "$scratch/candidate"
 tar -xzf "$candidate_archive" -C "$scratch/candidate" maverick-pilot/maverick
 export MAVERICK_CANDIDATE_CLI="$scratch/candidate/maverick-pilot/maverick"
 
+# Global macOS socket memory can run out while process memory still looks
+# healthy. Keep just the aggregate counts outside the timed traffic.
+macos_network_memory() {
+  [[ "$target" == aarch64-apple-darwin ]] || return 0
+  netstat -m 2>/dev/null | awk -v phase="$1" '
+    /^[0-9]+\/[0-9]+ mbuf [0-9]+KB clusters in use/ {
+      split($1, used, "/"); kib += used[1] * ($3 + 0); seen = 1
+    }
+    /^[0-9]+ requests? for memory denied/ { denied = $1 }
+    END {
+      printf "macOS network memory %s clusters_kib=%s denied=%s\n", phase,
+        seen ? kib : "unknown", length(denied) ? denied : "unknown"
+    }' || echo "macOS network memory unavailable"
+}
+
 test_baseline() {
   local base_archive="$1" baseline_version="$2" baseline_revision="$3" baseline_sha="$4"
   local baseline_dir="$scratch/$baseline_version"
@@ -88,12 +103,23 @@ test_baseline() {
   if [[ "$baseline_version" == "$latest" ]]; then
     # Reuse these verified native executables. Keep rate and CPU as evidence
     # only. Corruption, bad admissions or failed cross-version exchanges fail CI.
+    local native_status=0
+    macos_network_memory before
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test h3_product -- bulk::installed:: --ignored --test-threads=1 --nocapture |
-      tee "$scratch/installed"
-    # Package profiles, interrupted shared uploads and both upgrade directions.
-    grep -Fq 'test result: ok. 3 passed; 0 failed;' "$scratch/installed"
+      --test h3_product -- bulk::installed:: bulk::efficiency::paused_readers \
+      --ignored --test-threads=1 --nocapture |
+      tee "$scratch/installed" || native_status=$?
+    macos_network_memory after
+    (( native_status == 0 )) || return "$native_status"
+    # Package profiles, stalled H2 streams, interrupted shared uploads and
+    # both upgrade directions. Only the candidate runs the H2 sharing test.
+    grep -Fq 'test result: ok. 4 passed; 0 failed;' "$scratch/installed"
     # Check the planned comparison, never set a hosted throughput threshold.
+    jq -eRn '
+      [inputs | capture("paused_readers (?<data>[{].*[}])$").data | fromjson
+       | [.route,.upload]] | sort ==
+        [["h2",false],["h2",true],["h2-rustls",false],["h2-rustls",true]]
+    ' "$scratch/installed" >/dev/null
     jq -eRn '
       [inputs | capture("native_profile (?<data>[{].*[}])$").data | fromjson
        | select(.client_workers==null and .server_workers==null)]

@@ -197,17 +197,23 @@ enum ExperimentalCommand {
     List,
 }
 
+enum NetworkService {
+    DirectH2,
+    DedicatedH3,
+    Other,
+}
+
 // Dedicated Linux H3 needs a worker available for the socket while a
 // busy relay runs. Keep the host default on a single CPU. An explicit
 // Tokio setting takes precedence on both native platforms.
 fn network_runtime(
     apple_workers: Option<usize>,
-    dedicated_h3: bool,
+    service: NetworkService,
 ) -> Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     let workers = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         apple_workers
-    } else if cfg!(target_os = "linux") && dedicated_h3 {
+    } else if cfg!(target_os = "linux") && matches!(service, NetworkService::DedicatedH3) {
         std::thread::available_parallelism()
             .ok()
             .map(|n| n.get().min(2))
@@ -217,6 +223,12 @@ fn network_runtime(
     if env::var_os("TOKIO_WORKER_THREADS").is_none() {
         if let Some(count) = workers {
             builder.worker_threads(count);
+            // A busy H2 relay can keep the single Apple Silicon worker
+            // runnable. Check for new socket events between shorter runs
+            // of ready tasks so new requests can join the connection.
+            if count == 1 && matches!(service, NetworkService::DirectH2) {
+                builder.event_interval(31);
+            }
         }
     }
     builder.enable_all().build().context("start async runtime")
@@ -245,7 +257,14 @@ fn main() -> Result<()> {
             } else {
                 1
             };
-            let snapshot = network_runtime(Some(workers), cfg.advanced.quiche_h3)?
+            let service = if cfg.advanced.quiche_h3 {
+                NetworkService::DedicatedH3
+            } else if cfg.advanced.auto_h3 || cfg.advanced.tls_terminating_fronting_enabled() {
+                NetworkService::Other
+            } else {
+                NetworkService::DirectH2
+            };
+            let snapshot = network_runtime(Some(workers), service)?
                 .block_on(maverick_client::run_client_with_snapshot(cfg))?;
             if let (Some(path), Some(template)) = (report, summary) {
                 client_report::write(&path, template, snapshot)?;
@@ -258,7 +277,17 @@ fn main() -> Result<()> {
         } => {
             let cfg = read_server_config_for_start(&config, allow_loose_permissions)?;
             init_tracing(&cfg.log.level, false, false, false);
-            network_runtime(Some(1), cfg.advanced.quiche_h3)?.block_on(run_server(cfg))
+            let service = if cfg.advanced.quiche_h3 {
+                NetworkService::DedicatedH3
+            } else if cfg.advanced.dual_h2_h3
+                || cfg.advanced.end_to_end
+                || cfg.advanced.tls_terminating_fronting_enabled()
+            {
+                NetworkService::Other
+            } else {
+                NetworkService::DirectH2
+            };
+            network_runtime(Some(1), service)?.block_on(run_server(cfg))
         }
         Commands::GenUser { name } => {
             let secret = SecretString::generate();
@@ -369,10 +398,10 @@ fn main() -> Result<()> {
                 .context("write version")
         }
         Commands::BenchLocal(options) => {
-            network_runtime(None, false)?.block_on(local::run(options, false))
+            network_runtime(None, NetworkService::Other)?.block_on(local::run(options, false))
         }
         Commands::UserSmoke { quiche_h3 } => {
-            network_runtime(None, false)?.block_on(local::smoke(quiche_h3))
+            network_runtime(None, NetworkService::Other)?.block_on(local::smoke(quiche_h3))
         }
     }
 }

@@ -25,6 +25,29 @@ The client reuses a bounded H2 connection across local flows. Authentication is
 inside the encrypted carrier and can bind to TLS exporter material. The server
 checks authentication and replay state before opening a relay target.
 
+## H2 flow control
+
+Direct H2 keeps room for interactive requests when two TCP destinations
+stop reading. The server starts at 3.875 MiB per stream and 8 MiB per
+connection. After 1 MiB on an admitted upload it can offer 6 MiB per
+stream and 12.25 MiB per connection. The server limits extra credit
+across connections to 64 MiB. If no slot is available, that connection
+keeps its original windows. The direct rustls client accepts the larger
+windows for downloads. Browser settings stay fixed.
+
+These limits control bytes in flight. They do not isolate arbitrarily
+many slow destinations. See [the delay and stalled-reader tests](TRANSPORT_1_8.md#direct-h2-receive-credit)
+for the scope of the improvement and the memory tradeoff.
+
+The [duplex scheduling comparison](TRANSPORT_1_8.md#sharing-the-connection-in-both-directions)
+also checks local buffering. On Apple Silicon macOS, the direct H2 server
+polls its existing output task before accepting another burst of input.
+If a write has to wait, the next read turn uses the 128 KiB pipe
+capacity as its budget. Otherwise H2 can take a normal 256 KiB turn. The local
+client send queue fits six ordinary messages, matching the server's
+six-message limit. These settings leave the browser's advertised receive
+windows unchanged.
+
 ## Default TLS Path
 
 On supported macOS arm64 and Linux x86_64 builds, the default client enables the

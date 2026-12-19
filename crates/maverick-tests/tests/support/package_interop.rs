@@ -331,9 +331,13 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
     }
     cli(old, root, &args).await?;
     let mut tcp = TcpListener::bind(LOOPBACK).await?;
-    let udp = match name {
-        "direct-h3" | "auto-dual" | "auto-native" => Some(reserve_udp(&mut tcp).await?),
-        _ => None,
+    // Automatic selection probes UDP even when the origin only serves H2.
+    // Hold that port silent across every installation so another socket
+    // cannot answer the probe. The dual and H3 servers need it at startup.
+    let (udp, _silent_udp) = match name {
+        "direct-h3" | "auto-dual" | "auto-native" => (Some(reserve_udp(&mut tcp).await?), None),
+        "auto-h2-only" => (None, Some(reserve_udp(&mut tcp).await?)),
+        _ => (None, None),
     };
     let origin = tcp.local_addr()?;
     let mut reservation = Some((tcp, udp));
@@ -425,11 +429,15 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
         )
         .await
         .with_context(|| format!("{name} {phase} client startup"))?;
-        transfer(proxy.address)
-            .await
-            .with_context(|| format!("{name} {phase} transfer"))?;
-        let obs = proxy.stop(Signal::INT).await?;
-        running.stop(Signal::TERM).await?;
+        let result = transfer(proxy.address).await;
+        let observations = proxy.stop(Signal::INT).await;
+        let stopped = running.stop(Signal::TERM).await;
+        result.with_context(|| {
+            let selected = observations.as_ref().ok().map(|obs| &obs.tcp);
+            format!("{name} {phase} transfer, automatic TCP selection {selected:?}")
+        })?;
+        let obs = observations?;
+        stopped?;
         if name.starts_with("auto-") {
             let expected = if name == "auto-h2-only" { "H2" } else { "H3" };
             ensure!(

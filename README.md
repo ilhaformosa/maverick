@@ -31,7 +31,8 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 
 | Source | What you can rely on |
 |---|---|
-| `v1.7.0` | See [single-connection transfers and recovery](docs/releases/v1.7.0.md), the [low-level adapter migration](docs/INTEGRATION.md#low-level-h3-adapters) and [START_HERE.txt](docs/STABLE_START_HERE.txt). |
+| 1.8.0 source | See [H2 credit sharing and limits](docs/TRANSPORT_1_8.md) and the [installation guide](docs/STABLE_START_HERE.txt). |
+| `v1.7.0` | See [single-connection transfers and recovery](docs/releases/v1.7.0.md), the [low-level adapter migration](docs/INTEGRATION.md#low-level-h3-adapters) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.7.0.txt). |
 | `v1.6.2` | See [macOS H3 upload pacing](docs/releases/v1.6.2.md) and the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.2.txt). Keep both programs and private YAML for rollback. |
 | `v1.6.1` | See the [native UDP fixes](docs/releases/v1.6.1.md) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.1.txt). |
 | `v1.6.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.0.txt) and [release notes](docs/releases/v1.6.0.md). |
@@ -294,6 +295,12 @@ For a full local acceptance pass on a changed runtime, run
 connections, mixes TCP and UDP with curl and Python, then exercises
 interruption and idle recovery. It saves private evidence as it runs.
 See the [time budget and prerequisites](docs/LOCAL_VALIDATION.md#combined-local-acceptance).
+
+To compare two verified programs, use the
+[paired measurement guide](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine).
+The [request schedule](docs/LOCAL_VALIDATION.md#scheduled-short-requests)
+measures small exchanges with zero, one or four busy streams. Check the
+time from the planned start so a slow connection cannot hide queueing.
 
 For a shorter release-mode H2/H3 loopback comparison:
 

@@ -55,6 +55,19 @@ async fn socks_pair(proxy: SocketAddr) -> Result<(TcpStream, TcpStream)> {
     Ok((a, target.accept().await?.0))
 }
 
+async fn pressure_pair(socks: SocketAddr, pairs: usize) -> Result<(TcpStream, TcpStream)> {
+    let pair = socks_pair(socks).await?;
+    if cfg!(target_os = "macos") && pairs > 1 {
+        // Share the original four-client budget (16 blocks per direction)
+        // across the test writers. Keep writing without a rate limit.
+        let send_bytes = 16 * BLOCK / pairs;
+        for stream in [&pair.0, &pair.1] {
+            socket2::SockRef::from(stream).set_send_buffer_size(send_bytes)?;
+        }
+    }
+    Ok(pair)
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn exiting_peer_during_download_keeps_shared_listener_live() -> Result<()> {

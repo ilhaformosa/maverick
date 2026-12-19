@@ -19,13 +19,14 @@ use maverick_core::auth::{
 use maverick_core::frame::{
     ErrorCode, Frame, FrameType, OpenTcpPayload, OpenUdpPayload, UdpPacketPayload, FRAME_HEADER_LEN,
 };
+use maverick_core::h2_io::{BULK_CONNECTION_WINDOW, BULK_STREAM_WINDOW};
 use maverick_core::padding::{RuntimeCoverTraffic, RuntimePadding};
 use maverick_core::replay::ReplayCache;
 use maverick_core::util::{redact_id, redact_ip};
 use maverick_core::{SecretString, ServerConfig};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::{
@@ -57,6 +58,11 @@ const UNAUTHENTICATED_FIRST_FRAME_TIMEOUT_MS: u64 = 1_000;
 const MAX_FALLBACK_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const REPLAY_CACHE_SHARDS: usize = 16;
 const METRICS_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const H2_CONNECTION_WINDOW: u32 = 8 * 1024 * 1024;
+// Bound the extra advertised credit across all connections to this server.
+// This is a flow-control allowance, not preallocated storage or a heap limit.
+const H2_BULK_SLOTS: usize =
+    64 * 1024 * 1024 / (BULK_CONNECTION_WINDOW - H2_CONNECTION_WINDOW) as usize;
 
 #[cfg(feature = "experimental-h3")]
 #[path = "h3.rs"]
@@ -122,11 +128,18 @@ struct ServerState {
     metrics: Arc<ServerRuntimeMetrics>,
     policies: Arc<ServerPolicies>,
     connection_limits: Arc<ConnectionLimitTracker>,
+    h2_bulk_windows: Arc<Semaphore>,
     pre_auth_admission: Arc<Semaphore>,
     fallback_admission: Arc<Semaphore>,
     auth_failures: Arc<Mutex<AuthFailureTracker>>,
     dummy_auth_secret: SecretString,
     inner_acceptor: Option<tokio_rustls::TlsAcceptor>,
+}
+
+impl ServerState {
+    fn direct_h2(&self) -> bool {
+        !self.config.advanced.end_to_end && !self.config.advanced.tls_terminating_fronting_enabled()
+    }
 }
 
 struct ActiveConnectionMetricGuard {
@@ -496,6 +509,7 @@ fn server_state(config: ServerConfig) -> Result<ServerState> {
         metrics: Arc::clone(&metrics),
         policies,
         connection_limits,
+        h2_bulk_windows: Arc::new(Semaphore::new(H2_BULK_SLOTS)),
         pre_auth_admission,
         fallback_admission,
         auth_failures: Arc::new(Mutex::new(AuthFailureTracker::default())),
@@ -635,15 +649,27 @@ async fn handle_tcp(
     // Use only one direction of the pair. Dropping the H2 endpoint on
     // idle expiry must wake the reader even without an explicit shutdown.
     let (source, sink) = tokio::io::duplex(relay::H2_WRITE_BATCH);
+    let balance = cfg!(all(target_os = "macos", target_arch = "aarch64")) && state.direct_h2();
+    let mut io = maverick_core::h2_io::H2ReadBudget::new(tokio::io::join(read, sink));
+    if balance {
+        io = io.with_write_backpressure(relay::H2_WRITE_BATCH);
+    }
     let connection = serve_h2(
-        tokio::io::join(maverick_core::h2_io::H2ReadBudget::new(read), sink),
+        io,
         peer,
         state,
         pre_auth_permit,
         channel_binding,
         protected_outer,
     );
-    tokio::try_join!(connection, relay::forward_h2_writes(source, write, idle))?;
+    let writer = relay::forward_h2_writes(source, write, idle);
+    if balance {
+        // Drain the previous batch before H2 polls for more input. Alternating
+        // the poll order can leave a full pipe in front of another read turn.
+        tokio::try_join!(biased; writer, connection)?;
+    } else {
+        tokio::try_join!(connection, writer)?;
+    }
     Ok(())
 }
 
@@ -660,6 +686,14 @@ where
 {
     Box::pin(async move {
         let handshake_timeout = Duration::from_millis(state.config.advanced.handshake_timeout_ms);
+        let direct = state.direct_h2();
+        // Reserve one receive turn for interactive work even when the
+        // connection cannot grow and two full uploads stop draining.
+        let stream_window = if direct {
+            (H2_CONNECTION_WINDOW - 256 * 1024) / 2
+        } else {
+            H2_CONNECTION_WINDOW / 2
+        };
         let mut h2 = timeout(
             handshake_timeout,
             h2::server::Builder::new()
@@ -677,8 +711,8 @@ where
                 // Keep six ordinary responses below h2's 400 KiB default.
                 // Avoid granting just a small part of a seventh message.
                 .max_send_buffer_size(6 * maverick_core::grpc::H2_RESPONSE_MESSAGE)
-                .initial_window_size(4 * 1024 * 1024)
-                .initial_connection_window_size(8 * 1024 * 1024)
+                .initial_window_size(stream_window)
+                .initial_connection_window_size(H2_CONNECTION_WINDOW)
                 .handshake(tls),
         )
         .await
@@ -688,6 +722,9 @@ where
         let idle_timeout = Duration::from_secs(state.config.advanced.idle_timeout_secs);
         let active_streams = ActiveStreamTracker::default();
         let mut stream_tasks = JoinSet::new();
+        let demand = Arc::new(Notify::new());
+        let mut can_grow = direct;
+        let mut _bulk_permit = None;
         loop {
             drain_finished_tasks(&mut stream_tasks)?;
             let result = if active_streams.active_count() == 0 {
@@ -701,6 +738,19 @@ where
             } else {
                 tokio::select! {
                     result = h2.accept() => result,
+                    _ = demand.notified(), if can_grow => {
+                        // Only an admitted TCP relay can signal bulk demand.
+                        // Try once. A busy server or an outstanding SETTINGS
+                        // acknowledgment leaves the original limits in place.
+                        can_grow = false;
+                        if let Ok(permit) = state.h2_bulk_windows.try_acquire() {
+                            if h2.set_initial_window_size(BULK_STREAM_WINDOW).is_ok() {
+                                h2.set_target_window_size(BULK_CONNECTION_WINDOW);
+                                _bulk_permit = Some(permit);
+                            }
+                        }
+                        continue;
+                    }
                     _ = sleep(idle_timeout) => {
                         continue;
                     }
@@ -740,6 +790,7 @@ where
                 continue;
             };
             let stream_guard = active_streams.enter();
+            let upload_demand = can_grow.then(|| Arc::clone(&demand));
             stream_tasks.spawn(async move {
                 let _stream_guard = stream_guard;
                 let metrics = Arc::clone(&state.metrics);
@@ -756,6 +807,7 @@ where
                         state,
                         pre_auth_permit,
                         channel_binding,
+                        upload_demand,
                     )
                     .await
                 };
@@ -855,16 +907,10 @@ async fn handle_request(
     state: ServerState,
     pre_auth_permit: PreAuthPermit,
     channel_binding: Option<TlsChannelBinding>,
+    upload_demand: Option<Arc<Notify>>,
 ) -> Result<()> {
-    let path = request.uri().path().to_owned();
-    let path_and_query = request
-        .uri()
-        .path_and_query()
-        .map(|value| value.as_str().to_owned())
-        .unwrap_or_else(|| path.clone());
-    let method = request.method().clone();
-    let fallback_headers = fallback_request_headers(request.headers());
-    if method == Method::POST && path == state.config.maverick.tunnel_path {
+    if request.method() == Method::POST && request.uri().path() == state.config.maverick.tunnel_path
+    {
         handle_tunnel(
             request,
             respond,
@@ -872,10 +918,17 @@ async fn handle_request(
             state,
             pre_auth_permit,
             channel_binding,
-            fallback_headers,
+            upload_demand,
         )
         .await
     } else {
+        let path_and_query = request
+            .uri()
+            .path_and_query()
+            .map(|value| value.as_str().to_owned())
+            .unwrap_or_else(|| request.uri().path().to_owned());
+        let method = request.method().clone();
+        let fallback_headers = fallback_request_headers(request.headers());
         let mut body_stream = request.into_body();
         let request_body = timeout(
             Duration::from_millis(state.config.advanced.handshake_timeout_ms),
@@ -1149,8 +1202,9 @@ async fn handle_tunnel(
     state: ServerState,
     pre_auth_permit: PreAuthPermit,
     channel_binding: Option<TlsChannelBinding>,
-    fallback_headers: HeaderMap,
+    upload_demand: Option<Arc<Notify>>,
 ) -> Result<()> {
+    let fallback_headers = fallback_request_headers(request.headers());
     let method = request.method().clone();
     let path = request
         .uri()
@@ -1455,8 +1509,11 @@ async fn handle_tunnel(
     relay::relay_halves_and_tunnel(
         target.into_split(),
         send_stream,
-        recv_stream,
-        recv_buf,
+        relay::H2Upload {
+            stream: recv_stream,
+            buffered: recv_buf,
+            demand: upload_demand,
+        },
         max_frame_size,
         relay::TcpFlow {
             id: open_frame.flow_id,

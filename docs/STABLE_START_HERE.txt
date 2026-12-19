@@ -1,4 +1,4 @@
-Maverick 1.7.0
+Maverick 1.8.0
 
 This stable release supports Apple Silicon macOS and Linux x86_64.
 Maverick remains experimental. Qualification used local loopback. Real
@@ -9,7 +9,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.7.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.8.0 Git tag from a trusted checkout.
 Checksums detect changes. They do not establish the publisher's identity.
 
 Open a terminal in the extracted maverick-pilot folder and run the block.
@@ -96,7 +96,7 @@ inbound_datagram_drops for undelivered replies. Check h3_pool for
 outer connections and reused streams. A dropped connection interrupts all
 its streams. Active requests are never moved or replayed on another carrier.
 Review counts and timings before sharing. Keep normal logs and private
-configuration files local. See docs/QUICKSTART.zh-CN.md for a Chinese guide.
+configuration files local. See docs/QUICKSTART.md for setup help.
 
 For an H3 server with local metrics enabled, compare the queue peak,
 packet drops and native datagram drops. Check h3_inbound_datagram_drops
@@ -113,9 +113,9 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Save both 1.6.2 executables and their original private YAML before upgrading.
+Save both 1.7.0 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
 and rename it into place. Restore both programs and their saved YAML together
 for rollback. Restart and check a fresh TCP response and UDP reply.
-Restoring 1.6.2 also restores its earlier H2 and H3 transfer behavior.
+Restoring 1.7.0 also restores its earlier transfer behavior.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

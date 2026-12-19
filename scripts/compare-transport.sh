@@ -7,7 +7,7 @@ SECONDS=0
 umask 077
 export LC_ALL=C
 if [[ $# -ne 5 ]]; then
-  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|paced blocks" >&2
+  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|paced|requests blocks" >&2
   exit 2
 fi
 absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$PWD" "$(basename "$1")"); }
@@ -21,6 +21,7 @@ case "$workload" in
   bulk) test_name=bulk::transfer_matrix ;;
   single) test_name=bulk::efficiency::single_streams ;;
   file) test_name=bulk::efficiency::file_transfer ;;
+  requests) test_name=bulk::efficiency::scheduled_requests ;;
   paced)
     [[ "$route" == h2 || "$route" == h3 ]] || exit 2
     test_name="soak::paced_${route}_reference"
@@ -31,6 +32,10 @@ esac
 budget=${MAVERICK_COMPARE_SECONDS:-3300}
 [[ "$budget" =~ ^[1-9][0-9]{0,3}$ && "$budget" -le 3300 ]] || exit 2
 [[ "$blocks" =~ ^([1-9]|1[0-2])$ ]] || exit 2
+if [[ "$workload" == requests ]]; then
+  # Each invocation contains three five-second pressure windows.
+  (( 4 * blocks * 18 < budget )) || { echo "Request plan exceeds budget" >&2; exit 2; }
+fi
 if [[ "$workload" == paced ]]; then
   duration=${MAVERICK_SOAK_SECONDS:-30}
   [[ "$duration" =~ ^[1-9][0-9]{1,2}$ && "$duration" -ge 30 ]] || exit 2
@@ -52,6 +57,10 @@ context() {
     echo "thermal $heat"
     echo "pressure $(sysctl -n kern.memorystatus_vm_pressure_level)"
     vm_stat | awk '/^Swap(ins|outs):/{print $1,$2+0}'
+    # A busy network buffer pool need not cause swapping.
+    { netstat -m 2>/dev/null || true; } |
+      awk '/^[0-9]+ requests? for memory denied/ {n=$1}
+           END {print "network_denied", length(n) ? n : "unknown"}'
     iostat -Id | awk 'END{for(i=3;i<=NF;i+=3)mb+=$i;printf "disk_mb %.2f\n",mb}'
   else
     local kind
@@ -151,6 +160,14 @@ shasum -a 256 <"$harness" | awk '{print $1}' | cmp -s "$out/driver.sha256" - || 
 digests | cmp -s "$out/executables.sha256" - || { echo "CLI changed during comparison" >&2; exit 1; }
 if grep -Eh '^(thermal [^0]|pressure [^1])' "$out"/*.host >/dev/null; then
   echo "Elevated or unknown thermal state or memory pressure. Inspect the samples." >&2
+fi
+if [[ "$OSTYPE" == darwin* ]] && awk '
+  $1 == "network_denied" && $2 ~ /^[0-9]+$/ {
+    if (seen && $2 != first) changed = 1
+    if (!seen++) first = $2
+  }
+  END {exit !changed}' "$out"/*.host; then
+  echo "Network allocation denials changed. Inspect system pressure before comparing." >&2
 fi
 bounded jq -nR --arg route "$route" --arg workload "$workload" --argjson blocks "$blocks" \
   --argjson identical "$same" --slurpfile controls "$out/controls.jsonl" \

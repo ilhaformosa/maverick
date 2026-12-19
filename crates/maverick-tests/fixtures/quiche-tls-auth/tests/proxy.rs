@@ -7,6 +7,41 @@ async fn transport_starts_and_stops() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn sparse_frames_resume_after_a_full_body_and_keep_the_reverse_path() -> anyhow::Result<()> {
+    use maverick_core::{Frame, FrameType};
+    use maverick_quiche_tls_auth::smoke::MAX_FRAME;
+    use std::time::Duration;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut pair = proxy::connect(smoke::PATH, MAX_FRAME).await?;
+        // Receipt in the other direction gates each send. A later frame
+        // cannot rescue a receiver waiting for a missing DATA event.
+        for (i, n) in [1, MAX_FRAME, 3, 16_384, MAX_FRAME, 7]
+            .into_iter()
+            .enumerate()
+        {
+            let frame = Frame::new(FrameType::TcpData, 0, 1, vec![i as u8; n]);
+            pair.client.send(frame.clone(), false, MAX_FRAME).await?;
+            assert!(pair.server.read(MAX_FRAME).await?.as_ref() == Some(&frame));
+            pair.server.send(frame.clone(), false, MAX_FRAME).await?;
+            assert!(pair.client.read(MAX_FRAME).await?.as_ref() == Some(&frame));
+        }
+        let fin = Frame::new(FrameType::TcpFin, 0, 1, Vec::new());
+        pair.client.send(fin.clone(), true, MAX_FRAME).await?;
+        assert_eq!(pair.server.read(MAX_FRAME).await?.as_ref(), Some(&fin));
+        assert!(pair.server.read(MAX_FRAME).await?.is_none());
+        let last = Frame::new(FrameType::TcpData, 0, 1, vec![3; MAX_FRAME]);
+        pair.server.send(last.clone(), false, MAX_FRAME).await?;
+        pair.server.send(fin.clone(), true, MAX_FRAME).await?;
+        assert!(pair.client.read(MAX_FRAME).await? == Some(last));
+        assert_eq!(pair.client.read(MAX_FRAME).await?, Some(fin));
+        assert!(pair.client.read(MAX_FRAME).await?.is_none());
+        pair.transport.shutdown().await
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn socks_tcp_auth_v1_large_half_close() -> anyhow::Result<()> {
     assert_eq!(smoke::run(false).await?, smoke::PAYLOAD_SIZE);
     Ok(())

@@ -42,6 +42,7 @@ impl quiche::BufFactory for BodyBuffers {
 pub type Transport = quiche::Connection<BodyBuffers>;
 
 mod batch;
+pub use batch::ServerSocket;
 mod datagram;
 mod driver;
 mod stream;
@@ -398,7 +399,7 @@ where
 
 /// As `serve_with_admission`, with counters owned by the caller.
 pub async fn serve_observed<F, G>(
-    socket: UdpSocket,
+    socket: impl Into<ServerSocket>,
     tls: SslContextBuilder,
     options: ServeOptions,
     accepted: mpsc::Sender<Connected>,
@@ -410,12 +411,11 @@ where
     F: Fn(SocketAddr) -> Option<G>,
     G: Send + 'static,
 {
+    let (socket, sender, mut receiver) = socket.into().start()?;
     let local = socket.local_addr()?;
     let socket = Arc::new(socket);
-    let sender = batch::Sender::new(&socket)?;
     let mut config = transport_config(tls, options.limits, sender.can_probe())?;
     config.set_initial_max_streams_bidi(MAX_REQUESTS as u64);
-    let mut receiver = batch::Receiver::new(&sender);
     let sender = Arc::new(Mutex::new(sender));
     let mut routes: HashMap<Vec<u8>, Route> = HashMap::new();
     let mut tasks = JoinSet::new();
@@ -433,7 +433,7 @@ where
                 routes.retain(|_, route| !route.packets.is_closed());
             }
             received = receiver.next(&socket) => {
-                let (peer, packet) = received?;
+                let Some((peer, packet)) = received? else { continue };
                 // Short headers carry our fixed-length destination ID at byte
                 // one. Borrow it for routing instead of allocating a copy on
                 // every packet. quiche still parses and authenticates it.

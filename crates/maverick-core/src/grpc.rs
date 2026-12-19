@@ -177,13 +177,20 @@ pub fn receive_grpc_data(
 /// Combine at most four complete messages when the local socket supports
 /// writev. Never wait for a future frame or write through a control message.
 #[cfg(feature = "h2-io")]
-pub struct TcpWriteBatch {
-    parts: [Bytes; 4],
+pub struct TcpWriteBatch<const N: usize = 4> {
+    parts: [Bytes; N],
     count: usize,
 }
 
 #[cfg(feature = "h2-io")]
 impl TcpWriteBatch {
+    pub fn single(payload: Bytes) -> Self {
+        Self {
+            parts: [payload, Bytes::new(), Bytes::new(), Bytes::new()],
+            count: 1,
+        }
+    }
+
     pub fn collect<E>(
         first: Frame,
         combine: bool,
@@ -215,7 +222,10 @@ impl TcpWriteBatch {
         }
         Self { parts, count }
     }
+}
 
+#[cfg(feature = "h2-io")]
+impl<const N: usize> TcpWriteBatch<N> {
     pub async fn write_all(
         &self,
         writer: &mut (impl tokio::io::AsyncWrite + Unpin),
@@ -252,10 +262,219 @@ impl TcpWriteBatch {
     }
 }
 
+// A normal response can span four HTTP/2 DATA frames. Validate the
+// complete gRPC and Maverick headers before accepting any fragments.
+// Anything else goes back through the general decoder, including an
+// unusual flag, a split header, padding and coalesced control messages.
+#[cfg(feature = "h2-io")]
+fn tcp_message_length(data: &[u8], flow_id: u64, max: usize) -> Option<usize> {
+    const PREFIX: usize = GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN;
+    let total = message_size(data, max).ok()??;
+    let payload = total.checked_sub(PREFIX)?;
+    if data.len() <= PREFIX || !(4096..=64 * 1024).contains(&payload) {
+        return None;
+    }
+    let mut expected = [0; FRAME_HEADER_LEN];
+    Frame::put_header(
+        &mut &mut expected[..],
+        crate::FrameType::TcpData,
+        0,
+        flow_id,
+        payload,
+    );
+    (data[GRPC_MESSAGE_HEADER_LEN..PREFIX] == expected).then_some(total)
+}
+
+#[cfg(feature = "h2-io")]
+#[derive(Default)]
+struct ResponseParts {
+    data: [Bytes; 16],
+    used: usize,
+    complete: usize,
+    messages: usize,
+    left: usize,
+}
+
+#[cfg(feature = "h2-io")]
+impl ResponseParts {
+    // Stop on the first exception. Only strip headers from fully
+    // assembled messages so an unfinished suffix can be replayed intact.
+    fn push(&mut self, data: Bytes, flow_id: u64, max: usize) -> bool {
+        let size = data.len();
+        self.data[self.used] = data;
+        self.used += 1;
+        if self.left == 0 {
+            let Some(total) = tcp_message_length(&self.data[self.complete], flow_id, max) else {
+                return false;
+            };
+            self.left = total;
+        }
+        let Some(left) = self.left.checked_sub(size) else {
+            return false;
+        };
+        self.left = left;
+        if self.left == 0 {
+            self.data[self.complete].advance(GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN);
+            self.complete = self.used;
+            self.messages += 1;
+        }
+        self.used < self.data.len() && self.messages < 4
+    }
+
+    fn finish(mut self, buf: &mut BytesMut) -> Option<TcpWriteBatch<16>> {
+        let tail = &mut self.data[self.complete..self.used];
+        if !tail.is_empty() {
+            buf.reserve(tail.iter().map(Bytes::len).sum());
+            for part in tail {
+                buf.extend_from_slice(part);
+                *part = Bytes::new();
+            }
+        }
+        (self.complete > 0).then_some(TcpWriteBatch {
+            parts: self.data,
+            count: self.complete,
+        })
+    }
+}
+
+/// Read up to four large TCP messages. Wait only for the first complete
+/// message. Return receive credit before every suspension, even when the
+/// peer's window is smaller than one message. Keep a reset ordered after
+/// any complete payloads that arrived before it.
+#[cfg(feature = "h2-io")]
+pub async fn receive_tcp_batch(
+    stream: &mut h2::RecvStream,
+    buf: &mut BytesMut,
+    flow_id: u64,
+    max: usize,
+    deferred: &mut Option<h2::Error>,
+) -> std::result::Result<Option<TcpWriteBatch<16>>, h2::Error> {
+    use std::task::Poll;
+    if let Some(error) = deferred.take() {
+        return Err(error);
+    }
+    if !buf.is_empty() {
+        return Ok(None);
+    }
+    let mut parts = ResponseParts::default();
+    let result = std::future::poll_fn(|cx| {
+        let mut consumed = 0;
+        let result = loop {
+            match stream.poll_data(cx) {
+                Poll::Ready(Some(Ok(data))) => {
+                    consumed += data.len();
+                    if !parts.push(data, flow_id, max) {
+                        break Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Ready(Some(Err(err))) => break Poll::Ready(Err(err)),
+                Poll::Pending if parts.complete == 0 => break Poll::Pending,
+                Poll::Pending | Poll::Ready(None) => break Poll::Ready(Ok(())),
+            }
+        };
+        if consumed != 0 {
+            stream.flow_control().release_capacity(consumed)?;
+        }
+        result
+    })
+    .await;
+    if let Err(err) = result {
+        if parts.complete == 0 {
+            return Err(err);
+        }
+        *deferred = Some(err);
+    }
+    Ok(parts.finish(buf))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::frame::FrameType;
+
+    #[cfg(feature = "h2-io")]
+    #[test]
+    fn complete_fragments_keep_storage_and_restore_the_unfinished_suffix() {
+        let max = 65_536;
+        let packet = encode_grpc_frame(
+            Frame::new(FrameType::TcpData, 0, 7, vec![3; H2_RESPONSE_READ]),
+            max,
+        )
+        .unwrap();
+        let mut parts = ResponseParts::default();
+        let mut source = packet.clone();
+        for _ in 0..4 {
+            assert!(parts.push(source.split_to(H2_RESPONSE_PART), 7, max));
+        }
+        assert!(parts.push(packet.slice(..4096), 7, max));
+        let mut buf = BytesMut::new();
+        let ready = parts.finish(&mut buf).unwrap();
+        assert_eq!(ready.count, 4);
+        assert_eq!(ready.parts[1].as_ptr(), packet[H2_RESPONSE_PART..].as_ptr());
+        assert_eq!(
+            ready.parts[..ready.count].concat(),
+            vec![3; H2_RESPONSE_READ]
+        );
+        assert_eq!(buf.as_ref(), &packet[..4096]);
+        let restored = receive_grpc_data(&mut buf, packet.slice(4096..), max)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.payload.len(), H2_RESPONSE_READ);
+        assert!(buf.is_empty());
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[test]
+    fn fragments_preserve_noncanonical_input_for_the_regular_decoder() {
+        let max = 8192;
+        let frame = Frame::new(FrameType::TcpData, 0, 7, vec![8; max]);
+        let wire = encode_grpc_frame(frame, max).unwrap();
+        let fallback = |data: Bytes, limit| {
+            let mut parts = ResponseParts::default();
+            assert!(!parts.push(data.clone(), 7, limit));
+            let mut buf = BytesMut::new();
+            assert!(parts.finish(&mut buf).is_none());
+            assert_eq!(buf.as_ref(), data.as_ref());
+        };
+        for i in [0, 4, 5, 6, 14, 18] {
+            let mut bytes = wire.to_vec();
+            bytes[i] ^= 1;
+            fallback(bytes.into(), max);
+        }
+        fallback(wire.clone(), max - 1);
+        fallback(
+            wire.slice(..GRPC_MESSAGE_HEADER_LEN + FRAME_HEADER_LEN),
+            max,
+        );
+        let fin =
+            encode_grpc_frame(Frame::new(FrameType::TcpFin, 0, 7, Bytes::new()), max).unwrap();
+        fallback(fin.clone(), max);
+        let mut parts = ResponseParts::default();
+        assert!(parts.push(wire.slice(..4096), 7, max));
+        assert!(!parts.push([&wire[4096..], &fin].concat().into(), 7, max));
+        let mut buf = BytesMut::new();
+        assert!(parts.finish(&mut buf).is_none());
+        assert_eq!(buf.as_ref(), [wire, fin].concat());
+    }
+
+    #[cfg(feature = "h2-io")]
+    #[test]
+    fn bound_response_read_ahead_by_fragments_and_messages() {
+        let wire =
+            encode_grpc_frame(Frame::new(FrameType::TcpData, 0, 1, vec![7; 4096]), 4096).unwrap();
+        let mut parts = ResponseParts::default();
+        for i in 0..4 {
+            assert_eq!(parts.push(wire.clone(), 1, 4096), i < 3);
+        }
+        assert_eq!(parts.finish(&mut BytesMut::new()).unwrap().count, 4);
+        let mut parts = ResponseParts::default();
+        for i in 0..16 {
+            assert_eq!(parts.push(wire.slice(i * 32..i * 32 + 32), 1, 4096), i < 15);
+        }
+        let mut buf = BytesMut::new();
+        assert!(parts.finish(&mut buf).is_none());
+        assert_eq!(buf.as_ref(), &wire[..512]);
+    }
 
     #[cfg(feature = "h2-io")]
     #[tokio::test]

@@ -347,8 +347,6 @@ fn main() -> Result<()> {
             }
         },
         Commands::Version => {
-            println!("maverick {}", env!("CARGO_PKG_VERSION"));
-            println!("protocol_version: {}", maverick_core::PROTOCOL_VERSION);
             let browser_tls = if cfg!(feature = "browser-tls") {
                 "browser-tls-default,"
             } else {
@@ -359,10 +357,16 @@ fn main() -> Result<()> {
             } else {
                 ""
             };
-            println!(
-                "features: tls13,h2,{browser_tls}cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke,udp-sessions,udp-policy{h3}"
+            // A pipeline may close its reader after the first line.
+            let report = format!(
+                "maverick {}\nprotocol_version: {}\n\
+                 features: tls13,h2,{browser_tls}cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke,udp-sessions,udp-policy{h3}\n",
+                env!("CARGO_PKG_VERSION"),
+                maverick_core::PROTOCOL_VERSION,
             );
-            Ok(())
+            std::io::stdout()
+                .write_all(report.as_bytes())
+                .context("write version")
         }
         Commands::BenchLocal(options) => {
             network_runtime(None, false)?.block_on(local::run(options, false))

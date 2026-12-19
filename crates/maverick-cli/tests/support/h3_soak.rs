@@ -490,6 +490,11 @@ async fn exercise(
                     ensure!(Deadline::now() >= end, "long flow ended before its scheduled finish");
                 }
                 _ = churn.tick() => {
+                    // The last interval tick can be ready together with the
+                    // stop timer. Never add four requests after the window.
+                    if Deadline::now() >= end {
+                        break;
+                    }
                     checked_stage(
                         flow_batch(proxy, &target, 4, 16 * 1024).await,
                         address,
@@ -498,6 +503,9 @@ async fn exercise(
                     short_flows += 4;
                 }
                 _ = samples.tick() => {
+                    if Deadline::now() >= end {
+                        break;
+                    }
                     pacing.report(route, cycle, load_started, short_flows);
                     snapshot(route, &format!("load-{cycle}"), started, &server, Some(&client), address, resources).await?;
                 }

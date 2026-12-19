@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
-use futures_util::FutureExt;
 use maverick_core::frame::{ErrorCode, Frame, FrameType, OpenTcpPayload};
 use maverick_core::grpc::{TcpWriteBatch, H2_REQUEST_READ};
 use maverick_core::padding::RuntimeBatcher;
@@ -422,11 +421,21 @@ where
         let download = async {
             let mut deferred = None;
             loop {
-                let next = match deferred.take() {
-                    Some(result) => result,
-                    None => receiver.read_next_frame().await,
-                };
-                let Some(frame) = next? else {
+                if combine && unshaped {
+                    if let Some(batch) = receiver.read_tcp_batch(FLOW_ID, &mut deferred).await? {
+                        activity.mark();
+                        batch
+                            .write_all(
+                                &mut local_write,
+                                idle,
+                                "local relay write timed out",
+                                Some(&activity),
+                            )
+                            .await?;
+                        continue;
+                    }
+                }
+                let Some(frame) = receiver.read_next_frame().await? else {
                     return Ok::<_, anyhow::Error>(Some((RelayClose::Graceful, false)));
                 };
                 activity.mark();
@@ -435,15 +444,7 @@ where
                 }
                 match frame.frame_type {
                     FrameType::TcpData => {
-                        // Partial messages remain in the receiver when a
-                        // probe finds no more immediately available DATA.
-                        let batch = TcpWriteBatch::collect(
-                            frame,
-                            combine && unshaped,
-                            || receiver.read_next_frame().now_or_never(),
-                            &mut deferred,
-                        );
-                        batch
+                        TcpWriteBatch::single(frame.payload)
                             .write_all(
                                 &mut local_write,
                                 idle,

@@ -11,7 +11,9 @@ pub const CONTENT_TYPE: &str = "application/octet-stream";
 
 // Let the relay tasks consume DATA between bursts on both ends of a
 // busy connection. This local scheduling hint leaves HTTP/2 settings alone.
-const READ_TURN: usize = 192 * 1024;
+// Four ordinary TCP messages fit in one receive turn. The relay can
+// write their validated fragments together without waiting for more.
+const READ_TURN: usize = 256 * 1024;
 
 pub struct H2ReadBudget<T> {
     inner: T,

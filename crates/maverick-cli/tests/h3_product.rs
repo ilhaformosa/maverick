@@ -212,6 +212,22 @@ impl Cli {
         Ok(process)
     }
 
+    // Starting a utility for each stop and resume can consume the
+    // recovery time of a short pressure window on a busy build host.
+    #[cfg(unix)]
+    fn signal(&self, signal: &str) -> Result<()> {
+        use rustix::process::{kill_process, Pid, Signal};
+        let signal = match signal {
+            "-STOP" => Signal::STOP,
+            "-CONT" => Signal::CONT,
+            "-INT" => Signal::INT,
+            "-TERM" => Signal::TERM,
+            _ => bail!("unknown test signal"),
+        };
+        kill_process(Pid::from_child(&self.child), signal).context("signal owned CLI process")
+    }
+
+    #[cfg(not(unix))]
     fn signal(&self, signal: &str) -> Result<()> {
         let sent = Command::new("kill")
             .args([signal, &self.child.id().to_string()])

@@ -231,6 +231,7 @@ async fn compare_packages() -> Result<()> {
             (1, Pressure::FixedBytes),
             (1, Pressure::Timed),
             (4, Pressure::FixedBytes),
+            (16, Pressure::Shared(0)),
         ] {
             // Compare both programs even if the control fails. Never retry
             // a failed measurement or use the other program to replace it.
@@ -396,16 +397,33 @@ enum Pressure {
     FixedBytes,
     Timed,
     CatchUp,
+    Shared(u64),
 }
 
-async fn pressure_pair(socks: SocketAddr, clients: usize) -> Result<(TcpStream, TcpStream)> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual shared H3 comparison with pauses of the fixture server"]
+async fn compare_shared_uploads() -> Result<()> {
+    let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
+    let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
+    timeout(Duration::from_secs(120), async {
+        for delay in [0, 10, 20, 40, 60] {
+            for (exe, candidate) in [(&old, false), (&new, true), (&new, true), (&old, false)] {
+                pressure(exe, candidate, [None; 2], 16, Pressure::Shared(delay)).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+async fn pressure_pair(socks: SocketAddr, pairs: usize) -> Result<(TcpStream, TcpStream)> {
     let pair = socks_pair(socks).await?;
-    if cfg!(target_os = "macos") && clients > 1 {
-        // Eight loopback writers can grow their send buffers to several
-        // MiB each. Bound only the test producers to four blocks apiece.
-        // Both programs still send continuously with no rate limit.
+    if cfg!(target_os = "macos") && pairs > 1 {
+        // Share the original four-client budget (16 blocks per direction)
+        // across the test writers. Keep writing without a rate limit.
+        let send_bytes = 16 * BLOCK / pairs;
         for stream in [&pair.0, &pair.1] {
-            socket2::SockRef::from(stream).set_send_buffer_size(4 * BLOCK)?;
+            socket2::SockRef::from(stream).set_send_buffer_size(send_bytes)?;
         }
     }
     Ok(pair)
@@ -422,11 +440,17 @@ async fn pressure(
 ) -> Result<()> {
     let started = Instant::now();
     let sustained = mode != Pressure::FixedBytes;
+    let shared = matches!(mode, Pressure::Shared(_));
     let fixture = Fixture::for_transport(true, 64)?;
     let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
     let mut proxies = vec![(p.socks, None)];
     for i in 1..count {
+        if shared {
+            // Independent targets, one client and one outer connection.
+            proxies.push((p.socks, None));
+            continue;
+        }
         let report = format!("peer-{i}.json");
         let flags = ["--report", report.as_str()];
         let mut client = Cli::spawn_command(
@@ -449,9 +473,13 @@ async fn pressure(
     let idle = small().await.context("idle short requests")?;
     let mut controls = Vec::new();
     let setup_ms = started.elapsed().as_millis();
+    let pause = match mode {
+        Pressure::Shared(ms) if ms > 0 => Some((&p.server, ms)),
+        _ => None,
+    };
     let result = if sustained {
         tokio::try_join!(
-            window::run(&proxies, &mut controls, mode == Pressure::CatchUp),
+            window::run(&proxies, &mut controls, mode == Pressure::CatchUp, pause),
             async {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 small()
@@ -475,6 +503,14 @@ async fn pressure(
                 "pressure failure candidate={candidate} setup_ms={setup_ms} before_cleanup_ms={}",
                 started.elapsed().as_millis()
             );
+            // A single target with no replies ends the trial. Preserve
+            // aggregate delivery counts before tearing down the other flows.
+            if let Ok(state) = soak::metrics(p.metrics).await {
+                eprintln!(
+                    "pressure failure server counters {}",
+                    transport_metrics(&state)
+                );
+            }
             drop(controls);
             for (i, client) in extra.into_iter().enumerate() {
                 time_cleanup("client", i + 1, client);
@@ -500,9 +536,19 @@ async fn pressure(
     let ended = soak::metrics(p.metrics).await?;
     let stats: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
-    ensure!(stats["udp"]["h3_native_admitted"] == 1 && stats["tcp"]["open_failures"] == 0);
+    let expected = if shared { count } else { 1 };
+    ensure!(stats["udp"]["h3_native_admitted"] == expected && stats["tcp"]["open_failures"] == 0);
     ensure!(state["tcp_flows"] == count * 2 + 64);
-    if sustained {
+    if shared {
+        let pool = &stats["h3_pool"];
+        ensure!(pool["connections_created"] == 1 && pool["streams_reused"] == 3 * count + 63);
+        // Each sample owns its application counts. Report the common
+        // transport once so summing drops cannot multiply them by count.
+        sample["pool"] = pool.clone();
+        ensure!(sample["samples"]
+            .as_array()
+            .is_some_and(|s| s.len() == count));
+    } else if sustained {
         // Only the timed comparison sends UDP from every client. Read the
         // per-client reports after the measured interval and driver shutdown.
         let samples = sample["samples"]
@@ -532,7 +578,8 @@ async fn pressure(
             });
         }
     }
-    let extras = json!({"candidate":candidate,"clients":count,"workers":workers,
+    let clients = if shared { 1 } else { count };
+    let extras = json!({"candidate":candidate,"clients":clients,"workers":workers,
         "idle_p95_ms":idle.p95_ms,"loaded_p95_ms":loaded.p95_ms,
         "short_in_window":loaded.within(start, end),"client_queue_drops":stats["udp"]["queue_full"],
         "primary_udp":stats["udp"],"primary_datagrams":stats["h3_datagrams"],
@@ -546,6 +593,7 @@ async fn pressure(
         Pressure::FixedBytes => "native_pressure",
         Pressure::Timed => "native_window",
         Pressure::CatchUp => "native_catchup",
+        Pressure::Shared(_) => "native_shared",
     };
     println!("{label} {sample}");
     p.server.stop("-INT").await?;

@@ -35,6 +35,24 @@ backends. Existing public entry points remain available. Changes to the
 supported calls need a documented migration and consumer check. The
 new calls above are absent from the 1.3.3 tag.
 
+### Low-level H3 adapters
+
+Applications using `ProxyConnector`, `TcpSession` or `UdpSession` keep their
+existing calls. The experimental `maverick_core::h3_channel` interface
+changed after 1.6.2. Its outbound queue now carries `(WireFrame, bool)`.
+Use `FrameChannel::send` or `send_frame` with the same `Frame` and limit as
+before. A direct queue producer can call `WireFrame::encode(frame, max)?`.
+When removing a body from the queue, use `wire.into_bytes(max)?` for the
+transport or `wire.decode(max)?` to inspect the frame. Keep the end flag
+separate. The peer still receives exactly one Maverick frame with the
+same header, flow identifier and payload. The inbound queue is unchanged.
+
+Existing calls to `maverick_quiche::serve_observed` with a `UdpSocket`
+retain their original socket behavior. The configured server prepares
+a `ServerSocket` immediately after binding and before advertising readiness.
+See [macOS IPv4 server sockets](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
+for the temporary port reuse, extra socket and fallback behavior.
+
 ### Run a complete consumer first
 
 From a checkout containing the integration companion, run the

@@ -55,6 +55,41 @@ async fn socks_pair(proxy: SocketAddr) -> Result<(TcpStream, TcpStream)> {
     Ok((a, target.accept().await?.0))
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exiting_peer_during_download_keeps_shared_listener_live() -> Result<()> {
+    timeout(Duration::from_secs(30), async {
+        let fixture = Fixture::for_transport(true, 16)?;
+        let mut p = soak::start_observed_pair(&fixture, soak::LoadRoute::H3, false).await?;
+        let tls = identity()?;
+        trial("h3", Some(p.socks), &tls, 0, 2 * MIB, 0).await?;
+        for _ in 0..2 {
+            let mut other = Cli::start(fixture.directory.path(), "client", "client.yaml")?;
+            let socks = other.ready(SOCKS_READY).await?;
+            other.ready(HTTP_READY).await?;
+            let (mut app, mut target) = socks_pair(socks).await?;
+            let mut source = tokio::io::repeat(7);
+            let mut buf = vec![0; 512 * 1024];
+            tokio::select! {
+                result = app.read_exact(&mut buf) => { result?; }
+                _ = tokio::io::copy(&mut source, &mut target) => bail!("download ended before peer exit"),
+            }
+            ensure!(buf.iter().all(|&x| x == 7));
+            // Kill and reap just this fixture client, leaving replies in
+            // flight. A late ICMP error used to take down both listeners.
+            drop(other);
+            drop(app);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            soak::metrics(p.metrics).await?;
+            trial("h3", Some(p.socks), &tls, 128 * 1024, 2 * MIB, 0).await?;
+            ensure!(p.server.child.try_wait()?.is_none());
+        }
+        p.client.stop("-INT").await?;
+        p.server.stop("-INT").await?;
+        Ok::<_, anyhow::Error>(())
+    }).await?
+}
+
 // Controls have the same three socket pairs as SOCKS / H2. Neither control
 // authenticates a Maverick user or encodes frames. TLS uses fresh TLS 1.3.
 async fn open(

@@ -8,6 +8,71 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::{io::Interest, net::UdpSocket};
 
+#[cfg(target_os = "macos")]
+mod peer;
+
+/// An already-bound server socket. Passing a plain UdpSocket to
+/// serve_observed keeps the single-socket behavior for existing callers.
+pub struct ServerSocket {
+    primary: UdpSocket,
+    #[cfg(target_os = "macos")]
+    companion: Option<UdpSocket>,
+}
+
+impl From<UdpSocket> for ServerSocket {
+    fn from(primary: UdpSocket) -> Self {
+        Self {
+            primary,
+            #[cfg(target_os = "macos")]
+            companion: None,
+        }
+    }
+}
+
+impl ServerSocket {
+    /// Call immediately after an exclusive bind, before publishing readiness.
+    /// On macOS IPv4, enable port reuse only while binding one additional
+    /// socket to this address. Failure to restore exclusivity aborts startup.
+    pub fn prepare(primary: UdpSocket) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            companion: peer::bind(&primary)?,
+            primary,
+        })
+    }
+
+    pub(super) fn start(self) -> Result<(UdpSocket, Sender, Incoming)> {
+        let sender = Sender::new(&self.primary)?;
+        #[cfg(target_os = "macos")]
+        let (sender, companion) = peer::install(sender, self.companion);
+        let incoming = Incoming {
+            primary: Receiver::new(&sender),
+            #[cfg(target_os = "macos")]
+            companion,
+        };
+        Ok((self.primary, sender, incoming))
+    }
+}
+
+pub(super) struct Incoming {
+    primary: Receiver,
+    #[cfg(target_os = "macos")]
+    companion: Option<peer::Input>,
+}
+
+impl Incoming {
+    pub(super) async fn next(
+        &mut self,
+        socket: &UdpSocket,
+    ) -> io::Result<Option<(SocketAddr, &mut [u8])>> {
+        #[cfg(target_os = "macos")]
+        if let Some(other) = &mut self.companion {
+            return other.next(&mut self.primary, socket).await;
+        }
+        self.primary.next(socket).await.map(Some)
+    }
+}
+
 // Linux may merge a whole train of UDP datagrams into one GRO receive.
 // Reserve space for the full train, and use its stride to demultiplex it.
 const SLOTS: usize = if cfg!(target_os = "linux") { 4 } else { 16 };
@@ -28,13 +93,17 @@ pub(super) struct Receiver {
 
 impl Receiver {
     pub(super) fn new(sender: &Sender) -> Self {
-        let slot = if sender.state.gro_segments() > 1 {
+        Self::with_state(sender.state.clone())
+    }
+
+    fn with_state(state: Arc<UdpSocketState>) -> Self {
+        let slot = if state.gro_segments() > 1 {
             65536
         } else {
             MAX_UDP + 1
         };
         Self {
-            state: sender.state.clone(),
+            state,
             buffer: vec![0; slot * SLOTS],
             slot,
             meta: [RecvMeta::default(); SLOTS],
@@ -151,12 +220,14 @@ pub(super) struct Sender {
     // slot. Other connections can still send synchronously.
     #[cfg(target_os = "macos")]
     spare: Option<Vec<u8>>,
+    #[cfg(target_os = "macos")]
+    companion: Option<peer::Output>,
     state: Arc<UdpSocketState>,
     buffer: Vec<u8>,
 }
 
 impl Sender {
-    pub(super) fn new(socket: &UdpSocket) -> Result<Self> {
+    fn socket_state(socket: &UdpSocket) -> Result<Arc<UdpSocketState>> {
         // Make room for bursts on both ends. The operating system can
         // clamp these socket requests. Preserve larger existing buffers.
         let options = socket2::SockRef::from(socket);
@@ -166,13 +237,19 @@ impl Sender {
         if options.send_buffer_size()? < 128 * 1024 {
             options.set_send_buffer_size(128 * 1024)?;
         }
-        let state = Arc::new(UdpSocketState::new(socket.into())?);
+        Ok(Arc::new(UdpSocketState::new(socket.into())?))
+    }
+
+    pub(super) fn new(socket: &UdpSocket) -> Result<Self> {
+        let state = Self::socket_state(socket)?;
         let slots = state.max_gso_segments().min(quinn_udp::BATCH_SIZE);
         Ok(Self {
             state,
             buffer: vec![0; (slots * MAX_UDP).min(MAX_AGGREGATE)],
             #[cfg(target_os = "macos")]
             spare: Some(Vec::new()),
+            #[cfg(target_os = "macos")]
+            companion: None,
         })
     }
 
@@ -348,7 +425,14 @@ impl Sender {
                 self.finish(io).await?;
             }
             #[cfg(target_os = "macos")]
-            let submitted = (1200..=1500).contains(&stride)
+            let sent = used > stride
+                && conn.is_established()
+                && !conn.is_draining()
+                && !conn.is_closed()
+                && peer::send(&mut self.companion, io.peer, &self.buffer[..used], stride);
+            #[cfg(target_os = "macos")]
+            let submitted = sent
+                || (1200..=1500).contains(&stride)
                 && used >= 8 * stride
                 && matches!(io.input, super::Input::Routed { .. })
                 && conn.is_established()

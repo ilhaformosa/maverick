@@ -98,10 +98,10 @@ There is no fragmentation or reassembly.
 On paths with a measured minimum round trip of 250 microseconds or less,
 the H3 driver temporarily limits large stream writes while it waits for
 acknowledgments. At a QUIC payload limit of 1,500 bytes or less it uses
-a shorter write turn. On macOS, the same short turn applies to connections
-sharing a server socket and to connections where an enabled native UDP
-session competes with other requests. A session change does not extend
-a pending pause.
+a shorter write turn. On macOS and Linux, the same short turn applies
+when an enabled native UDP session competes with other requests. On macOS
+it also applies to connections sharing a server socket. A session change
+does not extend a pending pause.
 
 As of 1.6.2 the macOS client uses a 320 KiB ordinary upload turn
 instead of 384 KiB. A timeout allows the next large write without
@@ -112,12 +112,66 @@ still proceed. The estimate uses connection-wide acknowledgments.
 See the [controlled tests](TRANSPORT_1_6.zh-CN.md#udp-feedback) for
 the burst, throughput and latency tradeoffs.
 
-When such traffic competes on macOS, the server can service one admitted
-session with at least eight replies queued before preparing more stream
-data. It rotates between sessions and keeps control messages ahead of
-this work. Each send batch takes up to 16 ready native datagrams on macOS
-and eight on other platforms. There is no wait to fill a batch. Each
-payload still uses its own HTTP datagram.
+On a macOS client, several streams can have large bodies ready together.
+The driver checks acknowledgments again during that round once its estimate
+reaches 640 KiB. This is a checkpoint. A single write can cross it. When a
+deadline expires with at least 320 KiB still outstanding, only one more
+large write can pass before the next feedback check. If other writers had
+to wait, the next round begins with the following stream. This preserves
+the existing datagram semantics, per-request admission and queue limits.
+
+In 1.7.0 both endpoints on macOS and Linux check for an increase in
+round-trip time during contention. On a path that had feedback within
+250 microseconds, a smoothed round trip over 3 ms on macOS or 9 ms
+on Linux can hold large writes if native datagrams are queued or were
+sent in the last 18 ms. One short turn can proceed at the 18 ms
+deadline even if the delay persists. This does not delay ACK handling,
+cancellation or small writes. The ordinary QUIC congestion window
+still applies.
+
+Linux rechecks acknowledgments during a shared turn in both directions
+after 192 KiB of bulk writes, or 96 KiB during native UDP contention.
+One write can cross the threshold. An expired pause permits progress
+without counting a delayed acknowledgment twice. On these very fast
+paths the Linux driver also checks for progress after 64 datagrams
+have been sent without new acknowledged bytes. It leaves further
+datagrams in their existing queues until feedback arrives or the
+current 18 ms interval expires. Large stream writes can also wait.
+No request gets a larger queue or a retry. The driver still services
+input, control messages, cancellations and small writes. This can
+reduce peak bulk throughput during contention. One request on a
+connection retains the previous Linux scheduling behavior.
+
+During contention the server on either platform can service one
+admitted session with at least eight queued replies before preparing
+more stream data. The macOS client can do the same for requests. This
+keeps more space available in the upload queues when a busy client
+gets little time to run. The driver rotates between sessions and
+keeps control messages ahead of this work. Each batch takes up to
+16 ready native datagrams on macOS and eight on other platforms.
+There is no wait to fill a batch. Each payload still uses its own
+HTTP datagram.
+
+### macOS IPv4 server sockets
+
+For fixed H3 and dual H2/H3 servers, the primary UDP socket binds first.
+Before reporting readiness, the server briefly enables `SO_REUSEPORT`
+to bind one more UDP socket to the same address and port. It turns reuse
+off immediately. Failure to restore exclusivity on the primary aborts
+startup. Another local process explicitly requesting reuse at the same
+time could compete for encrypted packets. Do not run a competing service
+on that port. No additional external port or firewall rule is needed.
+
+The [batch sender](../crates/maverick-quiche/src/batch/peer.rs) selects
+the peer and submits an encrypted batch under the existing sender lock.
+Both sockets feed the same connection ID and source checks, per-connection
+queue, TLS verification and request admission. The extra socket is shared
+across all connections. It adds one descriptor, receive buffers and a
+kernel socket queue. It does not multiply with the number of clients.
+Late unreachable errors from a disconnected peer must leave the server
+and other clients live. The primary path also handles setup failure of
+the optional socket, path-size errors and ordinary single packets.
+Linux and IPv6 keep the single listener.
 
 On both platforms the SOCKS relay keeps a separate
 [bounded queue per target](../CONFIG.md#local-connection-report).

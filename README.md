@@ -1,6 +1,6 @@
 # Maverick
 
-[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [本轮结果与限制](docs/TRANSPORT_1_6.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
+[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [本轮结果与限制](docs/TRANSPORT_1_7.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
 
 Maverick is an experimental Rust privacy proxy for TCP and UDP. The project
 makes no production-readiness, anonymity, censorship-resistance or
@@ -31,7 +31,8 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 
 | Source | What you can rely on |
 |---|---|
-| `v1.6.2` | See [macOS H3 upload pacing](docs/releases/v1.6.2.md) and [START_HERE.txt](docs/STABLE_START_HERE.txt). Keep both programs and private YAML for rollback. |
+| 1.7.0 source | See [single-connection transfers and recovery](docs/releases/v1.7.0.md), the [low-level adapter migration](docs/INTEGRATION.md#low-level-h3-adapters) and [START_HERE.txt](docs/STABLE_START_HERE.txt). |
+| `v1.6.2` | See [macOS H3 upload pacing](docs/releases/v1.6.2.md) and the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.2.txt). Keep both programs and private YAML for rollback. |
 | `v1.6.1` | See the [native UDP fixes](docs/releases/v1.6.1.md) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.1.txt). |
 | `v1.6.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.0.txt) and [release notes](docs/releases/v1.6.0.md). |
 | `v1.5.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.5.0.txt) and [1.5.0 release notes](docs/releases/v1.5.0.md). |

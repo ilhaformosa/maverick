@@ -7,14 +7,14 @@ makes no production-readiness, anonymity, censorship-resistance or
 browser-equivalence claim.
 
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
-for your platform from [Maverick 1.6.2](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.2).
-Use the matching [release notes](docs/releases/v1.6.2.md) and
-[unsigned download manifest](docs/releases/v1.6.2.manifest).
+for your platform from [Maverick 1.7.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0).
+Use the matching [release notes](docs/releases/v1.7.0.md) and
+[unsigned download manifest](docs/releases/v1.7.0.manifest).
 
 H3 can reuse one encrypted connection for multiple TCP and UDP targets.
 Each request still authenticates and passes its own target and capacity checks.
-See [upload pacing](docs/LOCAL_VALIDATION.md#macos-h3-uploads-in-162),
-[package comparisons](docs/LOCAL_VALIDATION.md#published-162-packages)
+See [macOS H3 transfer checks](docs/LOCAL_VALIDATION.md#macos-h3-server-in-170),
+[package comparisons](docs/LOCAL_VALIDATION.md#published-170-packages)
 and [earlier local results](docs/LOCAL_RESULTS.zh-CN.md) for methods and limits.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
@@ -31,7 +31,7 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 
 | Source | What you can rely on |
 |---|---|
-| 1.7.0 source | See [single-connection transfers and recovery](docs/releases/v1.7.0.md), the [low-level adapter migration](docs/INTEGRATION.md#low-level-h3-adapters) and [START_HERE.txt](docs/STABLE_START_HERE.txt). |
+| `v1.7.0` | See [single-connection transfers and recovery](docs/releases/v1.7.0.md), the [low-level adapter migration](docs/INTEGRATION.md#low-level-h3-adapters) and [START_HERE.txt](docs/STABLE_START_HERE.txt). |
 | `v1.6.2` | See [macOS H3 upload pacing](docs/releases/v1.6.2.md) and the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.2.txt). Keep both programs and private YAML for rollback. |
 | `v1.6.1` | See the [native UDP fixes](docs/releases/v1.6.1.md) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.1.txt). |
 | `v1.6.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.0.txt) and [release notes](docs/releases/v1.6.0.md). |
@@ -39,7 +39,7 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 | `v1.4.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.4.0.txt) and [1.4.0 release notes](docs/releases/v1.4.0.md). |
 | `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
 | Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt). Check the revision as well as the version when comparing a local build with an archive. |
-| Recovery baselines | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8, 1.3.0–1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1 and 1.6.2. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
+| Recovery baselines | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8, 1.3.0–1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1, 1.6.2 and 1.7.0. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
 
 The recovery matrix tests specific combinations. It makes no commitment
 to maintain every old version or backport future fixes. Keep the matching

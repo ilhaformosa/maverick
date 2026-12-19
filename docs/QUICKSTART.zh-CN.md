@@ -10,7 +10,7 @@ Maverick 仍是实验性隐私代理。这里的自检、导入和离线检查�
 
 | 手上的程序 | 可用范围 |
 |---|---|
-| [1.7.0 源码](releases/v1.7.0.md) | 沿用 1.6.2 配置。H2 和 H3 减少数据复制。macOS 改进共享连接调度，IPv4 服务端可在同一端口多用一个 UDP 套接字，启动准备期间会短暂允许[端口复用](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)。建议两端一起升级。 |
+| [1.7.0 正式版](releases/v1.7.0.md) | 沿用 1.6.2 配置。H2 和 H3 减少数据复制。多路大文件和 UDP 共用 H3 连接时，macOS 和 Linux 都会在拥塞时暂缓大块发送。macOS 的 IPv4 服务端可在同一端口多用一个 UDP 套接字，启动时会短暂允许[端口复用](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)。建议两端一起升级。 |
 | [1.6.2 正式版](releases/v1.6.2.md) | 沿用 1.6.1 配置。在往返很快且上传繁忙时，macOS H3 客户端会给服务端更多时间接收数据。使用原生 UDP 仍可能丢包 |
 | [1.6.1 正式版](releases/v1.6.1.md) | 沿用 1.6.0 配置。服务端转发请求、客户端交付回复时都能暂存更多原生 UDP 数据。升级两端才能同时获得两项改进 |
 | [1.6.0 正式版](releases/v1.6.0.md) | 沿用 1.5.0 配置。新增两端 UDP 收发与等待统计，改善文件传输与小请求并发时的调度 |
@@ -20,13 +20,13 @@ Maverick 仍是实验性隐私代理。这里的自检、导入和离线检查�
 | [1.4.0-beta.1 预发布版](releases/v1.4.0-beta.1.md) | 新增精简模板、便携链接与二维码、隐私范围说明和连接报告，改进传输和 UDP 启动排队 |
 | 仅支持 H2 的源码构建 | 生成配置时加 `--h2`，跳过需要 H3 的命令 |
 
-下文以 1.6.2 为例。同一平台的三个文件应来自同一版本。请使用新目录，保留原有程序和配套配置。1.4.0 以前的正式版无法读取 `advanced.h3_pool_size`，一般不需要手动添加。
+下文以 1.7.0 为例。同一平台的三个文件应来自同一版本。请使用新目录，保留原有程序和配套配置。1.4.0 以前的正式版无法读取 `advanced.h3_pool_size`，一般不需要手动添加。
 
-1.6.2 发布前，macOS 和 Linux 各通过 510 个兼容、升级和恢复用例，覆盖 1.2.0 至 1.2.8、1.3.0 至 1.3.3、1.4.0、1.5.0、1.6.0 和 1.6.1。检查范围不代表这 17 个版本都会继续收到修复。回退时请使用当初配套保存的程序和私有配置。
+1.7.0 发布前，macOS 和 Linux 各通过 540 个兼容、升级和恢复用例，覆盖 1.2.0 至 1.2.8、1.3.0 至 1.3.3、1.4.0、1.5.0、1.6.0、1.6.1 和 1.6.2。检查范围不代表这 18 个版本都会继续收到修复。回退时请使用当初配套保存的程序和私有配置。
 
 ## 第一次下载正式版
 
-打开 [GitHub 的 v1.6.2 正式发布页](https://github.com/ilhaformosa/maverick/releases/tag/v1.6.2) 并展开 Assets。按下表选择文件名中间的系统标记。把同一平台的 `.tar.gz` 安装包、`.tar.gz.sha256` 校验文件和 `.cdx.json` 软件成分清单放进一个新目录。跳过 Source code 源码包。
+打开 [GitHub 的 v1.7.0 正式发布页](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0) 并展开 Assets。按下表选择文件名中间的系统标记。把同一平台的 `.tar.gz` 安装包、`.tar.gz.sha256` 校验文件和 `.cdx.json` 软件成分清单放进一个新目录。跳过 Source code 源码包。
 
 | 电脑 | 文件名中的系统标记 |
 |---|---|
@@ -42,7 +42,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.6.2-pilot-$target"
+  base="maverick-1.7.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -53,22 +53,22 @@ else
 fi
 ```
 
-对照发布页上三个文件各自的 SHA-256 摘要。每一行开头的 64 位字符都必须与对应文件一致。缺文件、看不到摘要或结果不符时，请先停下。匹配表示文件与发布页一致，不能独立证明发布者身份。若已有可信且含有 [1.6.2 摘要清单](releases/v1.6.2.manifest) 的源码仓库，还可[检查包结构和依赖清单](DEPLOYMENT.md#check-downloaded-files-before-extraction)。
+对照发布页上三个文件各自的 SHA-256 摘要。每一行开头的 64 位字符都必须与对应文件一致。缺文件、看不到摘要或结果不符时，请先停下。匹配表示文件与发布页一致，不能独立证明发布者身份。若已有可信且含有 [1.7.0 摘要清单](releases/v1.7.0.manifest) 的源码仓库，还可[检查包结构和依赖清单](DEPLOYMENT.md#check-downloaded-files-before-extraction)。
 
 确认一致后，在同一个终端解压到新目录。若有报错或系统阻止运行，请停在这一步，保留原安装和系统安全设置。
 
 ```sh
-mkdir -m 700 maverick-1.6.2 &&
-tar -xzf "$base.tar.gz" -C maverick-1.6.2 &&
-cd maverick-1.6.2/maverick-pilot &&
+mkdir -m 700 maverick-1.7.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.7.0 &&
+cd maverick-1.7.0/maverick-pilot &&
 ./maverick version
 ```
 
-第一行应显示 `maverick 1.6.2`。继续使用这个终端。
+第一行应显示 `maverick 1.7.0`。继续使用这个终端。
 
 ## 第一步，在本机验证程序
 
-已有可信的 1.6.2 程序时，在程序所在目录打开终端，执行下面这行。
+已有可信的 1.7.0 程序时，在程序所在目录打开终端，执行下面这行。
 
 ```sh
 cli="$PWD/maverick"
@@ -126,7 +126,7 @@ cd "$HOME/maverick-practice" &&
 
 ## 第三步，练习交接和恢复
 
-两边都使用 1.6.2 时，可以在刚才的练习目录里完成一次交接。导出产生一份链接和一份私有凭据。先模拟导入，确认通过后再写文件。
+两边都使用 1.7.0 时，可以在刚才的练习目录里完成一次交接。导出产生一份链接和一份私有凭据。先模拟导入，确认通过后再写文件。
 
 ```sh
 "$cli" config-uri export --portable --client client.generated.yaml \
@@ -143,7 +143,7 @@ cd "$HOME/maverick-practice" &&
 - 需要二维码时，将导出命令中的 `--output transfer.uri` 换成 `--qr`，同时换一个新的凭据文件名。请用可信的本地工具扫码，不要上传给在线解码网站。
 - 自定义证书信任文件需要单独交付。已修改本地监听、超时、连接上限、凭据轮换等高级设置时，保留原始私有 YAML。详见[便携交接规则](../CONFIG.md#portable-client-handoff)。
 
-预览旧版 v1 链接时，1.6.2 会隐藏凭据编号、密钥和证书指纹。服务器地址和路径仍会显示，请勿公开预览截图。
+预览旧版 v1 链接时，1.7.0 会隐藏凭据编号、密钥和证书指纹。服务器地址和路径仍会显示，请勿公开预览截图。
 
 ## 怎样记录首次试用
 

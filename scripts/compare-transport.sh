@@ -95,6 +95,20 @@ harness=$(bounded cargo test --locked --release -p maverick-cli --features exper
   jq -er 'select(.target.name=="h3_product" and .executable!=null) | .executable')
 digests | cmp -s "$out/executables.sha256" - || { echo "CLI changed during build" >&2; exit 1; }
 export MAVERICK_BULK_ROUTES="$route" MAVERICK_BULK_UNCAPPED_ONLY=1 MAVERICK_SINGLE_ROUTES="$route"
+same=false
+if [[ "$(sort -u "$out/executables.sha256" | wc -l)" -eq 1 ]]; then same=true; fi
+shasum -a 256 <"$harness" | awk '{print $1}' >"$out/driver.sha256"
+if [[ "$workload" == file ]]; then export MAVERICK_REFERENCE_FILE=1; else unset MAVERICK_REFERENCE_FILE; fi
+# Keep controls outside the measured intervals and include their elapsed
+# time in the same budget. Retain all samples, including slow controls.
+reference() {
+  local log="$out/control-$1.txt"
+  bounded "$harness" --ignored --exact bulk::efficiency::host_reference \
+    --test-threads=1 --nocapture >"$log" 2>&1
+  grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"
+  jq -Rcr 'capture("reference (?<data>[{].*[}])$").data | fromjson' "$log" >>"$out/controls.jsonl"
+}
+reference 0
 # Balance the two possible orders in pairs. Save each actual order.
 flip=0
 for ((block=0; block<blocks; block++)); do
@@ -131,11 +145,14 @@ for ((block=0; block<blocks; block++)); do
       exit 1
     fi
   done
+  reference "$((block+1))"
 done
+shasum -a 256 <"$harness" | awk '{print $1}' | cmp -s "$out/driver.sha256" - || { echo "Test driver changed" >&2; exit 1; }
 digests | cmp -s "$out/executables.sha256" - || { echo "CLI changed during comparison" >&2; exit 1; }
 if grep -Eh '^(thermal [^0]|pressure [^1])' "$out"/*.host >/dev/null; then
   echo "Elevated or unknown thermal state or memory pressure. Inspect the samples." >&2
 fi
 bounded jq -nR --arg route "$route" --arg workload "$workload" --argjson blocks "$blocks" \
+  --argjson identical "$same" --slurpfile controls "$out/controls.jsonl" \
   -f scripts/compare-transport.jq "$out"/*.log | tee "$out/summary.json"
 echo "Completed in ${SECONDS}s. Review host samples and correctness independently."

@@ -207,24 +207,72 @@ async fn copy_file(
     ))
 }
 
+fn file_source(size: u64) -> Result<std::fs::File> {
+    let mut source = tempfile::tempfile()?;
+    let mut block = vec![0x5a; BLOCK];
+    for i in 0..size / BLOCK as u64 {
+        block[..8].copy_from_slice(&i.to_be_bytes());
+        source.write_all(&block)?;
+    }
+    source.sync_data()?;
+    Ok(source)
+}
+
+// Run between complete blocks, never alongside a measured CLI. These
+// controls expose changes in host speed without adjusting the CLI scores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual transport comparison controls"]
+async fn host_reference() -> Result<()> {
+    use std::hint::black_box;
+    ensure!(!cfg!(debug_assertions), "use --release");
+    let tls = identity()?;
+    let [before] = soak::process_times([std::process::id()])?;
+    let start = Instant::now();
+    let mut sum = black_box(1_u64);
+    for i in 0..16_000_000 {
+        sum = sum.wrapping_mul(31).wrapping_add(i);
+    }
+    black_box(sum);
+    let compute_us = start.elapsed().as_micros();
+    let src = vec![0x5a; 8 * MIB];
+    let mut dst = src.clone();
+    let start = Instant::now();
+    for _ in 0..32 {
+        black_box(&mut dst).copy_from_slice(black_box(&src));
+    }
+    let copy_us = start.elapsed().as_micros();
+    ensure!(dst == src);
+    let (_, plain) = trial("plain", None, &tls, 0, 128 * MIB, 0).await?;
+    let (_, paced) = trial("plain", None, &tls, 0, 8 * MIB, 168).await?;
+    let [after] = soak::process_times([std::process::id()])?;
+    let file = if std::env::var_os("MAVERICK_REFERENCE_FILE").is_some() {
+        let size = (64 * MIB) as u64;
+        let source = file_source(size)?;
+        let (a, b) = local_pair().await?;
+        Some(copy_file(a, b, &source, size).await?.0)
+    } else {
+        None
+    };
+    println!(
+        "reference {}",
+        json!({"compute_us":compute_us,"copy_us":copy_us,
+        "plain_s":plain,"paced_s":paced,"cpu_s":after-before,"file_s":file})
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual local file reads, writes and flush"]
 async fn file_transfer() -> Result<()> {
     ensure!(!cfg!(debug_assertions), "use --release");
     timeout(Duration::from_secs(180), async {
         let tls = identity()?;
-        let mut source = tempfile::tempfile()?;
         let mib = std::env::var("MAVERICK_FILE_MIB")
             .unwrap_or_else(|_| "256".into())
             .parse::<usize>()?;
         ensure!(matches!(mib, 256 | 1024), "expected a 256 or 1024 MiB file");
         let size = (mib * MIB) as u64;
-        let mut block = vec![0x5a; BLOCK];
-        for i in 0..size / BLOCK as u64 {
-            block[..8].copy_from_slice(&i.to_be_bytes());
-            source.write_all(&block)?;
-        }
-        source.sync_data()?;
+        let source = file_source(size)?;
         for route in routes()? {
             let fixture = Fixture::for_transport(route.is_some_and(LoadRoute::uses_h3), 8)?;
             let mut pair = match route {
@@ -240,10 +288,17 @@ async fn file_transfer() -> Result<()> {
                     &mut JoinSet::new(),
                 )
                 .await?;
+                let before = pair.as_ref().map(cpu).transpose()?;
                 let (seconds, io) = copy_file(a, b, &source, size).await?;
+                let after = pair.as_ref().map(cpu).transpose()?;
+                let usage = after.zip(before).map(|(end, start)| {
+                    let gib = mib as f64 / 1024.;
+                    [(end[0] - start[0]) / gib, (end[1] - start[1]) / gib]
+                });
                 println!(
                     "file_copy {}",
                     json!({"route":label,"repeat":repeat,"bytes":size,"mib":mib,"io":io,
+                        "file_cpu_s_gib":usage,
                         "seconds":seconds,"mbit_s":size as f64*8./1e6/seconds})
                 );
             }

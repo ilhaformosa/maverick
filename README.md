@@ -1,6 +1,6 @@
 # Maverick
 
-[中文入门与排障](docs/QUICKSTART.zh-CN.md) · [本轮结果与限制](docs/TRANSPORT_1_7.zh-CN.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
+[Quick start and troubleshooting](docs/QUICKSTART.md) · [Transport results](docs/TRANSPORT_1_7.md) · [Local measurements and limits](docs/LOCAL_VALIDATION.md)
 
 Maverick is an experimental Rust privacy proxy for TCP and UDP. The project
 makes no production-readiness, anonymity, censorship-resistance or
@@ -15,7 +15,7 @@ H3 can reuse one encrypted connection for multiple TCP and UDP targets.
 Each request still authenticates and passes its own target and capacity checks.
 See [macOS H3 transfer checks](docs/LOCAL_VALIDATION.md#macos-h3-server-in-170),
 [package comparisons](docs/LOCAL_VALIDATION.md#published-170-packages)
-and [earlier local results](docs/LOCAL_RESULTS.zh-CN.md) for methods and limits.
+and [earlier local results](docs/LOCAL_RESULTS.md) for methods and limits.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.

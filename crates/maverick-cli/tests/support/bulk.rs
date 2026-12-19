@@ -215,50 +215,8 @@ async fn exchange(
     Ok(data.elapsed().as_secs_f64())
 }
 
-// Linux ps rounds short process CPU times to whole seconds. Read just the
-// two process tick counts from /proc (stat fields 14 and 15).
-#[cfg(target_os = "linux")]
-fn cpu(p: &soak::ObservedPair) -> Result<[f64; 2]> {
-    let result = Command::new("getconf").arg("CLK_TCK").output()?;
-    ensure!(result.status.success());
-    let hz = std::str::from_utf8(&result.stdout)?.trim().parse::<u64>()?;
-    ensure!(hz > 0);
-    let read = |pid| -> Result<f64> {
-        let raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let (_, fields) = raw.rsplit_once(')').context("missing process counters")?;
-        let mut counters = fields.split_whitespace().skip(11);
-        let user: u64 = counters.next().context("missing user time")?.parse()?;
-        let sys: u64 = counters.next().context("missing system time")?.parse()?;
-        Ok((user + sys) as f64 / hz as f64)
-    };
-    Ok([read(p.client.child.id())?, read(p.server.child.id())?])
-}
-
-#[cfg(not(target_os = "linux"))]
 fn cpu(pair: &soak::ObservedPair) -> Result<[f64; 2]> {
-    // Read both CPU clocks together. Running lsof between them was
-    // appreciable next to a short single-stream sample.
-    let ids = [pair.client.child.id(), pair.server.child.id()];
-    let out = Command::new("ps")
-        .args(["-p", &format!("{},{}", ids[0], ids[1]), "-o", "pid=,time="])
-        .output()?;
-    ensure!(out.status.success());
-    let mut times = [None; 2];
-    for line in std::str::from_utf8(&out.stdout)?.lines() {
-        let mut fields = line.split_whitespace();
-        let pid = fields.next().context("missing PID")?.parse::<u32>()?;
-        let index = ids
-            .iter()
-            .position(|id| *id == pid)
-            .context("unexpected process")?;
-        times[index] = Some(soak::cpu_seconds(
-            fields.next().context("missing CPU time")?,
-        )?);
-    }
-    Ok([
-        times[0].context("missing client")?,
-        times[1].context("missing server")?,
-    ])
+    soak::process_times([pair.client.child.id(), pair.server.child.id()])
 }
 
 async fn measure(route: &str, tls: &Tls, paced: bool) -> Result<()> {

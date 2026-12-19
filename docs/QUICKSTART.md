@@ -1,0 +1,183 @@
+# Try Maverick locally
+
+The built-in smoke check starts a client, server and target on loopback,
+checks TCP, UDP and rejected credentials, then closes them. You can do
+this without a remote server or changes to your system proxy, DNS or
+routes. Maverick is experimental. A local pass says nothing about field
+connectivity or anonymity.
+
+## Choose the right files
+
+Open the [1.7.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0).
+Download the archive, checksum and software inventory for **one** target
+into an empty directory. Leave their names unchanged. The source archives
+are for building from source.
+
+| System | Target in all three filenames |
+|---|---|
+| Apple Silicon Mac | `aarch64-apple-darwin` |
+| Linux on x86-64 | `x86_64-unknown-linux-gnu` |
+
+From the download directory, calculate the three hashes before extracting.
+
+```sh
+case "$(uname -sm)" in
+  "Darwin arm64") target=aarch64-apple-darwin ;;
+  "Linux x86_64") target=x86_64-unknown-linux-gnu ;;
+  *) target= ;;
+esac
+if [ -n "$target" ]; then
+  base="maverick-1.7.0-pilot-$target"
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
+  else
+    sha256sum "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
+  fi
+else
+  echo "No prebuilt archive for this platform"
+fi
+```
+
+Compare each full 64-character SHA-256 digest with its corresponding
+release asset. Stop if a file or digest is missing or differs. These
+hashes establish agreement with the release page. For stronger local
+checks, use a separately trusted checkout containing the
+[manifest](releases/v1.7.0.manifest) to
+[verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
+
+Extract into a fresh directory. Keep the old installation and its matching
+private configuration for recovery. If the OS blocks execution, stop and
+keep its protections in place.
+
+```sh
+mkdir -m 700 maverick-1.7.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.7.0 &&
+cd maverick-1.7.0/maverick-pilot &&
+./maverick version
+```
+
+Expect `maverick 1.7.0` on the first line. From that directory, save
+the executable path for the next steps in this terminal.
+
+```sh
+cli="$PWD/maverick"
+```
+
+If building from a checkout instead, run this in the repository root.
+The offline command requires the build tools and dependencies already
+in your cache.
+
+```sh
+cargo build --offline --locked --release --target-dir target -p maverick-cli --features experimental-h3 &&
+cli="$PWD/target/release/maverick"
+```
+
+## Check the executable
+
+```sh
+"$cli" user-smoke &&
+"$cli" user-smoke --quiche-h3
+```
+
+Check for three `PASS` lines in each run. An H2-only source build can
+run the first command and use `gen-config --h2` below.
+
+| Output | What the test observed |
+|---|---|
+| `wrong_credential_rejected` | The server rejected incorrect credentials. |
+| `correct_credential_roundtrip` | The authenticated TCP payload returned intact. |
+| `udp_session_roundtrip` | The UDP session exchanged packets, including an independent target reply. |
+
+Stop here if any check fails or if you only need a local smoke test.
+
+## Practice with a private configuration
+
+Create a new private directory. The commands stop if it already exists.
+Even practice files contain real random credentials. Keep the server file
+on the server side. The template addresses and certificate paths are
+placeholders. These offline checks neither start a service nor contact
+the example address.
+
+```sh
+mkdir -m 700 "$HOME/maverick-practice" &&
+cd "$HOME/maverick-practice" &&
+"$cli" gen-config &&
+"$cli" check-config --kind client -c client.generated.yaml --check-local --explain --privacy &&
+"$cli" check-config --kind server -c server.generated.yaml --check-local --explain &&
+"$cli" check-pair --client client.generated.yaml --server server.generated.yaml
+```
+
+| Choice | When to use it |
+|---|---|
+| Default automatic selection | New connections prefer H3 with eligible fallback to H2. Authentication and certificate failures stop the attempt. |
+| `gen-config --h2` | Repeated TCP requests, large files or an H2-only service. UDP uses a reliable transport. |
+| `gen-config --quiche-h3` | Both ends support H3 and the application needs native UDP. Packets may be lost or reordered. |
+| [Protected H2](../CONFIG.md#origin-pinned-end-to-end-h2) | An intermediary terminates outer TLS. Verify the origin name, chain and fingerprint independently. |
+
+The default local entry point is SOCKS. HTTP CONNECT and local DNS
+forwarding start disabled. Only names handed to the proxy are resolved
+by the server. Local lookups may escape that path. Use HTTPS to protect
+application content. The server sees destinations and unencrypted content.
+Network observers can see timing and volume. See
+[who can see what](../README.md#who-can-see-what).
+
+## Rehearse a handoff and recovery
+
+In the same practice directory, preview the import before writing the
+restored configuration.
+
+```sh
+"$cli" config-uri export --portable --client client.generated.yaml \
+  --credential-file transfer.credential --output transfer.uri &&
+"$cli" config-uri import --uri - --credential-file transfer.credential \
+  --output restored.yaml --dry-run < transfer.uri &&
+"$cli" config-uri import --uri - --credential-file transfer.credential \
+  --output restored.yaml < transfer.uri &&
+"$cli" check-pair --client restored.yaml --server server.generated.yaml
+```
+
+The credential file contains plaintext credentials. The link identifies
+the server and user. Keep both private, send them separately and verify
+the source. Each export pairs with its own credential file. If unsure,
+repeat the export with fresh filenames. For a QR code use `--qr` in
+place of `--output transfer.uri` and a new credential file. Scan locally.
+
+Transfer custom trust files separately. Keep the original private YAML
+for advanced settings such as local listeners, timeouts, connection
+limits and rotation. Legacy previews can reveal server and path details.
+See [portable handoff](../CONFIG.md#portable-client-handoff).
+
+Record the version, platform, elapsed time, failed step and any assistance
+needed. A completed local rehearsal leaves independent installation,
+camera scanning and field behavior unverified.
+
+## Diagnose an authorized connection
+
+Use an actual working configuration only after you have permission to
+connect. Choose a fresh report filename, direct the application to the
+local listener, make a request and exit with Control-C to write the report.
+
+```sh
+"$cli" client -c client.yaml --diagnose-tcp --diagnose-udp --report connection.json
+```
+
+| Observation | Next check |
+|---|---|
+| Listener ready but no admissions | Check the application's proxy selection and port. |
+| `tls` | Check the service name, trust chain, validity and pin. Keep verification enabled. |
+| `handshake` | Check credentials, activation times and the matching configuration. |
+| `proxy_timeout` | Selection or transport setup used the time budget. |
+| `handshake_timeout` | Transport was ready. Check proxy handshake and capacity limits. |
+| `target_timeout` | The proxy handshake completed. The target did not confirm in time. |
+| `tcp.idle_timeouts` increases | An established relay went idle beyond its configured deadline. |
+| `h3_pool.streams_reused` increases | Requests reused a connection. Check admissions and replies separately. |
+| `h3_pool.single_stream_peers` increases | A legacy peer needs one connection per target. |
+| `h3_pool.idle_replacements` increases | The client tried to replace an unresponsive connection within the original deadline. Sent application data is never automatically replayed. |
+| `tcp.*_admitted` increases | A target was reached. Look for `flows_with_reply` when a reply is expected. |
+| UDP queued without replies | Compare `ingress_queue_full` and `session_queue_full`, then `oversize`, `session_limit`, `target_replies` and `delivered_to_socket`. |
+| Upgrade fails | Restore the previous executable, configuration and trust files together in another directory. Recheck pairing and a fresh connection. |
+
+Keep reports and logs private. Share only the failing step and redacted
+error category. See the [release notes](releases/v1.7.0.md) for the
+[macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
+and [local results](TRANSPORT_1_7.md) for the limits of these checks.

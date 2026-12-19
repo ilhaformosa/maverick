@@ -1225,7 +1225,7 @@ maverick://profile/v1?server=b.example%3A443&name=b.example&path=%2Fassets%2Fupl
             "hello+world",
             "%26amp%3B",
             "left%3Dright",
-            "raw=合法",
+            "raw=✓✓",
         ];
         let invalid_components = ["%", "%0", "%GG", "%FF", "%E2%82"];
 

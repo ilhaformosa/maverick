@@ -18,7 +18,7 @@ make progress at the same time. Automatic clients, dual servers and
 fixed H2 on Linux retain Tokio's default. A busy Linux
 server can compare explicit worker counts for its user mix. SDK hosts
 supply their own runtime. The
-[workload comparison](docs/TRANSPORT_1_5.zh-CN.md) covers local traffic.
+[workload comparison](docs/TRANSPORT_1_5.md) covers local traffic.
 
 ## Client
 

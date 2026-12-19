@@ -109,7 +109,7 @@ clearing the estimate of outstanding data. If at least one full turn is
 still outstanding, that write uses the same shorter turn as competing
 traffic. Feedback can release it early. Small writes and datagrams can
 still proceed. The estimate uses connection-wide acknowledgments.
-See the [controlled tests](TRANSPORT_1_6.zh-CN.md#udp-feedback) for
+See the [controlled tests](TRANSPORT_1_6.md#udp-feedback) for
 the burst, throughput and latency tradeoffs.
 
 On a macOS client, several streams can have large bodies ready together.
@@ -206,7 +206,7 @@ part of the current batch in order. The application gets a scheduling
 opportunity after a dense delivery. A blocked consumer cannot hold up
 all requests on that connection. Compare [both endpoint reports](../CONFIG.md#local-connection-report)
 after the connection ends, including the counters for unread and evicted
-datagrams. The [pressure tests](TRANSPORT_1_6.zh-CN.md) also count replies
+datagrams. The [pressure tests](TRANSPORT_1_6.md) also count replies
 delivered to the application.
 
 SOCKS UDP owns a bounded set of fixed-target children. Each child keeps one

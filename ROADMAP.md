@@ -9,10 +9,13 @@ contains the execution order, not a second history of completed pull requests.
 
 Use [1.7.0](docs/releases/v1.7.0.manifest) as the packaged control.
 Keep the [comparison methods](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
-and [results by workload](docs/TRANSPORT_1_7.zh-CN.md) together.
+and [results by workload](docs/TRANSPORT_1_7.md) together.
 
-1. Start with same-program variation on the current host. Check the
-   delivery path and keep the test generator's workload separate.
+1. Start with [same-program variation](docs/LOCAL_VALIDATION.md#reading-a-comparison).
+   Check the delivery path, generator timing and host references before
+   assigning a change to a version. Keep both native roles symmetric.
+   Separate the cost of elapsed time, transfer volume, active streams and
+   new requests. Prioritize measured per-event and per-byte costs.
 2. For changes to shared H3, inspect both late replies and losses at
    each handoff. Preserve bounded queues, short-request progress, the
    single-connection comparison and the independent four-client test.
@@ -40,7 +43,7 @@ Earlier proposals for longer trials are inactive.
 | Phase | Outcome and remaining decision |
 |---|---|
 | 1. Comparable measurements | Check [bulk and constrained transfers](docs/LOCAL_VALIDATION.md#stable-140-measurements), cold and reused requests, both endpoints' CPU, bursts, pacing and simulated delay against a matched baseline. Keep the uncapped 85% comparison as a research target. |
-| 2. Observed product issues | Preserve per-request authentication and bounded H3 reuse for TCP and UDP. Choose settings using the [four pool sizes and platform comparisons](docs/CORE_TRANSPORT_1_4.zh-CN.md). Keep automatic selection based on availability for new sessions. |
+| 2. Observed product issues | Preserve per-request authentication and bounded H3 reuse for TCP and UDP. Choose settings using the [four pool sizes and platform comparisons](docs/CORE_TRANSPORT_1_4.md). Keep automatic selection based on availability for new sessions. |
 | 3. Recovery and endurance | Require applicable local mixed load, idle reconnect, restart, timeouts, fault recovery and resource release. Preserve the partial historical runs above. |
 | 4. Delivery | Apply the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy). Check scanning on the PR and main, qualify both native packages, upgrade, restore, verify all six published files and retain their digests. |
 
@@ -669,7 +672,7 @@ All four development items above have loopback or offline evidence. The
 is also complete. Pooled H2 used one underlying connection for 128 fresh TCP
 flows. Direct H3 used 128. When the application reused a single TCP flow,
 both carriers served all 128 exchanges through one connection. This was
-before the [1.4.0 pool comparison](docs/CORE_TRANSPORT_1_4.zh-CN.md) and
+before the [1.4.0 pool comparison](docs/CORE_TRANSPORT_1_4.md) and
 its compatibility check for servers accepting only stream zero.
 
 Reproducible transfer, cancellation, resource-release or upgrade defects take

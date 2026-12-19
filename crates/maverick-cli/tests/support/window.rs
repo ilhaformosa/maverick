@@ -4,6 +4,7 @@ use super::*;
 use tokio::time::{sleep_until, Instant as Deadline};
 
 const MESSAGES: usize = 1_000;
+const SIZES: [usize; 4] = [4, 256, 1024, 1100];
 const BURST: usize = 10;
 const WARM: Duration = Duration::from_millis(100);
 const LOAD: Duration = Duration::from_millis(1400);
@@ -123,19 +124,11 @@ async fn numbered(
     target: UdpSocket,
     start: Instant,
     source: u32,
+    packets: Vec<Vec<u8>>,
     catch_up: bool,
 ) -> Result<serde_json::Value> {
     // Separate target and application readers from the traffic source. Use
     // absolute deadlines, and count the packets actually sent under load.
-    let address = target.local_addr()?;
-    // Keep the same packet sizes in the report and in the generated traffic.
-    let sizes = [4, 256, 1024, 1100];
-    let mut packets = Vec::with_capacity(MESSAGES);
-    for n in 0..MESSAGES {
-        let mut data = vec![0xa8; sizes[n % sizes.len()]];
-        data[..4].copy_from_slice(&(source + n as u32).to_be_bytes());
-        packets.push(native_udp::packet(address, &data));
-    }
     let end = Deadline::from_std(start + LOAD + Duration::from_secs(1));
     let echo = async {
         let mut buf = [0; 1201];
@@ -255,7 +248,7 @@ async fn numbered(
         ensure!(lateness[400] >= 150_000, "sender delay was omitted");
     }
     Ok(
-        json!({"sizes":sizes,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":rtt.len(),
+        json!({"sizes":SIZES,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":rtt.len(),
         "unanswered_by_size":missing,"missing_up_by_size":missed_upload,"p95_us":rtt[(rtt.len()*95).div_ceil(100)-1],
         "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>100_000).count(),
         "send_late_p95_us":p95_us(&mut lateness),"upload_p95_us":p95_us(&mut upload),
@@ -271,6 +264,7 @@ pub(super) async fn run(
     controls: &mut Vec<TcpStream>,
     catch_up: bool,
     pause: Option<(&Cli, u64)>,
+    started: tokio::sync::oneshot::Sender<Instant>,
 ) -> Result<(serde_json::Value, SocketDrops, Instant, Instant)> {
     let mut peers = Vec::new();
     for &(socks, pid) in proxies {
@@ -284,11 +278,24 @@ pub(super) async fn run(
         let target = UdpSocket::bind("127.0.0.1:0").await?;
         // Keep all local associations open until Linux counters have been read.
         controls.push(control);
-        peers.push((a, b, app, target, pid));
+        // Packet construction scales with target count. Complete it for
+        // every target before starting the common 100 ms warm-up clock.
+        let address = target.local_addr()?;
+        let source = (i * MESSAGES) as u32;
+        let mut packets = Vec::with_capacity(MESSAGES);
+        for n in 0..MESSAGES {
+            let mut data = vec![0xa8; SIZES[n % SIZES.len()]];
+            data[..4].copy_from_slice(&(source + n as u32).to_be_bytes());
+            packets.push(native_udp::packet(address, &data));
+        }
+        peers.push((a, b, app, target, pid, source, packets));
     }
     let start = Instant::now();
+    started
+        .send(start)
+        .map_err(|_| anyhow::anyhow!("missing pressure observer"))?;
     let mut jobs = JoinSet::new();
-    for (i, (a, b, app, target, pid)) in peers.into_iter().enumerate() {
+    for (i, (a, b, app, target, pid, source, packets)) in peers.into_iter().enumerate() {
         jobs.spawn(async move {
             // Keep the two bulk endpoints and the numbered UDP exchange
             // independently schedulable. Both TCP directions share one deadline.
@@ -316,10 +323,8 @@ pub(super) async fn run(
                 );
                 Ok::<_, anyhow::Error>((left.0 + left.1, t1.max(t2)))
             };
-            let (data, udp) = tokio::try_join!(
-                tcp,
-                numbered(app, target, start, (i * MESSAGES) as u32, catch_up)
-            )?;
+            let (data, udp) =
+                tokio::try_join!(tcp, numbered(app, target, start, source, packets, catch_up))?;
             let drops = pid
                 .map(live_udp_drops)
                 .transpose()?

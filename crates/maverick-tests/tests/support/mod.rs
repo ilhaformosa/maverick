@@ -424,7 +424,11 @@ pub async fn socks_connect(socks_addr: SocketAddr, target_addr: SocketAddr) -> R
     socks.write_all(&connect).await?;
     let mut connect_reply = [0u8; 10];
     socks.read_exact(&mut connect_reply).await?;
-    assert_eq!(connect_reply[1], 0x00);
+    anyhow::ensure!(
+        connect_reply[1] == 0,
+        "SOCKS CONNECT returned status {}",
+        connect_reply[1]
+    );
     Ok(socks)
 }
 

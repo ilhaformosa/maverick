@@ -903,6 +903,26 @@ attempt and use the same endpoint through upgrades and restore. Both
 builds passed the occupied-port test. The native installation drill
 also passed all 30 cases with 1.5.0.
 
+The [first 1.8.0 Linux package check](https://github.com/ilhaformosa/maverick/actions/runs/50550034893/job/155976924956)
+failed after upgrading both programs from 1.2.7 on the automatic route
+to an H2-only origin. SOCKS CONNECT returned status 1 before the TCP
+transfer. Only the TCP endpoint was reserved. Automatic selection also
+probes the UDP endpoint, even though this server must never speak H3.
+
+In a local control, a silent UDP listener on the chosen port allowed
+the client to select H2. An unrelated one-byte reply during the upgraded
+phase reproduced the failure after about one second. Reserving the UDP
+endpoint again with the other listener still present selected a free
+pair of ports and restored success. The failed job did not capture
+the peer's response, so the original cause remains unconfirmed.
+
+Keep the H2-only fixture's UDP port bound and silent through all five
+installations. The dual and H3 servers still acquire their own UDP
+ports at launch. On failure the test now reports route, phase, SOCKS
+status and observed automatic TCP choices. The selection policy and
+timeouts are unchanged. An unexpected responder must never authorize
+a downgrade.
+
 ### Server upload delivery
 
 In the [Linux comparison](https://github.com/ilhaformosa/maverick/actions/runs/50263118841/job/155026605587)

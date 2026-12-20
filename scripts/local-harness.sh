@@ -143,6 +143,7 @@ active_docs=(
   docs/TRANSPORT_1_6.md
   docs/TRANSPORT_1_7.md
   docs/TRANSPORT_1_8.md
+  docs/SHORT_TRANSFERS.md
   docs/QUICKSTART.md
   "${release_manifests[@]}"
   docs/DEPLOYMENT.md
@@ -168,6 +169,7 @@ rg -q "$active_privacy_pattern" \
   docs/LOCAL_RESULTS.md docs/CORE_TRANSPORT_1_4.md docs/TRANSPORT_1_5.md \
   docs/TRANSPORT_1_6.md docs/TRANSPORT_1_7.md docs/TRANSPORT_1_8.md scripts/check-local-load.sh \
   scripts/test-stable-patch-interop.sh scripts/test-n-minus-one-release-drill.sh \
+  docs/SHORT_TRANSFERS.md scripts/linux-transport-context.sh \
   scripts/compare-transport.sh scripts/compare-transport.jq \
   docs/TRANSPORT_ARCHITECTURE.md docs/END_TO_END_PROTECTION.md docs/NATIVE_UDP_AND_SELECTION.md docs/TEST_SERVER_PREPARATION.md \
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md scripts/user-smoke.sh \

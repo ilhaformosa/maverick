@@ -7,7 +7,7 @@ SECONDS=0
 umask 077
 export LC_ALL=C
 if [[ $# -ne 5 ]]; then
-  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|paced|requests blocks" >&2
+  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|short|paced|requests blocks" >&2
   exit 2
 fi
 absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$PWD" "$(basename "$1")"); }
@@ -21,6 +21,7 @@ case "$workload" in
   bulk) test_name=bulk::transfer_matrix ;;
   single) test_name=bulk::efficiency::single_streams ;;
   file) test_name=bulk::efficiency::file_transfer ;;
+  short) test_name=bulk::efficiency::short::short_transfers ;;
   requests) test_name=bulk::efficiency::scheduled_requests ;;
   paced)
     [[ "$route" == h2 || "$route" == h3 ]] || exit 2
@@ -32,6 +33,14 @@ esac
 budget=${MAVERICK_COMPARE_SECONDS:-3300}
 [[ "$budget" =~ ^[1-9][0-9]{0,3}$ && "$budget" -le 3300 ]] || exit 2
 [[ "$blocks" =~ ^([1-9]|1[0-2])$ ]] || exit 2
+if [[ "$workload" == short ]]; then
+  idle=${MAVERICK_SHORT_IDLE_MS:-500}
+  [[ "$idle" =~ ^(0|[1-9][0-9]{0,3})$ && "$idle" -le 8000 ]] || exit 2
+  if [[ "$route" == h3 || "$route" == auto ]]; then
+    (( idle <= 500 || idle >= 2500 )) || { echo "Choose H3 reuse (0-500 ms) or reconnection (2500-8000 ms)" >&2; exit 2; }
+  fi
+  (( 4 * blocks * (2 * idle + 1000) < budget * 1000 )) || { echo "Short transfer plan exceeds budget" >&2; exit 2; }
+fi
 if [[ "$workload" == requests ]]; then
   # Each invocation contains three five-second pressure windows.
   (( 4 * blocks * 18 < budget )) || { echo "Request plan exceeds budget" >&2; exit 2; }
@@ -63,12 +72,7 @@ context() {
            END {print "network_denied", length(n) ? n : "unknown"}'
     iostat -Id | awk 'END{for(i=3;i<=NF;i+=3)mb+=$i;printf "disk_mb %.2f\n",mb}'
   else
-    local kind
-    for kind in cpu memory io; do
-      if [[ -r /proc/pressure/$kind ]]; then
-        awk -v k="$kind" '$1=="some"{print k,$NF}' "/proc/pressure/$kind"
-      fi
-    done
+    bash ./scripts/linux-transport-context.sh
   fi
 }
 observe() {
@@ -107,7 +111,11 @@ export MAVERICK_BULK_ROUTES="$route" MAVERICK_BULK_UNCAPPED_ONLY=1 MAVERICK_SING
 same=false
 if [[ "$(sort -u "$out/executables.sha256" | wc -l)" -eq 1 ]]; then same=true; fi
 shasum -a 256 <"$harness" | awk '{print $1}' >"$out/driver.sha256"
-if [[ "$workload" == file ]]; then export MAVERICK_REFERENCE_FILE=1; else unset MAVERICK_REFERENCE_FILE; fi
+if [[ "$workload" == file || ( "$workload" == short && "${MAVERICK_SHORT_KIND:-}" == file-* ) ]]; then
+  export MAVERICK_REFERENCE_FILE=1
+else
+  unset MAVERICK_REFERENCE_FILE
+fi
 # Keep controls outside the measured intervals and include their elapsed
 # time in the same budget. Retain all samples, including slow controls.
 reference() {

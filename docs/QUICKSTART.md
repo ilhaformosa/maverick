@@ -8,7 +8,7 @@ connectivity or anonymity.
 
 ## Choose the right files
 
-Open the [1.7.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0).
+Open the [1.8.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.8.0).
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
 are for building from source.
@@ -27,7 +27,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.7.0-pilot-$target"
+  base="maverick-1.8.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -42,7 +42,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-[manifest](releases/v1.7.0.manifest) to
+[manifest](releases/v1.8.0.manifest) to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -50,13 +50,13 @@ private configuration for recovery. If the OS blocks execution, stop and
 keep its protections in place.
 
 ```sh
-mkdir -m 700 maverick-1.7.0 &&
-tar -xzf "$base.tar.gz" -C maverick-1.7.0 &&
-cd maverick-1.7.0/maverick-pilot &&
+mkdir -m 700 maverick-1.8.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.8.0 &&
+cd maverick-1.8.0/maverick-pilot &&
 ./maverick version
 ```
 
-Expect `maverick 1.7.0` on the first line. From that directory, save
+Expect `maverick 1.8.0` on the first line. From that directory, save
 the executable path for the next steps in this terminal.
 
 ```sh
@@ -178,6 +178,6 @@ local listener, make a request and exit with Control-C to write the report.
 | Upgrade fails | Restore the previous executable, configuration and trust files together in another directory. Recheck pairing and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
-error category. See the [release notes](releases/v1.7.0.md) for the
+error category. See the [release notes](releases/v1.8.0.md) for the
 [macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
 and [local results](TRANSPORT_1_7.md) for the limits of these checks.

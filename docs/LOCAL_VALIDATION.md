@@ -9,7 +9,8 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-For 1.8.0 see [H2 credit sharing](TRANSPORT_1_8.md#direct-h2-receive-credit),
+For 1.8.0 see [transfer costs and limits](TRANSPORT_COSTS.md),
+[H2 credit sharing](TRANSPORT_1_8.md#direct-h2-receive-credit),
 [published packages](#published-180-packages),
 [scheduled requests](#scheduled-short-requests) and
 [network buffer accounting](#diagnosing-socket-memory-pressure).
@@ -87,6 +88,11 @@ compare H3 at full speed with eight blocks.
 MAVERICK_COMPARE_SECONDS=1200 ./scripts/compare-transport.sh "$baseline" "$candidate" h3 bulk 8
 ```
 
+Keep separate Cargo target directories for independent source snapshots.
+Reusing a single target directory across copied trees can mix test helpers
+from different builds. Record the driver digest and both executable digests
+before interpreting a comparison.
+
 Choose one route (`h2`, `h2-rustls`, `h3`, `auto`) and workload.
 
 | Workload | Measurement |
@@ -95,15 +101,24 @@ Choose one route (`h2`, `h2-rustls`, `h3`, `auto`) and workload.
 | `single` | 1 GiB in each direction, 4 GiB download and three source rates. The suffix is the source limit in Mbps, with 0 for uncapped. |
 | `file` | Three file downloads with sync and verified readback. `MAVERICK_FILE_MIB` selects 1, 4, 8, 16, 32, 64, 128, 256 (default) or 1024. File reads and writes may overlap. |
 | `short` | First stream, reuse, a primed sequence and post-idle resumption for memory or file transfers in either direction. |
+| `overlap` | Seven smaller files beside a 512 MiB transfer on the same connection. Compare [start order and file sizes](#small-files-during-a-large-transfer). |
+| `requests` | Scheduled echoes under zero, one and four busy streams. Vary [request spacing and direction](#scheduled-short-requests) independently. |
 | `paced` | Fixed H2 or H3 with 16 duplex streams, 4 short requests per second and recovery. Use a small number of blocks. Each has four samples of at least 30 seconds plus setup, idle and recovery. |
 
 The paced reference defaults to the original independent timers. Set
 `MAVERICK_PACED_SHAPE` to `fixed` for one common schedule or `staggered` to
-spread the 16 streams over each period. `clusters` repeats an uneven
-four-group plan at 0, 1/8, 3/8 and 7/8 of each period. All three
-fixed plans accept `MAVERICK_PACED_KIB` of 4, 16, 64 or 128. They catch up only within the original time window.
+spread the 16 streams over each period, pairing upload and download.
+Use `split` for 32 distinct offsets across those same streams. This
+keeps the planned rate while separating the two directions. Inspect
+actual starts because the timer can group nearby deadlines.
+`clusters` repeats an uneven four-group plan at 0, 1/8, 3/8 and 7/8
+of each period. All four fixed plans accept `MAVERICK_PACED_KIB` of
+4, 16, 64 or 128. They catch up only within the original time window.
 Compare actual bytes, late ticks, short requests, CPU time per delivered
-MiB and RSS. A missed write and a lost byte are different outcomes.
+MiB and RSS. Compare `planned_writes` with `writes` in each trial.
+The worst volume error is shown to four decimal places as a percentage.
+A missed write and a lost byte are different outcomes. The driver
+checks the byte count and contents of the data actually sent.
 For each CPU result the summary reports the two processes together
 (`cpu_`) and separately (`client_cpu_` and `server_cpu_`). The combined
 cost is computed for each trial before grouping. Adding the two separate
@@ -229,9 +244,16 @@ this test use TCP. Keep settings identical between the two roles.
 
 The per-transfer total is local setup plus data transfer.
 `first_including_launch_ms` adds the CLI pair startup in that trial.
+Compare `first` and `reuse` individually and as a pair. A change that
+moves work to the following transfer may not help the caller. The
+`first_pair_total_ms` comparison adds both totals in each trial
+before forming a block. It excludes launch and the interval between
+copies. The `first_pair_` CPU results add both complete phases. The
+client, server and generator are reported separately. Only the client
+and server contribute to `first_pair_cpu_ms`.
+
 The raw records contain all individual times and process costs.
-File data
-includes destination sync. Source creation and readback are outside the
+File data includes destination sync. Source creation and readback are outside the
 transfer time. The source and destination can use the OS cache.
 `batch_cpu_ms` covers the complete phase including open and verification,
 in client, server, generator order. Prefer accumulated CPU for the
@@ -245,7 +267,12 @@ process listing. Linux uses
 process ticks. Manual comparisons and installed CI profiles record cgroup CPU limits,
 throttling and aggregate UDP errors on Linux when available. Other
 programs can contribute to these host counters.
-Short intervals can still be too brief to resolve.
+Short intervals can still be too brief to resolve. If a trial records
+zero cumulative CPU time for any measured role in the first pair, or
+in three copies of a file smaller than 256 MiB, the summary marks
+the CPU metrics `clock_resolution_limited`. It retains observations
+and time comparisons and omits CPU ratios. Use more data to compare
+processor cost.
 
 ### What the gap changed in 1.8.0
 
@@ -291,10 +318,46 @@ See the [short transfer comparison](SHORT_TRANSFERS.md) for two
 published programs and the endpoint and receive-credit controls.
 
 
+### Small files during a large transfer
+
+Use the `overlap` workload for the [shared upload comparison](SHORT_TRANSFERS.md#smaller-uploads-beside-a-large-upload).
+Choose `MAVERICK_FILE_DIRECTION=upload` (default) or `download`. The
+following example uses each file size in each position once. Set the
+time limit to what remains in this verification. The driver creates
+temporary files and syncs each destination. Allow for roughly 1.1 GiB of
+file writes per trial and four trials per block. For a quick functional
+check, start with one block.
+
+```sh
+MAVERICK_FILE_DIRECTION=upload MAVERICK_COMPARE_SECONDS=600 \
+  ./scripts/compare-transport.sh "$baseline" "$candidate" h2 overlap 7
+```
+
+Before timing, the driver transfers 2 MiB up and 16 MiB down. It
+opens the large stream, waits 25 ms and starts a 512 MiB copy. Seven
+smaller copies use new streams on the same connection. Their sizes
+are 4, 64 and 256 KiB and 1, 4, 8 and 16 MiB. Their planned starts
+are roughly 16, 39, 53, 77, 104, 134 and 150 ms after the large
+copy's scheduled start. Both programs see the same order within each
+block. The script rotates the sizes one position per block. On macOS
+the H3 and automatic fixtures divide the requested 1 MiB TCP sender
+budget across the eight competing streams.
+
+The primary `average_from_plan_ms` value uses the arithmetic mean
+of the seven small files per trial. It includes start delay, local
+setup, file and socket preparation, transfer and destination sync.
+A separate readback checks contents and order. The timing records
+also retain the individual components and sizes. Inspect `bulk_file_ms`
+and `incomplete_overlap` before attributing a difference to competition.
+A short transfer counts as overlapping only if it started and completed
+readback during the large copy. Every timing stays in the result. The
+earlier experimental driver omitted the small preparation interval
+from completion times. Use the same driver for both programs.
+
 ### Scheduled short requests
 
 Keep the 32 sequential requests in package qualification. For a deeper
-comparison, send 400 independent requests during each five-second window.
+comparison, the default schedule sends 400 independent requests per five-second window.
 Set `MAVERICK_CANDIDATE_CLI` to the verified executable or omit it to
 build and use the current CLI. Run one pair of programs at a time.
 
@@ -314,12 +377,39 @@ any preparation already performed for the comparison.
 MAVERICK_COMPARE_SECONDS=600 ./scripts/compare-transport.sh "$baseline" "$candidate" h2 requests 4
 ```
 
-The summary pairs first-byte and completion times from the planned
-start for each load and percentile. Lower latency is better. Compare
+To check whether a new request still starts promptly on a busy download,
+change one part of the load at a time. Keep the same settings in every
+trial of the comparison.
+
+* `MAVERICK_REQUEST_LOAD=duplex` keeps both directions busy (default).
+  With `download`, each bulk stream sends one 64 KiB request, closes
+  its write half and continues to receive and verify the download.
+  With `upload`, the target sends one 64 KiB block and closes its
+  write half while the application continues sending.
+* `MAVERICK_REQUEST_TIMING=regular` keeps the original 400 starts 11 ms
+  apart (default). `varied` uses 400 uneven starts and `sparse` uses
+  120 with a longer gap. Both use fixed, reproducible offsets. Check
+  actual starts as well as the plan. With 120 requests, p99 is close
+  to the maximum.
+
+```sh
+MAVERICK_REQUEST_LOAD=download MAVERICK_REQUEST_TIMING=sparse \
+  MAVERICK_COMPARE_SECONDS=600 ./scripts/compare-transport.sh "$baseline" "$candidate" h2 requests 4
+```
+
+The [download investigation](TRANSPORT_COSTS.md#waiting-for-sustained-input)
+shows why this check matters. Frequent echoes can keep resetting a bulk
+policy, hiding the delay paid by an occasional request.
+
+The summary pairs setup time from the actual start and first-byte and
+completion times from the planned start for each load and percentile.
+Lower latency is better. Compare
 upload, download and the sum alongside latency. Check
 `slower_share_pct`, the smaller direction as a percentage of all bytes.
-In these saturated duplex windows, a value near 50% means both directions
-made similar progress. With four busy streams, `smallest_to_largest_pct`
+In a saturated duplex window, a value near 50% means both directions
+made similar progress. For `download` and `upload` one direction
+intentionally ends after one block, so the summary omits this share.
+With four busy streams, `smallest_to_largest_pct`
 compares the least and most bytes delivered across streams, counting
 both directions. These measures describe this offered traffic. Applications
 with unequal demand need not split the capacity evenly.
@@ -332,8 +422,8 @@ last reply arrives outside the window.
 
 The clock starts after warming the connection and opening zero, one or
 four bulk streams. Each bulk stream transfers ordered data in both
-directions. The first request is due at 250 ms and the remaining requests
-are due 11 ms apart, even if earlier replies are still pending. Each new
+directions. By default, the first request is due at 250 ms. Subsequent
+starts are 11 ms apart, even if earlier replies are still pending. Each new
 target echoes 4 KiB after the request side closes. The client verifies
 the contents and EOF. The report must account for the warmup, bulk and
 short flows on the selected carrier. The healthy automatic fixture uses

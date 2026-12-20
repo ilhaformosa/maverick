@@ -150,6 +150,16 @@ async fn copy_file(
     source: &std::fs::File,
     bytes: u64,
 ) -> Result<(f64, serde_json::Value)> {
+    let (start, end, io) = file_interval(a, b, source, bytes).await?;
+    Ok(((end - start).as_secs_f64(), io))
+}
+
+async fn file_interval(
+    a: TcpStream,
+    b: TcpStream,
+    source: &std::fs::File,
+    bytes: u64,
+) -> Result<(Instant, Instant, serde_json::Value)> {
     use std::io::{Read, Seek};
     let chunk = bytes.min(BLOCK as u64) as usize;
     let mut out = tempfile::tempfile()?;
@@ -194,7 +204,7 @@ async fn copy_file(
     let (sent, received) = tokio::join!(tx, rx);
     let reads = sent??;
     let (mut file, writes, sync) = received??;
-    let seconds = start.elapsed().as_secs_f64();
+    let end = Instant::now();
     file.rewind()?;
     let mut block = vec![0; chunk];
     let mut expected = vec![0x5a; chunk];
@@ -206,7 +216,8 @@ async fn copy_file(
     // Reads can overlap both writes and transmission. Do not subtract
     // their sum from elapsed time to infer a network-only duration.
     Ok((
-        seconds,
+        start,
+        end,
         json!({"read_us":reads.as_micros(),"write_us":writes.as_micros(),"sync_us":sync.as_micros()}),
     ))
 }
@@ -392,9 +403,51 @@ async fn timed_echo(socks: SocketAddr, id: u64, due: Instant) -> Result<[Instant
     Ok(times)
 }
 
-async fn request_window(route: LoadRoute, streams: u8) -> Result<()> {
+// Match the same planned arrivals on both programs. A regular, frequent
+// echo can keep a connection busy sending replies and mask the cost of
+// starting a new request during an otherwise uninterrupted download.
+fn request_offsets(timing: &str) -> Result<Vec<Duration>> {
+    let (count, start, step, jitter): (u64, u64, u64, fn(u64) -> u64) = match timing {
+        "regular" => (400, 250_000, 11_000, |_| 0),
+        "varied" => (400, 200_000, 11_333, |i| {
+            (i * 2393 + i * i * 97 + 3197) % 5297
+        }),
+        "sparse" => (120, 170_000, 38_500, |i| {
+            (i * 7283 + i * i * 173 + 20123) % 23209
+        }),
+        _ => bail!("expected regular, varied or sparse request timing"),
+    };
+    Ok((0..count)
+        .map(|i| Duration::from_micros(start + step * i + jitter(i)))
+        .collect())
+}
+
+#[test]
+fn request_plans_are_ordered_and_fit_the_window() -> Result<()> {
+    for (timing, count) in [("regular", 400), ("varied", 400), ("sparse", 120)] {
+        let offsets = request_offsets(timing)?;
+        assert_eq!(offsets.len(), count);
+        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(offsets[count - 1] < Duration::from_millis(4800));
+        if timing == "regular" {
+            assert_eq!(offsets[0], Duration::from_millis(250));
+            assert_eq!(offsets[399], Duration::from_millis(4639));
+        }
+    }
+    assert!(request_offsets("unknown").is_err());
+    Ok(())
+}
+
+async fn request_window(route: LoadRoute, streams: u8, load: &str, timing: &str) -> Result<()> {
     use installed::window::transfer;
-    const COUNT: usize = 400;
+    let (one_request, one_reply) = match load {
+        "duplex" => (false, false),
+        "download" => (true, false),
+        "upload" => (false, true),
+        _ => bail!("expected duplex, download or upload bulk traffic"),
+    };
+    let planned = request_offsets(timing)?;
+    let count = planned.len();
     let f = Fixture::for_transport(route.uses_h3(), 64)?;
     let mut pair = soak::start_observed_pair(&f, route, true).await?;
     let socks = pair.socks;
@@ -404,32 +457,37 @@ async fn request_window(route: LoadRoute, streams: u8) -> Result<()> {
         prepared.push(pressure_pair(socks, streams.into()).await?);
     }
 
-    let mut load = JoinSet::new();
+    let mut transfers = JoinSet::new();
     let mut requests = JoinSet::new();
     let start = Instant::now();
     let end = start + Duration::from_secs(5);
     for (i, (a, b)) in prepared.into_iter().enumerate() {
-        load.spawn(async move {
+        transfers.spawn(async move {
             let tag = 2 * i as u8;
-            let (l, r) = tokio::try_join!(transfer(a, end, tag), transfer(b, end, tag + 1))?;
+            let (l, r) = tokio::try_join!(
+                transfer(a, end, tag, one_request),
+                transfer(b, end, tag + 1, one_reply)
+            )?;
+            ensure!(!one_request || l.0 == BLOCK, "expected one request block");
+            ensure!(!one_reply || l.1 == BLOCK, "expected one reply block");
             ensure!(l.0 == r.1 && l.1 == r.0 && l.0 > 0 && l.1 > 0);
             Ok::<_, anyhow::Error>((i, [l.0, l.1], Instant::now()))
         });
     }
     // A slow reply must never postpone the next scheduled request.
-    for i in 0..COUNT as u64 {
-        let at = start + Duration::from_millis(250 + 11 * i);
+    for (i, offset) in planned.into_iter().enumerate() {
+        let at = start + offset;
         tokio::time::sleep_until(at.into()).await;
-        requests.spawn(timed_echo(socks, i + 1, at));
+        requests.spawn(timed_echo(socks, i as u64 + 1, at));
     }
-    let mut times = Vec::with_capacity(COUNT);
+    let mut times = Vec::with_capacity(count);
     while let Some(done) = requests.join_next().await {
         times.push(done??);
     }
-    ensure!(times.len() == COUNT);
+    ensure!(times.len() == count);
     let mut by_stream = vec![[0, 0]; usize::from(streams)];
     let mut drained = start;
-    while let Some(done) = load.join_next().await {
+    while let Some(done) = transfers.join_next().await {
         let (index, counts, at) = done??;
         by_stream[index] = counts;
         drained = drained.max(at);
@@ -441,7 +499,7 @@ async fn request_window(route: LoadRoute, streams: u8) -> Result<()> {
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(f.directory.path().join("stats.json"))?)?;
     let tcp = &report["tcp"];
-    let expected = 1 + usize::from(streams) + COUNT;
+    let expected = 1 + usize::from(streams) + count;
     let carrier = if route.uses_h3() {
         "h3_admitted"
     } else {
@@ -465,6 +523,7 @@ async fn request_window(route: LoadRoute, streams: u8) -> Result<()> {
         "scheduled_requests {}",
         json!({
             "route":route.label(), "bulk_streams":streams, "requests":times.len(),
+            "bulk_load":load, "request_timing":timing,
             "window_seconds":(end-start).as_secs(),
             "started_in_window":times.iter().filter(|t| t[1] < end).count(),
             "in_window":times.iter().filter(|t| t[4] <= end).count(),
@@ -498,9 +557,11 @@ async fn scheduled_requests() -> Result<()> {
     timeout(Duration::from_secs(180), async {
         let carriers: Vec<_> = routes()?.into_iter().flatten().collect();
         ensure!(!carriers.is_empty(), "select a proxy route");
+        let timing = std::env::var("MAVERICK_REQUEST_TIMING").unwrap_or_else(|_| "regular".into());
+        let load = std::env::var("MAVERICK_REQUEST_LOAD").unwrap_or_else(|_| "duplex".into());
         for route in carriers {
             for count in [0, 1, 4] {
-                request_window(route, count).await?;
+                request_window(route, count, &load, &timing).await?;
             }
         }
         Ok::<_, anyhow::Error>(())

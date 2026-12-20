@@ -32,15 +32,45 @@ def measure:
            or any(.batch_cpu_ms[];type!="number" or .<0)
            or any(.samples[]; ([.setup_ms,.transfer_ms,.total_ms]|any(.[]; type!="number" or .<=0)) or ((.total_ms-.setup_ms-.transfer_ms)|fabs)>1e-6))
     then error("incomplete short transfer") else . end |
+    # A faster first upload can change the cost of the next one, even
+    # on the same pair. Sum within a trial before comparing programs.
+    map(select(.phase=="first" or .phase=="reuse")) as $pair |
+    metric("first_pair_total_ms"; ($pair | map(.samples[0].total_ms) | add)),
+    cost("first_pair_"; "ms"; ($pair | map(.batch_cpu_ms[0]) | add);
+                              ($pair | map(.batch_cpu_ms[1]) | add)),
+    metric("first_pair_generator_cpu_ms"; ($pair | map(.batch_cpu_ms[2]) | add)),
     metric("launch_ms"; .[0].launch_ms),
     metric("first_including_launch_ms"; (.[] | select(.phase=="first") | .launch_ms+.samples[0].total_ms)),
     (.[] | .phase as $p |
       metric($p+"_setup_ms"; (.samples | map(.setup_ms) | median)),
       metric($p+"_transfer_ms"; (.samples | map(.transfer_ms) | median)),
       metric($p+"_total_ms"; (.samples | map(.total_ms) | median)))
+  elif $workload == "overlap" then
+    if length!=1 or .[0].mib!=512 or
+       (.[0].direction!="upload" and .[0].direction!="download") or
+       (.[0].samples | map(.kib) | sort)!=[4,64,256,1024,4096,8192,16384] or
+       (.[0].overlapped|type!="number" or .<0 or .>7) or
+       any(.[0].samples[];
+         (.due_us|type!="number" or .<=0) or
+         ([.start_delay_ms,.prepare_ms]|any(.[]; type!="number" or .<0)) or
+         ([.setup_ms,.transfer_ms,.from_plan_ms]|any(.[]; type!="number" or .<=0)) or
+         ((.from_plan_ms-.start_delay_ms-.setup_ms-.prepare_ms-.transfer_ms)|fabs)>1e-6)
+    then error("incomplete overlapping transfer") else .[0] end |
+    metric("bulk_file_ms"; .bulk_ms),
+    (.samples |
+      metric("average_setup_ms"; (map(.setup_ms)|add/length)),
+      metric("average_transfer_ms"; (map(.transfer_ms)|add/length)),
+      metric("average_from_plan_ms"; (map(.from_plan_ms)|add/length)),
+      (.[] | metric("file_"+(.kib|tostring)+"_kib_from_plan_ms"; .from_plan_ms)))
   elif $workload == "requests" then
     if (map(.bulk_streams) | sort) != [0,1,4] or any(.[];
-        .requests != 400 or .window_seconds != 5 or .connections_after_load != 1
+        (.bulk_load!="duplex" and .bulk_load!="download" and .bulk_load!="upload")
+        or (.request_timing!="regular" and .request_timing!="varied" and .request_timing!="sparse")
+        or .requests != (if .request_timing=="sparse" then 120 else 400 end)
+        or .window_seconds != 5 or .connections_after_load != 1
+        or (.setup_ms|length) != 4
+        or (.bulk_load=="download" and any(.bulk_upload_download_bytes[]; .[0] != 65536))
+        or (.bulk_load=="upload" and any(.bulk_upload_download_bytes[]; .[1] != 65536))
         or .percentiles != [50,95,99,100]
         or (.bulk_upload_download_bytes | length) != .bulk_streams
         or any(.bulk_upload_download_bytes[];
@@ -48,10 +78,11 @@ def measure:
         or ((.bulk_upload_download_bytes | flatten | add) // 0) != .verified_bytes
         or .in_window < 0 or .in_window > .started_in_window or .started_in_window > .requests
         or (if $route=="h3" or $route=="auto" then .h3_admitted else .h2_admitted end)
-           != 401+.bulk_streams)
+           != 1+.requests+.bulk_streams)
     then error("incomplete scheduled requests") else . end |
     .[] | ("busy_"+(.bulk_streams|tostring)+"_") as $prefix |
     (range(4) as $i | (.percentiles[$i]|tostring) as $p |
+      metric($prefix+"setup_p"+$p+"_ms"; .setup_ms[$i]),
       metric($prefix+"first_p"+$p+"_ms"; .first_from_plan_ms[$i]),
       metric($prefix+"complete_p"+$p+"_ms"; .from_plan_ms[$i])),
     (if .bulk_streams > 0 then
@@ -62,7 +93,9 @@ def measure:
       metric($prefix+"bulk_gbps"; .verified_bytes*8/1e9/.bulk_seconds),
       metric($prefix+"upload_gbps"; $up*8/1e9/.bulk_seconds),
       metric($prefix+"download_gbps"; $down*8/1e9/.bulk_seconds),
-      metric($prefix+"slower_share_pct"; ([$up,$down]|min)*100/.verified_bytes),
+      (if .bulk_load=="duplex" then
+         metric($prefix+"slower_share_pct"; ([$up,$down]|min)*100/.verified_bytes)
+       else empty end),
       (if .bulk_streams > 1 then
         metric($prefix+"smallest_to_largest_pct"; ($flows|min)*100/($flows|max))
        else empty end)
@@ -83,7 +116,11 @@ def measure:
       metric(([$s.direction // "file", $s.mib // 256, $s.rate // 0] | join("_"))+"_gbps";
              (map(.mbit_s)|median)/1000)),
     (if $workload=="file" then
-       if length != 3 or (map(.repeat)|sort)!=[0,1,2] then error("incomplete file repeats") else . end |
+       if length != 3 or (map(.repeat)|sort)!=[0,1,2] or
+          any(.[]; (.seconds|type!="number" or .<=0) or
+            (.mbit_s|type!="number" or .<=0) or (.file_cpu_s_gib|length)!=2 or
+            any(.file_cpu_s_gib[]; type!="number" or .<0))
+       then error("incomplete file repeats") else . end |
        metric("file_ms"; (map(.seconds)|median)*1000),
        cost("file_"; "s_gib"; (map(.file_cpu_s_gib[0])|add/3); (map(.file_cpu_s_gib[1])|add/3))
      else empty end),
@@ -98,7 +135,7 @@ def paired:
   if (map(length)!=[2,2]) or any(.[][]; type!="number" or .<=0) then error("invalid block") else . end |
   map({center:((.[0]*.[1])|sqrt),drift:(max/min)}) |
   {a:.[0].center,b:.[1].center,change:(.[1].center/.[0].center),aa:.[0].drift,bb:.[1].drift};
-[inputs | capture("(?:^| )(?:bulk|bulk_cpu|single|file_copy|soak|pacing|paced_reference|scheduled_requests|short_transfer) (?<data>\\{.*\\})$") |
+[inputs | capture("(?:^| )(?:bulk|bulk_cpu|single|file_copy|soak|pacing|paced_reference|scheduled_requests|short_transfer|overlap) (?<data>\\{.*\\})$") |
   (input_filename | split("/") | last | split("-")) as $file |
   {block:($file[0]|tonumber),pos:$file[1],side:$file[2][0:1],row:(.data|fromjson)}]
 | group_by([.block,.pos])
@@ -106,7 +143,14 @@ def paired:
 | if any(.[][]; (.row.route // .row.carrier // $route) != $route)
   then error("unexpected transport") else . end
 | (if $workload=="requests" then
-    map(.[] | {block,pos,side} + .row)
+    map(.[] | {block,pos,side} + .row) |
+    if (map([.bulk_load,.request_timing])|unique|length)!=1
+    then error("mixed request plans") else . end
+   elif $workload=="overlap" then
+    map(.[] | {block,pos,side} + .row) |
+    if (map(.direction)|unique|length)!=1 or any(.[]; .rotation!=(.block%7)) or
+       any(group_by(.block)[]; (map(.samples|map([.kib,.due_us]))|unique|length)!=1)
+    then error("mixed file plans") else . end
    elif $workload=="short" then
     map(.[] | {block,pos,side} + .row) |
     if (map([.kind,.kib,.idle_ms,.reconnect_after_idle,.report,.reliable]) | unique | length)!=1
@@ -121,43 +165,56 @@ def paired:
          or $load.concurrency!=16 or $load.timing==null
       then error("inconsistent pacing records") else . end |
       ($r | {block,pos,side}) + $plan + $load.timing +
-      {late_pct:($last.over_5ms/$last.writes*10000|round/100),writes:$last.writes,groups:$last.groups}) |
+      {planned_writes:($plan.planned_mib*1024/$plan.kib),writes:$last.writes,
+       late_pct:($last.over_5ms/$last.writes*10000|round/100),groups:$last.groups}) |
     if (map([.shape,.kib,.planned_mib])|unique|length)!=1 then error("mixed pacing plans") else . end
    else [] end) as $timing
 | any(.[][]; .row.recovery=="passed" and
        .row.short_flows != (4*.row.load_seconds)) as $short_mismatch
+# A short file copy may finish within one process clock tick.
+| ($workload=="file" and all(.[][]; .row.mib>0 and .row.mib<256)) as $small_file
 | map(first as $r | map(.row) | measure + ($r|{block,pos,side}))
+| (($small_file or $workload=="short") and
+    any(.[]; (.metric|contains("cpu")) and .value==0)) as $coarse
 | ([.[] | select(.metric=="delivered_fraction") | (.value-1) | fabs] | max) as $rate_error
 | group_by(.metric) | map(
   .[0].metric as $metric |
-  group_by(.block) | map(paired) |
-  if length != $blocks then error("missing metric") else . end |
-  (map(.change)|median|pct) as $change |
-  # Equal weight for each complete block. Keep the historical median too.
-  (map(.change|log)) as $ratios |
-  (($ratios | add/length)|exp|pct) as $paired |
-  (map(.aa)|median|pct) as $aa | (map(.bb)|median|pct) as $bb |
-  (map(.a)|span_pct) as $span_a | (map(.b)|span_pct) as $span_b |
-  (if $metric|contains("cpu") then 5 else 3 end) as $threshold |
-  ([$aa,$bb]|max) as $gap |
-  {metric:$metric,baseline:(map(.a)|median),candidate:(map(.b)|median),
-   paired_change_pct:$paired,paired_interval_95_pct:($ratios|paired_interval),
-   median_change_pct:$change,block_changes_pct:map(.change|pct),
-   baseline_repeat_gap_pct:$aa,candidate_repeat_gap_pct:$bb,
-   baseline_block_range_pct:$span_a,candidate_block_range_pct:$span_b,
-   block_drift:(([$span_a,$span_b]|max) > $threshold),
-   change_within_repeat_gap:(($change|fabs) <= $gap),
-   paired_within_repeat_gap:(($paired|fabs) <= $gap),
-   noisy:($gap > $threshold),
-   repeat_tier:(if $gap <= (if $threshold==5 then 5 else 2 end) then "tight"
-                elif $gap <= (if $threshold==5 then 10 else 5 end) then "review"
-                else "high variation" end)}
+  if $coarse and ($metric|contains("cpu")) then
+    if length!=4*$blocks or any(group_by(.block)[]; (map(.side)|sort)!=["A","A","B","B"])
+    then error("incomplete CPU samples") else . end |
+    {metric:$metric,clock_resolution_limited:true,noisy:true,observations:.,
+     paired_change_pct:null,paired_interval_95_pct:null}
+  else
+    group_by(.block) | map(paired) |
+    if length != $blocks then error("missing metric") else . end |
+    (map(.change)|median|pct) as $change |
+    # Equal weight for each complete block. Keep the historical median too.
+    (map(.change|log)) as $ratios |
+    (($ratios | add/length)|exp|pct) as $paired |
+    (map(.aa)|median|pct) as $aa | (map(.bb)|median|pct) as $bb |
+    (map(.a)|span_pct) as $span_a | (map(.b)|span_pct) as $span_b |
+    (if $metric|contains("cpu") then 5 else 3 end) as $threshold |
+    ([$aa,$bb]|max) as $gap |
+    {metric:$metric,baseline:(map(.a)|median),candidate:(map(.b)|median),
+     paired_change_pct:$paired,paired_interval_95_pct:($ratios|paired_interval),
+     median_change_pct:$change,block_changes_pct:map(.change|pct),
+     baseline_repeat_gap_pct:$aa,candidate_repeat_gap_pct:$bb,
+     baseline_block_range_pct:$span_a,candidate_block_range_pct:$span_b,
+     block_drift:(([$span_a,$span_b]|max) > $threshold),
+     change_within_repeat_gap:(($change|fabs) <= $gap),
+     paired_within_repeat_gap:(($paired|fabs) <= $gap),
+     noisy:($gap > $threshold),
+     repeat_tier:(if $gap <= (if $threshold==5 then 5 else 2 end) then "tight"
+                  elif $gap <= (if $threshold==5 then 10 else 5 end) then "review"
+                  else "high variation" end)}
+  end
 )
-| if length!=({"bulk":15,"single":19,"file":5,"paced":5,"requests":33,"short":14}[$workload])
+| (if $timing[0].bulk_load=="duplex" then 45 else 43 end) as $request_metrics
+| if length!=({"bulk":15,"single":19,"file":5,"overlap":11,"paced":5,"requests":$request_metrics,"short":19}[$workload])
   then error("incomplete metric set") else . end
 | if ($controls|length)!=$blocks+1 then error("missing host reference") else . end
 | ($controls[0] | keys | map(. as $key | [$controls[][$key]] |
-    if $key=="file_s" and $workload!="file" and
+    if $key=="file_s" and $workload!="file" and $workload!="overlap" and
        (($timing[0].kind // "") | startswith("file-") | not) then empty
     elif any(.[];type!="number" or .<=0) then error("invalid reference")
     else {metric:$key,samples:.,range_pct:span_pct} end)) as $drift
@@ -167,10 +224,12 @@ def paired:
     . + {timing:$timing,late_start_or_finish:any($timing[];
            .started_in_window != .requests or .in_window != .requests),
          queue_drops:($timing|map(.queue_drops)|add)}
+  elif $workload=="overlap" then
+    . + {timing:$timing,incomplete_overlap:any($timing[]; .overlapped!=7)}
   elif $workload=="short" then . + {timing:$timing}
   elif $workload=="paced" then
     if $rate_error==null then error("missing delivery rate")
-    else . + {worst_rate_error_pct:($rate_error*10000|round/100),rate_mismatch:($rate_error>0.005),
+    else . + {worst_rate_error_pct:($rate_error*1000000|round/10000),rate_mismatch:($rate_error>0.005),
               short_flow_mismatch:$short_mismatch,rate_review:($rate_error>0.002),timing:$timing}
     end
   else . end

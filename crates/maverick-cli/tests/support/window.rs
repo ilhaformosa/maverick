@@ -13,6 +13,7 @@ pub(in crate::bulk) async fn transfer(
     stream: TcpStream,
     end: Instant,
     direction: u8,
+    one_block: bool,
 ) -> Result<(usize, usize)> {
     let side = if direction & 1 == 0 {
         "application"
@@ -33,6 +34,9 @@ pub(in crate::bulk) async fn transfer(
                 )
             })?;
             bytes += BLOCK;
+            if one_block {
+                break;
+            }
         }
         w.shutdown()
             .await
@@ -81,7 +85,8 @@ pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_js
     let end = start + LOAD;
     let mut bulk = JoinSet::new();
     bulk.spawn(async move {
-        let (left, right) = tokio::try_join!(transfer(a, end, 0), transfer(b, end, 1))?;
+        let (left, right) =
+            tokio::try_join!(transfer(a, end, 0, false), transfer(b, end, 1, false))?;
         ensure!(left.0 == right.1 && left.1 == right.0 && left.0 > 0 && left.1 > 0);
         Ok::<_, anyhow::Error>((left.0 + left.1) as f64 * 8e-6 / start.elapsed().as_secs_f64())
     });
@@ -306,7 +311,7 @@ pub(super) async fn run(
             let mut bulk = JoinSet::new();
             for (stream, direction) in [(a, 2 * i as u8), (b, 2 * i as u8 + 1)] {
                 bulk.spawn(async move {
-                    let counts = transfer(stream, start + LOAD, direction)
+                    let counts = transfer(stream, start + LOAD, direction, false)
                         .await
                         .with_context(|| format!("pressure window TCP client {i}"))?;
                     Ok::<_, anyhow::Error>((counts, start.elapsed().as_secs_f64()))

@@ -502,6 +502,7 @@ enum Schedule {
     Natural,
     Fixed,
     Staggered,
+    Split,
     Clusters,
 }
 
@@ -514,6 +515,7 @@ impl Schedule {
         index: usize,
         count: usize,
         bytes: usize,
+        download: bool,
     ) -> tokio::time::Interval {
         if matches!(self, Self::Natural) {
             let mut ticks = interval(Duration::from_millis(100));
@@ -523,6 +525,9 @@ impl Schedule {
         let period = Duration::from_millis(100) * bytes as u32 / (64 * 1024);
         let phase = match self {
             Self::Staggered => period * index as u32 / count as u32,
+            // A paired offset hides the cost of waking twice. Give each
+            // direction its own deadline at the same offered byte rate.
+            Self::Split => period * (2 * index as u32 + u32::from(download)) / (2 * count as u32),
             // Four uneven groups, fixed across programs and repetitions.
             Self::Clusters => period * [0, 0, 1, 3, 0, 7, 1, 0][index % 8] / 8,
             _ => Duration::ZERO,
@@ -537,14 +542,21 @@ async fn fixed_reference_preserves_original_deadlines_and_rate() {
     let start = Instant::now() - Duration::from_secs(1);
     for kib in [4, 16, 64, 128] {
         let period = Duration::from_micros(100_000 * kib as u64 / 64);
-        let mut aligned = Schedule::Fixed.ticks(start, 8, 16, kib * 1024);
-        let mut staggered = Schedule::Staggered.ticks(start, 8, 16, kib * 1024);
-        let mut clustered = Schedule::Clusters.ticks(start, 5, 16, kib * 1024);
+        let mut aligned = Schedule::Fixed.ticks(start, 8, 16, kib * 1024, false);
+        let mut staggered = Schedule::Staggered.ticks(start, 8, 16, kib * 1024, true);
+        let mut clustered = Schedule::Clusters.ticks(start, 5, 16, kib * 1024, true);
+        let mut upload = Schedule::Split.ticks(start, 8, 16, kib * 1024, false);
+        let mut download = Schedule::Split.ticks(start, 8, 16, kib * 1024, true);
         for n in 0..3 {
             let deadline = start + period * n;
             assert_eq!(clustered.tick().await.into_std(), deadline + period * 7 / 8);
             assert_eq!(aligned.tick().await.into_std(), deadline);
             assert_eq!(staggered.tick().await.into_std(), deadline + period / 2);
+            assert_eq!(upload.tick().await.into_std(), deadline + period / 2);
+            assert_eq!(
+                download.tick().await.into_std(),
+                deadline + period * 17 / 32
+            );
         }
     }
 }
@@ -670,7 +682,8 @@ async fn exercise(
         for (i, (local, origin)) in pairs.into_iter().enumerate() {
             let pacing = Arc::clone(&pacing);
             long.spawn(async move {
-                let ticks = || schedule.ticks(load_started, i, concurrency, block_bytes);
+                let ticks =
+                    |download| schedule.ticks(load_started, i, concurrency, block_bytes, download);
                 let (local, origin) = tokio::try_join!(
                     paced_transfer(
                         local,
@@ -679,7 +692,7 @@ async fn exercise(
                         block_bytes,
                         load_started,
                         &pacing,
-                        ticks()
+                        ticks(false)
                     ),
                     paced_transfer(
                         origin,
@@ -688,7 +701,7 @@ async fn exercise(
                         block_bytes,
                         load_started,
                         &pacing,
-                        ticks()
+                        ticks(true)
                     )
                 )?;
                 ensure!(
@@ -916,8 +929,9 @@ async fn paced_reference(route: LoadRoute) -> Result<()> {
         "natural" => Schedule::Natural,
         "fixed" => Schedule::Fixed,
         "staggered" => Schedule::Staggered,
+        "split" => Schedule::Split,
         "clusters" => Schedule::Clusters,
-        _ => bail!("expected natural, fixed, staggered or clusters pacing"),
+        _ => bail!("expected natural, fixed, staggered, split or clusters pacing"),
     };
     let kib = std::env::var("MAVERICK_PACED_KIB")
         .unwrap_or_else(|_| "64".into())

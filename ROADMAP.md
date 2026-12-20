@@ -9,7 +9,11 @@ contains the execution order, not a second history of completed pull requests.
 
 Use [1.8.0](docs/releases/v1.8.0.manifest) as the packaged control.
 Keep the [comparison methods](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
-and [results by workload](docs/TRANSPORT_1_8.md) together.
+and [results by workload](docs/TRANSPORT_1_8.md) together. The
+[follow-up study](docs/TRANSPORT_COSTS.md) closes the current round
+of broad performance experiments. Prioritize reproducible reliability
+issues and normal maintenance. Reopen a transport change when a
+specific mechanism can reduce work on the complete path.
 
 1. Start with [same-program variation](docs/LOCAL_VALIDATION.md#reading-a-comparison).
    Check the delivery path, generator timing and host references before
@@ -28,7 +32,9 @@ and [results by workload](docs/TRANSPORT_1_8.md) together.
    adding workers. Recheck [first uploads](docs/SHORT_TRANSFERS.md#what-the-server-changed)
    alongside receive credit, delayed links and stalled readers. Keep
    first use separate from [resumption](docs/LOCAL_VALIDATION.md#what-the-gap-changed-in-180)
-   and continuous use.
+   and continuous use. Compare the sum of the first two transfers.
+   For scheduling changes, measure occasional requests beside downloads
+   before scaling up. Retain an independent schedule for final validation.
 4. Retain all 20 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
    and 600 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
    for security review, qualification, publication and recovery.
@@ -932,7 +938,7 @@ need a concrete consuming application requirement.
 
 ## Proposed Field Acceptance — Discussion Only
 
-This historical proposal is inactive. The [current limits](#current-order-for-140-and-subsequent-changes)
+This historical proposal is inactive. The [current limits](docs/LOCAL_VALIDATION.md#one-hour-validation-limit)
 take precedence over every earlier duration or candidate mentioned below.
 
 This is the field plan proposed before the one-release waiver. A future trial

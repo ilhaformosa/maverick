@@ -15,6 +15,28 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Transfer costs after 1.8.0
+
+[Local comparisons](docs/TRANSPORT_COSTS.md) support keeping the 1.8.0
+transport. One client change improved parallel downloads by 5–7%
+but raised p95 completion time 31.5% for occasional requests beside
+one download. Replaying a changing input schedule in reverse also
+reversed the CPU trend. Sustained CLI CPU savings and a fix for the
+[first short upload](docs/SHORT_TRANSFERS.md#how-extra-credit-affects-a-first-upload)
+remain open. The [SDK measurements](docs/TRANSPORT_COSTS.md#caller-owned-io)
+apply to callers able to avoid a local TCP bridge.
+[Small concurrent uploads](docs/SHORT_TRANSFERS.md#smaller-uploads-beside-a-large-upload)
+also cost more time on some saturated schedules. The effect did not
+persist with a 10 Gbit/s source limit in this comparison.
+
+The [comparison tools](docs/LOCAL_VALIDATION.md#scheduled-short-requests)
+now separate request timing from bulk direction. They can also stagger
+upload and download independently, measure the first two files together
+and retain timing when the process clock cannot resolve CPU cost.
+The [combined local check](docs/TRANSPORT_COSTS.md#combined-local-check)
+covered all three routes, mixed applications and recovery.
+No protocol, default or production code has changed.
+
 ## Comparing short transfers
 
 [Local calibration](docs/LOCAL_VALIDATION.md#comparing-transfers-after-an-idle-period)

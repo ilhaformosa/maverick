@@ -48,6 +48,12 @@ client send queue fits six ordinary messages, matching the server's
 six-message limit. These settings leave the browser's advertised receive
 windows unchanged.
 
+The [read scheduling experiments](TRANSPORT_COSTS.md#why-the-faster-build-did-not-ship)
+explain why even sustained downloads retain the normal turn. A longer
+turn improved concurrent downloads but delayed occasional requests on
+the same connection. Test both continuous uploads and half-closed
+requests with ongoing downloads before changing that budget.
+
 ## Default TLS Path
 
 On supported macOS arm64 and Linux x86_64 builds, the default client enables the

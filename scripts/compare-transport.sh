@@ -7,7 +7,7 @@ SECONDS=0
 umask 077
 export LC_ALL=C
 if [[ $# -ne 5 ]]; then
-  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|short|paced|requests blocks" >&2
+  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|short|overlap|paced|requests blocks" >&2
   exit 2
 fi
 absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$PWD" "$(basename "$1")"); }
@@ -22,6 +22,7 @@ case "$workload" in
   single) test_name=bulk::efficiency::single_streams ;;
   file) test_name=bulk::efficiency::file_transfer ;;
   short) test_name=bulk::efficiency::short::short_transfers ;;
+  overlap) test_name=bulk::efficiency::short::overlapping_files ;;
   requests) test_name=bulk::efficiency::scheduled_requests ;;
   paced)
     [[ "$route" == h2 || "$route" == h3 ]] || exit 2
@@ -111,7 +112,7 @@ export MAVERICK_BULK_ROUTES="$route" MAVERICK_BULK_UNCAPPED_ONLY=1 MAVERICK_SING
 same=false
 if [[ "$(sort -u "$out/executables.sha256" | wc -l)" -eq 1 ]]; then same=true; fi
 shasum -a 256 <"$harness" | awk '{print $1}' >"$out/driver.sha256"
-if [[ "$workload" == file || ( "$workload" == short && "${MAVERICK_SHORT_KIND:-}" == file-* ) ]]; then
+if [[ "$workload" == file || "$workload" == overlap || ( "$workload" == short && "${MAVERICK_SHORT_KIND:-}" == file-* ) ]]; then
   export MAVERICK_REFERENCE_FILE=1
 else
   unset MAVERICK_REFERENCE_FILE
@@ -130,6 +131,7 @@ reference 0
 flip=0
 for ((block=0; block<blocks; block++)); do
   if (( block % 2 == 0 )); then flip=$((RANDOM % 2)); else flip=$((1-flip)); fi
+  if [[ "$workload" == overlap ]]; then export MAVERICK_FILE_ROTATION=$((block % 7)); fi
   order=(A B B A)
   if (( flip )); then order=(B A A B); fi
   for pos in 0 1 2 3; do

@@ -49,7 +49,7 @@ async fn measure_short_transfers() -> Result<()> {
     let pause = Duration::from_millis(idle);
     tokio::time::sleep(pause).await;
     let start = Instant::now();
-    let mut p = soak::start_programs(
+    let p = soak::start_programs(
         &fixture,
         route,
         report,
@@ -110,6 +110,17 @@ async fn measure_short_transfers() -> Result<()> {
             "cpu_ms":([0,1,2].map(|i|after[i].elapsed_ms(before[i])))})
         );
     }
+    finish(p, &fixture, route, work, report, reconnect).await
+}
+
+async fn finish(
+    mut p: soak::ObservedPair,
+    fixture: &Fixture,
+    route: LoadRoute,
+    work: usize,
+    report: bool,
+    reconnect: bool,
+) -> Result<()> {
     let state = soak::metrics(p.metrics).await?;
     ensure!(
         state["tcp_flows"] == work
@@ -119,6 +130,7 @@ async fn measure_short_transfers() -> Result<()> {
     );
     p.client.stop("-INT").await?;
     soak::wait_for_drained(p.metrics, true).await?;
+    p.server.stop("-INT").await?;
     if report {
         let stats: serde_json::Value =
             serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
@@ -137,5 +149,103 @@ async fn measure_short_transfers() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+// Each size visits each position once over seven comparison blocks.
+// Both binaries always see the same order within a block.
+const SIZES_KIB: [usize; 7] = [4, 64, 256, 1024, 4096, 8192, 16384];
+const DUE_US: [u64; 7] = [16337, 39298, 52683, 77441, 103739, 133697, 150119];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual small files sharing one connection with a large transfer"]
+async fn overlapping_files() -> Result<()> {
+    timeout(Duration::from_secs(120), measure_overlap())
+        .await
+        .context("overlapping files exceeded budget")?
+}
+
+async fn measure_overlap() -> Result<()> {
+    let configured = routes()?;
+    let [Some(route)] = configured.as_slice() else {
+        bail!("select one proxy route");
+    };
+    let route = *route;
+    let direction = std::env::var("MAVERICK_FILE_DIRECTION").unwrap_or_else(|_| "upload".into());
+    let upload = match direction.as_str() {
+        "upload" => true,
+        "download" => false,
+        _ => bail!("expected upload or download"),
+    };
+    let slot = std::env::var("MAVERICK_FILE_ROTATION")
+        .unwrap_or_else(|_| "0".into())
+        .parse::<usize>()?;
+    ensure!(slot < SIZES_KIB.len(), "invalid file rotation");
+    let mut sizes = SIZES_KIB;
+    sizes.rotate_left(slot);
+    let files = sizes
+        .into_iter()
+        .map(|kib| Ok((kib, file_source((kib * 1024) as u64)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let bytes = (512 * MIB) as u64;
+    let source = file_source(bytes)?;
+    let fixture = Fixture::for_transport(route.uses_h3(), 64)?;
+    let p = soak::start_observed_pair(&fixture, route, true).await?;
+    let socks = p.socks;
+    // Bound competing H3 test writers on macOS, as in the request test.
+    let writers = if route.uses_h3() {
+        1 + SIZES_KIB.len()
+    } else {
+        1
+    };
+    exchange(socks_pair(socks).await?, 2 * MIB, 16 * MIB, 0).await?;
+    let (a, b) = pressure_pair(socks, writers).await?;
+    let mut jobs = JoinSet::new();
+    let start = Instant::now() + Duration::from_millis(25);
+    for ((kib, file), due_us) in files.into_iter().zip(DUE_US) {
+        jobs.spawn(async move {
+            let due = start + Duration::from_micros(due_us);
+            tokio::time::sleep_until(due.into()).await;
+            let began = Instant::now();
+            let (a, b) = pressure_pair(socks, writers).await?;
+            let connected = Instant::now();
+            let (receiver, sender) = if upload { (b, a) } else { (a, b) };
+            let (copy, end, io) =
+                file_interval(receiver, sender, &file, (kib * 1024) as u64).await?;
+            let checked = Instant::now();
+            let sample = json!({
+                "kib":kib, "due_us":due_us,
+                "start_delay_ms":(began-due).as_secs_f64()*1000.,
+                "setup_ms":(connected-began).as_secs_f64()*1000.,
+                "prepare_ms":(copy-connected).as_secs_f64()*1000.,
+                "transfer_ms":(end-copy).as_secs_f64()*1000.,
+                "from_plan_ms":(end-due).as_secs_f64()*1000., "io":io,
+            });
+            Ok::<_, anyhow::Error>((began, checked, sample))
+        });
+    }
+    tokio::time::sleep_until(start.into()).await;
+    let (receiver, sender) = if upload { (b, a) } else { (a, b) };
+    let (began, end, io) = file_interval(receiver, sender, &source, bytes).await?;
+    // Count only small transfers fully verified before the large copy's
+    // measured end. Late samples still belong in the timing comparison.
+    let mut overlap = 0;
+    let mut samples = Vec::new();
+    while let Some(done) = jobs.join_next().await {
+        let (at, checked, sample) = done??;
+        overlap += usize::from(at >= began && checked <= end);
+        samples.push(sample);
+    }
+    ensure!(samples.len() == SIZES_KIB.len());
+    samples.sort_by_key(|s| s["due_us"].as_u64());
+    finish(p, &fixture, route, 2 + samples.len(), true, false).await?;
+    println!(
+        "overlap {}",
+        json!({
+            "route":route.label(), "direction":direction, "rotation":slot,
+            "mib":bytes/MIB as u64, "bulk_ms":(end-began).as_secs_f64()*1000.,
+            "bulk_io":io, "overlapped":overlap, "samples":samples,
+        })
+    );
     Ok(())
 }

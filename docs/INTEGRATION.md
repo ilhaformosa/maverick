@@ -182,6 +182,22 @@ where S: AsyncRead + AsyncWrite + Unpin {
 }
 ```
 
+When the application already owns a bidirectional stream, pass it
+straight to `relay`. Creating a second local TCP connection solely
+to bridge into the SDK adds a socket handoff in each direction.
+If two in-process tasks need separate endpoints, a bounded
+`tokio::io::duplex` pair can connect them. Give one endpoint to
+`relay` and drive the other at the same time. Shut down the write half
+when input ends, read the reply through EOF, and check the relay
+result. The buffer is per direction and per session. Choose its size
+together with the maximum number of sessions.
+
+The [local SDK comparison](TRANSPORT_COSTS.md#caller-owned-io)
+shows how the application's write size affects this choice. Making
+the bridge much smaller than the application's ordinary writes can
+move work to the server. An application that already receives TCP
+from another process still has to handle that socket.
+
 The caller owns I/O and task scheduling. `TcpSession::carrier()` reports the
 actual chosen transport without implying remote application health. `TcpSession::relay` preserves both
 half-close directions and returns I/O errors and remote resets. Successful

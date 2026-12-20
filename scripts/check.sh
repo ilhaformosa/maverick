@@ -17,7 +17,9 @@ case "${1:-all}" in
       --bin maverick --test user_smoke --test config_handoff
     cargo test --locked -p maverick-cli --features experimental-h3 \
       --test h3_product -- generated_config:: client_report:: \
-      soak::load_budget_caps_the_entire_run_before_startup soak::reads_cpu_time
+      soak::load_budget_caps_the_entire_run_before_startup soak::reads_cpu_time \
+      soak::fixed_reference_preserves_original_deadlines_and_rate \
+      bulk::efficiency::request_plans_are_ordered_and_fit_the_window
     cargo run --quiet --locked -p maverick-sdk --features experimental-h3 \
       --example connector_loopback -- auto allow_reliable
     echo "quick development checks OK"

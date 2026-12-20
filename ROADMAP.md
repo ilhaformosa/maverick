@@ -1,13 +1,13 @@
 # Maverick Roadmap
 
-Date: 2026-12-19
+Date: 2026-12-20
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## Qualifying 1.8.0
+## After 1.8.0
 
-Use [1.7.0](docs/releases/v1.7.0.manifest) as the packaged control.
+Use [1.8.0](docs/releases/v1.8.0.manifest) as the packaged control.
 Keep the [comparison methods](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
 and [results by workload](docs/TRANSPORT_1_8.md) together.
 
@@ -25,9 +25,12 @@ and [results by workload](docs/TRANSPORT_1_8.md) together.
    and progress while two destinations stop reading. Keep both H2 TLS
    choices, H3, automatic selection and the SDK covered. Require a
    measured end-to-end gain before replacing a protocol library or
-   adding workers.
-4. Retain all 19 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
-   and 570 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+   adding workers. Before tuning short transfers, check whether the
+   [64 MiB result](docs/TRANSPORT_1_8.md#installed-macos-executables)
+   follows the version after reversing the launch order and swapping
+   endpoints.
+4. Retain all 20 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
+   and 600 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
    for security review, qualification, publication and recovery.
 
 The one-hour total limit remains in force. Independent devices, field

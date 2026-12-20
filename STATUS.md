@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-19
+Date: 2026-12-20
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -15,9 +15,20 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.8.0 candidate
+## Maverick 1.8.0
 
-The [1.8.0 candidate](docs/releases/v1.8.0.md) changes how much data a
+[Maverick 1.8.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.8.0)
+is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50554779227)
+for `93b6028` passed 570 compatibility, upgrade and recovery cases
+per platform against 19 previous releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50559517710)
+checked four lockfiles against RustSec `c5d0516`. All six downloads matched
+the reviewed artifacts byte for byte. The one-commit approval has been
+retired. See the [unsigned manifest](docs/releases/v1.8.0.manifest),
+[offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+and [download checks](docs/LOCAL_VALIDATION.md#published-180-packages).
+The matrix now covers 20 releases and 600 cases per platform.
+
+The [1.8.0 release](docs/releases/v1.8.0.md) changes how much data a
 direct H2 peer can have in flight. The server makes additional credit
 available to admitted bulk uploads within a shared budget. Two stalled
 destinations leave room for another request. Three can still exhaust
@@ -29,9 +40,11 @@ authentication, automatic selection, supported SDK calls and the
 number of outer connections are unchanged. The [combined loopback
 check](docs/TRANSPORT_1_8.md#combined-local-acceptance) passed in 2,982
 seconds. All 44,800 scheduled requests in the release-build comparison
-completed inside their windows. The file and CPU results still vary.
-Retain the existing channel
-until both native packages qualify and their publication is verified.
+completed inside their windows. The [installed executables](docs/TRANSPORT_1_8.md#installed-macos-executables)
+showed no clear change in uncapped 4 GiB transfers or paced CPU cost.
+A slowdown at 64 MiB did not reproduce consistently. Shared H3 lost
+datagrams in a forced interruption on macOS during PR testing.
+Independent devices, real networks and field recovery remain untested.
 
 ## Transport comparison
 
@@ -46,7 +59,7 @@ sides. Only the latest published peer runs this performance comparison.
 ## Maverick 1.7.0
 
 [Maverick 1.7.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.7.0)
-is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50446438107)
+was published as Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50446438107)
 for `775bf32` passed 540 compatibility, upgrade and restore cases
 per platform against 18 previous releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50449358397)
 checked four lockfiles against RustSec `5d94d31`. Both platform
@@ -55,7 +68,7 @@ The six downloads matched the reviewed main artifacts byte for byte.
 The one-commit approval has been retired. See the [unsigned manifest](docs/releases/v1.7.0.manifest),
 [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and [download and restore checks](docs/LOCAL_VALIDATION.md#published-170-packages).
-With 1.7.0 pinned, the matrix covers 19 releases and 570 cases per platform.
+With 1.7.0 pinned, the matrix covered 19 releases and 570 cases per platform.
 
 The [1.7.0 release](docs/releases/v1.7.0.md) reduces H2 fragment
 copies and reports a truncated response as an error. H3 avoids a full

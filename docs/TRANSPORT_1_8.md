@@ -7,7 +7,7 @@ Throughput on an uncapped local socket and CPU during paced traffic are
 separate questions. The measurements below use synthetic traffic on
 Apple Silicon macOS. No independent device or real network was involved.
 
-[Upgrade decisions](#which-upgrade-makes-a-difference) · [Uncapped transfers](#uncapped-single-transfers) · [Short requests](#request-timing-and-simultaneous-transfers) · [Paced CPU](#cpu-at-a-fixed-offered-rate) · [Mixed load](#combined-local-acceptance) · [Memory and slow readers](#direct-h2-receive-credit)
+[Installed packages](#installed-macos-executables) · [Upgrade decisions](#which-upgrade-makes-a-difference) · [Uncapped transfers](#uncapped-single-transfers) · [Short requests](#request-timing-and-simultaneous-transfers) · [Paced CPU](#cpu-at-a-fixed-offered-rate) · [Mixed load](#combined-local-acceptance) · [Memory and slow readers](#direct-h2-receive-credit)
 
 ## How to read the evidence
 
@@ -208,12 +208,62 @@ change, restart and suspension checks passed. Idle applications
 reconnected. These tests cannot establish loss-free operation at higher
 rates or on a remote network.
 
+## Installed macOS executables
+
+These results compare the qualified macOS executable for
+[1.8.0](releases/v1.8.0.manifest) with
+[1.7.0](releases/v1.7.0.manifest). The published file hashes matched the
+qualified ones. The local development build used earlier in this report
+was separate. The two comparison periods are independent and should not
+be combined into a single average.
+
+The first eight blocks alternated ABBA and BAAB. Each trial used the
+native profile, a separate long-stream comparison and a 256 MiB file
+with sync and verification. CPU at 4 GiB covers both proxies. The
+interval uses whole blocks.
+
+| Workload | 1.7.0 | 1.8.0 | Paired change | 95% interval |
+|---|---:|---:|---:|---:|
+| H2 64 MiB download, Gbit/s | 18.39 | 17.63 | −5.80% | −8.47 to −2.78% |
+| H2 4 GiB download, Gbit/s | 18.33 | 18.20 | −0.30% | −1.83 to +1.22% |
+| H2 4 GiB download, CPU s/GiB | 0.914 | 0.919 | +0.16% | −1.10 to +1.48% |
+| H2 1 GiB upload, Gbit/s | 18.34 | 18.17 | −0.11% | −2.62 to +1.99% |
+| H2 1 GiB each way, total Gbit/s | 18.80 | 18.74 | −1.54% | −3.61 to +0.36% |
+| H2 file, Gbit/s | 17.68 | 17.78 | +1.06% | −3.06 to +4.62% |
+| H3 64 MiB download, Gbit/s | 16.02 | 15.52 | −2.83% | −5.18 to −0.43% |
+| H3 4 GiB download, Gbit/s | 16.02 | 16.12 | +0.55% | −0.42 to +1.49% |
+| H3 file, Gbit/s | 16.38 | 16.95 | +1.60% | −1.16 to +3.78% |
+
+Seven of eight H2 blocks had slower 64 MiB downloads. The 1.7.0
+repeat gap was 9.65%, compared with 1.79% for 1.8.0. Even with
+1.7.0 in both roles, a calibration block showed an apparent +4.24%.
+A second comparison isolated the 64 MiB profile, mixed client and
+server versions, repeated the same pair and tested both programs
+with an explicit single worker. Each combination occupied every
+position once across eight blocks.
+
+With both ends upgraded, the second comparison gave 18.83 to 18.88
+Gbit/s and a paired +1.34% (−2.54 to +5.22%). Changing just the
+client or just the server did not reproduce a consistent slowdown.
+With one worker specified, the change was +1.35% (−5.47 to +9.79%).
+The [two hosted comparisons](LOCAL_VALIDATION.md#comparison-of-the-actual-executables)
+and the first local result remain evidence of risk on short transfers.
+A stable cause has not been isolated.
+
+The H2 4 GiB and file rates reached 37.6% and 59.6% of direct throughput,
+using the medians of same-trial ratios. In a separate four-block
+paced comparison the two programs used 4.32 and 4.36 ms/MiB. The combined
+paired change was +0.20% with repeat gaps of 4.39% and 3.31%. All 16
+trials delivered 600 MiB and 120 short requests each. The thermal
+state and memory pressure remained nominal. There were no additional
+system network allocation denials during this local comparison.
+
 ## Development experiments
 
 The rest of this report describes how the design was selected. Some
 experiments used earlier builds, extra counters or deliberately
-different scheduling. Use the release-build comparison above for
-version-to-version decisions.
+different scheduling. Use the installed executables above when
+comparing released versions.
 
 ### Separating traffic shape from program age
 

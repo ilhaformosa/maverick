@@ -16,7 +16,7 @@ The installed CLI comparison uses the latest verified baseline in the
 same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
 Keep the previous guide unchanged in the 1.7.0 release fixture and
-verify the digest of the 1.8.0 guide separately. Run all 19 pinned
+verify the digest of the 1.8.0 guide separately. Run all 20 pinned
 baselines on each native target. Compare both the original fixed
 transfer and the fixed-duration mixed load. Inspect the actual delivered
 counts, per-client delay and queue drops even when both tests pass.
@@ -28,6 +28,15 @@ and a new H2 request while two other readers remain paused, then deliver
 all retained data. Check both directions on both TLS profiles. Review the
 [macOS network memory counters](LOCAL_VALIDATION.md#diagnosing-socket-memory-pressure)
 alongside any connection resets.
+
+### 1.8.0 qualification
+
+The [reviewed main run](https://github.com/ilhaformosa/maverick/actions/runs/50554779227)
+passed 570 cases per platform against 19 releases. The
+[tag workflow](https://github.com/ilhaformosa/maverick/actions/runs/50559517710)
+published the six files in the [unsigned manifest](releases/v1.8.0.manifest).
+Compare the downloaded files with the separately trusted manifest before
+running an installation. See the [package and pressure checks](LOCAL_VALIDATION.md#published-180-packages).
 
 ### 1.7.0 qualification
 
@@ -96,7 +105,7 @@ archive hash. Never treat a local rebuild as a published archive.
 
 The [download check](DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and the native recovery matrix share the archive digests for 1.3.2,
-1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1, 1.6.2 and 1.7.0. To prepare a new record,
+1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1, 1.6.2, 1.7.0 and 1.8.0. To prepare a new record,
 compare all six published files to the qualified run first. Verify the two archives and locked inventories.
 Generate the matching unsigned manifest with
 `scripts/pq-release-manifest.sh create "$version" "$commit" "$assets"`.
@@ -108,9 +117,10 @@ Subsequent checks include the [1.4.0 downloads](releases/v1.4.0.manifest)
 as the fourteenth stable baseline, giving 420 cases per platform.
 The 1.6.0 release was qualified against 15 baselines, 450 cases per
 platform. The 1.6.1 release used 16 baselines. The 1.6.2 release
-used 17 and the 1.7.0 release used 18. With 1.7.0 pinned, subsequent
-checks cover 19 baselines and 570 cases per platform. Keep 1.3.3,
-1.4.0, 1.5.0, 1.6.0, 1.6.1 and 1.6.2 for H3 requests in both directions.
+used 17, the 1.7.0 release used 18 and the 1.8.0 release used 19.
+With 1.8.0 pinned, subsequent checks cover 20 baselines and 600 cases
+per platform. Keep 1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1, 1.6.2 and 1.7.0
+for H3 requests in both directions.
 Only 1.3.3 requires the single-stream compatibility path.
 Use the latest baseline for starter parity, native profiles and rollover.
 Use `scripts/test-stable-patch-interop.sh OLD_ARCHIVE NEW_ARCHIVE` for

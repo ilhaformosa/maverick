@@ -10,6 +10,7 @@ not a field qualification or a promise about Internet performance.
 ## What the local checks cover
 
 For 1.8.0 see [H2 credit sharing](TRANSPORT_1_8.md#direct-h2-receive-credit),
+[published packages](#published-180-packages),
 [scheduled requests](#scheduled-short-requests) and
 [network buffer accounting](#diagnosing-socket-memory-pressure).
 For 1.7.0 see [listener and queue checks](#macos-h3-server-in-170),
@@ -404,6 +405,71 @@ after verification. The Linux save took 30 seconds for about 2,059 MiB
 and the macOS save took 157 seconds for about 5,244 MiB. These are the
 costs of writing the new entries. Restoring, building the workspace
 and running the checks still take time even on an exact hit.
+
+## Published 1.8.0 packages
+
+The [first Linux run](https://github.com/ilhaformosa/maverick/actions/runs/50550034893/job/155976924956)
+stopped in the install matrix. See the [control for the automatic
+H2 endpoint](#reserving-the-package-endpoint). After the fixture change,
+[PR #197](https://github.com/ilhaformosa/maverick/pull/197) and the
+[merged commit](https://github.com/ilhaformosa/maverick/actions/runs/50554779227)
+each passed all 570 compatibility, upgrade and recovery cases on each
+native platform. The corrected PR and main workflows each succeeded
+on the first run. The trees matched. Both revisions had successful
+Rust and Actions analyses and zero open code-scanning alerts. The
+correction, local checks against all 19 verified historical peers and
+the new PR and main review took 3,254 seconds.
+
+After [publication](https://github.com/ilhaformosa/maverick/releases/tag/v1.8.0),
+the six files matched the reviewed main artifacts and the
+[manifest](releases/v1.8.0.manifest). Both archives and their dependency
+inventories passed the full offline check. The packaged macOS guide
+covered digest verification, H2 and H3, credential creation, dry run
+and recovery in a temporary directory.
+
+The two changed macOS package comparisons passed all 60 cases. The
+older peer was 1.7.0 in one comparison. The other used the published
+1.8.0 file in both roles. This exercised both H3 upgrade directions,
+the starter, credential rollover and all four H2 stalled-reader checks.
+The 1.8.0 self-comparison delivered 183,000 and 184,000 UDP replies
+in the two roles. The latter also ran the sender pause test. System
+network allocation denials did not increase.
+
+### H3 on the native runners
+
+The candidate shared one H3 connection across 16 targets and reused
+it 111 times in every shared trial. The first three trials accounted
+for 48,000 datagrams without a requested interruption. Each job
+received all of them. Eight further trials per job deliberately
+paused the server for 10, 20, 40 or 60 ms. The table counts replies more
+than 100 ms after actual send across all 11 trials.
+
+| Candidate job | Replies during pause tests | Late replies across all shared trials | Fewest of 32 short requests inside a load window |
+|---|---:|---:|---:|
+| [Linux PR](https://github.com/ilhaformosa/maverick/actions/runs/50552811983/job/155985538669) | 128,000 / 128,000 | 0 | 32 |
+| [macOS PR](https://github.com/ilhaformosa/maverick/actions/runs/50552811983/job/155985538745) | 127,893 / 128,000 | 2,161 | 30 |
+| [Linux main](https://github.com/ilhaformosa/maverick/actions/runs/50554779227/job/155991680851) | 128,000 / 128,000 | 0 | 32 |
+| [macOS main](https://github.com/ilhaformosa/maverick/actions/runs/50554779227/job/155991680912) | 128,000 / 128,000 | 601 | 23 |
+
+The corrected macOS PR lost 107 of 16,000 uploads in one 60 ms
+interruption. The client queue accounted for the missing data. The
+target and application both received 15,893. In the earlier macOS job
+on the revision with the Linux failure, a 60 ms pause lost 16 replies
+after the target received all 16,000. The QUIC counters indicated
+outgoing loss in that case. Keep the two outcomes separate. On macOS
+the hosted probes reported buffer use but no readable denial count.
+The main builds each delivered all 184,000 replies across the shared,
+independent-client and sender pause tests with default workers. This
+does not guarantee timely or lossless native UDP under load.
+
+### Comparison of the actual executables
+
+Hosted macOS H2 download medians at 64 MiB fell from 10.53 to 8.28
+Gbit/s on the corrected PR and from 8.25 to 7.29 on main. The Linux
+main comparison went from 10.08 to 10.37 Gbit/s. This warranted a
+separate control on a single machine with the qualified macOS executable
+and the published 1.7.0 package. Both had the same report settings.
+See [the measurements](TRANSPORT_1_8.md#installed-macos-executables).
 
 ## macOS H3 server in 1.7.0
 

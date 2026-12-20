@@ -53,6 +53,7 @@ pub(super) async fn start_with_pool(
         fixture,
         route,
         report,
+        report || pool_size.is_some() || matches!(route, LoadRoute::Auto | LoadRoute::H2Rustls),
         pool_size,
         Command::new(&exe),
         Command::new(&exe),
@@ -64,6 +65,7 @@ pub(super) async fn start_programs(
     fixture: &Fixture,
     route: LoadRoute,
     report: bool,
+    reliable: bool,
     pool_size: Option<u8>,
     client: Command,
     server: Command,
@@ -88,7 +90,7 @@ pub(super) async fn start_programs(
         .await?;
     let metrics = server.ready(METRICS_READY).await?;
     fixture.client_config("client.yaml", address, true, Fault::None)?;
-    if report || pool_size.is_some() || matches!(route, LoadRoute::Auto | LoadRoute::H2Rustls) {
+    if reliable || pool_size.is_some() || matches!(route, LoadRoute::Auto | LoadRoute::H2Rustls) {
         let path = dir.join("client.yaml");
         let mut yaml = std::fs::read_to_string(&path)?;
         if route == LoadRoute::Auto {
@@ -108,7 +110,9 @@ pub(super) async fn start_programs(
         if let Some(size) = pool_size {
             yaml.push_str(&format!("  h3_pool_size: {size}\n"));
         }
-        yaml.push_str("  udp_policy: allow_reliable\n");
+        if reliable {
+            yaml.push_str("  udp_policy: allow_reliable\n");
+        }
         std::fs::write(&path, yaml)?;
     }
     let flags: &[&str] = if report {
@@ -194,31 +198,110 @@ pub(super) fn cpu_seconds(text: &str) -> Result<f64> {
     })
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ProcessTime {
+    pub total: f64,
+    system: Option<f64>,
+}
+
+impl ProcessTime {
+    pub fn elapsed_ms(self, before: Self) -> Value {
+        let total = (self.total - before.total) * 1000.0;
+        let system = self
+            .system
+            .zip(before.system)
+            .map(|(end, start)| (end - start) * 1000.0);
+        json!({"total":total,"user":system.map(|t| (total-t).max(0.0)),"system":system})
+    }
+}
+
+pub(super) fn process_times<const N: usize>(ids: [u32; N]) -> Result<[f64; N]> {
+    Ok(process_clocks(ids)?.map(|time| time.total))
+}
+
+// Query the scale once per driver. Starting an extra process for every
+// subsecond upload or download would perturb the following observation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn ticks_per_second() -> Result<f64> {
+    static HZ: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if let Some(hz) = HZ.get() {
+        return Ok(*hz as f64);
+    }
+    #[cfg(target_os = "linux")]
+    let result = Command::new("getconf").arg("CLK_TCK").output()?;
+    #[cfg(target_os = "macos")]
+    let result = Command::new("sysctl")
+        .args(["-n", "hw.tbfrequency"])
+        .output()?;
+    ensure!(result.status.success(), "cannot read process clock scale");
+    let hz = std::str::from_utf8(&result.stdout)?.trim().parse::<u64>()?;
+    ensure!(hz > 0);
+    Ok(*HZ.get_or_init(|| hz) as f64)
+}
+
 // Linux ps rounds short process CPU times to whole seconds. Read just the
 // two process tick counts from /proc (stat fields 14 and 15).
 #[cfg(target_os = "linux")]
-pub(super) fn process_times<const N: usize>(ids: [u32; N]) -> Result<[f64; N]> {
-    let result = Command::new("getconf").arg("CLK_TCK").output()?;
-    ensure!(result.status.success());
-    let hz = std::str::from_utf8(&result.stdout)?.trim().parse::<u64>()?;
-    ensure!(hz > 0);
-    let read = |pid| -> Result<f64> {
-        let raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let (_, fields) = raw.rsplit_once(')').context("missing process counters")?;
-        let mut counters = fields.split_whitespace().skip(11);
-        let user: u64 = counters.next().context("missing user time")?.parse()?;
-        let sys: u64 = counters.next().context("missing system time")?.parse()?;
-        Ok((user + sys) as f64 / hz as f64)
-    };
-    let mut measured = [0.0; N];
-    for (pid, seconds) in ids.into_iter().zip(&mut measured) {
-        *seconds = read(pid)?;
+fn process_ticks(pid: u32) -> Result<[u64; 2]> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let (_, fields) = raw.rsplit_once(')').context("missing process counters")?;
+    let mut counters = fields.split_whitespace().skip(11);
+    let user = counters.next().context("missing user time")?.parse()?;
+    let sys = counters.next().context("missing system time")?.parse()?;
+    Ok([user, sys])
+}
+
+// libproc gives the whole task's user and system time in Mach ticks.
+// The task-only flavor avoids reading arguments or filesystem paths.
+#[cfg(target_os = "macos")]
+fn process_ticks(pid: u32) -> Result<[u64; 2]> {
+    use proc_pidinfo::{proc_pidinfo, Pid, ProcTaskInfo};
+    let t = proc_pidinfo::<ProcTaskInfo>(Pid(pid))?.context("missing task CPU counters")?;
+    Ok([t.pti_total_user, t.pti_total_system])
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn process_clocks<const N: usize>(ids: [u32; N]) -> Result<[ProcessTime; N]> {
+    let hz = ticks_per_second()?;
+    let mut measured = [ProcessTime::default(); N];
+    for (pid, time) in ids.into_iter().zip(&mut measured) {
+        let [user, system] = process_ticks(pid)?;
+        *time = ProcessTime {
+            total: (user + system) as f64 / hz,
+            system: Some(system as f64 / hz),
+        };
     }
     Ok(measured)
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(super) fn process_times<const N: usize>(ids: [u32; N]) -> Result<[f64; N]> {
+#[cfg(target_os = "macos")]
+#[test]
+fn mach_cpu_matches_independent_process_accounting() -> Result<()> {
+    // ps rounds to hundredths. Other tests can be using this same process,
+    // so bracket its observation rather than expecting an exact match.
+    let pid = std::process::id();
+    // Include enough CPU work to distinguish the clock scale from the
+    // rounding tolerance, even when running only this one test.
+    let mut block = [0_u8; 8192];
+    for n in 0..4096 {
+        block[..4].copy_from_slice(&(n as u32).to_le_bytes());
+        std::hint::black_box(Sha256::digest(block.as_slice()));
+    }
+    let [before] = process_times([pid])?;
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "time="])
+        .output()?;
+    let [after] = process_times([pid])?;
+    ensure!(out.status.success());
+    let rounded = cpu_seconds(std::str::from_utf8(&out.stdout)?.trim())?;
+    ensure!(
+        before > 0.0 && before <= after && before - 0.011 <= rounded && rounded <= after + 0.011
+    );
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn process_clocks<const N: usize>(ids: [u32; N]) -> Result<[ProcessTime; N]> {
     // Read all CPU clocks together. Running lsof between them was
     // appreciable next to a short single-stream sample.
     let selection = ids.map(|pid| pid.to_string()).join(",");
@@ -240,7 +323,10 @@ pub(super) fn process_times<const N: usize>(ids: [u32; N]) -> Result<[f64; N]> {
         times.iter().all(Option::is_some),
         "missing process CPU sample"
     );
-    Ok(times.map(Option::unwrap))
+    Ok(times.map(|t| ProcessTime {
+        total: t.unwrap(),
+        system: None,
+    }))
 }
 
 pub(super) fn process_usage(pid: u32) -> Result<Value> {

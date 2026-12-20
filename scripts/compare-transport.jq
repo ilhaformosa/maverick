@@ -3,6 +3,16 @@ def median:
   sort | length as $n | (.[$n/2|floor]+.[($n-1)/2|floor])/2;
 def pct: ((.-1)*10000|round)/100;
 def span_pct: (max/min)|pct;
+# Two-sided Student intervals on log ratios, using one observation per
+# block. With fewer than four blocks leave the interval unset.
+def paired_interval:
+  length as $n |
+  if $n < 4 then null else
+    [null,null,null,null,3.1824,2.7764,2.5706,2.4469,2.3646,2.3060,2.2622,2.2281,2.2010][$n] as $critical |
+    (add/$n) as $avg |
+    (($critical * ((map((.-$avg)*(.-$avg)) | add / ($n*($n-1)))|sqrt))) as $margin |
+    [($avg-$margin),($avg+$margin)] | map(exp|pct)
+  end;
 def metric($k; $v): {metric:$k,value:$v};
 def cost($prefix; $unit; $client; $server):
   metric($prefix+"cpu_"+$unit; $client+$server),
@@ -12,7 +22,23 @@ def measure:
   if $workload=="bulk" and ($route=="h3" or $route=="auto")
     and any(.[]; .h3_pool and (.h3_pool.connections_created!=1 or .h3_pool.streams_reused!=36))
   then error("not a single reused H3 connection") else . end |
-  if $workload == "requests" then
+  if $workload == "short" then
+    if (map(.phase) | sort) != ["first","primed","resume","reuse"] or
+       (map(.launch_ms)|unique|length)!=1 or
+       any(.[]; (.samples|length) != (if .phase=="primed" then
+           ([32,([3,((65536/.kib)|floor)]|max)]|min) else 1 end)
+           or (.launch_ms|type!="number" or .<=0)
+           or (.batch_cpu_ms|length)!=3
+           or any(.batch_cpu_ms[];type!="number" or .<0)
+           or any(.samples[]; ([.setup_ms,.transfer_ms,.total_ms]|any(.[]; type!="number" or .<=0)) or ((.total_ms-.setup_ms-.transfer_ms)|fabs)>1e-6))
+    then error("incomplete short transfer") else . end |
+    metric("launch_ms"; .[0].launch_ms),
+    metric("first_including_launch_ms"; (.[] | select(.phase=="first") | .launch_ms+.samples[0].total_ms)),
+    (.[] | .phase as $p |
+      metric($p+"_setup_ms"; (.samples | map(.setup_ms) | median)),
+      metric($p+"_transfer_ms"; (.samples | map(.transfer_ms) | median)),
+      metric($p+"_total_ms"; (.samples | map(.total_ms) | median)))
+  elif $workload == "requests" then
     if (map(.bulk_streams) | sort) != [0,1,4] or any(.[];
         .requests != 400 or .window_seconds != 5 or .connections_after_load != 1
         or .percentiles != [50,95,99,100]
@@ -72,7 +98,7 @@ def paired:
   if (map(length)!=[2,2]) or any(.[][]; type!="number" or .<=0) then error("invalid block") else . end |
   map({center:((.[0]*.[1])|sqrt),drift:(max/min)}) |
   {a:.[0].center,b:.[1].center,change:(.[1].center/.[0].center),aa:.[0].drift,bb:.[1].drift};
-[inputs | capture("(?:^| )(?:bulk|bulk_cpu|single|file_copy|soak|pacing|paced_reference|scheduled_requests) (?<data>\\{.*\\})$") |
+[inputs | capture("(?:^| )(?:bulk|bulk_cpu|single|file_copy|soak|pacing|paced_reference|scheduled_requests|short_transfer) (?<data>\\{.*\\})$") |
   (input_filename | split("/") | last | split("-")) as $file |
   {block:($file[0]|tonumber),pos:$file[1],side:$file[2][0:1],row:(.data|fromjson)}]
 | group_by([.block,.pos])
@@ -81,6 +107,10 @@ def paired:
   then error("unexpected transport") else . end
 | (if $workload=="requests" then
     map(.[] | {block,pos,side} + .row)
+   elif $workload=="short" then
+    map(.[] | {block,pos,side} + .row) |
+    if (map([.kind,.kib,.idle_ms,.reconnect_after_idle,.report,.reliable]) | unique | length)!=1
+    then error("mixed short transfer settings") else . end
    elif $workload=="paced" then
     map(.[0] as $r | map(.row) |
       (map(select(.shape))|first) as $plan |
@@ -103,26 +133,32 @@ def paired:
   group_by(.block) | map(paired) |
   if length != $blocks then error("missing metric") else . end |
   (map(.change)|median|pct) as $change |
+  # Equal weight for each complete block. Keep the historical median too.
+  (map(.change|log)) as $ratios |
+  (($ratios | add/length)|exp|pct) as $paired |
   (map(.aa)|median|pct) as $aa | (map(.bb)|median|pct) as $bb |
   (map(.a)|span_pct) as $span_a | (map(.b)|span_pct) as $span_b |
   (if $metric|contains("cpu") then 5 else 3 end) as $threshold |
   ([$aa,$bb]|max) as $gap |
   {metric:$metric,baseline:(map(.a)|median),candidate:(map(.b)|median),
+   paired_change_pct:$paired,paired_interval_95_pct:($ratios|paired_interval),
    median_change_pct:$change,block_changes_pct:map(.change|pct),
    baseline_repeat_gap_pct:$aa,candidate_repeat_gap_pct:$bb,
    baseline_block_range_pct:$span_a,candidate_block_range_pct:$span_b,
    block_drift:(([$span_a,$span_b]|max) > $threshold),
    change_within_repeat_gap:(($change|fabs) <= $gap),
+   paired_within_repeat_gap:(($paired|fabs) <= $gap),
    noisy:($gap > $threshold),
    repeat_tier:(if $gap <= (if $threshold==5 then 5 else 2 end) then "tight"
                 elif $gap <= (if $threshold==5 then 10 else 5 end) then "review"
                 else "high variation" end)}
 )
-| if length!=({"bulk":15,"single":19,"file":5,"paced":5,"requests":33}[$workload])
+| if length!=({"bulk":15,"single":19,"file":5,"paced":5,"requests":33,"short":14}[$workload])
   then error("incomplete metric set") else . end
 | if ($controls|length)!=$blocks+1 then error("missing host reference") else . end
 | ($controls[0] | keys | map(. as $key | [$controls[][$key]] |
-    if $key=="file_s" and $workload!="file" then empty
+    if $key=="file_s" and $workload!="file" and
+       (($timing[0].kind // "") | startswith("file-") | not) then empty
     elif any(.[];type!="number" or .<=0) then error("invalid reference")
     else {metric:$key,samples:.,range_pct:span_pct} end)) as $drift
 | {route:$route,workload:$workload,blocks:$blocks,identical_binaries:$identical,
@@ -131,6 +167,7 @@ def paired:
     . + {timing:$timing,late_start_or_finish:any($timing[];
            .started_in_window != .requests or .in_window != .requests),
          queue_drops:($timing|map(.queue_drops)|add)}
+  elif $workload=="short" then . + {timing:$timing}
   elif $workload=="paced" then
     if $rate_error==null then error("missing delivery rate")
     else . + {worst_rate_error_pct:($rate_error*10000|round/100),rate_mismatch:($rate_error>0.005),

@@ -2,6 +2,9 @@
 use super::*;
 use soak::LoadRoute;
 
+#[path = "short.rs"]
+mod short;
+
 // A paired comparison can interleave one route at a time. The default
 // matrices keep their complete historical coverage and order.
 fn routes() -> Result<Vec<Option<LoadRoute>>> {
@@ -148,6 +151,7 @@ async fn copy_file(
     bytes: u64,
 ) -> Result<(f64, serde_json::Value)> {
     use std::io::{Read, Seek};
+    let chunk = bytes.min(BLOCK as u64) as usize;
     let mut out = tempfile::tempfile()?;
     let mut input = source.try_clone()?;
     input.rewind()?;
@@ -160,9 +164,9 @@ async fn copy_file(
     }
     let start = Instant::now();
     let tx = tokio::task::spawn_blocking(move || -> Result<Duration> {
-        let mut block = vec![0; BLOCK];
+        let mut block = vec![0; chunk];
         let mut reads = Duration::ZERO;
-        for _ in 0..bytes / BLOCK as u64 {
+        for _ in 0..bytes / chunk as u64 {
             let read = Instant::now();
             input.read_exact(&mut block)?;
             reads += read.elapsed();
@@ -174,9 +178,9 @@ async fn copy_file(
     });
     let rx = tokio::task::spawn_blocking(move || -> Result<_> {
         receiver.shutdown(std::net::Shutdown::Write)?;
-        let mut block = vec![0; BLOCK];
+        let mut block = vec![0; chunk];
         let mut writes = Duration::ZERO;
-        for _ in 0..bytes / BLOCK as u64 {
+        for _ in 0..bytes / chunk as u64 {
             receiver.read_exact(&mut block)?;
             let write = Instant::now();
             out.write_all(&block)?;
@@ -192,9 +196,9 @@ async fn copy_file(
     let (mut file, writes, sync) = received??;
     let seconds = start.elapsed().as_secs_f64();
     file.rewind()?;
-    let mut block = vec![0; BLOCK];
-    let mut expected = vec![0x5a; BLOCK];
-    for i in 0..bytes / BLOCK as u64 {
+    let mut block = vec![0; chunk];
+    let mut expected = vec![0x5a; chunk];
+    for i in 0..bytes / chunk as u64 {
         expected[..8].copy_from_slice(&i.to_be_bytes());
         file.read_exact(&mut block)?;
         ensure!(block == expected, "file contents or order differ");
@@ -208,9 +212,10 @@ async fn copy_file(
 }
 
 fn file_source(size: u64) -> Result<std::fs::File> {
+    let chunk = size.min(BLOCK as u64) as usize;
     let mut source = tempfile::tempfile()?;
-    let mut block = vec![0x5a; BLOCK];
-    for i in 0..size / BLOCK as u64 {
+    let mut block = vec![0x5a; chunk];
+    for i in 0..size / chunk as u64 {
         block[..8].copy_from_slice(&i.to_be_bytes());
         source.write_all(&block)?;
     }
@@ -270,7 +275,10 @@ async fn file_transfer() -> Result<()> {
         let mib = std::env::var("MAVERICK_FILE_MIB")
             .unwrap_or_else(|_| "256".into())
             .parse::<usize>()?;
-        ensure!(matches!(mib, 256 | 1024), "expected a 256 or 1024 MiB file");
+        ensure!(
+            matches!(mib, 1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 1024),
+            "unsupported file size"
+        );
         let size = (mib * MIB) as u64;
         let source = file_source(size)?;
         for route in routes()? {

@@ -25,10 +25,10 @@ and [results by workload](docs/TRANSPORT_1_8.md) together.
    and progress while two destinations stop reading. Keep both H2 TLS
    choices, H3, automatic selection and the SDK covered. Require a
    measured end-to-end gain before replacing a protocol library or
-   adding workers. Before tuning short transfers, check whether the
-   [64 MiB result](docs/TRANSPORT_1_8.md#installed-macos-executables)
-   follows the version after reversing the launch order and swapping
-   endpoints.
+   adding workers. Recheck [first uploads](docs/SHORT_TRANSFERS.md#what-the-server-changed)
+   alongside receive credit, delayed links and stalled readers. Keep
+   first use separate from [resumption](docs/LOCAL_VALIDATION.md#what-the-gap-changed-in-180)
+   and continuous use.
 4. Retain all 20 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
    and 600 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
    for security review, qualification, publication and recovery.

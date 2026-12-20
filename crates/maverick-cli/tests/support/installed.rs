@@ -31,7 +31,7 @@ async fn pair(
 ) -> Result<ObservedPair> {
     let client = program(client, workers[0]);
     let server = program(server, workers[1]);
-    soak::start_programs(fixture, route, report, None, client, server).await
+    soak::start_programs(fixture, route, report, report, None, client, server).await
 }
 
 async fn mixed_versions(old: &OsStr, new: &OsStr, new_client: bool) -> Result<()> {
@@ -136,21 +136,33 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
         }
         Ok(())
     };
+    let ids = [p.client.child.id(), p.server.child.id()];
+    let measured = async |up, down| -> Result<_> {
+        let before = soak::process_clocks(ids)?;
+        let (setup, elapsed) = run(up, down).await?;
+        let after = soak::process_clocks(ids)?;
+        Ok((
+            setup,
+            elapsed,
+            [0, 1].map(|i| after[i].elapsed_ms(before[i])),
+        ))
+    };
     let before = cpu(&p)?;
     let n = 64 * MIB;
     let mut samples = Vec::new();
     for _ in 0..3 {
-        let (setup, down) = run(0, n).await?;
+        let (setup, down, download_cpu) = measured(0, n).await?;
         sample_drops().await?;
-        let (_, up) = run(n, 0).await?;
+        let (_, up, upload_cpu) = measured(n, 0).await?;
         sample_drops().await?;
-        let (_, duplex) = run(n, n).await?;
+        let (_, duplex, duplex_cpu) = measured(n, n).await?;
         sample_drops().await?;
         samples.push(json!({
             "setup_ms":setup,
             "download_mbps":n as f64*8.0/1e6/down,
             "upload_mbps":n as f64*8.0/1e6/up,
-            "duplex_mbps":n as f64*16.0/1e6/duplex
+            "duplex_mbps":n as f64*16.0/1e6/duplex,
+            "cpu_ms":{"download":download_cpu,"upload":upload_cpu,"duplex":duplex_cpu}
         }));
     }
     let after = cpu(&p)?;

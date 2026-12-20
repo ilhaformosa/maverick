@@ -57,8 +57,12 @@ export MAVERICK_CANDIDATE_CLI="$scratch/candidate/maverick-pilot/maverick"
 
 # Global macOS socket memory can run out while process memory still looks
 # healthy. Keep just the aggregate counts outside the timed traffic.
-macos_network_memory() {
-  [[ "$target" == aarch64-apple-darwin ]] || return 0
+transport_context() {
+  if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
+    echo "Linux transport context $1"
+    bash ./scripts/linux-transport-context.sh
+    return
+  fi
   netstat -m 2>/dev/null | awk -v phase="$1" '
     /^[0-9]+\/[0-9]+ mbuf [0-9]+KB clusters in use/ {
       split($1, used, "/"); kib += used[1] * ($3 + 0); seen = 1
@@ -105,12 +109,12 @@ test_baseline() {
     # Reuse these verified native executables. Keep rate and CPU as evidence
     # only. Corruption, bad admissions or failed cross-version exchanges fail CI.
     local native_status=0
-    macos_network_memory before
+    transport_context before
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test h3_product -- bulk::installed:: bulk::efficiency::paused_readers \
       --ignored --test-threads=1 --nocapture |
       tee "$scratch/installed" || native_status=$?
-    macos_network_memory after
+    transport_context after
     (( native_status == 0 )) || return "$native_status"
     # Package profiles, stalled H2 streams, interrupted shared uploads and
     # both upgrade directions. Only the candidate runs the H2 sharing test.
@@ -127,7 +131,11 @@ test_baseline() {
       | group_by(.carrier)
       | map(.[0].carrier) == ["h2","h3"] and
         all(.[]; map(.candidate)==[false,true,true,false,true,false,false,true]
-                 and all(.[]; (.samples|length)==3))
+                 and all(.[]; (.samples|length)==3
+                   and all(.samples[].cpu_ms;
+                       (keys==["download","duplex","upload"]) and
+                       all(.[]; length==2 and all(.[];
+                         [.total,.user,.system] | all(.[]; type=="number" and .>=0))))))
     ' "$scratch/installed" >/dev/null
     # Package compatibility can pass even when a pressure trial loses replies.
     # Reuse the recorded trials. The fixed transfer sends UDP from one client.

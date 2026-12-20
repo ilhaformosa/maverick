@@ -15,6 +15,16 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Comparing short transfers
+
+[Local calibration](docs/LOCAL_VALIDATION.md#comparing-transfers-after-an-idle-period)
+separates first use, reuse, transfers after an upload and recovery after
+idle time. The [published package comparison](docs/SHORT_TRANSFERS.md)
+found additional work during the first 32 MiB upload with 1.8.0. The
+64 MiB download slowdown did not repeat consistently. The comparison
+tools record separate user and system CPU times on both native targets.
+These measurements leave the transport and its defaults unchanged.
+
 ## Maverick 1.8.0
 
 [Maverick 1.8.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.8.0)

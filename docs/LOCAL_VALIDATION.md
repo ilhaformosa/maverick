@@ -93,7 +93,8 @@ Choose one route (`h2`, `h2-rustls`, `h3`, `auto`) and workload.
 |---|---|
 | `bulk` | Three repeats of download, upload and duplex from 8 through 256 MiB. Includes the pool report and process CPU per GiB. |
 | `single` | 1 GiB in each direction, 4 GiB download and three source rates. The suffix is the source limit in Mbps, with 0 for uncapped. |
-| `file` | Three file downloads with sync and verified readback. `MAVERICK_FILE_MIB` selects 256 (default) or 1024. File reads and writes may overlap. |
+| `file` | Three file downloads with sync and verified readback. `MAVERICK_FILE_MIB` selects 1, 4, 8, 16, 32, 64, 128, 256 (default) or 1024. File reads and writes may overlap. |
+| `short` | First stream, reuse, a primed sequence and post-idle resumption for memory or file transfers in either direction. |
 | `paced` | Fixed H2 or H3 with 16 duplex streams, 4 short requests per second and recovery. Use a small number of blocks. Each has four samples of at least 30 seconds plus setup, idle and recovery. |
 
 The paced reference defaults to the original independent timers. Set
@@ -111,11 +112,17 @@ medians can produce a different number.
 Each block runs ABBA or BAAB with both orders represented in every two
 blocks. To measure noise alone use the same file twice. Take the median
 within each trial, the geometric mean of the two trials of each binary in
-one block, then the median of the block changes. Inspect the individual
-changes too. The repeat gap is the larger reading divided by the smaller
+one block, then the geometric mean of the paired block ratios
+(`paired_change_pct`). Each complete block has equal weight. The two-sided
+95% Student interval on log ratios (`paired_interval_95_pct`) needs at
+least four blocks. It assumes independent blocks and approximately normal
+log changes. Long-lived host drift can make this interval too narrow.
+The historical median (`median_change_pct`) and individual changes are
+also available. The repeat gap is the larger reading divided by the smaller
 one, minus one. The summary flags a median gap over 3% for throughput or
 5% for CPU. These are review hints, never thresholds to suppress failures.
-Check `change_within_repeat_gap` before attributing a small change to code.
+Check `paired_within_repeat_gap` before attributing a small change to code.
+`change_within_repeat_gap` applies to the historical median.
 Look for `block_drift` too. It compares the highest and lowest block
 centers of each executable against the same thresholds. The whole
 machine can slow down between blocks even with little variation inside
@@ -181,6 +188,108 @@ windows show both started and received volume. The generator cost
 excludes its child processes. File times include sync but exclude
 readback. The proxy CPU sample brackets the copy and its verification,
 so the two clocks have slightly different boundaries.
+
+### Comparing transfers after an idle period
+
+Use `short` for one direction at a time. It covers in-memory data and
+synced files between 4 KiB and 256 MiB. For example, run the same binary
+in both roles to measure variability before comparing two programs.
+
+```sh
+MAVERICK_SHORT_IDLE_MS=500 MAVERICK_SHORT_KIND=file-download \
+  MAVERICK_SHORT_KIB=65536 MAVERICK_COMPARE_SECONDS=900 \
+  ./scripts/compare-transport.sh "$baseline" "$baseline" h2 short 8
+```
+
+Select `download`, `upload`, `file-download` or `file-upload`. Set the
+size to a power of two in KiB. The defaults are `download` and `65536`.
+Each trial prepares the source and fixture, pauses before process startup,
+then uses this sequence on one CLI pair.
+
+| Phase | What to compare |
+|---|---|
+| `first` | First stream including connection setup. CLI startup is recorded separately in `launch_ms`. |
+| `reuse` | Another stream on the existing pair. An upload in the first phase may already have changed receive credit. |
+| `primed` | A 2 MiB upload followed by 3–32 measured transfers. This exercises the threshold on direct H2. A larger window is never guaranteed. |
+| `resume` | A stream after a pause of `MAVERICK_SHORT_IDLE_MS` (default 500, maximum 8,000). |
+
+For H3 and automatic selection, choose 0–500 ms for reuse or
+2,500–8,000 ms for a new outer connection in the same process. The H3
+client in this fixture retires after one second idle. The server allows
+two seconds. The driver checks that the old connection has drained
+before timing a reconnect. Keep the two cases separate using
+`reconnect_after_idle`. The H2 fixture allows ten seconds of idle time.
+
+The short test checks delivery, final connection count and drain. With
+reporting on, it verifies all admissions and H3 reuse too. Set
+`MAVERICK_SHORT_REPORT` and `MAVERICK_SHORT_UDP` independently to `true`
+or `false`. Both default to `true`. The latter controls whether to set
+`udp_policy: allow_reliable` explicitly in the fixture. All transfers in
+this test use TCP. Keep settings identical between the two roles.
+
+The per-transfer total is local setup plus data transfer.
+`first_including_launch_ms` adds the CLI pair startup in that trial.
+The raw records contain all individual times and process costs.
+File data
+includes destination sync. Source creation and readback are outside the
+transfer time. The source and destination can use the OS cache.
+`batch_cpu_ms` covers the complete phase including open and verification,
+in client, server, generator order. Prefer accumulated CPU for the
+primed phase. Short trials and the native package profiles also record
+`cpu_ms` with total, user and system time for each process. The native
+samples group these values by direction, client first and server second.
+The macOS driver uses `proc_pidinfo` as a test-only dependency to read
+the task counters. It queries `hw.tbfrequency` once, outside transfer
+timing. A separate test compares these readings with the rounded
+process listing. Linux uses
+process ticks. Manual comparisons and installed CI profiles record cgroup CPU limits,
+throttling and aggregate UDP errors on Linux when available. Other
+programs can contribute to these host counters.
+Short intervals can still be too brief to resolve.
+
+### What the gap changed in 1.8.0
+
+A local experiment held the published 1.8.0 binary constant. One
+64 MiB download followed a 64 KiB warmup on each fresh pair. Across
+eight balanced positions, the first download took 25.5, 26.6 and
+26.8 ms at requested gaps of 0, 25 and 100 ms between runs. It took
+51.1–53.8 ms at gaps between 250 and 2,000 ms. The second and third
+downloads stayed below 30 ms at the median. In a separate six-block
+comparison, two seconds of quiet gave 50.0 ms. Including the original
+host reference gave 50.0 ms with the file check and 51.3 ms without it.
+These are process-to-process observations. The gap excludes startup.
+
+A second driver kept the pair running. It opened the TCP stream before
+the pause and recorded progress every MiB. Each row compares 0 and
+500 ms of requested idle time using eight balanced blocks. Medians in
+the three right columns are in milliseconds.
+
+| 64 MiB operation | First 16 MiB | Last 16 MiB | Total |
+|---|---:|---:|---:|
+| Direct download | 7.08 → 10.49 | 3.17 → 8.52 | 19.59 → 40.29 |
+| H2 download | 8.23 → 30.39 | 7.44 → 7.50 | 29.77 → 60.78 |
+| H2 upload | 7.64 → 28.02 | 7.03 → 8.40 | 29.64 → 60.61 |
+| Rustls H2 download | 7.29 → 31.42 | 6.88 → 8.02 | 29.34 → 61.64 |
+| H3 download | 9.04 → 29.14 | 7.96 → 9.27 | 33.58 → 64.76 |
+
+All eight paired totals increased for each route. Pausing before the
+TCP stream was opened gave the same direction. Both timings excluded
+setup. A different receiver doing a per-byte check also slowed down
+after idle. Its heavier work changed the rates. The table uses the same
+block equality check as the ordinary generator. The two runs covered
+576 transfers each. Neither run observed paging, non-nominal thermal
+state or new system network allocation denials.
+
+At 500 ms the H2 proxies used 100.11 ms of aggregate CPU for the
+transfer, up from 57.64. The approximate retired instruction count
+rose from 586 to 599 million. This time included both user and kernel
+work. The experiment cannot identify a particular CPU core or power
+state. Keep cold and warm measurements separate. Do not send artificial
+traffic to keep a connection hot.
+
+See the [short transfer comparison](SHORT_TRANSFERS.md) for two
+published programs and the endpoint and receive-credit controls.
+
 
 ### Scheduled short requests
 

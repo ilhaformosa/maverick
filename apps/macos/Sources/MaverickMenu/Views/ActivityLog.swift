@@ -7,17 +7,6 @@ struct HistoryItem: Identifiable {
     let warning: Bool
     var id: UInt64 { event.sequence }
 
-    var ago: String { Self.elapsed(event) }
-
-    static func elapsed(_ event: Event) -> String {
-        switch event.ageMs {
-        case 0..<1000: "under 1s"
-        case 1000..<60_000: "\(event.ageMs / 1000)s"
-        case 60_000..<3_600_000: "\(event.ageMs / 60_000)m"
-        default: "\(event.ageMs / 3_600_000)h"
-        }
-    }
-
     static func recent(_ report: Report) -> [HistoryItem] {
         var items: [HistoryItem] = []
         func add(_ event: Event?, _ title: String, _ detail: String, warning: Bool = false) {
@@ -26,6 +15,13 @@ struct HistoryItem: Identifiable {
             }
         }
         let a = report.activity
+        add(a.localAccepted, "Local connection", "A SOCKS5 or HTTP listener accepted a connection.")
+        add(
+            a.localFailed, report.local.lastFailure?.title ?? "Local request failed",
+            report.local.lastFailure?.help ?? "Check the proxy type and port.", warning: true)
+        add(
+            a.dnsReply, "DNS relay reply",
+            "The local socket accepted a response. Application DNS remains unverified.")
         add(a.tcpRequested, "TCP request", "A local app requested a connection.")
         add(a.tcpAdmitted, "TCP accepted", report.tcp.lastAdmittedCarrier?.title ?? "Carrier unknown")
         add(
@@ -57,16 +53,29 @@ struct ActivityLog: View {
                 HStack {
                     Text(client.phase == .running ? "This session" : "Last session").font(.headline)
                     Spacer()
-                    Text("Updated \(sample, format:.dateTime.month().day().hour().minute().second())")
-                        .foregroundStyle(.secondary).monospacedDigit()
+                    if client.phase == .running {
+                        Button {
+                            client.refresh()
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .help("Read status from the local core (⌘ R)")
+                    }
                 }
+                TimelineView(.periodic(from: .now, by: 8)) { _ in
+                    DetailRow(
+                        "Last status read",
+                        value: (client.latest?.time ?? sample).formatted(date: .abbreviated, time: .standard))
+                }
+                DetailRow("Latest first reply", value: time(report.latestReply, at: sample))
+                DetailRow("Last failure", value: time(items.first(where: \.warning)?.event, at: sample))
                 if client.phase == .stopped && !client.finalSample {
                     Label(
                         "The session ended before final totals were available.",
                         systemImage: "exclamationmark.triangle")
                 }
                 Text(
-                    "Latest event of each kind, ordered by occurrence. Ages refer to the displayed update. Replies may belong to different requests."
+                    "Latest event of each kind, newest first. Reply times mark the first response on each flow. Concurrent replies and failures can belong to different requests."
                 )
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -85,13 +94,42 @@ struct ActivityLog: View {
                             Text(item.detail).font(.callout).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(item.ago).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                        Text(item.event.date(at: sample).formatted(date: .omitted, time: .standard)).font(
+                            .callout
+                        ).monospacedDigit().foregroundStyle(.secondary)
                     }.accessibilityElement(children: .combine)
                 }
             }.accessibilityElement(children: .contain)
             Divider()
             VStack(alignment: .leading, spacing: 7) {
+                Text("Local requests").font(.headline)
+                DetailRow("SOCKS5 connections", value: String(report.local.socksAccepted))
+                DetailRow("HTTP connections", value: String(report.local.httpAccepted))
+                DetailRow(
+                    "Invalid SOCKS5 / HTTP", value: "\(report.local.socksInvalid) / \(report.local.httpInvalid)"
+                )
+                DetailRow("Handshake timeouts", value: String(report.local.handshakeTimeouts))
+                DetailRow("Capacity refusals", value: String(report.local.capacity))
+                DetailRow("Invalid UDP datagrams", value: String(report.local.udpInvalid))
+                DetailRow(
+                    "UDP receive / send errors",
+                    value: "\(report.local.udpReceiveErrors) / \(report.local.udpSendErrors)")
+                if report.configured.localDnsRelay {
+                    DetailRow(
+                        "DNS requests / replies / failures",
+                        value:
+                            "\(report.local.dnsRequests) / \(report.local.dnsReplies) / \(report.local.dnsFailures)"
+                    )
+                }
+                Divider()
                 Text("Transport details").font(.headline)
+                DetailRow("TCP requests", value: String(report.tcp.requests))
+                DetailRow("Active TCP relays", value: String(report.tcp.activeRelays))
+                DetailRow(
+                    "Last TCP / UDP route",
+                    value:
+                        "\(report.tcp.lastAdmittedCarrier?.title ?? "None") / \(report.udp.lastRoute ?? "None")"
+                )
                 DetailRow("TCP with a reply", value: String(report.tcp.flowsWithReply))
                 DetailRow("TCP open failures", value: String(report.tcp.openFailures))
                 DetailRow("UDP replies from targets", value: String(report.udp.targetReplies))
@@ -125,5 +163,9 @@ struct ActivityLog: View {
                     "Start the proxy, then send a request through it from an app. Maverick does not test external destinations by itself."
                 ))
         }
+    }
+
+    private func time(_ event: Event?, at sample: Date) -> String {
+        event?.date(at: sample).formatted(date: .abbreviated, time: .standard) ?? "No record"
     }
 }

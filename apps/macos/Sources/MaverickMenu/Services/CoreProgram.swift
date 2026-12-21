@@ -65,34 +65,65 @@ struct CoreProgram: Sendable {
         return record
     }
 
-    func practice() async throws {
-        let record = try await doctor([], in: FileManager.default.temporaryDirectory)
-        try record.validate(version, kind: "loopback")
+    func practiceResult() async throws -> CheckResult {
+        try await doctor([], in: FileManager.default.temporaryDirectory)
     }
 
-    func preview(_ file: URL, stage: URL? = nil) async throws -> Preview {
-        var options = ["--private-preview", "-c", file.lastPathComponent]
+    func practice() async throws {
+        try validatePractice(await practiceResult())
+    }
+
+    func validatePractice(_ record: CheckResult) throws {
+        try record.validate(version, kind: "loopback")
+        guard let checks = record.paths, PathResult.complete(checks) else { throw LocalIssue.incompatible }
+    }
+
+    func preview(_ file: URL, stage: URL? = nil, previous: URL? = nil, ports: Ports? = nil) async throws
+        -> Preview
+    {
+        var options = ["--private-preview", "-c", "./" + file.lastPathComponent]
         if let stage { options += ["--stage", stage.path] }
+        if let previous { options += ["--compare-with", previous.path] }
+        if let ports {
+            options += ["--socks-port", String(ports.socks)]
+            if let port = ports.http { options += ["--http-port", String(port)] }
+            if let port = ports.dns { options += ["--dns-port", String(port)] }
+        }
         let record = try await doctor(options, in: file.deletingLastPathComponent())
+        if previous != nil && record.ok && record.private?.changes == nil { throw LocalIssue.incompatible }
         return try Preview(record, version: version, staged: stage != nil)
+    }
+
+    func linkRequirements(_ data: Data) async throws -> LinkRequirements {
+        try await portable(data, options: [], destination: nil)
     }
 
     func importLink(_ data: Data, credential: URL, issuer: URL?, origin: URL?, to destination: URL) async throws
     {
+        var paths = ["--credential-file", credential.path, "--output", destination.lastPathComponent]
+        if let issuer { paths += ["--ca-cert", issuer.path] }
+        if let origin { paths += ["--origin-ca", origin.path] }
+        _ = try await portable(data, options: paths, destination: destination)
+    }
+
+    private func portable(_ data: Data, options: [String], destination: URL?) async throws -> LinkRequirements {
         guard data.count <= 16 * 1024 + 2,
             let link = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
             link.hasPrefix("maverick://profile/v2?")
         else { throw LocalIssue.link }
-        var options = [
-            "config-uri", "import", "--uri", "-", "--credential-file", credential.path,
-            "--output", destination.lastPathComponent,
-        ]
-        if let issuer { options += ["--ca-cert", issuer.path] }
-        if let origin { options += ["--origin-ca", origin.path] }
-        let (success, _) = try await command(
-            options, directory: destination.deletingLastPathComponent(),
+        let (success, response) = try await command(
+            ["config-uri", "import", "--uri", "-", "--json"] + options,
+            directory: destination?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory,
             input: Data(link.utf8))
-        guard success else { throw LocalIssue.portable }
+        guard let result = try? JSONDecoder.maverick.decode(PortableResult.self, from: response),
+            result.interface == 1, result.version == version, result.remote == "unverified",
+            result.ok == success
+        else { throw LocalIssue.incompatible }
+        guard success else { throw LocalIssue(rawValue: result.reason ?? "") ?? .portable }
+        guard result.written == (destination != nil), result.paired == result.written,
+            let outer = result.outerCa, let origin = result.originCa
+        else { throw LocalIssue.incompatible }
+        return LinkRequirements(outer: outer, origin: origin)
     }
 }
 

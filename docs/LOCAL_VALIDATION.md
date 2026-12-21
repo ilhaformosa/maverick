@@ -51,6 +51,71 @@ endurance tests ran during some of the short measurements.
 | Which measurements cover lasting use? | [Continuous load, idle periods and resource release](#endurance-and-release-of-resources) |
 | What is verified for delivery? | [Package and workflow checks](#package-and-workflow-checks) and [starter compatibility](#starter-compatibility) |
 
+## Desktop recovery and credential experiment
+
+The [Mac application](../apps/macos/README.md) checks the delivered CLI
+separately from Swift model and user-interface work. The native tests
+cover a 1.0 index, a failed save and retry, bad or missing indexes, a
+move interrupted before registration, review of unlisted copies, archive,
+explicit restoration, application exit and loss of the child process.
+One test supplies a synthetic first reply and two later startup failures
+to separate selection from recorded use. Never count that fixture as a
+live network exchange.
+
+In a separate development run, the window rejected an invalid credential,
+imported a private YAML with a relative CA and started an automatic client.
+An independent loopback app received real SOCKS5 TCP, HTTP CONNECT and
+UDP replies. Activity showed H3 and native UDP. A failed destination and
+an invalid local request remained distinguishable. Closing the window
+kept forwarding active. Opening the app again preserved the listeners.
+Practice, the application guide and the shared Proxy menu were exercised
+in the window. A second revision kept a chosen port and received fresh
+replies. The QR preview requested its specific CA before credential
+validation. Cancel kept the existing selection. Both copies had reply
+times and seven used TCP listener addresses were reusable after exit.
+
+An isolated installation of the 1.1.0 development package opened a
+three-profile 1.0.0 library stopped. It remembered the original selection,
+allowed a different selection and archived and restored a third profile.
+The original 1.0.0 app read the updated index in a rollback copy. A separate
+damaged copy kept its warning even after all 19 practice steps passed.
+Explicit repair retained the damaged bytes, recovered the three entries
+from backup, selected none and left Start unavailable. All three client
+files remained byte-identical in all three installations. A further
+regression test caught a port-only change on a portable profile treating
+the installed source as disposable. The test checks preservation on
+both cancel and save.
+
+A 30-second sample of a visible idle development window used 0.17 CPU
+seconds in the GUI and 0.04 in the proxy. Resident sizes changed by 16
+and 0 KiB respectively. This short local sample cannot establish long-term
+energy or memory behavior. Menus share content, but an actual click on
+the system status item, VoiceOver speech, hardware sleep and independent
+usability remain unverified.
+
+### Private credential handoff
+
+The app still keeps owner-only plaintext. Two isolated test cases cover
+a possible future change. An in-memory store uses opaque revision
+references and simulates a failed write, an interrupted metadata update,
+read denial, recovery through the previous reference and explicit removal
+of a separate candidate. A test hands a small generated client to the real
+core through a private single-use FIFO (a named pipe). The separate
+standard-input control lease stays open after removing the pipe. No
+second regular configuration file is required for this handoff.
+This experiment keeps the original generated input. It does not implement
+a production store or establish safe operation for arbitrary profile sizes.
+
+For a future Keychain integration, keep public certificates and
+non-secret settings in the revision and store independent references for
+both credential slots. Read each new item back before publishing the
+index. Denial or a missing item must stop startup without silently
+selecting another identity. Preserve the old library and reconcile
+uncommitted entries explicitly. Test the chosen app identity across
+builds, upgrades, denial, restore and removal with dedicated test items
+before any real migration. The current trial used no Keychain items or
+developer identity.
+
 ## Local trust and listener checks
 
 Use the full CLI's `h3_product` test with the `trust::` filter. It creates

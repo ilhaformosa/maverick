@@ -1,94 +1,135 @@
 # Maverick for Mac
 
-Maverick Menu 1.0.0 is an experimental reference client for Apple Silicon
-and macOS 14 or later. It starts a private copy of the full command-line
-client. Only applications you point at its local proxy can use it. There
-is no VPN, system proxy, DNS setting change, sign-in or remote health check.
+Maverick Menu 1.1.0 is a local, experimental client for Apple Silicon
+and macOS 14 or later. Start a proxy for applications you choose. The
+app leaves system proxy, VPN and DNS settings alone. It starts stopped
+and makes no background requests to your server.
 
-This is a local build. The six Stable downloads cover the two CLI packages,
-their checksums and bills of materials. They do not contain a signed and
-notarized desktop product. Leave system security protections enabled.
+Use a trusted local build. The six Stable downloads cover the two CLI
+packages, checksums and software inventories. They do not include a
+notarized desktop app. Leave system security protections on.
 
 ## First use
 
-1. Open **Maverick**. Choose **Run Local Check** to try a temporary server
-   on this Mac. A pass exercises TCP and UDP and rejects a bad login on
-   each route. The check closes its services. It cannot verify your server.
-2. Choose **Import Profile** (Command-I). Use files from a trusted operator.
-   For a client YAML file, keep its matching public certificates in their
-   original relative locations. Keep the file private to your user.
-3. For a portable v2 handoff, choose **Portable Link or QR**, then supply
-   a link file, a Maverick text QR, one clear QR image or a pasted link.
-   Choose the separate matching credential file from that export. Add the
-   public CA files if required. A CA file holds public certificates.
-   Never import a private server key. QR detection runs locally. Legacy v1
-   links use the [CLI procedure](../../CONFIG.md#portable-client-handoff).
-4. Choose **Review**. Compare the displayed address, certificate name and
-   trust method with the operator's instructions. Check any intermediary.
-   These details are private. Cancel if unsure. Name the profile and use
-   **Save Profile**. The app checks the configuration offline.
-5. Choose **Start Proxy** (Command-Return). Copy the SOCKS5 address into
-   the app you want to use. If it asks for separate values, enter the host
-   and port displayed by Maverick. Use HTTP CONNECT only if it is shown.
-   No ordinary step requires editing YAML or entering a shell command.
-6. Send a request from the chosen app. Look for the reply there. In
-   **Overview**, compare TCP connections with a reply and UDP replies
-   from targets. **Listening** confirms local startup only. The first
-   successful open is indirect evidence of admission through the proxy.
-   Receiving data is separate evidence. The totals combine applications.
+1. Choose **Run Local Check** (Command-K). The temporary services on
+   this Mac use fresh credentials. Expand the window or scroll to see
+   the results. A full check covers 19 steps, including a refused login,
+   TCP and UDP replies, HTTP CONNECT and port release. The local DNS
+   relay is available with H2 only. This exercise leaves your own
+   profile untouched.
+2. Choose **Import Profile** (Command-I). Use one of these handoffs
+   from a trusted operator.
+   * **Client File** takes an owner-only client YAML file. Keep public
+     certificates in the relative locations supplied with it.
+   * **Portable Link or QR** takes a link file, one QR image, a Maverick
+     text QR or a pasted v2 link. The app decodes it locally and shows
+     which public CA files are required. Choose the credential from
+     that exact export. Never supply a server private key. For v1 links
+     use the [CLI](../../CONFIG.md#portable-client-handoff).
+3. Choose **Review**. Confirm the endpoint, certificate name, trusted
+   issuers, pin requirements and any intermediary with the operator.
+   [Trust sources differ by route](../../CONFIG.md#which-issuers-are-trusted).
+   A custom CA on browser H2 adds trust. On H3 and rustls H2 it supplies
+   the only roots. A pin is an additional requirement. Cancel if unsure.
+4. Give the copy a recognizable name. Choose **Save Profile** and then
+   **Start Proxy** (Command-Return). Listening confirms local startup.
+5. Open **Use in an App** (Command-U). Record the other app's original
+   settings before changing them. Copy the host and port separately
+   or copy the whole address. Select SOCKS5 without a local login,
+   or HTTP CONNECT when offered. An app with no independent proxy
+   setting cannot be configured this way.
+6. Send a request in that app. Check for a response there and compare
+   **Overview** and **Activity** here. Stop the proxy with Command-Return.
+   Restore your other app's settings when finished or it can lose access.
 
-For DNS, ask the chosen app to send names through SOCKS5. Requests resolved
-before they reach Maverick can take a different path. A local DNS relay
-address only means a listener is available. Maverick cannot verify a
-specific app's DNS use. The server can see targets and plaintext. Use
-end-to-end encryption such as HTTPS.
+A browser with manual proxy settings can usually take a separate SOCKS5
+host and port. Ask it to forward names through SOCKS5 where supported.
+For a command-line HTTP client, look for SOCKS5 with remote resolution,
+sometimes called SOCKS5h. Name lookups made before reaching Maverick can
+bypass it. A DNS relay reply cannot establish an individual app's policy.
+The server can see destinations and plaintext. Use HTTPS.
 
-## Everyday use and recovery
+## Read a session
 
-* **Activity** shows the latest event of each kind, most recent first,
-  with ages relative to the sample. A first reply applies to a flow.
-  It cannot prove that a newer open succeeded. Silence after a UDP send
-  has no single explanation. Some H3 totals require a finished connection.
-  Check the observed routes separately from the configured preference.
-* If a local port is busy, stop the conflicting client or choose **Use Free
-  Ports Once**. Enter the new addresses in your app. The next start uses
-  the original ports. Maverick never changes other applications for you.
-* Stop before switching profiles. Import a new revision under a separate
-  name. The app rejects duplicate names and flags a matching private copy.
-  Select the old entry or use **Restore Previous** if the update fails.
-  **Deselect Profile** keeps the files. Nothing here revokes credentials.
-* Closing the window leaves the menu and an active proxy running. Use
-  **Show Maverick** in the menu bar to return. **Stop Proxy** closes the
-  proxy. **Quit Maverick** (Command-Q) also exits the menu app. Reopening
-  remembers the selection and starts stopped. If a chosen app still points
-  to a stopped proxy, that app may be unable to connect.
-* Run the local check again with Command-K while stopped. A configuration
-  check, a port conflict, an unreachable server, and a target failure
-  require different actions. Check the on-screen guidance first.
+| What you see | What to do |
+|---|---|
+| Waiting for an app | Check the app's own proxy type, host and port. |
+| Invalid request or handshake timeout | Match SOCKS5 and HTTP to their respective ports. Use CONNECT for HTTP tunnels. |
+| Local limit reached | Close unused sessions before retrying. |
+| Accepted with no newer reply | Verify the result in the app. UDP silence has several possible causes. |
+| Some requests failed | Look at the last failure category in Activity. One destination can fail while others still work. |
+| No recent events | No new matching event for 90 seconds. A long transfer can continue after its first response. |
+| Status unavailable | Refresh (Command-R). A stalled or lost core closes the client. Check the profile before restarting. |
+
+Activity separates the latest status read, first reply and failure.
+TCP and UDP are independent. First replies from simultaneous flows cannot
+be paired with particular requests. A local UDP send means that a socket
+accepted bytes. Some H3 counters only include finished connections.
+The app combines traffic across all applications.
+
+Use the menu bar or the **Proxy** menu for daily controls. Closing the
+window keeps the menu and active proxy running. Choose **Show Maverick**
+or open the app again to return. **Quit Maverick** (Command-Q) stops the
+child too. Reopening after quit restores the selection and starts stopped.
+
+## Update or recover a profile
+
+* **Busy port.** Choose **Use Free Ports Once** for this start only.
+  A session reminder stays visible. To keep a new port, stop and choose
+  **Profile → Change Ports**. Use 0 for automatic assignment. Save a new
+  revision. Update your other app after an address change.
+* **New handoff.** Stop and choose **Profile → Import Update**. Compare
+  the earlier and proposed settings. Verify any change to trust, pins,
+  credentials or intermediary protection independently before confirming.
+  A separate revision keeps the old files. The **Profile** tab lists
+  earlier revisions.
+* **Failed update.** In **Manage Profiles** (Command-L), look for the
+  most recent actual reply, including across failed starts. **Previously
+  selected** shows your last choice even if it failed. A selection or
+  listener alone never qualifies as a reply. Confirm the older revision remains
+  authorized. Recheck and select it, start it and look for a new reply.
+  Never activate an exposed or revoked credential.
+* **Organize.** Use the menu beside a name to rename, move, bookmark or
+  archive an entry. Archiving removes it from the sidebar and deselects
+  it if necessary. Unarchiving leaves the current selection alone.
+  None of these operations deletes credentials or revokes server access.
+* **Missing or damaged index.** Keep a private copy of the whole folder.
+  Choose **Review Library**. Restore an available index backup or start an
+  empty list. Repair retains the damaged index and starts with no selection.
+  Review each unlisted installation or interrupted preview offline before
+  registering it. If a preview is incomplete, import the original handoff.
+  Check folder access and disk space before retrying failed saves.
 
 ## Private files and diagnostics
 
-The app stores each imported copy under **Application Support → Maverick Menu**.
-The private folder contains owner-only plaintext client credentials and
-any public certificates. Protect the account and its backups. Use
-**Options → Show Profiles in Finder** to locate the library. Do not share it.
-An interrupted save can leave an unselected private directory. Keep the
-original handoff and any previous working copy. This version never
-automatically prunes installed credentials.
+The private library is in **Application Support → Maverick Menu**.
+Use **Options → Show Profiles in Finder** to locate it. Each revision
+contains owner-only plaintext credentials in its client configuration and
+any public certificates. The index and its backup contain names, revision
+relationships, local ports and recent times. Protect the account, original
+files and backups. No automatic pruning or Keychain migration runs.
 
-**Export Summary** (Shift-Command-E) writes a new owner-only JSON file at
-a location you choose. It records the core version, allowed policy, counters,
-relative times and error categories. `final_sample` means a shutdown summary
-arrived. An earlier observation can lack final totals. Review the file before
-sharing. It excludes profile names, addresses, paths, certificate names,
-secrets and raw logs. No diagnostic upload runs in the background.
-Shift-Command-C copies the active SOCKS address only.
+**Export Summary** (Shift-Command-E) creates an owner-only JSON file.
+Review it before sharing. It contains policy categories, counters and
+relative event ages. A missing final sample can leave incomplete totals.
+Names, addresses, certificate names, paths, credentials and raw logs
+stay outside the summary. No report is uploaded automatically.
+
+## Install and upgrade a local build
+
+Keep the old application, zip and original private handoffs. Stop the proxy,
+quit the app and copy the entire private library to a protected backup.
+Verify the local package and unpack it in a new folder. Open the new app
+without running the old copy alongside it. Check the remembered selection,
+run the local check and review the profile. Confirm a fresh reply before
+retiring the old version. To roll back, quit, keep the newer folder and
+restore a matching app and library copy. Older apps cannot preserve newer
+history and archive flags when they rewrite the index.
 
 ## Build from a trusted source checkout
 
-For local development use the project's pinned Rust toolchain, the
-[CLI prerequisites](../../docs/QUICKSTART.md), Swift 6 and the macOS SDK.
-Run these commands from the repository root on Apple Silicon.
+Use the pinned Rust toolchain, [CLI prerequisites](../../docs/QUICKSTART.md),
+Swift 6 and the macOS SDK. From the repository root on Apple Silicon run
 
 ```sh
 ./script/build_and_run.sh
@@ -96,39 +137,27 @@ Run these commands from the repository root on Apple Silicon.
 ./script/build_and_run.sh --package
 ```
 
-The first command builds a development app with separate profiles below
-`target/macos`. Use `--build` to skip launch or `--verify` to confirm launch.
-The package command creates `dist/Maverick.app` and `dist/Maverick-Mac-1.0.0.zip`.
-Use a new absolute `MAVERICK_MAC_OUTPUT` directory if either file exists.
-The local signature uses no developer identity. No certificate enrollment,
-notarization, automatic update service or public app upload is performed.
+Development uses a separate profile folder under `target/macos`. Use
+`--build` to skip launch or `--verify` to confirm launch. Packaging creates
+`dist/Maverick-Mac-1.1.0/Maverick.app` and its zip. For another build use a
+fresh absolute `MAVERICK_MAC_OUTPUT` directory. The signature is ad hoc.
+No developer identity, remote service, enrollment or upload is required.
 
-By default the build compiles the CLI from the checkout. Set
-`MAVERICK_MAC_ARCHIVE` to an absolute path to the matching full Stable
-Mac archive to use a published core. This requires the matching source tag,
-a trusted checkout containing the published manifest, and all three Mac
-files in one directory. The build checks them before extraction. See
-[download verification](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
-The wrapper and the core have independent version numbers.
+Set `MAVERICK_MAC_ARCHIVE` to a verified full Mac CLI archive from the matching
+source tag to bundle a published core. Keep the corresponding checksum
+and SBOM beside it. [Verify the download](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
+The original 1.9.0 archive predates private revision review. A source build
+uses the CLI in that checkout. The app and core versions are independent.
 
-## Design and limits
+## Integration and limits
 
-The native SwiftUI window and menu share one model and at most one running
-proxy child. The [private pipe](../../CONFIG.md#read-status-from-a-child-process)
-reports real bound addresses and typed status. EOF releases the child even
-if the parent disappears. App startup creates no control listener.
-The window does not parse ordinary log lines. Core versions and interface
-versions must match. Short-lived helpers check profiles and run practice
-without passing link text on the command line.
+One model owns the SwiftUI window, menus and at most one active proxy
+child. A [private pipe](../../CONFIG.md#read-status-from-a-child-process)
+carries typed observations. Closing it stops the child. No control socket
+or privileged helper is installed. A terminal's trust environment and
+the app's minimal child environment can differ.
 
-This design reuses the tested CLI and avoids a new Swift-to-Rust binary
-interface. Its costs include one extra process, private files and a small
-status exchange while running. It has no packet capture or system helper.
-Revisit a direct library integration if measured overhead or failures of
-this boundary justify maintaining a second integration path.
-
-Native tests use a temporary library, generated identities, loopback
-listeners and a private test pasteboard. They cover restoration, failure
-messages, actual port reuse, typed reports and child termination. They do
-not establish field connectivity, sleep or network-change behavior,
-independent usability, public distribution readiness or third-party demand.
+The test-only [credential experiment](../../docs/LOCAL_VALIDATION.md#desktop-recovery-and-credential-experiment)
+uses synthetic data. The local signature does not establish stable cross-build
+Keychain access. Independent usability, sleep or roaming, real networks
+and public desktop distribution remain unverified.

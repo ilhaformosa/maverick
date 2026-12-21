@@ -6,7 +6,7 @@ import XCTest
 
 @testable import MaverickMenu
 
-private final class LocalFixture {
+final class LocalFixture {
     let folder: URL
     let core: CoreProgram
     let library: ProfileLibrary
@@ -120,9 +120,31 @@ final class ClientTests: XCTestCase {
                 .link(data, credential: fixture.folder.appending(path: "credential"), issuer: nil, origin: nil))
             XCTFail("Mixed link and credential accepted")
         } catch {
-            XCTAssertEqual(error as? LocalIssue, .portable)
+            XCTAssertEqual(error as? LocalIssue, .pair)
         }
         XCTAssertTrue(try fixture.library.load().profiles.isEmpty)
+    }
+
+    func testPortablePortChangesNeverConsumeTheInstalledClient() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let initial = try await library.prepare(fixture.portable())
+        let catalog = try library.save(initial, name: "First", in: Catalog())
+        let original = try XCTUnwrap(catalog.selected)
+        let file = library.client(for: original)
+        let before = try Data(contentsOf: file)
+        for save in [false, true] {
+            let revision = try await library.prepare(
+                .ports(original, Ports(socks: 0, http: nil, dns: nil)), updating: original)
+            XCTAssertEqual(revision.source, .portable)
+            if save {
+                let next = try library.save(revision, name: "Second", in: catalog)
+                XCTAssertEqual(next.previousID, original.id)
+            } else {
+                library.discard(revision)
+            }
+            XCTAssertTrue(try Data(contentsOf: file) == before)
+        }
     }
 
     func testPracticeAndImportRestoration() async throws {
@@ -187,7 +209,7 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(model.candidate?.duplicateName, "Separate copy")
         model.endImport()
         let files = try FileManager.default.contentsOfDirectory(atPath: fixture.library.root.path)
-        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(files.count, 3)
         XCTAssertEqual(model.catalog.selected?.name, "Separate copy")
     }
 
@@ -248,6 +270,12 @@ final class ClientTests: XCTestCase {
             XCTAssertEqual(testBoard.string(forType: .string), http)
             model.copyAddress("unrelated", to: testBoard)
             XCTAssertEqual(testBoard.string(forType: .string), http)
+            XCTAssertTrue(model.copyAddress(http, part: .host, to: testBoard))
+            XCTAssertEqual(testBoard.string(forType: .string), "127.0.0.1")
+            XCTAssertTrue(model.copyAddress(http, part: .port, to: testBoard))
+            XCTAssertEqual(testBoard.string(forType: .string), String(http.split(separator: ":").last ?? ""))
+            XCTAssertEqual(AddressPart.host.value(in: "[::1]:9"), "::1")
+            XCTAssertFalse(model.copyAddress("unrelated", part: .port, to: testBoard))
             let ports = try [listeners.socks, http].map {
                 try XCTUnwrap(UInt16($0.split(separator: ":").last ?? ""))
             }
@@ -332,4 +360,246 @@ final class ClientTests: XCTestCase {
             await session.stop()
         }
     #endif
+}
+
+extension ClientTests {
+    func testMissingAndDamagedIndexNeedExplicitRecovery() async throws {
+        let f = try LocalFixture()
+        let library = f.library
+        let first = try await library.prepare(.yaml(f.yaml))
+        let saved = try library.save(first, name: "Original", in: Catalog())
+        let profile = try XCTUnwrap(saved.selected)
+        let bytes = try Data(contentsOf: library.client(for: profile))
+        let index = library.root.appending(path: "profiles.json")
+        let backup = library.root.appending(path: "profiles.backup.json")
+        let validBackup = try Data(contentsOf: backup)
+        try Data("interrupted".utf8).write(to: index)
+        let model = ClientModel(library: library)
+        XCTAssertFalse(model.canManage)
+        model.practice()
+        try await until { !model.busy }
+        XCTAssertNotNil(model.notice)
+        XCTAssertEqual(model.practiceChecks.count, 19)
+        XCTAssertEqual(model.libraryWarning, .library)
+        XCTAssertFalse(model.canManage)
+        XCTAssertEqual(try Data(contentsOf: backup), validBackup)
+        model.repair(fromBackup: true)
+        XCTAssertTrue(model.canManage)
+        XCTAssertNil(model.catalog.selected)
+        XCTAssertEqual(model.catalog.profiles, saved.profiles)
+        XCTAssertTrue(model.recovery.isEmpty)
+        let names = try FileManager.default.contentsOfDirectory(atPath: library.root.path)
+        XCTAssertTrue(names.contains { $0.hasPrefix("profiles.damaged-") })
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.removeItem(at: backup)
+        let missing = ClientModel(library: library)
+        XCTAssertFalse(missing.libraryReady)
+        XCTAssertEqual(missing.recovery.map(\.id), [profile.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: index.path))
+        missing.repair(fromBackup: false)
+        let orphan = try XCTUnwrap(missing.recovery.first)
+        missing.inspect(orphan)
+        try await until { !missing.busy }
+        XCTAssertNotNil(missing.recoveryPreview)
+        XCTAssertTrue(try library.load().profiles.isEmpty)
+        missing.register(name: "Recovered")
+        XCTAssertNil(missing.catalog.selected)
+        XCTAssertEqual(missing.catalog.profiles.first?.id, profile.id)
+        XCTAssertTrue(missing.recovery.isEmpty)
+        XCTAssertTrue(try Data(contentsOf: library.client(for: profile)) == bytes)
+    }
+
+    func testSaveCanRetryAndAbandonedPreviewCanBeReviewed() async throws {
+        let f = try LocalFixture()
+        let library = f.library
+        let draft = try await library.prepare(.yaml(f.yaml))
+        let index = library.root.appending(path: "profiles.json")
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try library.save(draft, name: "Test", in: Catalog()))
+        try FileManager.default.removeItem(at: index)
+        let entries = try library.discover(in: Catalog())
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertTrue(try XCTUnwrap(entries.first).unfinished)
+        let saved = try library.save(draft, name: "Test", in: Catalog())
+        XCTAssertEqual(saved.selected?.name, "Test")
+        _ = try await library.prepare(.yaml(f.yaml))
+        let relaunch = ClientModel(library: library)
+        XCTAssertEqual(relaunch.recovery.count, 1)
+        let pending = try XCTUnwrap(relaunch.recovery.first)
+        XCTAssertTrue(pending.unfinished)
+        relaunch.inspect(pending)
+        try await until { !relaunch.busy }
+        relaunch.cancelRecovery()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pending.file.path))
+        relaunch.inspect(pending)
+        try await until { !relaunch.busy }
+        relaunch.register(name: "Unfinished")
+        XCTAssertEqual(relaunch.catalog.profiles.count, 2)
+        XCTAssertEqual(relaunch.catalog.selectedID, saved.selectedID)
+        XCTAssertTrue(relaunch.recovery.isEmpty)
+        XCTAssertEqual(try library.load(), relaunch.catalog)
+    }
+
+    func testLastReplyOutlivesUnsuccessfulRevisionsAndArchiving() async throws {
+        let f = try LocalFixture()
+        let model = ClientModel(library: f.library)
+        model.prepare(.yaml(f.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Home"))
+        let original = try XCTUnwrap(model.catalog.selected)
+        let source = f.library.client(for: original)
+        let bytes = try Data(contentsOf: source)
+        model.start()
+        try await until { model.phase == .running || model.issue != nil }
+        let report = try XCTUnwrap(model.report)
+        XCTAssertNil(model.catalog.lastSuccessful)
+        XCTAssertNotNil(model.catalog.selected?.lastStarted)
+        // Supply a controlled observation, independent of any external peer.
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let raw = try encoder.encode(report)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        fields["activity"] = ["tcp_first_reply": ["sequence": 3, "age_ms": 1000]]
+        let reply = try JSONDecoder.maverick.decode(
+            Report.self, from: JSONSerialization.data(withJSONObject: fields))
+        let sample = Date.now
+        func state(_ observation: Report, age: TimeInterval, delay: TimeInterval = 0) -> SessionSummary {
+            let now = sample.addingTimeInterval(age)
+            return SessionSummary(
+                report: observation, sample: sample, read: now.addingTimeInterval(-delay), now: now)
+        }
+        XCTAssertEqual(state(reply, age: 12).tcp.text, "Reply observed 13s ago")
+        XCTAssertEqual(state(reply, age: 90).tcp.text, "No recent events")
+        XCTAssertEqual(state(reply, age: 20, delay: 8).tcp.text, "Status unavailable")
+        XCTAssertFalse(state(reply, age: 90).stale, "Idle data with fresh reads is not a core failure")
+        fields["activity"] = [
+            "tcp_first_reply": ["sequence": 1, "age_ms": 1000],
+            "tcp_failed": ["sequence": 2, "age_ms": 100],
+            "udp_first_reply": ["sequence": 3, "age_ms": 20],
+        ]
+        let mixed = try JSONDecoder.maverick.decode(
+            Report.self, from: JSONSerialization.data(withJSONObject: fields))
+        let snapshot = state(mixed, age: 10)
+        XCTAssertTrue(snapshot.tcp.warning)
+        XCTAssertFalse(snapshot.udp.warning)
+        XCTAssertEqual(snapshot.latestFailure?.sequence, 2)
+        XCTAssertFalse(state(mixed, age: 150).tcp.warning)
+        model.rememberReply(reply, final: false)
+        await stop(model)
+        XCTAssertEqual(model.catalog.lastSuccessful?.id, original.id)
+        for number in 2...3 {
+            let old = try XCTUnwrap(model.catalog.selected)
+            model.beginImport(updating: old, ports: true)
+            let port = try freePort()
+            model.prepare(.ports(old, Ports(socks: port, http: 0, dns: nil)))
+            try await until { !model.busy }
+            let staged = try XCTUnwrap(model.candidate)
+            XCTAssertEqual(staged.preview.identity.changes, [.listeners])
+            let next = model.catalog.nextName(for: old)
+            XCTAssertFalse(model.save(name: next))
+            XCTAssertEqual(model.issue, .confirmation)
+            XCTAssertTrue(model.save(name: next, confirmed: true))
+            model.endImport()
+            XCTAssertEqual(model.catalog.selected?.number, number)
+            XCTAssertEqual(model.catalog.selected?.group, original.id)
+            let latest = try XCTUnwrap(model.catalog.selected)
+            let file = f.library.client(for: latest)
+            let available = try Data(contentsOf: file)
+            try Data("invalid".utf8).write(to: file)
+            model.start()
+            try await until { !model.busy }
+            XCTAssertEqual(model.phase, .stopped)
+            XCTAssertNotNil(model.issue)
+            try available.write(to: file)
+        }
+        let restored = ClientModel(library: f.library)
+        XCTAssertEqual(restored.catalog.previous?.number, 2)
+        XCTAssertEqual(restored.catalog.lastSuccessful?.id, original.id)
+        XCTAssertEqual(restored.catalog.revisions(of: original).map(\.number), [3, 2, 1])
+        restored.retain(original)
+        restored.archive(original, archived: true)
+        XCTAssertTrue(try XCTUnwrap(restored.catalog.lastSuccessful).isRetained)
+        restored.select(original)
+        try await until { !restored.busy }
+        XCTAssertNotEqual(restored.catalog.selectedID, original.id)
+        restored.archive(original, archived: false)
+        restored.rename(original, to: "Renamed")
+        restored.move(original, by: 1)
+        XCTAssertEqual(restored.catalog.active[1].name, "Renamed")
+        restored.select(restored.catalog.lastSuccessful)
+        try await until { !restored.busy }
+        XCTAssertEqual(restored.catalog.selectedID, original.id)
+        XCTAssertTrue(try Data(contentsOf: source) == bytes)
+    }
+
+    private func stop(_ model: ClientModel) async {
+        model.stop()
+        do { try await until { model.phase == .stopped } } catch { XCTFail("Proxy did not stop") }
+    }
+
+    func testLinkPreviewAndVersionMismatch() async throws {
+        let f = try LocalFixture()
+        let link = try Data(contentsOf: f.folder.appending(path: "link"))
+        let requirements = try await f.core.linkRequirements(link)
+        XCTAssertFalse(requirements.outer || requirements.origin)
+        let different = CoreProgram(executable: f.core.executable, version: "unrelated")
+        do {
+            _ = try await different.preview(f.yaml)
+            XCTFail("A mismatched core returned a usable profile")
+        } catch { XCTAssertEqual(error as? LocalIssue, .incompatible) }
+    }
+}
+
+extension ClientTests {
+    func testInterruptedMoveListsOneRecoverableCopy() async throws {
+        let f = try LocalFixture()
+        let library = f.library
+        _ = try await library.prepare(.yaml(f.yaml))
+        let preview = try XCTUnwrap(library.discover(in: Catalog()).first)
+        let installed = library.root.appending(path: preview.id.uuidString)
+        try FileManager.default.moveItem(at: preview.file.deletingLastPathComponent(), to: installed)
+        let candidates = try library.discover(in: Catalog())
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertFalse(try XCTUnwrap(candidates.first).unfinished)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: installed.appending(path: "client.yaml").path))
+    }
+
+    func testOldIndexLoadsWithoutWritingAndSurvivesRollback() async throws {
+        let f = try LocalFixture()
+        let library = f.library
+        let previous = try await library.prepare(.yaml(f.yaml))
+        let catalog = try library.save(previous, name: "Original", in: Catalog())
+        let original = try XCTUnwrap(catalog.selected)
+        let root = library.root
+        let index = root.appending(path: "profiles.json")
+        let oldData = try JSONSerialization.data(withJSONObject: [
+            "selectedID": original.id.uuidString,
+            "profiles": [
+                ["id": original.id.uuidString, "name": "Original", "imported": 1000, "source": "yaml"]
+            ],
+        ])
+        try oldData.write(to: index)
+        let migrated = ClientModel(library: library)
+        XCTAssertEqual(migrated.catalog.selected?.number, 1)
+        XCTAssertNil(migrated.catalog.lastSuccessful)
+        XCTAssertEqual(migrated.phase, .stopped)
+        XCTAssertEqual(try Data(contentsOf: index), oldData)
+        migrated.retain(original)
+        migrated.rename(original, to: "Renamed")
+        struct PreviousProfile: Decodable {
+            enum Source: String, Decodable { case yaml, portable }
+            let id: UUID
+            let name: String
+            let imported: Date
+            let source: Source
+        }
+        struct PreviousIndex: Decodable {
+            let profiles: [PreviousProfile]
+            let selectedID: UUID?
+            let previousID: UUID?
+        }
+        let previousIndex = try JSONDecoder().decode(PreviousIndex.self, from: Data(contentsOf: index))
+        XCTAssertEqual(previousIndex.selectedID, original.id)
+        XCTAssertEqual(previousIndex.profiles.first?.name, "Renamed")
+    }
 }

@@ -1,56 +1,9 @@
 import Darwin
 import Foundation
 
-struct Profile: Codable, Identifiable, Sendable, Equatable {
-    enum Source: String, Codable, Sendable {
-        case yaml, portable
-        var label: String { self == .yaml ? "Private YAML" : "Portable link" }
-    }
-    let id: UUID
-    let name: String
-    let source: Source
-    let imported: Date
-}
-
-struct Catalog: Codable, Sendable, Equatable {
-    var profiles: [Profile] = []
-    var selectedID: Profile.ID?
-    var previousID: Profile.ID?
-
-    var selected: Profile? { profiles.first { $0.id == selectedID } }
-    var previous: Profile? { profiles.first { $0.id == previousID } }
-
-    var suggestedName: String {
-        var number = profiles.count + 1
-        while profiles.contains(where: {
-            $0.name.localizedCaseInsensitiveCompare("Profile \(number)") == .orderedSame
-        }) {
-            number += 1
-        }
-        return "Profile \(number)"
-    }
-
-    func checkedName(_ raw: String) throws -> String {
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...60).contains(name.count),
-            !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-        else { throw LocalIssue.invalidName }
-        guard !profiles.contains(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame })
-        else { throw LocalIssue.duplicateName }
-        return name
-    }
-
-    mutating func select(_ id: Profile.ID?) throws {
-        guard id != selectedID else { return }
-        guard id == nil || profiles.contains(where: { $0.id == id }) else { throw LocalIssue.library }
-        if let selectedID { previousID = selectedID }
-        if previousID == id { previousID = nil }
-        selectedID = id
-    }
-}
-
 enum ImportSource: Sendable {
     case yaml(URL)
+    case ports(Profile, Ports)
     case link(Data, credential: URL, issuer: URL?, origin: URL?)
 }
 
@@ -60,6 +13,16 @@ struct Candidate: Sendable {
     let source: Profile.Source
     let preview: Preview
     let duplicateName: String?
+    let updating: Profile?
+}
+
+struct RecoveryCopy: Identifiable, Sendable, Equatable {
+    let id: UUID
+    let directory: URL
+    let unfinished: Bool
+    let date: Date?
+    var file: URL { directory.appending(path: unfinished ? "checked/client.yaml" : "client.yaml") }
+    var label: String { unfinished ? "Interrupted preview" : "Unlisted profile" }
 }
 
 struct ProfileLibrary: Sendable {
@@ -67,6 +30,7 @@ struct ProfileLibrary: Sendable {
     let core: CoreProgram
 
     private var index: URL { root.appending(path: "profiles.json") }
+    private var backup: URL { root.appending(path: "profiles.backup.json") }
     private var files: FileManager { .default }
 
     func directory(for profile: Profile) -> URL {
@@ -74,27 +38,106 @@ struct ProfileLibrary: Sendable {
     }
     func client(for profile: Profile) -> URL { directory(for: profile).appending(path: "client.yaml") }
 
-    func load() throws -> Catalog {
-        guard files.fileExists(atPath: index.path) else { return Catalog() }
+    private func readIndex(_ file: URL) throws -> Catalog {
         do {
-            let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: index))
+            let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: file))
             guard Set(catalog.profiles.map(\.id)).count == catalog.profiles.count,
-                catalog.selected?.id == catalog.selectedID, catalog.previous?.id == catalog.previousID
+                catalog.selected?.id == catalog.selectedID, catalog.previous?.id == catalog.previousID,
+                catalog.selected?.isArchived != true,
+                catalog.profiles.allSatisfy({ $0.number > 0 && $0.number <= catalog.profiles.count })
             else { throw LocalIssue.library }
             return catalog
         } catch { throw LocalIssue.library }
     }
 
+    func load() throws -> Catalog {
+        guard files.fileExists(atPath: index.path) else {
+            let found = try discover(in: Catalog())
+            if files.fileExists(atPath: backup.path) || !found.isEmpty {
+                throw LocalIssue.library
+            }
+            return Catalog()
+        }
+        return try readIndex(index)
+    }
+
+    // Enumerating candidates does not read client files, register entries
+    // or activate credentials. The user must request an offline review.
+    func discover(in catalog: Catalog) throws -> [RecoveryCopy] {
+        guard files.fileExists(atPath: root.path) else { return [] }
+        let properties: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .creationDateKey]
+        let directories = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(properties))
+        let installed = Set(catalog.profiles.map(\.id))
+        return directories.compactMap { url in
+            let folder = url.lastPathComponent
+            let preview = folder.hasPrefix(".review-")
+            let name = preview ? String(folder.dropFirst(8)) : folder
+            guard let id = UUID(uuidString: name), !installed.contains(id),
+                let values = try? url.resourceValues(forKeys: properties),
+                values.isDirectory == true, values.isSymbolicLink != true
+            else { return nil }
+            // A save moves the checked folder before replacing the index.
+            // Its former preview can still exist after an interruption.
+            if preview && files.fileExists(atPath: root.appending(path: id.uuidString).path) { return nil }
+            return RecoveryCopy(id: id, directory: url, unfinished: preview, date: values.creationDate)
+        }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    var hasBackup: Bool { (try? readIndex(backup)) != nil }
+
+    private func replace(_ file: URL, with data: Data) throws {
+        let pending = root.appending(path: ".pending-" + UUID().uuidString)
+        try writePrivate(data, to: pending)
+        defer { try? files.removeItem(at: pending) }
+        guard rename(pending.path, file.path) == 0 else { throw LocalIssue.save }
+    }
+
     func persist(_ catalog: Catalog) throws {
         do {
-            let pending = root.appending(path: ".pending-" + UUID().uuidString)
-            try writePrivate(JSONEncoder().encode(catalog), to: pending)
-            defer { try? files.removeItem(at: pending) }
-            guard rename(pending.path, index.path) == 0 else { throw LocalIssue.save }
+            let bytes = try JSONEncoder().encode(catalog)
+            if files.fileExists(atPath: index.path) {
+                let previous = try readIndex(index)
+                try replace(backup, with: JSONEncoder().encode(previous))
+            } else if !files.fileExists(atPath: backup.path) {
+                try replace(backup, with: bytes)
+            }
+            try replace(index, with: bytes)
         } catch { throw LocalIssue.save }
     }
 
-    func prepare(_ input: ImportSource, comparing profiles: [Profile] = []) async throws -> Candidate {
+    func repair(fromBackup: Bool) throws -> Catalog {
+        var restored = fromBackup ? try readIndex(backup) : Catalog()
+        // Losing an index also loses confidence in its active selection.
+        restored.selectedID = nil
+        if files.fileExists(atPath: index.path) {
+            let damaged = root.appending(path: "profiles.damaged-" + UUID().uuidString + ".json")
+            try writePrivate(Data(contentsOf: index), to: damaged)
+        }
+        try replace(index, with: JSONEncoder().encode(restored))
+        return restored
+    }
+
+    func register(_ copy: RecoveryCopy, name: String, in catalog: Catalog) throws -> Catalog {
+        var updated = catalog
+        guard !catalog.profiles.contains(where: { $0.id == copy.id }) else { throw LocalIssue.library }
+        let profile = Profile(
+            id: copy.id, name: try catalog.checkedName(name), source: .yaml, imported: copy.date ?? .now)
+        updated.profiles.append(profile)
+        if copy.unfinished {
+            try files.moveItem(at: copy.file.deletingLastPathComponent(), to: directory(for: profile))
+        }
+        do { try persist(updated) } catch {
+            if copy.unfinished {
+                try? files.moveItem(at: directory(for: profile), to: copy.file.deletingLastPathComponent())
+            }
+            throw error
+        }
+        return updated
+    }
+
+    func prepare(_ input: ImportSource, comparing profiles: [Profile] = [], updating: Profile? = nil)
+        async throws -> Candidate
+    {
         let id = UUID()
         let workspace = root.appending(path: ".review-" + id.uuidString, directoryHint: .isDirectory)
         let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
@@ -104,20 +147,31 @@ struct ProfileLibrary: Sendable {
                 at: workspace, withIntermediateDirectories: false, attributes: permissions)
         } catch { throw LocalIssue.library }
         do {
+            let imported = workspace.appending(path: "import.yaml")
             let file: URL
             let source: Profile.Source
+            var ports: Ports?
             switch input {
+            case .ports(let original, let newPorts):
+                file = client(for: original)
+                source = original.source
+                ports = newPorts
             case .yaml(let original):
                 file = original
                 source = .yaml
             case .link(let data, let credential, let issuer, let origin):
-                file = workspace.appending(path: "import.yaml")
+                file = imported
                 try await core.importLink(
                     data, credential: credential, issuer: issuer, origin: origin, to: file)
                 source = .portable
             }
-            let preview = try await core.preview(file, stage: workspace.appending(path: "checked"))
+            let preview = try await core.preview(
+                file, stage: workspace.appending(path: "checked"),
+                previous: updating.map(client(for:)), ports: ports)
             try Task.checkCancellation()
+            // A port-only revision inherits its source label. Only a
+            // fresh link creates a disposable file inside this preview.
+            if case .link = input { try files.removeItem(at: imported) }
             // Compare staged bytes locally. Avoid retaining a separate identifier
             // derived from a credential or calling similar settings identical.
             let checked = workspace.appending(path: "checked")
@@ -134,7 +188,7 @@ struct ProfileLibrary: Sendable {
             }
             return Candidate(
                 root: workspace, id: id, source: source, preview: preview,
-                duplicateName: match?.name)
+                duplicateName: match?.name, updating: updating)
         } catch {
             try? files.removeItem(at: workspace)
             throw error
@@ -148,19 +202,28 @@ struct ProfileLibrary: Sendable {
     }
 
     func save(_ candidate: Candidate, name: String, in catalog: Catalog) throws -> Catalog {
-        let profile = Profile(
+        var profile = Profile(
             id: candidate.id, name: try catalog.checkedName(name),
             source: candidate.source, imported: .now)
+        if let parent = candidate.updating {
+            profile.family = parent.group
+            profile.revision = (catalog.revisions(of: parent).first?.number ?? 0) + 1
+        }
         var updated = catalog
         updated.profiles.append(profile)
         try updated.select(profile.id)
         do {
             try files.moveItem(at: candidate.root.appending(path: "checked"), to: directory(for: profile))
         } catch { throw LocalIssue.save }
+        do {
+            try persist(updated)
+        } catch {
+            // Keep a retryable preview. A second failure leaves an unlisted
+            // revision that recovery can find without deleting either copy.
+            try? files.moveItem(at: directory(for: profile), to: candidate.root.appending(path: "checked"))
+            throw error
+        }
         discard(candidate)
-        // An interrupted index write leaves the previous selection readable.
-        // Never unlink an installed revision or the user's input files.
-        try persist(updated)
         return updated
     }
 }

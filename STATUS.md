@@ -15,6 +15,17 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Desktop changes in development
+
+[Maverick Menu 1.1.0](apps/macos/README.md) adds application setup,
+per-route local practice, separate read and reply times, a shared daily
+menu and explicit recovery. A new revision can change local ports without
+modifying its predecessor. A past reply is distinct from selection.
+[Recovery and credential trials](docs/LOCAL_VALIDATION.md#desktop-recovery-and-credential-experiment)
+cover interrupted saves and practice with generated data. Installed
+credentials remain in private plaintext files. This is a local build
+without a public desktop release.
+
 ## Client checks in development
 
 The [development CLI](CONFIG.md#check-local-paths-and-compare-revisions)

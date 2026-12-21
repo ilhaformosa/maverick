@@ -9,7 +9,9 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-For the development CLI, start with [SDK and workflow checks](#sdk-and-workflow-checks),
+For 1.10.0 see the [published packages](#published-1100-packages) and
+[acceptance record](ACCEPTANCE_1_10.md). For the individual checks, see
+[SDK and workflow checks](#sdk-and-workflow-checks),
 [shared H3](#shared-h3-delivery-and-recovery), [operator recovery](#operator-checks-in-development),
 [the desktop client](#desktop-recovery-and-credential-experiment) or
 [trust and local listeners](#local-trust-and-listener-checks).
@@ -970,6 +972,14 @@ after verification. The Linux save took 30 seconds for about 2,059 MiB
 and the macOS save took 157 seconds for about 5,244 MiB. These are the
 costs of writing the new entries. Restoring, building the workspace
 and running the checks still take time even on an exact hit.
+
+## Published 1.10.0 packages
+
+The [1.10.0 record](ACCEPTANCE_1_10.md) covers the delivered CLI,
+local desktop upgrade, recovery, SDK, sustained load, timing variation
+and verification of all six public files. The [main run](https://github.com/ilhaformosa/maverick/actions/runs/50884063266)
+used 21 historical versions before [publication](https://github.com/ilhaformosa/maverick/actions/runs/50888311061).
+The [manifest](releases/v1.10.0.manifest) adds the 22nd baseline.
 
 ## Published 1.9.0 packages
 

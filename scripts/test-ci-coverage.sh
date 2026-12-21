@@ -72,13 +72,16 @@ jq -nr '
          upload:1,echo:0,download:1,combined:1}}}
   | "native_shared " + tojson
 ' >"$work/observations"
-jq -eRn -f scripts/check-shared-window.jq "$work/observations" >/dev/null
+jq -eRn -f scripts/check-shared-window.jq "$work/observations" >/dev/null || {
+  echo "Complete shared H3 observations rejected by $(jq --version)" >&2
+  exit 1
+}
 for mutation in '1d' '1s/"udp_replies":1/"udp_replies":0/' '1s/"from_send":3/"from_send":4/' \
   '1s/local_queued/missing/' '1s/client_loss/missing/' '1s/from_plan/missing/' \
   '1s/longest_completion_gap_us/missing/' '4s/server_pauses_us/missing/'; do
   sed "$mutation" "$work/observations" >"$work/partial"
   if jq -eRn -f scripts/check-shared-window.jq "$work/partial" >/dev/null; then
-    echo "The shared upload check accepted incomplete evidence" >&2
+    echo "The shared upload check accepted incomplete evidence ($mutation)" >&2
     exit 1
   fi
 done
@@ -105,5 +108,8 @@ finish_fixture_batch
 BATCH
 result=0
 bash -eu "$work/batch" "$work" >"$work/batch-log" 2>&1 || result=$?
-[[ "$result" == 18 && -f "$work/finished" ]] || exit 1
+[[ "$result" == 18 && -f "$work/finished" ]] || {
+  echo "Release fixture failure or peer cleanup missing (status $result)" >&2
+  exit 1
+}
 grep -Fxq 'Release fixture failed: fail' "$work/batch-log"

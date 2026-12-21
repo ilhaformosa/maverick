@@ -2,10 +2,12 @@
 # loss and tail latency remain evidence, independent of machine speed.
 def count: type == "number" and . >= 0 and floor == .;
 def counters($names): (keys == ($names | sort)) and all(.[]; count);
+# Bind the pause count before the conjunction. jq 1.7 and 1.8 group
+# a variable binding after boolean operators differently.
 def complete:
+  (if .requested_pause_ms == null then 0 else 8 end) as $pauses |
   has("requested_pause_ms") and
   (.requested_pause_ms == null or (.requested_pause_ms | count)) and
-  (if .requested_pause_ms == null then 0 else 8 end) as $pauses |
   all((.server_pauses_us, .server_stop_lag_us);
     type == "array" and length == $pauses and all(.[]; count)) and
   .pool.connections_created == 1 and .pool.streams_reused == 113 and

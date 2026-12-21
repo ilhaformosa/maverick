@@ -46,11 +46,37 @@ hash_file() {
 }
 revision="$(git rev-parse HEAD)"
 version="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
+scratch="$(mktemp -d)"
+# Never include command lines, file paths, YAML or process output in these markers.
+phase=initialization
+phase_version=candidate
+phase_start=$SECONDS
+passed=0
+stage() {
+  printf 'package stage ok: %s %s %s (%ss)\n' "$target" "$phase_version" "$phase" "$((SECONDS-phase_start))"
+  phase="$1"
+  phase_version="${2:-candidate}"
+  phase_start=$SECONDS
+  printf 'package stage start: %s %s %s\n' "$target" "$phase_version" "$phase"
+}
+finish() {
+  local status=$?
+  local result=passed
+  if (( status != 0 )); then result=failed; fi
+  printf 'package review %s: %s %s %s exit=%s completed=%s elapsed=%ss\n' \
+    "$result" "$target" "$phase_version" "$phase" "$status" "$passed" "$SECONDS"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '\n### Package review %s\n\n%s · %s · %s · exit %s · %s baselines completed · %ss\n' \
+      "$result" "$target" "$phase_version" "$phase" "$status" "$passed" "$SECONDS" >>"$GITHUB_STEP_SUMMARY"
+  fi
+  rm -rf "$scratch"
+  exit "$status"
+}
+trap finish EXIT
+stage candidate-identity
 candidate_sha="$(hash_file "$candidate_archive")"
 ./scripts/verify-pilot-artifact.sh --archive "$candidate_archive" --expected-version "$version" \
   --expected-revision "$revision" --expected-target "$target" --verification-level static
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/candidate"
 tar -xzf "$candidate_archive" -C "$scratch/candidate" maverick-pilot/maverick
 export MAVERICK_CANDIDATE_CLI="$scratch/candidate/maverick-pilot/maverick"
@@ -77,6 +103,7 @@ transport_context() {
 test_baseline() {
   local base_archive="$1" baseline_version="$2" baseline_revision="$3" baseline_sha="$4"
   local baseline_dir="$scratch/$baseline_version"
+  stage published-identity "$baseline_version"
   [[ "$(hash_file "$base_archive")" == "$baseline_sha" ]] || {
     echo "published baseline digest mismatch: $baseline_version" >&2
     return 1
@@ -88,6 +115,7 @@ test_baseline() {
   export MAVERICK_BASELINE_VERSION="$baseline_version"
   export MAVERICK_BASELINE_CLI="$baseline_dir/maverick-pilot/maverick"
   if [[ "$baseline_version" == 1.2.6 ]]; then
+    stage legacy-link-migration "$baseline_version"
     migration=published_1_2_6_reexports_legacy_profile_links
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test config_handoff "$migration" -- --exact --ignored | tee "$scratch/migration"
@@ -98,9 +126,9 @@ test_baseline() {
   if [[ "$baseline_version" == 1.3.3 || "$baseline_version" == 1.4.0 ||
         "$baseline_version" == 1.5.0 || "$baseline_version" == 1.6.[012] ||
         "$baseline_version" == 1.7.0 ]]; then
+    stage h3-bidirectional "$baseline_version"
     local legacy=bulk::installed::h3_in_both_directions
-    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test h3_product "$legacy" -- --exact --ignored | tee "$scratch/legacy"
+    "$h3_driver" "$legacy" --exact --ignored | tee "$scratch/legacy"
     grep -Fxq "test $legacy ... ok" "$scratch/legacy"
   fi
   # Run the handoff suite once per native candidate, using the same installed
@@ -108,14 +136,15 @@ test_baseline() {
   if [[ "$baseline_version" == "$latest" ]]; then
     # Reuse these verified native executables. Keep rate and CPU as evidence
     # only. Corruption, bad admissions or failed cross-version exchanges fail CI.
+    stage h2-paused-readers-h3-profiles-and-shared-uploads "$baseline_version"
     local native_status=0
     transport_context before
-    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test h3_product -- bulk::installed:: bulk::efficiency::paused_readers \
+    "$h3_driver" bulk::installed:: bulk::efficiency::paused_readers \
       --ignored --test-threads=1 --nocapture |
       tee "$scratch/installed" || native_status=$?
     transport_context after
     (( native_status == 0 )) || return "$native_status"
+    stage native-profile-coverage "$baseline_version"
     # Package profiles, stalled H2 streams, interrupted shared uploads and
     # both upgrade directions. Only the candidate runs the H2 sharing test.
     grep -Fq 'test result: ok. 4 passed; 0 failed;' "$scratch/installed"
@@ -183,37 +212,42 @@ test_baseline() {
         ' "$scratch/installed"
       } >>"$GITHUB_STEP_SUMMARY"
     fi
+    stage configuration-handoff "$baseline_version"
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
       --test config_handoff portable_profile::starter_settings_match_full_templates -- --exact --ignored |
       tee "$scratch/starters"
     grep -Fxq 'test portable_profile::starter_settings_match_full_templates ... ok' "$scratch/starters"
-    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test h3_product preflight_and_restart | tee "$scratch/preflight"
+    stage listener-check-and-restart "$baseline_version"
+    "$h3_driver" preflight_and_restart | tee "$scratch/preflight"
     grep -Fxq 'test local_client_preflight_and_restart ... ok' "$scratch/preflight"
     grep -Fxq 'test local_server_preflight_and_restart ... ok' "$scratch/preflight"
-    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test h3_product pq_tls:: | tee "$scratch/pq"
+    grep -Fxq 'test staged_client_preflight_and_restart ... ok' "$scratch/preflight"
+    stage transport-policy "$baseline_version"
+    "$h3_driver" pq_tls:: | tee "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_reports_direct_groups_and_auto_fallback ... ok' "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_distinguishes_hybrid_edge_and_classical_origin ... ok' "$scratch/pq"
     rollover=credential_rollover::packaged_credential_rollover_and_restore
     for executable in "$MAVERICK_BASELINE_CLI" "$MAVERICK_CANDIDATE_CLI"; do
+      local role=baseline
+      if [[ "$executable" == "$MAVERICK_CANDIDATE_CLI" ]]; then role=candidate; fi
+      stage "credential-rollover-$role" "$baseline_version"
       MAVERICK_CANDIDATE_CLI="$executable" \
-        cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-          --test h3_product "$rollover" -- --exact --ignored | tee "$scratch/rollover"
+        "$h3_driver" "$rollover" --exact --ignored | tee "$scratch/rollover"
       grep -Fxq "test $rollover ... ok" "$scratch/rollover"
       echo "Credential rollover passed all four phases"
     done
   fi
   # Every baseline from 1.2.8 supports hybrid TLS. Only the candidate needs strict YAML.
   if [[ "$baseline_version" != 1.2.[0-7] ]]; then
+    stage hybrid-interoperability "$baseline_version"
     pairing=pq_tls::strict_with_published_hybrid_peer
-    cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test h3_product "$pairing" -- --exact --ignored | tee "$scratch/pairing"
+    "$h3_driver" "$pairing" --exact --ignored | tee "$scratch/pairing"
     grep -Fxq "test $pairing ... ok" "$scratch/pairing"
   fi
-  cargo test --locked -p maverick-tests --test end_to_end \
-    package_interop::stable_patch_package_interop -- --exact --ignored --nocapture | tee "$scratch/result"
+  stage installation-upgrade-restore "$baseline_version"
+  "$matrix_driver" package_interop::stable_patch_package_interop --exact --ignored --nocapture |
+    tee "$scratch/result"
   grep -Fxq 'Stable patch package matrix: 30/30 passed' "$scratch/result"
   [[ "$(hash_file "$candidate_archive")" == "$candidate_sha" ]] || {
     echo "candidate archive changed during interop" >&2
@@ -223,15 +257,61 @@ test_baseline() {
     "$target" "$baseline_version" "$baseline_revision" "$baseline_sha" "$version" "$revision" "$candidate_sha"
 }
 
+# Prepare immutable public files together. Keep all loopback trials serial.
+# A caller may supply an existing directory of pairs. It is read only.
+if [[ "$selection" == --all-published ]]; then
+  stage published-downloads
+  cache="${MAVERICK_STABLE_ARCHIVES:-}"
+  if [[ -n "$cache" && ! -d "$cache" ]]; then
+    echo "MAVERICK_STABLE_ARCHIVES must name a directory" >&2
+    exit 1
+  fi
+  download=()
+  reused=0
+  for record in "${baselines[@]}"; do
+    release="${record%% *}"
+    archive="maverick-$release-pilot-$target.tar.gz"
+    if [[ -n "$cache" && -f "$cache/$archive" && -f "$cache/$archive.sha256" ]]; then
+      cp "$cache/$archive" "$cache/$archive.sha256" "$scratch/"
+      reused=$((reused+1))
+      continue
+    fi
+    for file in "$archive" "$archive.sha256"; do
+      download+=(-o "$scratch/$file" "https://github.com/ilhaformosa/maverick/releases/download/v$release/$file")
+    done
+  done
+  printf 'Reused %s published pairs pending full verification\n' "$reused"
+  if (( ${#download[@]} )); then
+    curl --parallel --parallel-max 4 --fail-early --fail --silent --show-error --location --retry 2 \
+      --write-out '%{filename_effective} %{http_code}\n' "${download[@]}" >"$scratch/downloads" || {
+      awk '$NF != 200 {sub(".*/", "", $1); print "Download failed:",$1,$NF}' "$scratch/downloads" >&2
+      exit 1
+    }
+  fi
+fi
+
+# Compile each test target once, keeping the two original feature sets.
+# Use only the paths that Cargo reports for this build and target.
+test_driver() {
+  local package="$1" suite="$2"
+  shift 2
+  cargo test --locked -p "$package" --test "$suite" "$@" --no-run --message-format=json-render-diagnostics |
+    jq -ers --arg suite "$suite" '
+      [.[] | select(.reason=="compiler-artifact" and .target.name==$suite
+        and .target.kind==["test"] and .profile.test and .executable!=null) | .executable]
+      | if length==1 then .[0] else error("missing or ambiguous test driver") end'
+}
+
+stage package-test-build
+matrix_driver="$(test_driver maverick-tests end_to_end)"
+h3_driver="$(test_driver maverick-cli h3_product --no-default-features --features experimental-h3)"
+[[ -x "$matrix_driver" && -x "$h3_driver" ]]
+
 matched=false
 for record in "${baselines[@]}"; do
   read -r baseline_version baseline_revision mac_sha linux_sha <<<"$record"
   archive="maverick-${baseline_version}-pilot-${target}.tar.gz"
   if [[ "$selection" == --all-published ]]; then
-    for file in "$archive" "$archive.sha256"; do
-      curl --fail --silent --show-error --location --retry 2 \
-        "https://github.com/ilhaformosa/maverick/releases/download/v${baseline_version}/$file" -o "$scratch/$file"
-    done
     base_archive="$scratch/$archive"
   elif [[ "${selection##*/}" == "$archive" ]]; then
     base_archive="$selection"
@@ -242,5 +322,6 @@ for record in "${baselines[@]}"; do
   baseline_sha="$linux_sha"
   if [[ "$target" == aarch64-apple-darwin ]]; then baseline_sha="$mac_sha"; fi
   test_baseline "$base_archive" "$baseline_version" "$baseline_revision" "$baseline_sha"
+  passed=$((passed+1))
 done
 [[ "$matched" == true ]] || { echo "unsupported baseline archive" >&2; exit 1; }

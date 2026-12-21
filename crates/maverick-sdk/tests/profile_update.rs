@@ -1,0 +1,124 @@
+//! A failed import must leave both slots of the selected revision usable.
+use anyhow::{ensure, Result};
+use maverick_sdk::{
+    client_config_builder, ClientConfig, ClientCredentialRotationConfig,
+    ClientNextCredentialConfig, InMemoryProfileSecretStore, ProfileSecretRef, ProfileSecretStore,
+    SecretString, StoredClientProfile,
+};
+
+#[derive(Default)]
+struct Store {
+    inner: InMemoryProfileSecretStore,
+    writes: usize,
+    fail_at: usize,
+}
+
+impl ProfileSecretStore for Store {
+    fn put_secret(&mut self, key: &ProfileSecretRef, value: &SecretString) -> Result<()> {
+        self.writes += 1;
+        ensure!(self.writes != self.fail_at, "injected write failure");
+        self.inner.put_secret(key, value)
+    }
+
+    fn get_secret(&self, key: &ProfileSecretRef) -> Result<SecretString> {
+        self.inner.get_secret(key)
+    }
+
+    fn delete_secret(&mut self, _: &ProfileSecretRef) -> Result<()> {
+        panic!("saving another revision must not delete existing credentials")
+    }
+}
+
+fn fixture() -> Result<ClientConfig> {
+    let mut config = client_config_builder()
+        .local_socks5("127.0.0.1:0".parse()?)
+        .server_address("127.0.0.1:0")
+        .server_name("localhost")
+        .credential("active", SecretString::generate())
+        .build()?;
+    config.auth.rotation = ClientCredentialRotationConfig {
+        active_epoch: Some("2026062901".into()),
+        next_credential_id: Some("next".into()),
+        auto_switch: false,
+        next: Some(ClientNextCredentialConfig {
+            id: "next".into(),
+            secret: SecretString::generate(),
+            not_before: "2026-07-01T00:00:00Z".into(),
+        }),
+    };
+    config.validate()?;
+    Ok(config)
+}
+
+fn restored(bytes: &[u8], store: &Store, expected: &ClientConfig) -> Result<()> {
+    let profile: StoredClientProfile = serde_json::from_slice(bytes)?;
+    ensure!(profile.profile_name == "home");
+    let actual = profile.to_client_config(store)?;
+    ensure!(
+        actual.server.secret == expected.server.secret,
+        "selected active credential changed"
+    );
+    ensure!(
+        actual.auth.rotation.next.unwrap().secret
+            == expected.auth.rotation.next.as_ref().unwrap().secret,
+        "selected next credential changed"
+    );
+    Ok(())
+}
+
+#[test]
+fn same_name_updates_preserve_existing_credentials() -> Result<()> {
+    let mut store = Store::default();
+    let old = fixture()?;
+    let current = StoredClientProfile::store_from_config("home", &old, &mut store)?;
+    let saved = serde_json::to_vec(&current)?;
+    // A pre-upgrade profile still resolves its named slots.
+    let mut legacy = current.clone();
+    legacy.server.secret_ref = ProfileSecretRef::client_profile("home", "active")?;
+    let next = legacy.auth.rotation.next.as_mut().unwrap();
+    next.secret_ref = ProfileSecretRef::client_profile("home", "next")?;
+    store.put_secret(&legacy.server.secret_ref, &old.server.secret)?;
+    store.put_secret(
+        &next.secret_ref,
+        &old.auth.rotation.next.as_ref().unwrap().secret,
+    )?;
+    let original = serde_json::to_vec(&legacy)?;
+    let new = fixture()?;
+    for position in [1, 2] {
+        store.fail_at = store.writes + position;
+        ensure!(StoredClientProfile::store_from_config("home", &new, &mut store).is_err());
+        restored(&saved, &store, &old)?;
+    }
+
+    // Simulate a failed metadata write. No candidate is selected.
+    let candidate = StoredClientProfile::store_from_config("home", &new, &mut store)?;
+    ensure!(serde_json::to_writer(std::io::Cursor::new([0u8; 1]), &candidate).is_err());
+    restored(&saved, &store, &old)?;
+
+    let retry = StoredClientProfile::store_from_config("home", &new, &mut store)?;
+    ensure!(retry.server.secret_ref != candidate.server.secret_ref);
+    ensure!(retry.server.secret_ref != current.server.secret_ref);
+    ensure!(
+        retry.auth.rotation.next.as_ref().unwrap().secret_ref
+            != candidate.auth.rotation.next.as_ref().unwrap().secret_ref
+    );
+    let committed = serde_json::to_vec(&retry)?;
+    for secret in [
+        &new.server.secret,
+        &new.auth.rotation.next.as_ref().unwrap().secret,
+    ] {
+        ensure!(!std::str::from_utf8(&committed)?.contains(secret.expose_secret()));
+    }
+    restored(&committed, &store, &new)?;
+    restored(&saved, &store, &old)?;
+    restored(&committed, &store, &new)?;
+
+    restored(&original, &store, &old)?;
+    let before = store.writes;
+    ensure!(StoredClientProfile::store_from_config("  ", &new, &mut store).is_err());
+    let mut invalid = new;
+    invalid.advanced.connect_timeout_ms = 0;
+    ensure!(StoredClientProfile::store_from_config("home", &invalid, &mut store).is_err());
+    ensure!(before == store.writes);
+    Ok(())
+}

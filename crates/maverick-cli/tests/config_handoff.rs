@@ -11,6 +11,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+#[path = "support/doctor.rs"]
+mod doctor;
 #[path = "support/portable_profile.rs"]
 mod portable_profile;
 
@@ -1113,6 +1115,7 @@ async fn profile_export_checks_the_encoded_link_before_output() -> Result<()> {
     fs::write(&source, yaml.replace("/private-tunnel", &path))?;
     let boundary = cli(work, &export, None).await?;
     ensure!(boundary.status.success() && boundary.stdout.len() == 16 * 1024 + 1);
+    ensure!(String::from_utf8_lossy(&boundary.stderr).contains("resets local listeners"));
     let import = [
         "config-uri",
         "import",

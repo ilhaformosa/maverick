@@ -405,6 +405,7 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
         ("upgraded", true, true),
         ("restored", false, false),
     ] {
+        println!("package trial: route={name} phase={phase}");
         if phase != "baseline" {
             client.install(c.then_some(new))?;
             server.install(s.then_some(new))?;

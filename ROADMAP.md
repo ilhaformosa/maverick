@@ -7,19 +7,12 @@ contains the execution order, not a second history of completed pull requests.
 
 ## Product development after 1.8.0
 
-1. Keep the local client and [connector observations](docs/INTEGRATION.md#observations-in-development-builds-after-180)
-   consistent. Distinguish configuration, startup, admission, reply,
-   failure and stop. Check recovery on an existing pool.
-2. Simplify handoff, local practice, troubleshooting and rollback. Keep
-   configuration and credentials private and preserve existing formats.
-3. Check download provenance and improve failure reporting without
-   removing compatibility, dependency or security checks.
-4. Check the public connector from an independent Rust application.
-5. Evaluate a local macOS menu app for explicit proxy use. Require a
+1. Check the public connector from an independent Rust application.
+2. Evaluate a local macOS menu app for explicit proxy use. Require a
    working lifecycle, accurate status and recovery before packaging.
    Keep system integration, other platforms and external distribution
    decisions separate.
-6. Review user tasks, independent consumption and maintenance cost.
+3. Review user tasks, independent consumption and maintenance cost.
    Do not infer independent usability or field performance from CI.
 
 ## Ongoing transport checks

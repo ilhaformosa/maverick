@@ -294,10 +294,43 @@ pub struct ClientConfig {
     pub advanced: ClientAdvancedConfig,
 }
 
+/// Fixed local descriptions for callers that cannot expose parser diagnostics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ClientConfigIssue {
+    Invalid,
+    Credential,
+    Unsupported,
+}
+
 impl ClientConfig {
     pub fn from_yaml_str(input: &str) -> Result<Self> {
-        let cfg: Self = from_versioned_yaml_str_rejecting_unknown_fields(input)?;
-        cfg.validate()?;
+        Self::parse_checked(input).map_err(|(_, error)| error)
+    }
+
+    /// Use the same strict parser without returning input excerpts or paths.
+    pub fn from_yaml_private(input: &str) -> std::result::Result<Self, ClientConfigIssue> {
+        Self::parse_checked(input).map_err(|(issue, _)| issue)
+    }
+
+    fn parse_checked(input: &str) -> std::result::Result<Self, (ClientConfigIssue, Error)> {
+        let cfg: Self = from_versioned_yaml_str_rejecting_unknown_fields(input)
+            .map_err(|error| (ClientConfigIssue::Invalid, error))?;
+        cfg.validate().map_err(|error| {
+            let advanced = &cfg.advanced;
+            let category = if matches!(error, Error::InvalidSecret) {
+                ClientConfigIssue::Credential
+            } else if ((advanced.quiche_h3 || advanced.auto_h3)
+                && !cfg!(feature = "experimental-h3"))
+                || (advanced.stealth.tls_fingerprint == TlsFingerprintMode::BrowserMimic
+                    && !browser_tls_profile_supported())
+            {
+                ClientConfigIssue::Unsupported
+            } else {
+                ClientConfigIssue::Invalid
+            };
+            (category, error)
+        })?;
         Ok(cfg)
     }
 

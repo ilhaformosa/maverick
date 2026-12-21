@@ -159,6 +159,15 @@ or proof that the release workflow itself was trustworthy. Never execute
 verification code from an untrusted package to establish its own origin.
 No production signing key is managed here.
 
+For releases with [GitHub immutable release attestations](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases),
+`verify-download.sh --github` checks GitHub's release statement in addition
+to the offline checks. The signed release binds a tag object and the asset
+digests. Its tag points to a source commit. It does not independently attest
+the compiler, the build instructions or a reproducible build. Check the
+matching native job artifacts and the published files separately. A distinct
+build attestation would need a reviewed publisher identity, workflow and
+permissions. Current checks do not request that authority.
+
 The [1.4.0-beta.1 preview check](docs/DEPLOYMENT.md#check-the-140-beta1-preview)
 uses the annotated source tag, archive checks and software inventory.
 This beta has no separately recorded stable manifest. A checksum shipped

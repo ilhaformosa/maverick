@@ -3,6 +3,7 @@
 mod check_config;
 mod client_report;
 mod client_stdio;
+mod doctor;
 mod gen_config;
 mod local;
 mod profile;
@@ -43,6 +44,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Try a private loopback demo or check a supplied client offline.
+    Doctor(doctor::Options),
     /// Start the configured local proxy listeners. System routing and DNS stay unchanged.
     Client {
         #[arg(short, long)]
@@ -316,6 +319,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::GenConfig(options) => gen_config::run(options),
+        Commands::Doctor(options) => doctor::run(options),
         Commands::CheckConfig(options) => check_config::report(options),
         Commands::CheckPair { client, server, at } => {
             check_config::pair(&client, &server, check_time(at.as_deref())?)
@@ -411,7 +415,7 @@ fn main() -> Result<()> {
                 .context("write version")
         }
         Commands::BenchLocal(options) => {
-            network_runtime(None, NetworkService::Other)?.block_on(local::run(options, false))
+            network_runtime(None, NetworkService::Other)?.block_on(local::bench(options))
         }
         Commands::UserSmoke { quiche_h3 } => {
             network_runtime(None, NetworkService::Other)?.block_on(local::smoke(quiche_h3))

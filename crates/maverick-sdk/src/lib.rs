@@ -816,18 +816,38 @@ impl StoredClientProfile {
         Ok(migrated)
     }
 
+    /// Stage an independent revision, even when the display name is unchanged.
+    /// Keep the old metadata and referenced materials until the replacement
+    /// has been saved privately, read back and selected by the application.
+    /// A failed write may leave an unused entry in the caller's store.
+    /// The store owns retention and explicit removal.
+    /// Resolve entries from the returned metadata. Deriving a key from a
+    /// display name only addresses legacy profiles.
     pub fn store_from_config(
         profile_name: impl Into<String>,
         config: &ClientConfig,
         store: &mut impl ProfileSecretStore,
     ) -> Result<Self> {
-        config.validate().map_err(anyhow::Error::from)?;
+        use rand::TryRng;
+        config.validate()?;
         let profile_name = profile_name.into();
-        let active_secret_ref = ProfileSecretRef::client_profile(&profile_name, "active")?;
+        anyhow::ensure!(
+            !profile_name.trim().is_empty(),
+            "a profile name is required"
+        );
+        let mut id = [0; 16];
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut id)
+            .context("allocate a profile revision")?;
+        let revision = u128::from_be_bytes(id);
+        let reference = |slot: &str| {
+            ProfileSecretRef::client_profile(&profile_name, &format!("{slot}-{revision:032x}"))
+        };
+        let active_secret_ref = reference("active")?;
         store.put_secret(&active_secret_ref, &config.server.secret)?;
 
         let rotation = StoredClientCredentialRotationProfile::store_from_config(
-            &profile_name,
+            reference,
             &config.auth.rotation,
             store,
         )?;
@@ -996,12 +1016,12 @@ pub struct StoredClientCredentialRotationProfile {
 
 impl StoredClientCredentialRotationProfile {
     fn store_from_config(
-        profile_name: &str,
+        reference: impl Fn(&str) -> Result<ProfileSecretRef>,
         rotation: &ClientCredentialRotationConfig,
         store: &mut impl ProfileSecretStore,
     ) -> Result<Self> {
         let next = if let Some(next) = &rotation.next {
-            let secret_ref = ProfileSecretRef::client_profile(profile_name, "next")?;
+            let secret_ref = reference("next")?;
             store.put_secret(&secret_ref, &next.secret)?;
             Some(StoredClientNextCredentialProfile {
                 id: next.id.clone(),

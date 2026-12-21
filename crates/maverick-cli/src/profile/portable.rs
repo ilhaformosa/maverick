@@ -267,8 +267,16 @@ pub(super) fn export(path: &Path, qr: bool, credential_file: Option<&Path>) -> R
         ..Files::default()
     };
     let restored = policy.client(config.server.secret.clone(), &local)?;
-    ensure!(serde_json::to_value(&restored)? == serde_json::to_value(&config)?,
-        "portable export supports starter settings only. Use private YAML to preserve customized settings");
+    let original = serde_json::to_value(&config)?;
+    let decoded = serde_json::to_value(&restored)?;
+    if original != decoded {
+        // Report only a schema section. Values can disclose local policy or identity.
+        let section = ["local", "server", "auth", "log", "advanced"]
+            .into_iter()
+            .find(|field| original[*field] != decoded[*field])
+            .unwrap_or("client");
+        bail!("portable export cannot preserve customized {section} settings. Use the original private YAML and any CA files");
+    }
     let output = if qr {
         render_profile_qr(&uri)?
     } else {

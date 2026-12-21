@@ -1396,6 +1396,7 @@ dependencies = [
  "maverick-core",
  "maverick-server",
  "maverick-tun",
+ "rand",
  "rcgen",
  "serde",
  "serde_ignored",

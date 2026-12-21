@@ -25,6 +25,11 @@ report actual bound ports. A parent can [inspect its own CLI child](CONFIG.md#re
 and stop it by closing the pipe. This does not establish field
 connectivity. The packaged release below predates these changes.
 
+Development builds also include [first use and rollback](docs/CLIENT_SETUP.md)
+and independent SDK credential revisions. A trusted checkout can
+[verify the GitHub release proof](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
+These checks do not establish independent user acceptance or field rollback.
+
 ## Transfer costs after 1.8.0
 
 [Local comparisons](docs/TRANSPORT_COSTS.md) support keeping the 1.8.0

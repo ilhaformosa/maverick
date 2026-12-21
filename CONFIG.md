@@ -716,6 +716,32 @@ relay idle expiry. See [error categories](docs/INTEGRATION.md#connection-observa
 No entry in this report proves protection of other applications or current
 network health.
 
+### Check or copy a local client
+
+Development builds after 1.8.0 provide `doctor` for [local practice and
+prepared clients](docs/CLIENT_SETUP.md). With `-c FILE` this command
+reads a private YAML file offline and checks runtime support, endpoint
+syntax, listener overlap, loopback policy and public CA files. Relative CA
+paths use the current working directory as in `client`. Keep public CA
+files in certificate-only PEM format. File syntax cannot establish that
+the remote peer will authenticate, that credentials are current or that a
+port can be bound. Advanced listener policies still have `check-config`.
+
+`--stage NEW_DIRECTORY` saves a separate private `client.yaml`. For
+custom trust, the copy relocates references to `server.pem` and
+`origin.pem` within the directory. Its JSON mapping is also valid YAML.
+Before writing, the CLI rechecks the effective settings and both credential
+slots. Input comments and formatting can change. An existing directory
+blocks the operation. Leave incomplete copies unselected.
+
+`--json` prints one interface-1 record on success or a handled failure.
+Check the process status and `ok` field. The `check` is `loopback` or
+`configuration`. The latter can include `configured` and `trust`.
+These fields describe local policy only. `--private-preview` requires
+`-c` and `--json`, and adds the private server address and certificate
+names. Keep the entire preview local. An argument or process failure
+can yield no record. Do not share stderr.
+
 ### Read status from a child process
 
 The development CLI after 1.8.0 offers a private standard-stream interface
@@ -2076,6 +2102,18 @@ contradictory metadata rejects before calling its writer, but an enclosing
 serializer, a caller that truncates a file first, or a downstream writer failure
 while serializing a legal profile can still leave partial or empty output.
 Maverick does not currently provide an atomic stored-profile file API.
+
+In development builds after 1.8.0, `StoredClientProfile::store_from_config`
+writes each revision under fresh references, including when the display
+name matches. Empty or whitespace-only names are rejected. Existing
+schema-1 profiles with named slots remain readable. Custom stores must
+use the returned references rather than reconstructing them from the
+display name. Preserve both metadata and credentials across upgrades.
+Use distinct revisions for new imports, resolve both slots on readback,
+then durably save the new metadata before changing the selection. Keep
+the original metadata and any external CA files for rollback. Store
+failures can leave unused entries. Removing a selection grants no permission
+to delete credentials. Handle retention explicitly in the storage host.
 
 The schema-1 `experimental_h3` metadata field and its Serde shape remain
 readable and writable. When it is `true`, `to_client_config` returns the fixed

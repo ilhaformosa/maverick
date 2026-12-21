@@ -1192,3 +1192,51 @@ async fn compare_h2_h3_loopback() -> Result<()> {
 
 #[path = "support/pq_tls.rs"]
 mod pq_tls;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn staged_client_preflight_and_restart() -> Result<()> {
+    timeout(Duration::from_secs(40), async {
+        for h3 in [false, true] {
+            let f = Fixture::for_transport(h3, 10)?;
+            f.server_config(true)?;
+            let dir = f.directory.path();
+            let mut server = Cli::start(dir, "server", "server.yaml")?;
+            let addr = server
+                .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
+                .await?;
+            // Both credentials are well formed. Only the first is authorized.
+            for (name, fault) in [("first", Fault::None), ("replacement", Fault::Secret)] {
+                let file = format!("{name}.yaml");
+                f.client_config(&file, addr, true, fault)?;
+                let staged = tokio::process::Command::new(tested_cli())
+                    .current_dir(dir)
+                    .kill_on_drop(true)
+                    .args(["doctor", "--json", "-c", &file, "--stage", name])
+                    .output()
+                    .await?;
+                ensure!(staged.status.success(), "staging failed");
+                let result: serde_json::Value = serde_json::from_slice(&staged.stdout)?;
+                ensure!(result["ok"] == true && result["remote"] == "unverified");
+            }
+            let target = TcpListener::bind("127.0.0.1:0").await?;
+            for (name, accepted) in [("first", true), ("replacement", false), ("first", true)] {
+                let mut client = Cli::start(&dir.join(name), "client", "client.yaml")?;
+                let socks = client.ready(SOCKS_READY).await?;
+                let (stream, status) = socks_connect(socks, target.local_addr()?).await?;
+                ensure!(
+                    (status == 0) == accepted,
+                    "unexpected outcome after profile selection"
+                );
+                if accepted {
+                    let peer = target.accept().await?.0;
+                    tokio::try_join!(echo(peer), exchange_payload(stream, b"restored"))?;
+                }
+                client.stop("-TERM").await?;
+            }
+            server.stop("-TERM").await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("profile selection and restore timed out")?
+}

@@ -1,0 +1,214 @@
+import SwiftUI
+
+struct Dashboard: View {
+    @Bindable var client: ClientModel
+    @State private var section: Section = .overview
+    @State private var columns: NavigationSplitViewVisibility = .automatic
+    enum Section: String, CaseIterable {
+        case overview = "Overview"
+        case activity = "Activity"
+        case privacy = "Privacy"
+    }
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            sidebar.navigationSplitViewColumnWidth(min: 170, ideal: 205, max: 255)
+        } detail: {
+            if client.catalog.profiles.isEmpty {
+                Welcome(client: client)
+            } else {
+                detail
+            }
+        }
+        .frame(minWidth: 730, minHeight: 530)
+        .onChange(of: client.catalog.selectedID) { _, _ in section = .overview }
+        .onChange(of: client.phase) { _, state in if state == .starting { section = .overview } }
+        .toolbar {
+            if !client.catalog.profiles.isEmpty {
+                ToolbarItemGroup {
+                    Button {
+                        client.practice()
+                    } label: {
+                        Label("Local Check", systemImage: "stethoscope")
+                    }
+                    .help("Run a local check while stopped")
+                    .disabled(!client.canManage)
+                    Button {
+                        client.saveReport()
+                    } label: {
+                        Label("Export Summary", systemImage: "square.and.arrow.up")
+                    }
+                    .help("Save a private summary without names or addresses")
+                    .disabled(client.report == nil)
+                }
+            }
+            ToolbarItem {
+                Button {
+                    client.beginImport()
+                } label: {
+                    Label("Import Profile", systemImage: "plus")
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(!client.canManage)
+                .help("Import a client file or portable link")
+            }
+        }
+        .sheet(isPresented: $client.importing) {
+            client.endImport()
+            if !client.catalog.profiles.isEmpty { columns = .all }
+        } content: {
+            ImportView(client: client)
+        }
+        .onAppear {
+            columns = client.catalog.profiles.isEmpty ? .detailOnly : .all
+            if client.preview == nil { client.reviewCurrent() }
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            List(
+                selection: Binding(
+                    get: { client.catalog.selectedID },
+                    set: { id in
+                        guard let id, let profile = client.catalog.profiles.first(where: { $0.id == id }) else {
+                            return
+                        }
+                        client.select(profile)
+                    })
+            ) {
+                SwiftUI.Section("Profiles") {
+                    ForEach(client.catalog.profiles) { profile in
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(profile.name).lineLimit(1)
+                                Text(profile.source.label).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: profile.source == .yaml ? "doc.text" : "link")
+                        }
+                        .tag(profile.id)
+                        .help(profile.name)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .overlay {
+                if client.catalog.profiles.isEmpty {
+                    Text("Imported profiles appear here.").foregroundStyle(.secondary).padding()
+                }
+            }
+            .disabled(!client.canManage)
+            .accessibilityLabel("Saved profiles")
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                if let previous = client.catalog.previous {
+                    Button {
+                        client.select(previous)
+                    } label: {
+                        Label("Restore Previous", systemImage: "arrow.uturn.backward")
+                    }.buttonStyle(.link).disabled(!client.canManage).help("Select \(previous.name)")
+                }
+                if client.phase != .stopped {
+                    Text("Stop the proxy to switch profiles.").font(.caption).foregroundStyle(.secondary).frame(
+                        minWidth: 120, alignment: .leading)
+                }
+                Text("Core \(client.library.core.version) · Experimental")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(14)
+        }
+    }
+
+    private var detail: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().fill((client.phase == .running ? Color.teal : Color.secondary).opacity(0.11))
+                    Image(systemName: client.menuIcon).font(.system(size: 25, weight: .medium))
+                        .foregroundStyle(client.phase == .running ? Color.teal : Color.secondary)
+                }.frame(width: 52, height: 52).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(client.catalog.selected?.name ?? "Select a profile").font(.title2.weight(.semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(client.phase == .running ? "Listening on this Mac" : client.phase.rawValue)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if client.busy { ProgressView().controlSize(.small) }
+                Button {
+                    if client.canStop { client.stop() } else { client.start() }
+                } label: {
+                    Label(
+                        client.canStop ? "Stop Proxy" : "Start Proxy",
+                        systemImage: client.canStop ? "stop.fill" : "play.fill"
+                    )
+                    .frame(minWidth: 94)
+                }.buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(!client.canStart && !client.canStop)
+                    .help("Start or stop the selected profile (⌘ Return)")
+            }
+            if !client.importing { MessageBar(client: client) }
+            Picker("View", selection: $section) {
+                ForEach(Section.allCases, id: \.self) { section in Text(section.rawValue).tag(section) }
+            }.pickerStyle(.segmented).labelsHidden()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch section {
+                    case .overview: Overview(client: client)
+                    case .activity: ActivityLog(client: client)
+                    case .privacy: PrivacyInfo(policy: client.preview?.policy)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+                    .accessibilityElement(children: .contain)
+            }
+            Divider()
+            HStack {
+                Text("Closing this window keeps the menu app open. Quit stops the proxy.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Menu {
+                    Button("Recheck Profile") { client.reviewCurrent() }
+                        .disabled(!client.canManage || client.catalog.selected == nil)
+                    Button("Deselect Profile") { client.select(nil) }
+                        .disabled(!client.canManage || client.catalog.selected == nil)
+                    Button("Show Profiles in Finder") {
+                        NSWorkspace.shared.open(client.library.root)
+                    }
+                    Divider()
+                    Button("Quit Maverick") { NSApp.terminate(nil) }
+                } label: {
+                    Label("Options", systemImage: "ellipsis.circle")
+                }.fixedSize()
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
+    }
+}
+
+struct MessageBar: View {
+    @Bindable var client: ClientModel
+    var body: some View {
+        if let text = client.issue?.help ?? client.notice {
+            HStack(spacing: 10) {
+                Image(systemName: client.issue == nil ? "info.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(client.issue == nil ? Color.accentColor : Color.orange)
+                    .accessibilityHidden(true)
+                Text(text).font(.callout).frame(minWidth: 205, maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if client.issue == .addressInUse && client.canStart {
+                    Button("Use Free Ports Once") { client.retryWithFreePorts() }
+                        .help("Choose fresh local ports once without changing the saved profile")
+                }
+                Button {
+                    client.issue = nil
+                    client.notice = nil
+                } label: {
+                    Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}

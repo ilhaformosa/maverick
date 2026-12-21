@@ -718,7 +718,7 @@ network health.
 
 ### Check or copy a local client
 
-Development builds after 1.8.0 provide `doctor` for [local practice and
+Maverick 1.9.0 provides `doctor` for [local practice and
 prepared clients](docs/CLIENT_SETUP.md). With `-c FILE` this command
 reads a private YAML file offline and checks runtime support, endpoint
 syntax, listener overlap, loopback policy and public CA files. Relative CA
@@ -744,7 +744,7 @@ can yield no record. Do not share stderr.
 
 ### Read status from a child process
 
-The development CLI after 1.8.0 offers a private standard-stream interface
+The 1.9.0 CLI offers a private standard-stream interface
 for an application that launches its own local client. Use
 `maverick client -c client.yaml --control-stdio` with pipes for standard
 input and output. Keep input open for the lifetime of this child. This
@@ -752,6 +752,13 @@ mode uses the normal configuration and permission checks, requires
 loopback-only listener policy and conflicts with log and report options.
 It opens no management port, starts no remote probe and does not modify
 host networking. Use a separate process for each start.
+
+For a local port conflict, a controller can offer a one-time retry with
+`--ephemeral-ports`. This flag requires `--control-stdio`. The original
+profile must still pass validation. The OS picks ports for SOCKS and any
+enabled HTTP CONNECT or DNS listeners on the same loopback hosts.
+Use the new addresses for this session only. The profile on disk,
+remote endpoint, security policy and system networking stay unchanged.
 
 * Read one JSON line when startup finishes. Require `interface: 1`.
   `state: listening` means the listeners started. The private `listeners`
@@ -2103,7 +2110,7 @@ serializer, a caller that truncates a file first, or a downstream writer failure
 while serializing a legal profile can still leave partial or empty output.
 Maverick does not currently provide an atomic stored-profile file API.
 
-In development builds after 1.8.0, `StoredClientProfile::store_from_config`
+In 1.9.0, `StoredClientProfile::store_from_config`
 writes each revision under fresh references, including when the display
 name matches. Empty or whitespace-only names are rejected. Existing
 schema-1 profiles with named slots remain readable. Custom stores must

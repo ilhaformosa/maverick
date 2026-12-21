@@ -17,10 +17,10 @@ fn send(record: Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(path: &Path) -> Result<()> {
+pub(super) fn run(path: &Path, ephemeral_ports: bool) -> Result<()> {
     // Ordinary configuration and tracing errors may include private paths.
     // Only the fixed label is suitable for this channel.
-    if let Err(error) = start(path) {
+    if let Err(error) = start(path, ephemeral_ports) {
         let reason = StartFailure::classify(&error).as_str();
         let _ = send(json!({"interface":1,"state":"error","reason":reason}));
         bail!("client control failed ({reason})");
@@ -28,11 +28,11 @@ pub(super) fn run(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn start(path: &Path) -> Result<()> {
+fn start(path: &Path, ephemeral_ports: bool) -> Result<()> {
     if super::config_permission_warning(path)?.is_some() {
         return Err(StartFailure::Permission.into());
     }
-    let config =
+    let mut config =
         ClientConfig::from_yaml_private(&std::fs::read_to_string(path)?).map_err(|e| match e {
             maverick_core::config::ClientConfigIssue::Unsupported => StartFailure::Unsupported,
             _ => StartFailure::Config,
@@ -42,6 +42,31 @@ fn start(path: &Path) -> Result<()> {
     }
     // Classify an unsupported carrier before rendering the policy summary.
     maverick_client::check_runtime_support(&config)?;
+    if ephemeral_ports {
+        // Keep validation on the original profile. A temporary port must
+        // not hide a conflicting listener or change its address family.
+        if super::check_config::client_listener_conflict(&config) {
+            return Err(StartFailure::Config.into());
+        }
+        let local = &mut config.local;
+        local.socks5.listen.set_port(0);
+        if let Some(addr) = local
+            .http_connect
+            .as_mut()
+            .filter(|h| h.enabled)
+            .and_then(|h| h.listen.as_mut())
+        {
+            addr.set_port(0);
+        }
+        if let Some(addr) = local
+            .dns
+            .as_mut()
+            .filter(|d| d.enabled)
+            .and_then(|d| d.listen.as_mut())
+        {
+            addr.set_port(0);
+        }
+    }
     let settings = client_report::settings(&config)?;
     super::client_runtime(&config)?.block_on(async {
         let stop = maverick_client::process_stop_signal()?;

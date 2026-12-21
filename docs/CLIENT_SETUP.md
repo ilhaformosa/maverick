@@ -1,7 +1,11 @@
 # Use a client someone prepared for you
 
-These instructions apply to development builds after 1.8.0. For a published
-1.8.0 package, follow the [quick start](QUICKSTART.md). Maverick is experimental.
+Use these steps with the 1.9.0 CLI. For 1.8.0, use its
+[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.8.0.txt).
+Maverick is experimental.
+
+Have a local Mac app build? Use the [window and menu](../apps/macos/README.md#first-use)
+for practice, import, startup and recovery. Below are the terminal steps.
 
 ## Try the program first
 

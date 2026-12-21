@@ -15,17 +15,25 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Client observations on main
+## Maverick 1.9.0 qualification
 
-Development after 1.8.0 now covers the explicit local proxy and Rust
-connector. The [SDK](docs/INTEGRATION.md#observations-in-development-builds-after-180)
+The [1.9.0 changes](docs/releases/v1.9.0.md) pair the CLI and SDK
+without changing the wire format, runtime configuration version or
+automatic selection policy. See the [task checks and their limits](docs/LOCAL_VALIDATION.md#first-use-recovery-and-independent-clients-in-190).
+Publication requires exact-commit verification. Retain the 1.8.0
+downloads and original profile files for recovery.
+
+### Client observations
+
+Maverick 1.9.0 covers the explicit local proxy and Rust
+connector. The [SDK](docs/INTEGRATION.md#observations-in-190)
 shares finished H3 statistics with the listener and exposes ordered
 observations. Local runtime diagnostics distinguish startup errors and
 report actual bound ports. A parent can [inspect its own CLI child](CONFIG.md#read-status-from-a-child-process)
 and stop it by closing the pipe. This does not establish field
-connectivity. The packaged release below predates these changes.
+connectivity.
 
-Development builds also include [first use and rollback](docs/CLIENT_SETUP.md)
+The release also includes [first use and rollback](docs/CLIENT_SETUP.md)
 and independent SDK credential revisions. A trusted checkout can
 [verify the GitHub release proof](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
 These checks do not establish independent user acceptance or field rollback.
@@ -39,6 +47,20 @@ flow-slot reuse and automatic H2 fallback. The client-only experiment
 removed seven packages but saved little space in the linked program.
 Retain existing embedded server support. External adoption and real
 network behavior remain unverified.
+
+## Local macOS reference client
+
+The [SwiftUI app](apps/macos/README.md) is built locally for Apple Silicon.
+It uses the full CLI over a private pipe. It can import private YAML or a
+portable v2 handoff, keep separate revisions and start stopped after relaunch.
+It exposes actual local listeners and received traffic. An explicit one-time
+port retry leaves stored settings alone. The menu stays active when the
+window closes. Quitting or losing the parent closes the private proxy.
+
+Local trials covered real CLI traffic over loopback, including native H3,
+automatic H2 fallback, target failure and recovery. The Mac job checks the
+app against the packaged core. Public app distribution, independent users,
+device transitions and field connectivity remain outside this evidence.
 
 ## Transfer costs after 1.8.0
 

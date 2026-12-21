@@ -1,0 +1,83 @@
+import Foundation
+
+enum LocalIssue: String, Error, Sendable, LocalizedError {
+    case config, credential, unsupported, endpoint, timeout, permission, save, conflict, preservation
+    case addressInUse = "address_in_use"
+    case localIO = "local_io"
+    case listenerOverlap = "listener_overlap"
+    case listenerScope = "listener_scope"
+    case outerCA = "outer_ca"
+    case originCA = "origin_ca"
+    case loopbackH2 = "loopback_h2"
+    case loopbackH3 = "loopback_h3"
+    case loopbackAuto = "loopback_auto"
+    case unavailable, incompatible, interrupted, missing, invalidName, duplicateName
+    case manageWhileRunning, link, portable, report, library, noQR, input
+
+    var errorDescription: String? { help }
+
+    var help: String {
+        switch self {
+        case .config: "Choose a valid client file. Ask the operator to check its format and supported features."
+        case .credential: "Ask the operator for a complete client credential."
+        case .unsupported:
+            "This configuration needs features the bundled client cannot run. Choose an explicit proxy profile."
+        case .endpoint: "The server address, port or certificate name is invalid. Request a corrected profile."
+        case .permission: "Choose an owner-only file. In Finder, review Sharing & Permissions in Get Info."
+        case .save: "The private copy could not be saved. Check free space and folder permissions."
+        case .conflict: "An entry already exists. Choose a different destination."
+        case .preservation: "The client could not preserve all settings in a local copy. Request a new profile."
+        case .addressInUse:
+            "A local port is busy. Stop the other client or try temporary ports for this session."
+        case .localIO, .input: "The file is missing, inaccessible or unsuitable. Choose a readable local file."
+        case .listenerOverlap: "SOCKS and HTTP need different local TCP ports. Ask for a corrected client."
+        case .listenerScope: "Choose a profile that listens only on this Mac."
+        case .outerCA:
+            "The server CA is missing or invalid. Keep the matching public PEM file with the profile."
+        case .originCA: "The origin CA is missing or invalid. Request the matching public PEM file."
+        case .loopbackH2, .loopbackH3, .loopbackAuto:
+            "Local practice failed. Check local loopback access and temporary storage. No remote service was tested."
+        case .timeout: "The local program did not respond in time. Try local practice before starting again."
+        case .incompatible: "The bundled core and app do not match. Use a complete, checked app bundle."
+        case .missing: "The bundled core is missing. Use a complete app bundle."
+        case .unavailable: "Could not run the local program. Check the app bundle and try local practice."
+        case .interrupted: "The local client exited unexpectedly. Restart it and check for a new reply."
+        case .invalidName: "Choose a name between 1 and 60 characters."
+        case .duplicateName: "That name is in use. Give this revision another name to keep both copies."
+        case .manageWhileRunning: "Stop the current client before switching profiles."
+        case .link: "Choose a portable v2 link. It must come from the same export as the credential file."
+        case .portable:
+            "Check that the link, private credential and any public CA files came from the same export."
+        case .report: "Choose a new report filename in a writable folder."
+        case .library: "Could not read the profile library. Check access before importing again."
+        case .noQR: "Choose an image containing one clear Maverick QR code, or use a link file."
+        }
+    }
+}
+
+enum OpenIssue: String, Codable, Sendable {
+    case config, closed, network, tls, handshake
+    case protocolError = "protocol"
+    case unsupported, other
+    case localCapacity = "local_capacity"
+    case remoteCapacity = "remote_capacity"
+    case proxyTimeout = "proxy_timeout"
+    case handshakeTimeout = "handshake_timeout"
+    case targetTimeout = "target_timeout"
+    case targetConnect = "target_connect"
+
+    var help: String {
+        switch self {
+        case .network, .proxyTimeout: "Could not reach the proxy. Check the server address and network."
+        case .tls: "Secure connection failed. Check the server name, date and certificate with the operator."
+        case .handshake, .handshakeTimeout: "Session setup failed. Check credentials and server compatibility."
+        case .targetConnect, .targetTimeout:
+            "The proxy could not reach a destination. Check the destination and server policy."
+        case .localCapacity, .remoteCapacity: "A connection limit was reached. Close unused sessions."
+        case .config, .unsupported: "Check profile support and the operator’s settings."
+        case .protocolError: "The peers could not complete the exchange. Check both versions."
+        case .closed: "The session closed. Check the latest activity after restart."
+        case .other: "The request failed. Try local practice and review the profile."
+        }
+    }
+}

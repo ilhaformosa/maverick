@@ -437,6 +437,16 @@ jobs:
             --expected-target "$MAVERICK_SBOM_TARGET" \
             --verification-level full \
             --source-root .
+      - name: Check the macOS reference client with the verified CLI
+        env:
+          MAVERICK_PACKAGE_VERSION: ${{ steps.pilot.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="dist/maverick-${MAVERICK_PACKAGE_VERSION}-pilot-${MAVERICK_PILOT_TARGET}.tar.gz"
+          client="$(mktemp -d "$RUNNER_TEMP/menu-core.XXXXXX")"
+          trap 'rm -rf "$client"' EXIT
+          tar -xzf "$archive" -C "$client" maverick-pilot/maverick
+          MAVERICK_CANDIDATE_CLI="$client/maverick-pilot/maverick" ./scripts/check.sh macos
       - name: Verify published Stable baselines, credential rollover, upgrade and restore
         env:
           MAVERICK_PACKAGE_VERSION: ${{ steps.pilot.outputs.version }}

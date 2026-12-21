@@ -26,7 +26,21 @@ peer-push behavior of a separate library experiment. Its registry and
 workspace checks require a quiet build tree. Keep that gate separate
 from concurrent builds or package measurements.
 
-## Stable 1.8.0
+## Stable 1.9.0
+
+Qualify the CLI and SDK together. The local [Mac app](../apps/macos/README.md)
+uses a separate version. Run its Swift tests against the verified native
+CLI in a temporary directory. Publish only the existing six CLI assets.
+The independent Cargo project must pass for both server executables in
+each native job. Keep its own lockfile in the dependency audit and the
+Rust cache key. Retain the previous guide as a versioned fixture.
+
+The current rehearsal uses 20 published releases through 1.8.0. Add the
+new pins and expand the matrix after the public downloads match the
+reviewed release files. A GitHub release statement covers the annotated
+tag and files. It does not attest to the build process.
+
+### Publication procedure
 
 Follow the [stable release policy](V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
 Only a green first-attempt main run for the precise reviewed commit qualifies.
@@ -41,8 +55,8 @@ and retire the one-commit approval after confirming it is still yours.
 The installed CLI comparison uses the latest verified baseline in the
 same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
-Keep the previous guide unchanged in the 1.7.0 release fixture and
-verify the digest of the 1.8.0 guide separately. Run all 20 pinned
+Keep the previous guide unchanged in the 1.8.0 release fixture and
+verify the digest of the 1.9.0 guide separately. Run all 20 pinned
 baselines on each native target. Compare both the original fixed
 transfer and the fixed-duration mixed load. Inspect the actual delivered
 counts, per-client delay and queue drops even when both tests pass.

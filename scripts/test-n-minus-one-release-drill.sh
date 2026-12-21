@@ -530,7 +530,7 @@ if [[ -z "$candidate_version" ]]; then
   candidate_version="$(awk -F'"' '/^version =/ {print $2; exit}' "$repo_root/Cargo.toml")"
 fi
 case "$candidate_version" in
-  1.2.0-rc.[4-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[012] | 1.7.0 | 1.8.0) ;;
+  1.2.0-rc.[4-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[012] | 1.7.0 | 1.8.0 | 1.9.0) ;;
   *) fail ;;
 esac
 readonly CANDIDATE_VERSION="$candidate_version"

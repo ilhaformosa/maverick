@@ -14,6 +14,8 @@ client.generated.yaml
 server.generated.yaml
 
 # Dependencies and build outputs
+apps/macos/.build/
+apps/macos/.swiftpm/
 node_modules/
 dist/
 build/

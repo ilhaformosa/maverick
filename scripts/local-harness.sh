@@ -151,6 +151,7 @@ active_docs=(
   docs/TRANSPORT_COSTS.md
   docs/QUICKSTART.md
   docs/CLIENT_SETUP.md
+  apps/macos/README.md
   "${release_manifests[@]}"
   docs/DEPLOYMENT.md
   docs/NATIVE_UDP_AND_SELECTION.md
@@ -188,6 +189,7 @@ rg -q "$active_privacy_pattern" \
   scripts/test-release-gates.sh scripts/check-code-scanning.sh scripts/test-code-scanning.sh \
   scripts/release-channel.sh scripts/release-publication-flags.sh \
   scripts/test-stable-release-rehearsal.sh \
+  apps/macos script .codex/environments/environment.toml \
   crates config examples/connector-client scripts/test-sdk-consumer.sh .github/workflows 2>/dev/null || active_privacy_status=$?
 case "$active_privacy_status" in
   0)
@@ -218,11 +220,11 @@ for required_line in \
 done
 
 git diff --check
-for script in scripts/*.sh; do
+for script in scripts/*.sh script/*.sh; do
   bash -n "$script"
 done
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -s bash scripts/*.sh
+  shellcheck -s bash scripts/*.sh script/*.sh
 fi
 
 echo "local harness OK"

@@ -68,6 +68,10 @@ enum Commands {
         /// Close standard input to stop. Local addresses in the envelope are private.
         #[arg(long, conflicts_with_all=["allow_loose_permissions","diagnose_udp","diagnose_tls","diagnose_tcp","report"])]
         control_stdio: bool,
+        /// Ask the OS to assign fresh local ports to this child only.
+        /// Preserves listener hosts, enabled protocols and the original file.
+        #[arg(long, requires = "control_stdio")]
+        ephemeral_ports: bool,
     },
     /// Start the configured TLS proxy server.
     Server {
@@ -269,9 +273,10 @@ fn main() -> Result<()> {
             diagnose_tcp,
             report,
             control_stdio,
+            ephemeral_ports,
         } => {
             if control_stdio {
-                return client_stdio::run(&config);
+                return client_stdio::run(&config, ephemeral_ports);
             }
             let cfg = read_client_config_for_start(&config, allow_loose_permissions)?;
             check_config::require_cli_support(&cfg)?;

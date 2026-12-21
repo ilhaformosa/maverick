@@ -3,14 +3,14 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.8.0.
+interoperability on real networks remains unverified for 1.9.0.
 
 ## Use the Rust SDK
 
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.8.0.
+The following is the supported Rust source surface for 1.9.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
@@ -97,10 +97,10 @@ anyhow = "1"
 ```
 
 Alternatively, pin the Git dependency to the tag for your package. For a
-1.8.0 stable binary, use this dependency.
+1.9.0 stable binary, use this dependency.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.8.0", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.9.0", features = ["experimental-h3"] }
 ```
 
 The CLI's Apple
@@ -138,7 +138,7 @@ also tests cancellation, closure, typed failures, TCP half-close and
 the negotiated UDP payload boundary. Native package jobs repeat the
 cases against the previous trusted server.
 
-Use `ClientConfig::from_yaml_private` in development builds after 1.8.0
+Use `ClientConfig::from_yaml_private` in 1.9.0
 when a UI needs fixed failure classes. Keep the existing
 `client_config_from_yaml` result private if you need parser detail.
 A profile rejected by an older or smaller build may still be valid for
@@ -349,7 +349,7 @@ The local HTTP adapter returns 504 for setup timeouts and 503 for reported
 capacity failures. Other remote open failures return 502. SOCKS reports a
 general proxy failure when no actual destination refusal is known.
 
-### Observations in development builds after 1.8.0
+### Observations in 1.9.0
 
 Use `ConnectionSnapshot::activity` for the latest event of each kind.
 Each optional `ObservationTime` carries a monotonic instant and a sequence

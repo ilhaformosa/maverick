@@ -51,6 +51,87 @@ endurance tests ran during some of the short measurements.
 | Which measurements cover lasting use? | [Continuous load, idle periods and resource release](#endurance-and-release-of-resources) |
 | What is verified for delivery? | [Package and workflow checks](#package-and-workflow-checks) and [starter compatibility](#starter-compatibility) |
 
+## Shared H3 delivery and recovery
+
+The native package comparison records the two old failure patterns
+separately. An unpaused 16,000-message sample [missed two before client
+receipt](https://github.com/ilhaformosa/maverick/actions/runs/50747837825/job/156597726379).
+A [60 ms suspension sample](https://github.com/ilhaformosa/maverick/actions/runs/50744440855/job/156586981923)
+had 324 fewer datagrams at the server and another 576 missing on the
+return path. The finished QUIC loss counters matched each direction.
+Two counter replays check these differences and distinguish a local
+queue refusal. Neither replay explains the host conditions.
+
+Across the [next pull request](https://github.com/ilhaformosa/maverick/actions/runs/50837688545)
+and [merged run](https://github.com/ilhaformosa/maverick/actions/runs/50843167094),
+88 trials on two platforms delivered all 1,408,000 replies. All 3,178
+replies later than 100 ms from send occurred in paused trials. Unpaused
+trials completed all 32 short TCP requests within the load window.
+The minimum during intentional pauses was 22. Some host memory counters
+were unavailable. These older samples precede the new recovery exchange.
+
+### Reading the new measurements
+
+Each shared run spans 16 independent targets on one outer connection.
+After the window, two more streams must return verified TCP and UDP
+payloads through the same connection. The raw counters include these
+probes (113 reused streams instead of 111). The separate delivery record
+removes the one confirmed extra UDP exchange at each successful handoff.
+It never discounts a loss. Use the 14 counts to locate missing evidence.
+
+1. Application send, local receipt and acceptance into the client queue.
+2. Client QUIC send, server QUIC receive and send to the target.
+3. Verified target input, target send and server socket receive.
+4. Server QUIC send, client QUIC receive, client relay receipt,
+   local socket delivery and verified application reply.
+
+Compare adjacent differences with per-direction loss, queue counts,
+local errors where available and Linux per-socket drops. An increase
+between stages is retained as inconsistent evidence. Aggregate counters
+cannot prove which packet was lost or distinguish every socket boundary.
+Host-wide buffer and network memory deltas include unrelated processes.
+Unavailable or reset counters stay unknown.
+
+Per-source times use the original schedule even if the sender gets
+behind. Classify late replies from actual send by the longest leg over
+100 ms. Ties and cumulative delays without one dominant leg go in the
+combined category. Count separately replies late only against the plan,
+requests sent late and missing replies. Short TCP progress records
+100 ms completion buckets, start lag, longest gap and the tail after
+the load. Loss and timing stay visible. A corrupt payload, missing
+record or failed recovery exchange fails validation.
+
+A local control ran the **same verified 1.9.0 Mac executable** in both
+positions, four trials per requested pause of 0, 10, 20, 40 and 60 ms.
+All 320,000 application replies arrived, none later than 100 ms from
+send or plan. All 640 short TCP requests finished within their windows.
+Each trial passed both post-load exchanges. The longest gap in short
+request completions rose from 13.6 ms at zero pause to 84.9 ms at 60 ms.
+Host receive-buffer drops increased by four while the test measured no
+gap at any handoff. Network allocation denials and swap activity were
+unchanged. No thermal warning was recorded. This control measures local
+variability. It provides no basis for changing the transport.
+
+## Operator checks in development
+
+The [operator workflow](OPERATOR.md) used synthetic credentials, a local
+issuer and an OS-assigned service address. Holding that address open
+during preparation verified that the checks required no bind. A local
+HTTP upstream received no connection. Full and rustls builds exercised
+certificate, permission, fallback, pairing and window failures. Full
+builds also checked a 30-day expiry warning. The checks cover separate
+client roots, the private file boundary and unrelated user settings.
+
+A separate native process test prepared a pinned H2 pair. The fixture
+enabled loopback targets and local test metrics. It used both clients
+for fresh TCP and reliable UDP opens in each of four service lifetimes.
+Only the original succeeded before rotation, both succeeded during
+overlap, only the replacement succeeded after retirement and only the
+original succeeded after restoring the saved pair. A clean stop created
+a private summary with numeric counters. An existing file blocked startup
+and remained unchanged. These checks install no service and establish
+no field connectivity.
+
 ## Desktop recovery and credential experiment
 
 The [Mac application](../apps/macos/README.md) checks the delivered CLI

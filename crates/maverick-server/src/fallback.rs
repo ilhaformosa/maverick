@@ -37,6 +37,23 @@ impl FallbackHandler {
         }
     }
 
+    /// Check only local content or syntax. This must never dial the upstream.
+    pub async fn check_offline(&self) -> Result<()> {
+        match self {
+            Self::Static(files) => {
+                let response = files.response_for_path("/").await?;
+                anyhow::ensure!(
+                    response.status().is_success() && !response.body().is_empty(),
+                    "missing, empty or unreadable fallback index"
+                );
+            }
+            Self::ReverseProxy(proxy) => {
+                proxy.checked_uri()?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn response_for(
         &self,
         method: &Method,
@@ -174,13 +191,7 @@ pub struct ReverseProxyFallback {
 }
 
 impl ReverseProxyFallback {
-    async fn response_for(
-        &self,
-        method: &Method,
-        path_and_query: &str,
-        headers: &HeaderMap,
-        request_body: Bytes,
-    ) -> Result<Response<Bytes>> {
+    fn checked_uri(&self) -> Result<Uri> {
         let upstream: Uri = self
             .upstream
             .parse()
@@ -188,6 +199,18 @@ impl ReverseProxyFallback {
         if upstream.scheme_str() != Some("http") {
             bail!("only http reverse proxy upstreams are supported in v1.1");
         }
+        upstream.authority().context("upstream missing authority")?;
+        Ok(upstream)
+    }
+
+    async fn response_for(
+        &self,
+        method: &Method,
+        path_and_query: &str,
+        headers: &HeaderMap,
+        request_body: Bytes,
+    ) -> Result<Response<Bytes>> {
+        let upstream = self.checked_uri()?;
         let authority = upstream.authority().context("upstream missing authority")?;
         let host_header = authority.as_str();
         let upstream_base_path = upstream.path().trim_end_matches('/');

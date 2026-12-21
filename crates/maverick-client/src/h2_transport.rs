@@ -417,6 +417,27 @@ fn pinned_verifier(roots: RootCertStore, pin: &str) -> Result<Arc<PinnedServerVe
     }))
 }
 
+/// Check dates on the offered certificates without assuming any trust anchor.
+/// Returns the shortest remaining lifetime in seconds, independent of pin and name.
+#[cfg(feature = "browser-tls")]
+pub fn staged_certificate_lifetime(path: &Path, at: UnixTime) -> Result<u64> {
+    use boring::{asn1::Asn1Time, x509::X509};
+    let time = Asn1Time::from_unix(at.as_secs().try_into()?)?;
+    let mut minimum = None;
+    for item in CertificateDer::pem_file_iter(path)? {
+        let cert = X509::from_der(&item?)?;
+        anyhow::ensure!(
+            !cert.not_before().compare(&time)?.is_gt(),
+            "certificate not yet valid"
+        );
+        let expires = time.diff(cert.not_after())?;
+        let remaining = i64::from(expires.days) * 86400 + i64::from(expires.secs);
+        let seconds = u64::try_from(remaining).context("certificate expired")?;
+        minimum = Some(minimum.map_or(seconds, |v: u64| v.min(seconds)));
+    }
+    minimum.context("empty certificate chain")
+}
+
 /// Verify a staged public chain using the same trust roots, name and leaf pin
 /// that the protected H2 client uses for the inner TLS connection.
 pub fn check_origin_chain(origin: &EndToEndClientConfig, path: &Path) -> Result<()> {

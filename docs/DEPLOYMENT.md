@@ -130,6 +130,11 @@ keep their older H2-only verification profile. Do not overwrite those releases.
 
 ## Prepare private configuration
 
+The development CLI adds [offline pair preparation, preflight and private handoff](OPERATOR.md).
+The service template runs the existing permission, overlap and TLS material
+checks in the service working directory. Retain the matching unit for
+any rollback to binaries that predate these options.
+
 Generate credentials/configuration in a private directory using one recipe:
 
 | Purpose | Generator |
@@ -183,7 +188,7 @@ host, install the reviewed [maverick.service](../deploy/maverick.service) at
 `/etc/systemd/system/maverick.service`, then run:
 
 ```sh
-sudo -u maverick /opt/maverick/current/maverick check-config --kind server -c /etc/maverick/server.yaml
+(cd /etc/maverick && sudo -u maverick /opt/maverick/current/maverick check-config --kind server --check-local --check-tls -c /etc/maverick/server.yaml)
 sudo systemd-analyze verify /etc/systemd/system/maverick.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now maverick.service
@@ -237,6 +242,9 @@ Older RC.2 does not understand the new protection/H3 settings; never weaken
 the configuration to make an old binary appear compatible.
 
 ### Rotate and restore a user credential
+
+For the development CLI, start with [offline rotation preparation](OPERATOR.md#3-prepare-a-routine-credential-rotation).
+The manual steps below also work with earlier releases.
 
 For a routine rotation, save the working private client and server YAML before
 editing either file. Generate a fresh secret and assign a distinct new

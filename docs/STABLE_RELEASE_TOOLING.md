@@ -2,6 +2,22 @@
 
 ## Reviewing package jobs
 
+The public gate requires the native Linux and macOS jobs, the Linux
+rustls and experimental builds, and the isolated macOS research job.
+The alternate Linux builds share the checkout, compiler and restore
+definitions with the native job. They run on a different machine and
+have no cache save or artifact publication step. Each required job
+must pass for product changes. A skipped, cancelled or failed variant
+blocks the public gate. The scope check handles documentation changes
+separately.
+
+Inspect the [shared H3 record](LOCAL_VALIDATION.md#shared-h3-delivery-and-recovery)
+for each role. A comparison needs three unpaused trials and two at
+each intentional pause per program. A complete record includes the
+fresh recovery replies. The operator drill uses the candidate to prepare
+new private credentials and retains the original four-state rollover
+test for both installed programs.
+
 `test-stable-patch-interop.sh` labels the target, reference version,
 current step and number of completed baselines. Check the last
 `package trial` for the route and installation phase, the paused H2

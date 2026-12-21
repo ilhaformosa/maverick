@@ -1,0 +1,344 @@
+//! Offline workflows use the same permission, parser, TLS and credential
+//! checks as the client and server. Keep paths and raw parser errors local.
+use crate::{
+    check_config,
+    doctor::{self, material},
+    write_private_file,
+};
+use anyhow::{anyhow, ensure, Context, Result};
+use maverick_core::{config::EndToEndClientConfig, ClientConfig, ServerConfig};
+use rustls::pki_types::{ServerName, UnixTime};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use time::OffsetDateTime;
+
+mod prepare;
+mod rotate;
+pub(super) use prepare::Prepare;
+pub(super) use rotate::Rotate;
+
+#[derive(Debug, clap::Args)]
+pub(super) struct Check {
+    /// Server YAML. Use the same working directory as the service for its file references.
+    #[arg(short, long)]
+    config: PathBuf,
+    /// Also check this handoff. Client CA paths are relative to its own directory.
+    #[arg(long)]
+    client: Option<PathBuf>,
+    /// Check certificates and credentials at an RFC3339 instant.
+    #[arg(long, value_name = "RFC3339")]
+    at: Option<String>,
+}
+
+impl Check {
+    pub(super) fn run(self) -> Result<()> {
+        let at = crate::check_time(self.at.as_deref())?.unwrap_or_else(OffsetDateTime::now_utc);
+        let (_, server) = read_server(&self.config)?;
+        preflight(&server, at)?;
+        if let Some(path) = self.client {
+            let (_, client) = read_client(&path)?;
+            pair(&server, &client, at)?;
+        } else {
+            ensure!(
+                cfg!(feature = "browser-tls"),
+                "standalone date checks require the full CLI or supply a matching client"
+            );
+            println!("Client identity, trust and credential pairing unverified without --client.");
+        }
+        println!("Server preflight passed offline. Port availability, reachability and live negotiation remain unverified.");
+        Ok(())
+    }
+}
+
+fn read_server(path: &Path) -> Result<(String, ServerConfig)> {
+    ensure!(
+        path.is_file(),
+        "server configuration must be a regular file"
+    );
+    let yaml = check_config::read_private_yaml(path, true)?;
+    let server = ServerConfig::from_yaml_str(&yaml)
+        .map_err(|_| anyhow!("server configuration rejected. Check version, users and policy"))?;
+    Ok((yaml, server))
+}
+
+fn read_client(path: &Path) -> Result<(String, ClientConfig)> {
+    let (yaml, mut client) =
+        doctor::read(path).map_err(|reason| anyhow!("client check failed ({reason})"))?;
+    let base = path.parent().context("missing client directory")?;
+    if let Some(path) = &mut client.server.ca_cert {
+        *path = base.join(&*path);
+    }
+    if let Some(path) = client
+        .advanced
+        .end_to_end
+        .as_mut()
+        .and_then(|o| o.ca_cert.as_mut())
+    {
+        *path = base.join(&*path);
+    }
+    Ok((yaml, client))
+}
+
+fn unix(at: OffsetDateTime) -> Result<UnixTime> {
+    let timestamp =
+        u64::try_from(at.unix_timestamp()).context("choose a time at or after the Unix epoch")?;
+    Ok(UnixTime::since_unix_epoch(Duration::from_secs(timestamp)))
+}
+
+fn preflight(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
+    use maverick_server::fallback::FallbackHandler;
+    let (route, udp) = check_config::server_policy(server)?;
+    check_config::check_server_listeners(server)?;
+    println!("Configured route: {route}. UDP: {udp}");
+    println!("No configured TCP overlap. Port availability is unverified.");
+    let tls = &server.tls;
+    ensure!(
+        tls.cert_path.is_file() && tls.key_path.is_file(),
+        "server TLS files must be readable regular files"
+    );
+    ensure!(
+        crate::config_permission_warning(&tls.key_path)
+            .map_err(|_| anyhow!("cannot inspect private key access"))?
+            .is_none(),
+        "restrict TLS private key permissions to the service account"
+    );
+    maverick_server::check_tls_material(server)?;
+    println!("TLS chain and key match.");
+    let instant = unix(at)?;
+    #[cfg(feature = "browser-tls")]
+    {
+        let remaining = maverick_client::h2_transport::staged_certificate_lifetime(&tls.cert_path,instant)
+            .map_err(|_|anyhow!("check certificate dates. A certificate is expired, not yet valid or unreadable at the checked instant"))?;
+        if remaining <= 30 * 86400 {
+            println!(
+                "Warning: an offered certificate expires within 30 days ({} whole days remaining).",
+                remaining / 86400
+            );
+        } else {
+            println!("All offered certificate dates valid for more than 30 days.");
+        }
+    }
+    #[cfg(not(feature = "browser-tls"))]
+    {
+        let _ = instant;
+        println!("Standalone certificate dates unverified in this build. Use the full CLI or supply a matching client for chain verification.");
+    }
+    let handler = FallbackHandler::from_config(&server.fallback);
+    tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(handler.check_offline())
+        .map_err(|_| {
+            anyhow!("check fallback index access, content and size or HTTP upstream syntax")
+        })?;
+    match handler {
+        FallbackHandler::Static(_) => println!("Fallback index readable."),
+        FallbackHandler::ReverseProxy(_) => {
+            println!("Fallback upstream syntax accepted. No upstream connection attempted.")
+        }
+    }
+    let e = server.advanced.egress;
+    println!("Declared target exceptions: loopback={} private={} link_local={} multicast={} unspecified={}",
+        e.allow_loopback,e.allow_private,e.allow_link_local,e.allow_multicast,e.allow_unspecified);
+    if e != Default::default() {
+        println!("Warning: review the enabled target exceptions before deployment.");
+    }
+    credential_status(server, at)
+}
+
+fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
+    let users = maverick_server::users::UserStore::new(&server.users)
+        .map_err(|_| anyhow!("server credential schedule rejected"))?;
+    let mut enabled = 0;
+    let mut active = 0;
+    let mut future = 0;
+    let mut expired = 0;
+    let mut next = 0;
+    for user in server.users.iter().filter(|user| user.enabled) {
+        enabled += 1;
+        if let Some(rotation) = &user.rotation {
+            next += usize::from(rotation.next.is_some());
+            for previous in &rotation.previous {
+                if users
+                    .lookup_secret(&previous.id, at.unix_timestamp())
+                    .is_some()
+                {
+                    active += 1;
+                } else if crate::parse_rotation_timestamp(&previous.not_before)? > at {
+                    future += 1;
+                } else {
+                    expired += 1;
+                }
+            }
+        }
+    }
+    ensure!(
+        enabled > 0,
+        "no enabled users. Keep the service stopped until access is intended"
+    );
+    println!(
+        "Enabled active users: {enabled}. Disabled: {}.",
+        server.users.len() - enabled
+    );
+    println!("Previous credentials of enabled users: accepted={active} future={future} expired={expired}. Staged next (not accepted): {next}.");
+    if expired > 0 {
+        println!("Review expired entries and keep a protected recovery copy before retirement.");
+    }
+    Ok(())
+}
+
+fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Result<()> {
+    let s = &client.server;
+    ensure!(
+        doctor::endpoint_ok(&s.address) && ServerName::try_from(s.server_name.as_str()).is_ok(),
+        "client endpoint or certificate name is invalid"
+    );
+    ensure!(
+        !check_config::client_listener_conflict(client),
+        "client TCP listeners overlap"
+    );
+    if client.advanced.allow_non_loopback_listeners {
+        println!("Warning: this client permits non-loopback listeners. Review its local scope before use.");
+    }
+    for path in [
+        s.ca_cert.as_deref(),
+        client
+            .advanced
+            .end_to_end
+            .as_ref()
+            .and_then(|o| o.ca_cert.as_deref()),
+    ] {
+        material::certificates(path)
+            .map_err(|_| anyhow!("check client CA file access and certificate-only contents"))?;
+    }
+    check_config::compare(client, server, Some(at), true)?;
+    if client.advanced.auto_h3 && !server.advanced.dual_h2_h3 {
+        println!("Warning: only part of the automatic client policy is available on this server.");
+    }
+    let chain = &server.tls.cert_path;
+    let direct;
+    let identity = if let Some(inner) = &client.advanced.end_to_end {
+        println!("Checking protected origin only. Outer intermediary TLS remains unverified.");
+        inner
+    } else if client.advanced.tls_terminating_fronting_enabled()
+        || client.advanced.cloudflare_ws_enabled()
+    {
+        ensure!(
+            cfg!(feature = "browser-tls"),
+            "use the full CLI to verify server dates behind this intermediary"
+        );
+        println!("Intermediary terminates TLS. Its public identity cannot be verified from origin files.");
+        return Ok(());
+    } else {
+        if s.address
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            != Some(server.listen.port())
+        {
+            println!("Warning: the client and service ports differ. Confirm the intended forwarding arrangement.");
+        }
+        // When the existing client has no pin, use the offered leaf only
+        // inside this check. Normal chain and name verification still apply.
+        let pin = match &s.cert_pin {
+            Some(pin) => pin.clone(),
+            None => leaf_pin(chain)?,
+        };
+        direct = EndToEndClientConfig {
+            server_name: s.server_name.clone(),
+            ca_cert: s.ca_cert.clone(),
+            cert_pin: pin,
+        };
+        println!("Direct identity check uses the supplied CA or built-in WebPKI roots. Configured leaf pin: {}.",s.cert_pin.is_some());
+        &direct
+    };
+    maverick_client::h2_transport::check_staged_origin_chain(identity, chain, Some(unix(at)?))?;
+    println!("Staged certificate chain and name accepted at the checked instant. Runtime trust sources can differ.");
+    Ok(())
+}
+
+fn leaf_pin(path: &Path) -> Result<String> {
+    let bytes = material::certificates(Some(path))
+        .ok()
+        .flatten()
+        .context("expected a certificate-only public chain")?;
+    crate::cert_pin_from_pem(&bytes).map_err(|_| anyhow!("cannot read the public leaf"))
+}
+
+fn ensure_outside_public(server: &ServerConfig, output: &Path) -> Result<()> {
+    if let maverick_core::config::FallbackConfig::Static { static_dir, .. } = &server.fallback {
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let public = static_dir
+            .canonicalize()
+            .map_err(|_| anyhow!("cannot inspect public content directory"))?;
+        for path in [parent, &server.tls.key_path] {
+            let private = path
+                .canonicalize()
+                .map_err(|_| anyhow!("check private key and output parent"))?;
+            ensure!(
+                !private.starts_with(&public),
+                "keep private files outside the public fallback directory"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn create_output(output: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(output)
+        .map_err(|_| anyhow!("choose a new output directory under a writable private parent"))
+}
+
+fn write(output: &Path, name: &str, contents: &str) -> Result<()> {
+    write_private_file(output.join(name), contents)
+        .map_err(|_| anyhow!("cannot write private output. Do not use partial files"))
+}
+
+fn handoff(output: &Path, yaml: &str, client: &ClientConfig) -> Result<()> {
+    let ca = material::certificates(client.server.ca_cert.as_deref())
+        .map_err(|_| anyhow!("check the server CA file"))?;
+    let origin = material::certificates(
+        client
+            .advanced
+            .end_to_end
+            .as_ref()
+            .and_then(|o| o.ca_cert.as_deref()),
+    )
+    .map_err(|_| anyhow!("check the origin CA file"))?;
+    // Request a complete round trip even without a CA. The renderer
+    // checks the active and scheduled secrets separately from settings.
+    material::stage(
+        &output.join("client"),
+        yaml,
+        client,
+        ca.as_deref(),
+        origin.as_deref(),
+        true,
+    )
+    .map_err(|e| anyhow!("cannot stage the client ({e}). Do not use partial files"))
+}
+
+pub(super) fn save_summary(path: &Path, counters: &str) -> Result<()> {
+    let values: Value = serde_json::from_str(counters).context("cannot read server counters")?;
+    ensure!(
+        values
+            .as_object()
+            .is_some_and(|m| m.values().all(Value::is_u64)),
+        "expected numeric counters"
+    );
+    let report = json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"scope":"server_shutdown","counters":values});
+    write_private_file(path, serde_json::to_vec_pretty(&report)?)
+        .map_err(|_| anyhow!("cannot save server summary. Choose a new private file"))
+}

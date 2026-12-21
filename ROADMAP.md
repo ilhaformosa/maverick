@@ -11,14 +11,16 @@ The [desktop milestone](docs/LOCAL_VALIDATION.md#desktop-recovery-and-credential
 has local checks and upgrade evidence. Repeat the application journey
 with the matching release core before delivering the local package.
 
-1. Make offline operator preparation, preflight, credential handoff
-   and recovery usable without a running server. Keep original files.
-2. Account for missed and delayed packets on a shared H3 connection,
-   including progress of short TCP requests. Require a reproducible
-   cause before changing the transport.
-3. Exercise an independent Rust consumer from a release snapshot.
+Repeat the [operator recovery drill](docs/OPERATOR.md) with each native
+candidate while retaining the previous installed CLI checks.
+
+Keep [shared H3 measurements](docs/LOCAL_VALIDATION.md#shared-h3-delivery-and-recovery)
+with each platform's native results. Require a reproducible cause before
+changing the transport.
+
+1. Exercise an independent Rust consumer from a release snapshot.
    Preserve source compatibility and keep experiments separate.
-4. Qualify a combined user milestone, including local desktop upgrades,
+2. Qualify a combined user milestone, including local desktop upgrades,
    native installations, historical recovery and release verification.
 
 Keep CI timing and user documentation current throughout. No change to

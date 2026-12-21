@@ -128,6 +128,65 @@ fn burst_deadlines_survive_late_sends() {
     assert_eq!(p95_us(&mut [5, 1, 3]), Some(5));
 }
 
+#[derive(Default)]
+struct Late {
+    plan_only: u64,
+    upload: u64,
+    echo: u64,
+    download: u64,
+    combined: u64,
+}
+
+impl Late {
+    // Classify each late response once. Include sender-only lateness
+    // separately. A round trip can be late with no single leg over 100 ms.
+    fn observe(&mut self, due: Instant, sent: Instant, at: Instant, back: Instant, reply: Instant) {
+        let limit = Duration::from_millis(100);
+        if reply.duration_since(sent) <= limit {
+            self.plan_only += u64::from(reply.duration_since(due) > limit);
+            return;
+        }
+        let legs = [
+            at.duration_since(sent),
+            back.duration_since(at),
+            reply.duration_since(back),
+        ];
+        let longest = *legs.iter().max().unwrap();
+        if longest <= limit || legs.iter().filter(|d| **d == longest).count() > 1 {
+            self.combined += 1;
+        } else if longest == legs[0] {
+            self.upload += 1;
+        } else if longest == legs[1] {
+            self.echo += 1;
+        } else {
+            self.download += 1;
+        }
+    }
+}
+
+#[test]
+fn separates_sender_upload_echo_download_and_combined_delays() {
+    let mut late = Late::default();
+    let start = Instant::now();
+    let t = |n| start + Duration::from_millis(n);
+    late.observe(start, t(155), t(156), t(157), t(158));
+    late.observe(start, t(0), t(120), t(121), t(122));
+    late.observe(start, t(0), t(1), t(141), t(142));
+    late.observe(start, t(0), t(1), t(2), t(111));
+    late.observe(start, t(0), t(70), t(73), t(129));
+    late.observe(start, t(0), t(40), t(50), t(100));
+    assert_eq!(
+        [
+            late.plan_only,
+            late.upload,
+            late.echo,
+            late.download,
+            late.combined
+        ],
+        [1; 5]
+    );
+}
+
 async fn numbered(
     app: UdpSocket,
     target: UdpSocket,
@@ -152,7 +211,10 @@ async fn numbered(
                 "bad UDP request"
             );
             let arrived = Instant::now();
-            target.send_to(&buf[..len], peer).await?;
+            ensure!(
+                target.send_to(&buf[..len], peer).await? == len,
+                "partial target reply"
+            );
             got[seq] = Some((arrived, Instant::now()));
             n += 1;
             if n == MESSAGES {
@@ -204,6 +266,7 @@ async fn numbered(
     let mut upload = Vec::new();
     let mut echo = Vec::new();
     let mut download = Vec::new();
+    let mut late = Late::default();
     let mut longest_missing = 0;
     let mut consecutive = 0;
     let us = |a: Instant, b: Instant| a.saturating_duration_since(b).as_micros() as u64;
@@ -217,7 +280,8 @@ async fn numbered(
             echo.push(us(back, at));
         }
         if let Some(t) = v {
-            let (_, back) = received[n].context("reply without target receipt")?;
+            let (at, back) = received[n].context("reply without target receipt")?;
+            late.observe(planned, sent[n], at, back, *t);
             rtt.push(us(*t, sent[n]));
             scheduled.push(us(*t, planned));
             download.push(us(*t, back));
@@ -264,6 +328,9 @@ async fn numbered(
         "target_p95_us":p95_us(&mut echo),"reply_p95_us":p95_us(&mut download),
         "scheduled_p95_us":p95_us(&mut scheduled),
         "scheduled_over_100ms":scheduled.iter().filter(|v|**v>100_000).count(),
+        "target_sent":at_target,"sender_over_100ms":lateness.iter().filter(|v|**v>100_000).count(),
+        "plan_only":late.plan_only,"late_upload":late.upload,"late_echo":late.echo,
+        "late_download":late.download,"late_combined":late.combined,
         "longest_missing_run":longest_missing,"max_inter_reply_us":reply_gap}),
     )
 }

@@ -10,6 +10,8 @@ use tokio::net::UdpSocket;
 // imply that the server has to give up parallelism between users.
 type Workers = [Option<usize>; 2];
 
+#[path = "delivery.rs"]
+mod delivery;
 #[path = "window.rs"]
 pub(super) mod window;
 
@@ -481,6 +483,7 @@ async fn pressure(
         Pressure::Shared(ms) if ms > 0 => Some((&p.server, ms)),
         _ => None,
     };
+    let host = shared.then(delivery::Host::sample);
     let result = if sustained {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         tokio::try_join!(
@@ -533,12 +536,25 @@ async fn pressure(
         }
     };
     let state = soak::metrics(p.metrics).await?;
+    if let Some(before) = host {
+        sample["host_delta"] = before.delta(delivery::Host::sample());
+        sample["short_progress"] = delivery::progress(&loaded.times, start, end);
+    }
     let os = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?).map(|(mut clients,server)| {
         clients.merge(others);
         sample["socket_drops_by_role"]=json!({"client_quic": clients.connected, "client_socks":clients.unconnected,
             "server_quic":server.unconnected, "server_target":server.connected});
         [clients.total(), server.total()]
     });
+    if shared {
+        sample["recovery"] = match delivery::verify_recovery(p.socks, &tls).await {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("shared recovery failed. Measured window {sample}");
+                return Err(error);
+            }
+        };
+    }
     drop(controls);
     for client in &mut extra {
         client.stop("-INT").await?;
@@ -548,12 +564,19 @@ async fn pressure(
     let ended = soak::metrics(p.metrics).await?;
     let stats: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
-    let expected = if shared { count } else { 1 };
+    let expected = if shared { count + 1 } else { 1 };
     ensure!(stats["udp"]["h3_native_admitted"] == expected && stats["tcp"]["open_failures"] == 0);
     ensure!(state["tcp_flows"] == count * 2 + 64);
     if shared {
         let pool = &stats["h3_pool"];
-        ensure!(pool["connections_created"] == 1 && pool["streams_reused"] == 3 * count + 63);
+        // Two new streams after the measured window verify that the same
+        // outer connection still carries fresh TCP and UDP replies.
+        ensure!(pool["connections_created"] == 1 && pool["streams_reused"] == 3 * count + 63 + 2);
+        ensure!(ended["tcp_flows"] == count * 2 + 65);
+        sample["delivery"] = delivery::account(&sample, &stats, &ended)?;
+        let local = &stats["local"];
+        sample["local_errors"] = json!({"udp_invalid":local["udp_invalid"],
+            "udp_receive_errors":local["udp_receive_errors"],"udp_send_errors":local["udp_send_errors"]});
         // Each sample owns its application counts. Report the common
         // transport once so summing drops cannot multiply them by count.
         sample["pool"] = pool.clone();

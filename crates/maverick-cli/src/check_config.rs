@@ -121,13 +121,8 @@ pub(super) fn report(options: Options) -> Result<()> {
         "server" => {
             let config = ServerConfig::from_yaml_str(&yaml).map_err(rejected)?;
             let policy = server_policy(&config)?;
-            // Fixed H3 listens on UDP only. H2 and dual servers also bind TCP.
-            if check_local && !config.advanced.quiche_h3 {
-                let metrics = config.metrics.as_ref().filter(|metrics| metrics.enabled);
-                ensure!(
-                    !metrics.is_some_and(|m| tcp_listeners_overlap(config.listen, m.listen)),
-                    "server listen and metrics.listen overlap on TCP"
-                );
+            if check_local {
+                check_server_listeners(&config)?;
             }
             if check_tls {
                 maverick_server::check_tls_material(&config)?;
@@ -170,6 +165,17 @@ pub(super) fn client_listener_conflict(config: &ClientConfig) -> bool {
         .filter(|http| http.enabled)
         .and_then(|http| http.listen)
         .is_some_and(|listen| tcp_listeners_overlap(config.local.socks5.listen, listen))
+}
+
+pub(super) fn check_server_listeners(config: &ServerConfig) -> Result<()> {
+    // Fixed H3 listens on UDP only. H2 and dual servers also bind TCP.
+    let metrics = config.metrics.as_ref().filter(|metrics| metrics.enabled);
+    ensure!(
+        config.advanced.quiche_h3
+            || !metrics.is_some_and(|m| tcp_listeners_overlap(config.listen, m.listen)),
+        "server listen and metrics.listen overlap on TCP"
+    );
+    Ok(())
 }
 
 fn tcp_listeners_overlap(a: SocketAddr, b: SocketAddr) -> bool {
@@ -240,7 +246,7 @@ pub(super) fn client_policy(config: &ClientConfig) -> Result<(&'static str, &'st
     Ok((route, udp))
 }
 
-fn server_policy(config: &ServerConfig) -> Result<(&'static str, &'static str)> {
+pub(super) fn server_policy(config: &ServerConfig) -> Result<(&'static str, &'static str)> {
     let advanced = &config.advanced;
     require_compiled_h3(advanced.dual_h2_h3 || advanced.quiche_h3)?;
     Ok(if advanced.dual_h2_h3 {
@@ -274,11 +280,6 @@ pub(super) fn pair(
     server_path: &Path,
     at: Option<time::OffsetDateTime>,
 ) -> Result<()> {
-    use maverick_core::config::{
-        parse_auth_epoch, select_client_credential_at_unix, ClientCredentialSelection,
-    };
-    use maverick_server::users::{CredentialState, UserStore};
-
     let client_yaml = read_private_yaml(client_path, false)
         .map_err(|_| anyhow!("cannot read client configuration"))?;
     let client = ClientConfig::from_yaml_str(&client_yaml).map_err(|_| {
@@ -289,8 +290,22 @@ pub(super) fn pair(
     let server = ServerConfig::from_yaml_str(&server_yaml).map_err(|_| {
         anyhow!("server configuration rejected (compiled direct transports: {BUILD_TRANSPORTS})")
     })?;
-    require_cli_support(&client)?;
-    let kind = default_transport_kind(&client);
+    compare(&client, &server, at, true)
+}
+
+pub(super) fn compare(
+    client: &ClientConfig,
+    server: &ServerConfig,
+    at: Option<time::OffsetDateTime>,
+    describe: bool,
+) -> Result<()> {
+    use maverick_core::config::{
+        parse_auth_epoch, select_client_credential_at_unix, ClientCredentialSelection,
+    };
+    use maverick_server::users::{CredentialState, UserStore};
+
+    require_cli_support(client)?;
+    let kind = default_transport_kind(client);
     let server_h3 = server.advanced.quiche_h3 || server.advanced.dual_h2_h3;
     require_compiled_h3(kind == TransportKind::H3 || server_h3)?;
     let h2 = (kind == TransportKind::H2 || client.advanced.auto_h3) && !server.advanced.quiche_h3;
@@ -301,7 +316,7 @@ pub(super) fn pair(
     let tcp = if ws { "WebSocket" } else { shared_http(h2, h3) };
     let udp_h2 = h2
         && matches!(
-            UdpRoute::configured(&client),
+            UdpRoute::configured(client),
             UdpRoute::H2Legacy | UdpRoute::H2Reliable | UdpRoute::PreferNative
         );
     let udp = shared_http(udp_h2, h3);
@@ -355,32 +370,34 @@ pub(super) fn pair(
         ),
     };
 
-    let verdict = |ok| if ok { "match" } else { "mismatch" };
-    println!("shared TCP carriers: {tcp}");
-    println!("shared UDP carriers: {udp}");
-    if dns_requested {
-        println!("configured DNS relay: {}", verdict(dns_ok));
+    if describe {
+        let verdict = |ok| if ok { "match" } else { "mismatch" };
+        println!("shared TCP carriers: {tcp}");
+        println!("shared UDP carriers: {udp}");
+        if dns_requested {
+            println!("configured DNS relay: {}", verdict(dns_ok));
+        }
+        println!("origin protection: {}", verdict(protection_ok));
+        println!("tunnel path: {}", verdict(path_ok));
+        println!("authentication version/epoch: {}", verdict(auth_ok));
+        println!("TLS channel binding policy: {}", verdict(binding_ok));
+        println!(
+            "TLS key exchange policies: client={}, server={}",
+            client.advanced.tls_key_exchange.as_str(),
+            server.advanced.tls_key_exchange.as_str()
+        );
+        println!("negotiated TLS group: unverified (offline)");
+        if at.is_some() {
+            let slot = match selected.selection {
+                ClientCredentialSelection::Active => "active",
+                ClientCredentialSelection::Next => "next",
+            };
+            println!("client credential at supplied time: {slot}");
+            println!("server credential at supplied time: {server_slot}");
+        }
+        println!("selected credential: {credential}");
+        println!("remote connection: unverified (offline)");
     }
-    println!("origin protection: {}", verdict(protection_ok));
-    println!("tunnel path: {}", verdict(path_ok));
-    println!("authentication version/epoch: {}", verdict(auth_ok));
-    println!("TLS channel binding policy: {}", verdict(binding_ok));
-    println!(
-        "TLS key exchange policies: client={}, server={}",
-        client.advanced.tls_key_exchange.as_str(),
-        server.advanced.tls_key_exchange.as_str()
-    );
-    println!("negotiated TLS group: unverified (offline)");
-    if at.is_some() {
-        let slot = match selected.selection {
-            ClientCredentialSelection::Active => "active",
-            ClientCredentialSelection::Next => "next",
-        };
-        println!("client credential at supplied time: {slot}");
-        println!("server credential at supplied time: {server_slot}");
-    }
-    println!("selected credential: {credential}");
-    println!("remote connection: unverified (offline)");
     ensure!(
         (udp_h2 || h3 || ws)
             && dns_ok

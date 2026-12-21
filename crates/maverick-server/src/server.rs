@@ -279,6 +279,16 @@ pub async fn start_server(config: ServerConfig) -> Result<ServerHandle> {
 /// Standalone server runner with process stop-signal handling. Embedded callers
 /// that own signal policy should use start_server and ServerHandle::shutdown.
 pub async fn run_server(config: ServerConfig) -> Result<()> {
+    run_until_stop(config).await.map(|_| ())
+}
+
+/// Serve until a successful shutdown and return a local snapshot of counters.
+/// Connection scopes still running at the last observation can be incomplete.
+pub async fn run_with_summary(config: ServerConfig) -> Result<String> {
+    Ok(run_until_stop(config).await?.json_snapshot())
+}
+
+async fn run_until_stop(config: ServerConfig) -> Result<Arc<ServerRuntimeMetrics>> {
     validate_runtime_features(&config)?;
     // Install Unix handlers before announcing readiness, including for systemd.
     #[cfg(unix)]
@@ -307,10 +317,12 @@ pub async fn run_server(config: ServerConfig) -> Result<()> {
     if let Some(address) = handle.metrics_addr {
         info!(listen = %address, "Maverick local metrics listening");
     }
+    let counters = Arc::clone(&handle.counters);
     tokio::select! {
         result = &mut handle.join => result?,
         _ = stopping => handle.shutdown().await,
-    }
+    }?;
+    Ok(counters)
 }
 
 fn validate_runtime_features(config: &ServerConfig) -> Result<()> {

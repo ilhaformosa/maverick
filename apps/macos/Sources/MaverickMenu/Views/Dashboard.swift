@@ -163,9 +163,7 @@ struct Dashboard: View {
                 }
                 Spacer()
                 if client.busy { ProgressView().controlSize(.small) }
-                Button {
-                    if client.canStop { client.stop() } else { client.start() }
-                } label: {
+                Button(action: client.toggleProxy) {
                     Label(
                         client.canStop ? "Stop Proxy" : "Start Proxy",
                         systemImage: client.canStop ? "stop.fill" : "play.fill"

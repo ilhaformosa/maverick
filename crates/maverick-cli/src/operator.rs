@@ -16,6 +16,7 @@ use std::{
 };
 use time::OffsetDateTime;
 
+pub(crate) mod inspect;
 mod prepare;
 mod rotate;
 pub(super) use prepare::Prepare;

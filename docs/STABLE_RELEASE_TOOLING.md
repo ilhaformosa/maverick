@@ -42,6 +42,33 @@ peer-push behavior of a separate library experiment. Its registry and
 workspace checks require a quiet build tree. Keep that gate separate
 from concurrent builds or package measurements.
 
+## Build provenance review
+
+The release workflow downloads the exact six assets from a successful,
+first-attempt main run. It revalidates both archives and both inventories
+before publication. Keep the tag, release verification, local manifest
+and direct byte comparisons. [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+bind the published release to its tag and assets.
+
+A [build attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+would add evidence of the builder, source and workflow for a specific
+artifact digest. This is useful to a recipient who cannot retrieve the
+original CI job files. It cannot establish that the program is safe, that
+a source build is reproducible or that a local desktop bundle is signed.
+Public attestations create persistent public transparency records.
+
+There is no new signing or token permission here. If separately approved,
+produce provenance in the trusted native **build** jobs on main, restricted
+to exact reviewed outputs. Avoid attributing a build to the later download
+and publication job. Keep pull requests and documentation-only jobs
+read-only. GitHub's [binary instructions](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
+require contents read, identity token write and attestation write. Evaluate
+the pinned action, permissions, public metadata, output selection,
+additional service dependency and failure handling before enabling this.
+Require verification against the intended repository, workflow and source
+revision for both targets. A missing, mismatched or stale proof must stop
+a release that claims this guarantee.
+
 ## Stable 1.9.0
 
 Qualify the CLI and SDK together. The local [Mac app](../apps/macos/README.md)
@@ -89,8 +116,9 @@ verify the digest of the 1.9.0 guide separately. Run all 21 pinned
 baselines on each native target. Compare both the original fixed
 transfer and the fixed-duration mixed load. Inspect the actual delivered
 counts, per-client delay and queue drops even when both tests pass.
-For 16 targets using a single connection, check 111 reuses and count
-the shared transport drops once. Inspect the unpaused windows and the
+For 16 targets using a single connection, check 111 reuses before
+recovery and two more for post-load TCP and UDP. Count the shared
+transport drops once. Inspect the unpaused windows and the
 10, 20, 40 and 60 ms receiver interruptions separately. Preserve the
 separate four-client test. The candidate must also complete an existing
 and a new H2 request while two other readers remain paused, then deliver
@@ -187,6 +215,8 @@ compare all six published files to the qualified run first. Verify the two archi
 Generate the matching unsigned manifest with
 `scripts/pq-release-manifest.sh create "$version" "$commit" "$assets"`.
 Review it separately before adding that release to the recovery matrix.
+
+<a id="stable-140"></a>
 
 The 1.4.0 qualification matrix contains thirteen published baselines from
 1.2.0 to 1.2.8 and 1.3.0 to 1.3.3, thirty cases per baseline and platform.

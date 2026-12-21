@@ -2,7 +2,7 @@ use anyhow::{ensure, Context, Result};
 use maverick_core::config::{ClientDnsConfig, HttpConnectConfig};
 use maverick_sdk::{
     client_config_builder, GuiClientRuntime, GuiConnectionState, GuiErrorClass, GuiTransportStatus,
-    SecretString, StartFailure,
+    LocalFailure, SecretString, StartFailure,
 };
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -280,4 +280,61 @@ async fn observed_unsupported_start_reports_configuration_error() -> Result<()> 
         Some(StartFailure::Unsupported)
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn gui_reports_local_refusal_separately_and_clears_it_after_restart() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let peer = TcpListener::bind("127.0.0.1:0").await?;
+        let mut runtime = local_runtime(peer.local_addr()?)?;
+        runtime.connect().await?;
+        let address = runtime.local_addr().context("missing local listener")?;
+        let mut local = TcpStream::connect(address).await?;
+        local.write_all(&[4, 0]).await?;
+        local.shutdown().await?;
+        let snapshot = loop {
+            let stats = runtime
+                .connection_snapshot()
+                .context("missing local observation")?;
+            if stats.local.socks_invalid != 0 {
+                break stats;
+            }
+            tokio::task::yield_now().await;
+        };
+        ensure!(snapshot.local.socks_accepted == 1 && snapshot.local.socks_invalid == 1);
+        ensure!(snapshot.local.last_failure == Some(LocalFailure::SocksRequest));
+        ensure!(
+            snapshot
+                .activity
+                .local_accepted
+                .context("missing acceptance")?
+                .sequence
+                < snapshot
+                    .activity
+                    .local_failed
+                    .context("missing refusal")?
+                    .sequence
+        );
+        ensure!(
+            snapshot.tcp_requests == 0
+                && snapshot.tcp_open_failures == 0
+                && snapshot.tcp_with_reply == 0
+        );
+        ensure!(runtime.diagnostics().connection_state == GuiConnectionState::Listening);
+        ensure!(runtime.diagnostics().transport_status == GuiTransportStatus::Unverified);
+        ensure!(timeout(Duration::from_millis(80), peer.accept())
+            .await
+            .is_err());
+        runtime.disconnect().await?;
+        ensure!(runtime.connection_snapshot().is_none());
+        runtime.connect().await?;
+        let fresh = runtime
+            .connection_snapshot()
+            .context("missing new observation")?;
+        ensure!(fresh.local.socks_invalid == 0 && fresh.activity.local_failed.is_none());
+        runtime.disconnect().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("local refusal check timed out")?
 }

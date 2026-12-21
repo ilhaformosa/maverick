@@ -14,6 +14,15 @@ installed, run one command.
 ./scripts/test-sdk-consumer.sh
 ```
 
+To use the source and lockfile from a specific, already fetched release
+with the development runner, run
+`./scripts/test-sdk-consumer.sh --snapshot v1.9.0` instead. The script
+extracts the commit, moves the consumer to a sibling directory and
+updates the relative path to the SDK. It keeps the lockfile unchanged
+and checks that the only direct Maverick dependency is the SDK. Unless
+you set `CARGO_TARGET_DIR`, this mode builds outside the product cache
+and removes its temporary build on exit.
+
 The script builds the application independently in three configurations.
 Each build receives private test YAML through standard input. The driver
 uses an OS-assigned loopback port for every service. No real profile,
@@ -55,8 +64,10 @@ It completes the following tasks in order.
    empty packet and a maximum-size packet at the destination and back.
    The temporary echo target uses `socket2` for its own buffers so it
    can return large datagrams on macOS. No global settings change.
-5. Close the UDP session, inspect statistics, close the connector and
-   require a new open to fail with `OpenFailure::Closed`.
+5. Close the UDP session and inspect statistics. Hold one final TCP
+   session while checking the shared UDP limit. Close the connector,
+   release the owned session and confirm both TCP and UDP report
+   `OpenFailure::Closed`. See [shutdown and credential retention](../../docs/INTEGRATION.md#close-an-application-and-retain-its-profiles).
 
 An accepted send means queued. A reply might never arrive. The sample
 has a deadline and never replays application data. The maximum describes

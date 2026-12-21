@@ -26,8 +26,33 @@ struct AppGuide: View {
                         } else {
                             fields(endpoints.socks)
                         }
-                        if client.temporary || client.changedPorts {
-                            Label("Check these ports again after restarting.", systemImage: "clock")
+                        if let message = client.portNotice {
+                            Label(message, systemImage: "clock")
+                        }
+                        DisclosureGroup("Examples for Firefox and curl") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !http {
+                                    Text(
+                                        "Firefox · Open Settings, then General and Network Settings. Choose manual configuration. Paste the host under SOCKS Host and the number under Port. Select SOCKS v5 and proxy DNS if available."
+                                    )
+                                } else {
+                                    Text(
+                                        "For Firefox, switch this guide to SOCKS5 for separate host and port instructions."
+                                    )
+                                }
+                                Text(
+                                    "curl · Use this option for one request to a destination you trust. Removing the option restores curl’s usual behavior."
+                                )
+                                let address = http ? (endpoints.http ?? endpoints.socks) : endpoints.socks
+                                Text(
+                                    http
+                                        ? "--proxy http://\(address) --proxytunnel"
+                                        : "--socks5-hostname \(address)"
+                                )
+                                .font(.system(.body, design: .monospaced))
+                                .textSelection(.enabled)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                         }
                         Text("2. Send a request").font(.headline)
                         if http {
@@ -46,10 +71,6 @@ struct AppGuide: View {
                         Text(
                             "Restore the app’s settings before stopping Maverick to avoid losing access. Apps without their own proxy option cannot use this setup."
                         )
-                        Text(
-                            "Some tools use SOCKS5h for remote DNS."
-                        )
-                        .font(.callout).foregroundStyle(.secondary)
                     } else {
                         Text("The proxy is stopped. Start it again for the current addresses.")
                     }

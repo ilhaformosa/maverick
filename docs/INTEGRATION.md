@@ -7,6 +7,12 @@ interoperability on real networks remains unverified for 1.9.0.
 
 ## Use the Rust SDK
 
+Start with a [separate application](#verify-from-a-separate-application).
+Use its working TCP and UDP exchanges as a reference. Then [pin the SDK](#add-the-dependency-to-your-application)
+in your own app, review the [compatibility boundary](#connector-compatibility-boundary)
+and test [shutdown and credential retention](#close-an-application-and-retain-its-profiles)
+before accepting real access material.
+
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
@@ -138,12 +144,60 @@ also tests cancellation, closure, typed failures, TCP half-close and
 the negotiated UDP payload boundary. Native package jobs repeat the
 cases against the previous trusted server.
 
+For a clean source check, the development runner also accepts
+`./scripts/test-sdk-consumer.sh --snapshot v1.9.0`. Supply a reviewed
+local tag or full commit. The script exports that tree, moves the consumer
+outside it and changes only the path to the SDK. Cargo checks the separate
+application workspace, direct dependencies and original lock. The current
+driver and chosen server still come from the invoking checkout or the
+explicitly selected binaries. Snapshot mode builds into a fresh scratch directory unless
+you explicitly select a `CARGO_TARGET_DIR`. Keep it separate from the
+product cache. Native package jobs retain their in-checkout builds.
+Run the detached check for release qualification and again for the tag.
+
 Use `ClientConfig::from_yaml_private` in 1.9.0
 when a UI needs fixed failure classes. Keep the existing
 `client_config_from_yaml` result private if you need parser detail.
 A profile rejected by an older or smaller build may still be valid for
 the build that produced it. Review the [credential storage contract](../CONFIG.md#stored-client-profile-json)
 before updating a stored profile.
+
+### Close an application and retain its profiles
+
+1. Stop accepting application work. Keep ownership of relay tasks and
+   returned sessions. Dropping a task handle alone can leave it running.
+2. Finish useful transfers or explicitly cancel the relay and await the
+   cancelled task. Drop a pending open to cancel that attempt. A local
+   capacity error is a reason to wait for a slot. Avoid retry loops.
+3. Close each UDP session and await completion. A successful send describes
+   queue admission. It cannot substitute for a reply.
+4. Close the connector. This stops new opens. If another owner already
+   closed it, release any sessions you still hold. Create a new connector
+   to resume. Keep the last observation separate from current readiness.
+
+The [application example](../examples/connector-client/src/main.rs)
+tests a one-flow limit, successful reuse after cancellation, UDP refusal
+while TCP holds the slot and closure for both carriers. A
+`GuiClientRuntime` has an additional local lifecycle. Inspect
+`connection_snapshot().local` on a present snapshot to distinguish
+a bad SOCKS5 or HTTP request from a failed remote open. Statistics
+belong to one runtime. Clear them on disconnect and start a fresh view
+when restarting. Listener startup cannot establish reachability.
+
+For a stored profile, stage a new revision under fresh references. Record
+each successful secret write, including any scheduled slot. Read the
+metadata and both credentials back before selecting it. If a store
+refuses access, retain the references and leave the previous selection
+alone. If saving metadata fails, mark the new references as unused.
+A later, explicit retention decision can remove just those entries
+after checking that no preserved revision still references them.
+Deselecting, archiving, removing local material and revoking server
+access have four different effects. Do not reactivate a revoked key.
+
+The [failure and recovery test](../crates/maverick-sdk/tests/profile_update.rs)
+uses a memory store. The Mac application keeps its existing owner-only
+files. Stable native credential access across upgrades remains unverified.
+Keep host errors and recovery lists private.
 
 ### Rust source compatibility with the 1.3.0 CLI
 

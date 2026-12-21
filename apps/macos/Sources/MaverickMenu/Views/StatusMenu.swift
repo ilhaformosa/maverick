@@ -7,16 +7,10 @@ struct StatusMenu: View {
 
     var body: some View {
         Text("Maverick · \(client.phase.rawValue)")
-        if let name = client.catalog.selected?.name {
-            Text(name.count > 30 ? String(name.prefix(27)) + "…" : name)
-        }
+        if let name = client.menuProfileName { Text(name) }
         if !client.libraryReady { Text("Check profile library") }
         if let listeners = client.listeners {
-            if client.temporary {
-                Text("Temporary ports in use")
-            } else if client.changedPorts {
-                Text("Local ports changed")
-            }
+            if let message = client.portNotice { Text(message) }
             Text("SOCKS5 · \(listeners.socks)")
             if let report = client.report, let sample = client.sample {
                 Text(event("TCP", report.activity.tcpFirstReply, sample))
@@ -30,11 +24,9 @@ struct StatusMenu: View {
             Text(issue == .addressInUse ? "Local port in use" : "Check details in Maverick")
         }
         Divider()
-        Button(client.canStop ? "Stop Proxy" : "Start Proxy") {
-            if client.canStop { client.stop() } else { client.start() }
-        }
-        .keyboardShortcut(inCommands ? KeyboardShortcut(.return, modifiers: .command) : nil)
-        .disabled(!client.canStop && !client.canStart)
+        Button(client.canStop ? "Stop Proxy" : "Start Proxy", action: client.toggleProxy)
+            .keyboardShortcut(inCommands ? KeyboardShortcut(.return, modifiers: .command) : nil)
+            .disabled(!client.canStop && !client.canStart)
         if let listeners = client.listeners {
             Button("Use in an App…") {
                 show()
@@ -76,6 +68,12 @@ struct StatusMenu: View {
 }
 
 extension ClientModel {
+    var menuProfileName: String? {
+        guard let name = catalog.selected?.name else { return nil }
+        // Preserve revision suffixes when space in the menu is limited.
+        return name.count > 30 ? String(name.prefix(20)) + "…" + name.suffix(9) : name
+    }
+
     var menuIcon: String {
         switch phase {
         case .stopped: issue == nil && libraryReady ? "arrow.left.arrow.right.circle" : "exclamationmark.circle"

@@ -22,17 +22,9 @@ struct Overview: View {
                         Divider()
                         address("DNS relay", dns)
                     }
-                    if client.temporary || client.changedPorts
-                        || client.preview.map({ Ports($0.identity.listeners).automatic }) == true
-                    {
-                        Label(
-                            client.temporary
-                                ? "Temporary ports for this start only. Check them again next time."
-                                : (client.changedPorts
-                                    ? "Ports have changed. Update your app’s settings."
-                                    : "Automatic ports can change on restart."), systemImage: "clock"
-                        )
-                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    if let message = client.portNotice {
+                        Label(message, systemImage: "clock")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 }.padding(8)
             }

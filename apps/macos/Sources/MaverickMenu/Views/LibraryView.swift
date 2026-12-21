@@ -4,7 +4,8 @@ struct LibraryView: View {
     @Bindable var client: ClientModel
     @Environment(\.dismiss) private var dismiss
     @State private var renameID: UUID?
-    @State private var name = ""
+    @State private var renameText = ""
+    @State private var recoveryName = ""
     @State private var restore: Bool?
     @State private var selection: Profile?
 
@@ -119,18 +120,18 @@ struct LibraryView: View {
                             }
                             Spacer()
                             Button("Review") {
-                                name = client.catalog.suggestedName
+                                recoveryName = client.catalog.suggestedName
                                 client.inspect(item)
                             }
                             .disabled(!client.canManage)
                         }
                         if client.recoveryItem == item, let preview = client.recoveryPreview {
                             ProfileSummary(preview: preview)
-                            TextField("Recovered profile name", text: $name)
+                            TextField("Recovered profile name", text: $recoveryName)
                             HStack {
                                 Button("Cancel") { client.cancelRecovery() }
                                 Spacer()
-                                Button("Register Copy") { client.register(name: name) }
+                                Button("Register Copy") { client.register(name: recoveryName) }
                                     .disabled(!client.canManage)
                             }
                         }
@@ -162,7 +163,7 @@ struct LibraryView: View {
                             Menu {
                                 Button("Rename…") {
                                     renameID = item.id
-                                    name = item.name
+                                    renameText = item.name
                                 }
                                 Button(item.isRetained ? "Remove Bookmark" : "Keep for Recovery") {
                                     client.retain(item)
@@ -182,9 +183,9 @@ struct LibraryView: View {
                         }
                         if renameID == item.id {
                             HStack {
-                                TextField("Profile name", text: $name)
+                                TextField("Profile name", text: $renameText)
                                 Button("Save Name") {
-                                    client.rename(item, to: name)
+                                    client.rename(item, to: renameText)
                                     if client.issue == nil { renameID = nil }
                                 }
                                 Button("Cancel") { renameID = nil }
@@ -206,7 +207,8 @@ struct LibraryNotice: View {
         if client.libraryWarning != nil || !client.recovery.isEmpty {
             HStack(alignment: .firstTextBaseline) {
                 Label(message, systemImage: "exclamationmark.triangle")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).frame(minWidth: 195, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Review Library…") { client.showLibrary = true }
                     .disabled(client.busy || client.phase != .stopped)

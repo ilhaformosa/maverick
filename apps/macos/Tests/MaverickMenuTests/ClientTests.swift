@@ -2,6 +2,7 @@ import AppKit
 import CoreImage
 import Darwin
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import MaverickMenu
@@ -97,6 +98,31 @@ final class ClientTests: XCTestCase {
             guard ContinuousClock.now < deadline else { throw LocalIssue.timeout }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    func testLibraryNoticeFitsTheSmallDashboard() throws {
+        let fixture = try LocalFixture()
+        let folder = fixture.library.root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let client = ClientModel(library: fixture.library)
+        XCTAssertFalse(client.libraryReady)
+        func checkWarning() {
+            // A split view also proposes a zero size to measure the minimum.
+            // A tall warning would push the header and profile list offscreen.
+            let notice = NSHostingController(rootView: LibraryNotice(client: client))
+            let minimum = notice.sizeThatFits(in: .zero)
+            XCTAssertLessThan(minimum.height, 160)
+            XCTAssertLessThan(minimum.width, 430)
+            let large = NSHostingController(rootView: LibraryNotice(client: client).font(.title2))
+            let proposed = large.sizeThatFits(in: CGSize(width: 430, height: 140))
+            XCTAssertGreaterThan(proposed.height, 20)
+            XCTAssertLessThanOrEqual(proposed.height, 140)
+        }
+        checkWarning()
+        client.repair(fromBackup: false)
+        XCTAssertTrue(client.libraryReady)
+        XCTAssertEqual(client.recovery.count, 1)
+        checkWarning()
     }
 
     func testLocalPortableQRMatchesItsCredential() async throws {
@@ -245,6 +271,7 @@ final class ClientTests: XCTestCase {
             XCTAssertNotEqual(socks, "127.0.0.1:\(port)")
             XCTAssertNotNil(model.listeners?.http)
             XCTAssertTrue(model.notice?.contains("temporary") == true)
+            XCTAssertTrue(model.portNotice?.contains("Temporary") == true)
             model.stop()
             try await until { model.phase == .stopped }
         }
@@ -257,12 +284,22 @@ final class ClientTests: XCTestCase {
         let model = ClientModel(library: fixture.library)
         model.prepare(.yaml(fixture.yaml))
         try await until { !model.busy }
-        XCTAssertTrue(model.save(name: "Private fixture"))
+        let name = "Private fixture with an unusually long display name · 27"
+        XCTAssertTrue(model.save(name: name))
+        XCTAssertTrue(model.menuProfileName?.hasSuffix(" · 27") == true)
+        XCTAssertEqual(model.menuProfileName?.count, 30)
         for cycle in 0...1 {
-            model.start()
+            XCTAssertNil(model.portNotice)
+            model.toggleProxy()
             try await until { model.phase == .running || model.issue != nil }
             XCTAssertNil(model.issue)
             let listeners = try XCTUnwrap(model.listeners)
+            XCTAssertEqual(model.menuIcon, "arrow.left.arrow.right.circle.fill")
+            XCTAssertEqual(
+                model.portNotice,
+                model.changedPorts
+                    ? "Ports changed. Update your app’s settings."
+                    : "Automatic ports can change on restart")
             let http = try XCTUnwrap(listeners.http)
             let testBoard = NSPasteboard.withUniqueName()
             defer { testBoard.releaseGlobally() }
@@ -326,7 +363,7 @@ final class ClientTests: XCTestCase {
             let permissions =
                 try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
             XCTAssertEqual(permissions, 0o600)
-            if cycle == 0 { model.stop() } else { await model.shutdown() }
+            if cycle == 0 { model.toggleProxy() } else { await model.shutdown() }
             try await until { model.phase == .stopped }
             XCTAssertNil(model.listeners)
             XCTAssertTrue(model.finalSample)

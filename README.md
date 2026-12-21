@@ -20,12 +20,12 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 
 ## Which version do I have?
 
-Run `./maverick version`. The current Stable downloads are
-[Maverick 1.9.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.9.0).
-Use the [release notes](docs/releases/v1.9.0.md), [download manifest](docs/releases/v1.9.0.manifest)
-and [matching guide](docs/STABLE_START_HERE.txt). The development operator
-commands require a newer source build. Review [current scope](STATUS.md)
-before using instructions for a different revision.
+Run `./maverick version` and match it to a [published release](https://github.com/ilhaformosa/maverick/releases).
+This checkout targets 1.10.0. See its [release notes](docs/releases/v1.10.0.md)
+and [installation guide](docs/STABLE_START_HERE.txt). Check
+[current status](STATUS.md) before using an unreleased revision.
+For 1.9.0 use the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.9.0.txt)
+and [manifest](docs/releases/v1.9.0.manifest).
 
 Choose `aarch64-apple-darwin` for Apple Silicon macOS or
 `x86_64-unknown-linux-gnu` for Linux x86_64. Download the archive,

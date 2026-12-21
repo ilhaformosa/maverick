@@ -11,6 +11,15 @@ must pass for product changes. A skipped, cancelled or failed variant
 blocks the public gate. The scope check handles documentation changes
 separately.
 
+Check the Bash and jq versions in the coverage step. The Mac job runs
+the shell fixtures before restoring dependencies and the Linux product
+harness runs them before its own compilation. Replaying the 22 complete
+records from a [failed Mac job](https://github.com/ilhaformosa/maverick/actions/runs/50864671334/job/156995573680)
+reproduced the failure. The old expression
+passed with jq 1.7.1 and returned false with 1.8.1. Binding the pause
+count before the conditions made both versions agree. Keep the negative
+cases and review the shared delivery step separately from profile counts.
+
 Inspect the [shared H3 record](LOCAL_VALIDATION.md#shared-h3-delivery-and-recovery)
 for each role. A comparison needs three unpaused trials and two at
 each intentional pause per program. A complete record includes the
@@ -69,7 +78,7 @@ Require verification against the intended repository, workflow and source
 revision for both targets. A missing, mismatched or stale proof must stop
 a release that claims this guarantee.
 
-## Stable 1.9.0
+## Stable 1.10.0
 
 Qualify the CLI and SDK together. The local [Mac app](../apps/macos/README.md)
 uses a separate version. Run its Swift tests against the verified native
@@ -111,8 +120,8 @@ and retire the one-commit approval after confirming it is still yours.
 The installed CLI comparison uses the latest verified baseline in the
 same native job. Keep transfer checks mandatory and record throughput
 separately. Shared build machines cannot establish a user speed guarantee.
-Keep the previous guide unchanged in the 1.8.0 release fixture and
-verify the digest of the 1.9.0 guide separately. Run all 21 pinned
+Keep the previous guide unchanged in the 1.9.0 release fixture and
+verify the digest of the 1.10.0 guide separately. Run all 21 pinned
 baselines on each native target. Compare both the original fixed
 transfer and the fixed-duration mixed load. Inspect the actual delivered
 counts, per-client delay and queue drops even when both tests pass.

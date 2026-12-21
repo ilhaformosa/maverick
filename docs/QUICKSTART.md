@@ -12,7 +12,8 @@ Build it separately from a trusted checkout.
 
 ## Choose the right files
 
-Open the [1.9.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.9.0).
+Find version 1.10.0 on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
+If you have an older program, follow the guide at its tag.
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
 are for building from source.
@@ -31,7 +32,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.9.0-pilot-$target"
+  base="maverick-1.10.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -46,7 +47,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-[manifest](releases/v1.9.0.manifest) to
+1.10.0 manifest added after publication to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -54,13 +55,13 @@ private configuration for recovery. If the OS blocks execution, stop and
 keep its protections in place.
 
 ```sh
-mkdir -m 700 maverick-1.9.0 &&
-tar -xzf "$base.tar.gz" -C maverick-1.9.0 &&
-cd maverick-1.9.0/maverick-pilot &&
+mkdir -m 700 maverick-1.10.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.10.0 &&
+cd maverick-1.10.0/maverick-pilot &&
 ./maverick version
 ```
 
-Expect `maverick 1.9.0` on the first line. From that directory, save
+Expect `maverick 1.10.0` on the first line. From that directory, save
 the executable path for the next steps in this terminal.
 
 ```sh
@@ -82,9 +83,11 @@ cli="$PWD/target/release/maverick"
 "$cli" doctor
 ```
 
-The full CLI checks H2, H3 and automatic selection. Each route must
-reject an invalid login and receive actual TCP and UDP replies. It does
-not test a private account. A build without H3 checks H2 only.
+The full CLI runs 19 checks on H2, H3 and automatic selection. Each
+route must reject an invalid login, return TCP and UDP data through
+the local entrances and release its listeners. HTTP CONNECT and the
+H2 DNS relay use temporary responders. Your own account is outside
+this check. A build without H3 checks H2 only.
 
 For individual H2 or H3 details, use `"$cli" user-smoke` or
 `"$cli" user-smoke --quiche-h3`. Each separate test reports three checks.
@@ -172,7 +175,9 @@ local listener, make a request and exit with Control-C to write the report.
 |---|---|
 | `doctor -c client.yaml` fails | Review the reported configuration, file access or certificate issue. The offline check makes no connection. |
 | A local port is in use | Stop the previous client. The Mac app also offers a one-time change to its own ports. |
-| Listener ready but no admissions | Check the application's proxy selection and port. |
+| Listener ready but no admissions | Check the application's proxy selection and current port. |
+| `local.socks_invalid` or `local.http_invalid` increases | Check for an HTTP request on a SOCKS5 port or a request without CONNECT on the HTTP port. |
+| `local.capacity` increases | Close unused connections and retry. A local refusal can occur before the server sees a request. |
 | `tls` | Check the service name, trust chain, validity and pin. Keep verification enabled. |
 | `handshake` | Check credentials, activation times and the matching configuration. |
 | `proxy_timeout` | Selection or transport setup used the time budget. |
@@ -187,6 +192,6 @@ local listener, make a request and exit with Control-C to write the report.
 | Upgrade fails | Restore the previous executable, configuration and trust files together in another directory. Recheck pairing and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
-error category. See the [release notes](releases/v1.9.0.md) for the
+error category. See the [release notes](releases/v1.10.0.md) for the
 [macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
 and [local results](LOCAL_VALIDATION.md#published-190-packages) for the limits of these checks.

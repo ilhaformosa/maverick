@@ -173,7 +173,11 @@ test_baseline() {
                        all(.[]; length==2 and all(.[];
                          [.total,.user,.system] | all(.[]; type=="number" and .>=0))))))
     ' "$scratch/installed" >/dev/null
-    jq -eRn -f scripts/check-shared-window.jq "$scratch/installed" >/dev/null
+    stage shared-h3-delivery-coverage "$baseline_version"
+    jq -eRn -f scripts/check-shared-window.jq "$scratch/installed" >/dev/null || {
+      echo "Shared H3 evidence rejected by $(jq --version)" >&2
+      exit 1
+    }
     # Package compatibility can pass even when a pressure trial loses replies.
     # Reuse the recorded trials. The fixed transfer sends UDP from one client.
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

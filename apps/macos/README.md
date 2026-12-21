@@ -39,8 +39,8 @@ notarized desktop app. Leave system security protections on.
    or HTTP CONNECT when offered. An app with no independent proxy
    setting cannot be configured this way.
 6. Send a request in that app. Check for a response there and compare
-   **Overview** and **Activity** here. Stop the proxy with Command-Return.
-   Restore your other app's settings when finished or it can lose access.
+   **Overview** and **Activity** here. Restore the other app's settings
+   before stopping the proxy with Command-Return.
 
 A browser with manual proxy settings can usually take a separate SOCKS5
 host and port. Ask it to forward names through SOCKS5 where supported.
@@ -82,7 +82,7 @@ The app combines traffic across all applications.
 
 Use the menu bar or the **Proxy** menu for daily controls. Check the
 port reminder in the window, menu or **Use in an App** after a restart.
-In a short menu label, the end of a long name identifies the revision.
+Long menu labels keep the end of the name so revision numbers stay visible.
 Closing the window keeps the menu and active proxy running. Choose **Show Maverick**
 or open the app again to return. **Quit Maverick** (Command-Q) stops the
 child too. Reopening after quit restores the selection and starts stopped.
@@ -161,7 +161,8 @@ No developer identity, remote service, enrollment or upload is required.
 Set `MAVERICK_MAC_ARCHIVE` to a verified full Mac CLI archive from the matching
 source tag to bundle a published core. Keep the corresponding checksum
 and SBOM beside it. [Verify the download](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
-The original 1.9.0 archive predates private revision review. A source build
+Use the 1.10.0 archive for Menu 1.1.0. The original 1.9.0 archive
+predates private revision review. A source build
 uses the CLI in that checkout. The app and core versions are independent.
 
 ## Integration and limits

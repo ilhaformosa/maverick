@@ -729,7 +729,7 @@ network health.
 
 ### Check or copy a local client
 
-Maverick 1.9.0 provides `doctor` for [local practice and
+Maverick 1.9.0 introduced `doctor` for [local practice and
 prepared clients](docs/CLIENT_SETUP.md). With `-c FILE` this command
 reads a private YAML file offline and checks runtime support, endpoint
 syntax, listener overlap, loopback policy and public CA files. Relative CA
@@ -755,7 +755,7 @@ can yield no record. Do not share stderr.
 
 ### Check local paths and compare revisions
 
-In the development CLI, `doctor --json` includes an ordered `paths` list.
+In the 1.10.0 CLI, `doctor --json` includes an ordered `paths` list.
 Each entry reports the configured route, the check and its result. A full
 run includes 19 checks. H2, H3 and automatic mode each reject a wrong
 login, echo data through SOCKS TCP, a standalone UDP session, SOCKS UDP
@@ -805,7 +805,7 @@ See [the local trust trials](docs/LOCAL_VALIDATION.md#local-trust-and-listener-c
 
 ### Read status from a child process
 
-The 1.9.0 CLI offers a private standard-stream interface
+The 1.9.0 CLI introduced a private standard-stream interface
 for an application that launches its own local client. Use
 `maverick client -c client.yaml --control-stdio` with pipes for standard
 input and output. Keep input open for the lifetime of this child. This
@@ -837,7 +837,7 @@ remote endpoint, security policy and system networking stay unchanged.
   Discard ordinary stderr for shared diagnostics. A parse failure before
   the client starts may produce no JSON.
 
-The development CLI adds a `local` section with counts of accepted SOCKS
+The 1.10.0 CLI adds a `local` section with counts of accepted SOCKS
 and HTTP connections, incomplete or invalid requests, handshake timeouts,
 capacity refusals, malformed UDP, socket errors, DNS requests, replies and
 failures. A rejected DNS request at capacity counts in both groups.
@@ -1028,7 +1028,7 @@ server-side ECH work and does not fork rustls or vendor an unmerged ECH patch.
 
 ## Metrics
 
-The development CLI can save these aggregate counters at clean shutdown
+The 1.10.0 CLI can save these aggregate counters at clean shutdown
 with [server --report](docs/OPERATOR.md#4-diagnose-a-failed-connection).
 This includes rejected client hellos that reached authentication. It
 requires no metrics listener and never overwrites an existing file.
@@ -1258,7 +1258,7 @@ control, not a precise billing-grade traffic shaper.
 
 For a pinned direct handoff with an operator-supplied TLS identity,
 use [prepare-pair](docs/OPERATOR.md#1-choose-a-starting-point) in the
-development CLI. The following commands retain the original template
+1.10.0 CLI. The following commands retain the original template
 behavior.
 
 Run `maverick gen-config` in an empty directory with a full H2/H3 binary for a
@@ -1280,7 +1280,7 @@ listener. HTTP CONNECT and the local DNS relay start disabled.
 
 ## Portable client handoff
 
-For a program importing a portable v2 link, the development CLI supports
+For a program importing a portable v2 link, the 1.10.0 CLI supports
 `config-uri import --uri - --json`. Pipe in a single link. With no files
 the result reports required outer and origin CA files. This step checks
 syntax only. Add the separate credential and required certificates to
@@ -1430,7 +1430,7 @@ start. The check opens no sockets. Add `--explain` for the route summary.
 
 ### Compare a client and server configuration offline
 
-Use [server-check](docs/OPERATOR.md#2-check-the-pair) in the development
+Use [server-check](docs/OPERATOR.md#2-check-the-pair) in the 1.10.0
 CLI to include the service files, certificate dates and identity check.
 Use the following comparison when separate machines hold the files and
 you have only the configuration pair.

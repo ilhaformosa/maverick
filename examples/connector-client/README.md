@@ -15,8 +15,8 @@ installed, run one command.
 ```
 
 To use the source and lockfile from a specific, already fetched release
-with the development runner, run
-`./scripts/test-sdk-consumer.sh --snapshot v1.9.0` instead. The script
+with the 1.10.0 runner, run
+`./scripts/test-sdk-consumer.sh --snapshot v1.10.0` instead. The script
 extracts the commit, moves the consumer to a sibling directory and
 updates the relative path to the SDK. It keeps the lockfile unchanged
 and checks that the only direct Maverick dependency is the SDK. Unless

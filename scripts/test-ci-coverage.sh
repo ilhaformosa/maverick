@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export GITHUB_STEP_SUMMARY="$work/summary"
+printf 'Coverage tools: Bash %s and %s\n' "$BASH_VERSION" "$(jq --version)"
 awk '/name: Require all applicable checks/ { gate=1 }
      gate && /run: \|/ { body=1; next }
      body && !/^          / { exit }

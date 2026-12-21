@@ -3,7 +3,7 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.9.0.
+interoperability on real networks remains unverified for 1.10.0.
 
 ## Use the Rust SDK
 
@@ -16,7 +16,7 @@ before accepting real access material.
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.9.0.
+The following is the supported Rust source surface for 1.10.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
@@ -103,10 +103,10 @@ anyhow = "1"
 ```
 
 Alternatively, pin the Git dependency to the tag for your package. For a
-1.9.0 stable binary, use this dependency.
+1.10.0 stable binary, use this dependency.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.9.0", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.10.0", features = ["experimental-h3"] }
 ```
 
 The CLI's Apple
@@ -144,8 +144,8 @@ also tests cancellation, closure, typed failures, TCP half-close and
 the negotiated UDP payload boundary. Native package jobs repeat the
 cases against the previous trusted server.
 
-For a clean source check, the development runner also accepts
-`./scripts/test-sdk-consumer.sh --snapshot v1.9.0`. Supply a reviewed
+For a clean source check, the 1.10.0 runner also accepts
+`./scripts/test-sdk-consumer.sh --snapshot v1.10.0`. Supply a reviewed
 local tag or full commit. The script exports that tree, moves the consumer
 outside it and changes only the path to the SDK. Cargo checks the separate
 application workspace, direct dependencies and original lock. The current
@@ -155,7 +155,7 @@ you explicitly select a `CARGO_TARGET_DIR`. Keep it separate from the
 product cache. Native package jobs retain their in-checkout builds.
 Run the detached check for release qualification and again for the tag.
 
-Use `ClientConfig::from_yaml_private` in 1.9.0
+Use `ClientConfig::from_yaml_private` in 1.10.0
 when a UI needs fixed failure classes. Keep the existing
 `client_config_from_yaml` result private if you need parser detail.
 A profile rejected by an older or smaller build may still be valid for

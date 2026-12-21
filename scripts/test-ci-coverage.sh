@@ -52,24 +52,64 @@ fi
 # Exercise record completeness without a network or a speed threshold.
 jq -nr '
   (false,true) as $candidate
-  | (0,0,0,10,10,20,20,40,40,60,60) as $delay
+  | (null,null,null,10,10,20,20,40,40,60,60) as $delay
+  | [range(if $delay then 8 else 0 end)|1] as $pauses
   | {candidate:$candidate,requested_pause_ms:$delay,
+     server_pauses_us:$pauses,server_stop_lag_us:$pauses,
      pool:{connections_created:1,streams_reused:113},recovery:{udp_replies:1,tcp_us:5,udp_us:8},
-     short_progress:{completed:32,completed_per_100ms:[range(14)|0]},
+     short_in_window:0,
+     short_progress:{completed:32,completed_per_100ms:[range(14)|0],
+       first_start_lag_us:10,longest_completion_gap_us:2000000,tail_after_load_us:1000000},
      host_delta:{receive_full:null,send_full:null,memory_denied:null},
      samples:[range(16)|{udp:{replies:999,at_target:999}}],
      delivery:{
-       counts:({sent:16000,at_target:15984,at_app:15984} +
-         (reduce range(11) as $i ({}; .[($i|tostring)]=15984))),
+       counts:{sent:16000,local_received:16000,local_queued:16000,client_sent:16000,
+         server_received:15984,server_to_target:15984,at_target:15984,target_sent:15984,
+         server_from_target:15984,server_sent:15984,client_received:15984,
+         client_replies:15984,local_delivered:15984,at_app:15984},
        transport:{client_loss:16,server_loss:0,client_queue_full:0,server_queue_full:0},
-       late:{from_send:3,upload:1,echo:0,download:1,combined:1}}}
+       late:{from_send:3,from_plan:4,plan_only:1,sender_over_100ms:1,
+         upload:1,echo:0,download:1,combined:1}}}
   | "native_shared " + tojson
 ' >"$work/observations"
-jq -eRn -f scripts/check-shared-window.jq "$work/observations" >/dev/null
-for mutation in '1d' '1s/"udp_replies":1/"udp_replies":0/' '1s/"from_send":3/"from_send":4/'; do
+jq -eRn -f scripts/check-shared-window.jq "$work/observations" >/dev/null || {
+  echo "Complete shared H3 observations rejected by $(jq --version)" >&2
+  exit 1
+}
+for mutation in '1d' '1s/"udp_replies":1/"udp_replies":0/' '1s/"from_send":3/"from_send":4/' \
+  '1s/local_queued/missing/' '1s/client_loss/missing/' '1s/from_plan/missing/' \
+  '1s/longest_completion_gap_us/missing/' '4s/server_pauses_us/missing/'; do
   sed "$mutation" "$work/observations" >"$work/partial"
   if jq -eRn -f scripts/check-shared-window.jq "$work/partial" >/dev/null; then
-    echo "The shared upload check accepted incomplete evidence" >&2
+    echo "The shared upload check accepted incomplete evidence ($mutation)" >&2
     exit 1
   fi
 done
+
+# A failing release fixture must propagate after every peer has exited.
+awk '/^finish_fixture_batch\(\)/ {show=1} show {print} show && /^}/ {exit}' \
+  scripts/test-release-gates.sh >"$work/batch"
+grep -Fq 'finish_fixture_batch()' "$work/batch"
+cat >>"$work/batch" <<'BATCH'
+fail_test() { exit 18; }
+fixture_pids=()
+fixture_labels=()
+for action in pass fail late; do
+  (
+    case "$action" in
+      fail) exit 1 ;;
+      late) sleep 0.1; touch "$1/finished" ;;
+    esac
+  ) &
+  fixture_pids+=("$!")
+  fixture_labels+=("$action")
+done
+finish_fixture_batch
+BATCH
+result=0
+bash -eu "$work/batch" "$work" >"$work/batch-log" 2>&1 || result=$?
+[[ "$result" == 18 && -f "$work/finished" ]] || {
+  echo "Release fixture failure or peer cleanup missing (status $result)" >&2
+  exit 1
+}
+grep -Fxq 'Release fixture failed: fail' "$work/batch-log"

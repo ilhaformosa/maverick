@@ -2,6 +2,17 @@
 
 All currently runnable client and server config files use YAML and `version: 1`.
 
+| Material | What the number means | How to use it |
+|---|---|---|
+| Client or server YAML v1 | Settings a program can run | Check locally, then start in the correct working directory. |
+| [Portable link v2](#portable-client-handoff) | A handoff that needs its matching private credential and any public CA files | Import into new private YAML v1. A QR image carries the link. |
+| [Stored profile schema 1](#stored-client-profile-json) | SDK metadata with references to separate credential slots | Read with the SDK and resolve the references in the owning application. |
+| [Config v2 policy](#config-v2-policy-semantic-contract) | A separate research specification | Keep it outside runnable configurations. |
+
+These numbers are independent of the program release and
+[authentication version](#auth-v2-and-rotation). For setup, start with
+the [client](docs/CLIENT_SETUP.md) or [operator](docs/OPERATOR.md) guide.
+
 The sections below describe runnable v1 configuration first. Future v2 policy
 and detailed compatibility contracts follow the runtime reference. The 1.5.0 packages
 include H3. Source builds require the `experimental-h3` feature for

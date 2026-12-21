@@ -9,6 +9,11 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+For the development CLI, start with [SDK and workflow checks](#sdk-and-workflow-checks),
+[shared H3](#shared-h3-delivery-and-recovery), [operator recovery](#operator-checks-in-development),
+[the desktop client](#desktop-recovery-and-credential-experiment) or
+[trust and local listeners](#local-trust-and-listener-checks).
+
 For 1.9.0 see [first use, profile recovery, SDK integration and Mac checks](#first-use-recovery-and-independent-clients-in-190)
 and [published packages](#published-190-packages).
 For 1.8.0 see [transfer costs and limits](TRANSPORT_COSTS.md),
@@ -51,6 +56,49 @@ endurance tests ran during some of the short measurements.
 | Which measurements cover lasting use? | [Continuous load, idle periods and resource release](#endurance-and-release-of-resources) |
 | What is verified for delivery? | [Package and workflow checks](#package-and-workflow-checks) and [starter compatibility](#starter-compatibility) |
 
+## SDK and workflow checks
+
+A detached source check used the [1.9.0 tag](https://github.com/ilhaformosa/maverick/tree/v1.9.0)
+and the verified Mac CLI from that release. After moving the application
+outside the exported tree, only the SDK path in its manifest changed.
+The three builds used the original consumer lock and a fresh build directory.
+All six carrier and policy cases passed. The upgraded example also completed
+twelve cases against both the released and development CLI servers, including
+one-slot capacity, task cancellation, TCP half-close, empty and maximum UDP
+payloads and rejection after shutdown.
+
+The GUI runtime test sends an invalid local greeting. It checks a refusal
+and zero remote opens, then verifies that a restart clears the evidence.
+The profile test uses a memory store. It records a successful first write
+followed by a failed second write, denies reads, checks both surviving
+revisions, and removes just the unused entry. No native credential is read
+or written. Private profile errors no longer interpolate the account or
+service name in the SDK's own context.
+
+The configuration fixture combines the strict numeric rules with duplicate
+and unknown fields. A local run of 1,024 synthetic inputs on the pinned
+nightly checked the detailed and private reader against the same expected
+outcomes. Portable import tests also cover encoded duplicates. No parser,
+wire format, cryptographic policy or product dependency change was needed.
+
+### Timing and review
+
+Local quick and full checks varied by build cache. The operator change
+used 7 s and 401 s respectively. The SDK change used 4 s and 349 s
+before updating the shell fixture scheduler. These totals include all five
+applicable full groups on Apple Silicon. An earlier development pass took
+11 s and 619 s. Test a changed group before extrapolating from a warm run.
+
+In [a Linux package job](https://github.com/ilhaformosa/maverick/actions/runs/50843167094/job/156920566260)
+the 630 installation checks spent about 107 s in the automatic H2-only
+exchange with intentionally silent UDP. Keep that behavior. The
+[following Mac job](https://github.com/ilhaformosa/maverick/actions/runs/50848222031/job/156938179827)
+restored dependencies in 60 s after the earlier 182 s migration run.
+Different machines and cache contents limit direct comparison. The
+installed trials remain serial. Only the isolated synthetic release
+fixtures run in bounded batches. A forced failure verifies propagation
+and that the last peer has finished before cleanup.
+
 ## Shared H3 delivery and recovery
 
 The native package comparison records the two old failure patterns
@@ -91,6 +139,13 @@ between stages is retained as inconsistent evidence. Aggregate counters
 cannot prove which packet was lost or distinguish every socket boundary.
 Host-wide buffer and network memory deltas include unrelated processes.
 Unavailable or reset counters stay unknown.
+
+The shell check validates the named handoffs and timing fields. A
+test replaced the local queue label while preserving 14 numbers. The
+old length check accepted the damaged record. The updated check rejects
+it and accepts a fully recorded loss. Round-trip counts and their
+breakdown both use whole microseconds. A regression case covers the
+last fraction below 100,001 microseconds and the next tick.
 
 Per-source times use the original schedule even if the sender gets
 behind. Classify late replies from actual send by the longest leg over
@@ -166,6 +221,25 @@ files remained byte-identical in all three installations. A further
 regression test caught a port-only change on a portable profile treating
 the installed source as disposable. The test checks preservation on
 both cancel and save.
+
+A second desktop exercise used a 60-character profile name, a
+207-character certificate name and an unlisted private copy. A warning
+increased the split view height to 1,114 points in a 610-point window,
+hiding the sidebar entries and Start. A hosted SwiftUI test reproduced
+the oversize warning for both a missing index and an unlisted copy.
+After limiting the warning's minimum text width, the split view fitted
+the original window. A light appearance trial used an enlarged default
+font in a 750 by 602 point window. Both the header and the recovery
+button remained visible. No desktop preference was changed.
+
+Reviewing a copy and renaming an existing profile exposed a shared draft
+name. The two fields now edit independently. Repeating the same steps
+saved both intended names without selecting or starting the recovered
+copy. The Proxy menu started a session, opened the application guide
+and Activity, and stopped the session. An automatic port change on
+restart appeared in the window, menu and guide. The command example
+used the actual port. All three listener addresses were reusable on
+exit. The 19 native tests include a separate pasteboard and two starts.
 
 A 30-second sample of a visible idle development window used 0.17 CPU
 seconds in the GUI and 0.04 in the proxy. Resident sizes changed by 16

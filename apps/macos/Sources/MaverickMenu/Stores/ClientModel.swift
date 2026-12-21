@@ -157,6 +157,20 @@ final class ClientModel {
         }
     }
 
+    var portNotice: String? {
+        guard listeners != nil else { return nil }
+        if temporary { return "Temporary ports for this start only" }
+        if changedPorts { return "Ports changed. Update your app’s settings." }
+        if let preview, Ports(preview.identity.listeners).automatic {
+            return "Automatic ports can change on restart"
+        }
+        return nil
+    }
+
+    func toggleProxy() {
+        if canStop { stop() } else { start() }
+    }
+
     func start() { start(ephemeralPorts: false) }
 
     func retryWithFreePorts() {

@@ -82,9 +82,44 @@ async fn cancel(connector: &ProxyConnector) -> Result<()> {
         .err()
         .context("flow cap")?;
     ensure!(OpenFailure::classify(&full) == OpenFailure::LocalCapacity);
+    // Back off instead of looping on LocalCapacity. The caller owns the
+    // relay task and waits for cancellation before trying the slot again.
     task.abort();
     ensure!(task.await.is_err_and(|e| e.is_cancelled()));
+    ensure!(connector.connection_snapshot().active_tcp_relays == 0);
     // The next operation must be able to acquire the same single flow slot.
+    Ok(())
+}
+
+// A returned session remains the caller's responsibility even when
+// another owner closes the connector. Stop accepting work, then release
+// outstanding handles. This sample also checks the closed pool rejects UDP.
+async fn shutdown(connector: &ProxyConnector) -> Result<()> {
+    let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = target.local_addr()?.port();
+    let held = connector.connect_tcp(loopback(), port).await?;
+    let (_peer, _) = target.accept().await?;
+    let at_limit = connector
+        .open_udp(loopback(), port)
+        .await
+        .err()
+        .context("expected capacity limit")?;
+    ensure!(OpenFailure::classify(&at_limit) == OpenFailure::LocalCapacity);
+    connector.close();
+    drop(held);
+    connector.close();
+    let closed = connector
+        .open_udp(loopback(), port)
+        .await
+        .err()
+        .context("expected closed pool")?;
+    ensure!(OpenFailure::classify(&closed) == OpenFailure::Closed);
+    let closed = connector
+        .connect_tcp(loopback(), port)
+        .await
+        .err()
+        .context("expected closed pool")?;
+    ensure!(OpenFailure::classify(&closed) == OpenFailure::Closed);
     Ok(())
 }
 
@@ -106,13 +141,8 @@ async fn run(stage: &mut &'static str) -> Result<()> {
     *stage = "lifecycle";
     let stats = connector.connection_snapshot();
     ensure!(stats.tcp_with_reply == 1 && stats.last_udp_carrier.is_some());
-    connector.close();
-    let error = connector
-        .connect_tcp(loopback(), addr.port())
-        .await
-        .err()
-        .context("close")?;
-    ensure!(OpenFailure::classify(&error) == OpenFailure::Closed);
+    ensure!(stats.active_tcp_relays == 0);
+    shutdown(&connector).await?;
     println!("Cancellation, flow reuse, observations and shutdown OK");
     Ok(())
 }

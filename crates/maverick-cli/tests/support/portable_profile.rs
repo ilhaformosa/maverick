@@ -319,6 +319,8 @@ async fn portable_rejects_changed_or_ambiguous_profiles_and_unsafe_output() -> R
         format!("{link}&secret=private-sentinel"),
         format!("{link}&carrier=h3"),
         format!("{link}&%63arrier=h3"),
+        format!("{link}&%75dp=allow_reliable"),
+        format!("{link}&%73ecret=private-sentinel"),
         format!("{link}&ca_cert=private-sentinel"),
         format!("{link}&origin_name=private-sentinel"),
         format!("{link}#private-sentinel"),

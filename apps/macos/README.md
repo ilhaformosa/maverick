@@ -49,6 +49,19 @@ sometimes called SOCKS5h. Name lookups made before reaching Maverick can
 bypass it. A DNS relay reply cannot establish an individual app's policy.
 The server can see destinations and plaintext. Use HTTPS.
 
+### Two application examples
+
+* In [Firefox connection settings](https://support.mozilla.org/en-US/kb/connection-settings-firefox),
+  save your previous selection. Open the manual proxy panel from General,
+  paste the host and port into the separate SOCKS fields, choose version 5
+  and request proxy-side name resolution when offered. Restore the original
+  selection before stopping the local proxy.
+* For [curl](https://curl.se/docs/manpage.html#--socks5-hostname), select
+  SOCKS5 in the guide and use the displayed `--socks5-hostname HOST:PORT`
+  option with one request. The HTTP choice uses CONNECT. Omit the option
+  on later calls to resume your usual behavior. Honor application policy
+  and check any bypass list. The guide never opens a destination.
+
 ## Read a session
 
 | What you see | What to do |
@@ -67,8 +80,10 @@ be paired with particular requests. A local UDP send means that a socket
 accepted bytes. Some H3 counters only include finished connections.
 The app combines traffic across all applications.
 
-Use the menu bar or the **Proxy** menu for daily controls. Closing the
-window keeps the menu and active proxy running. Choose **Show Maverick**
+Use the menu bar or the **Proxy** menu for daily controls. Check the
+port reminder in the window, menu or **Use in an App** after a restart.
+In a short menu label, the end of a long name identifies the revision.
+Closing the window keeps the menu and active proxy running. Choose **Show Maverick**
 or open the app again to return. **Quit Maverick** (Command-Q) stops the
 child too. Reopening after quit restores the selection and starts stopped.
 

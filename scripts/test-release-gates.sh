@@ -159,7 +159,7 @@ compile_fixture_binary() {
   local mode="$2"
   local marker_path="$3"
   local version="${4:-$TEST_VERSION}"
-  local source="$test_root/fixture-$mode.c"
+  local source="$test_root/fixture-$mode-$version.c"
   command -v cc >/dev/null 2>&1 || fail_test
   {
     echo '#include <stdio.h>'
@@ -1268,9 +1268,24 @@ new_artifact_case positive
 expect_artifact_pass positive-static "$current_archive" "$current_target" static
 expect_artifact_pass positive-native "$current_archive" "$current_target" native
 
-for supported_version in \
-  "$TEST_BETA_ONE_VERSION" "$TEST_BETA_MULTIDIGIT_VERSION" \
-  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0"; do
+# These are isolated test programs, not network or timing measurements.
+# Keep all static and native checks for each version in the same child.
+fixture_pids=()
+fixture_labels=()
+finish_fixture_batch() {
+  local index result=0
+  for index in "${!fixture_pids[@]}"; do
+    if ! wait "${fixture_pids[$index]}"; then
+      echo "Release fixture failed: ${fixture_labels[$index]}" >&2
+      result=1
+    fi
+  done
+  fixture_pids=()
+  fixture_labels=()
+  (( result == 0 )) || fail_test
+}
+check_supported_release() {
+  local supported_version=$1 supported_binary
   supported_binary="$test_root/native-maverick-$supported_version"
   compile_fixture_binary "$supported_binary" 0 "" "$supported_version"
   new_artifact_case "supported-$supported_version" "$supported_binary" \
@@ -1281,11 +1296,20 @@ for supported_version in \
     expect_artifact_pass "supported-$supported_version-native" \
       "$current_archive" "$current_target" native "$supported_version"
   fi
+}
+fixture_start=$SECONDS
+for supported_version in \
+  "$TEST_BETA_ONE_VERSION" "$TEST_BETA_MULTIDIGIT_VERSION" \
+  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0"; do
+  check_supported_release "$supported_version" &
+  fixture_pids+=("$!")
+  fixture_labels+=("$supported_version")
+  if (( ${#fixture_pids[@]} == 3 )); then finish_fixture_batch; fi
 done
+if (( ${#fixture_pids[@]} )); then finish_fixture_batch; fi
+printf 'Supported artifact checks completed in %ss\n' "$((SECONDS - fixture_start))"
 
-# Negative smoke fixtures use distinct C sources by mode and distinct
-# archives and logs by mode and version. Wait for every mode, including
-# on failure, before the parent can clean up the fixture directory.
+# Negative smoke cases are independent by mode and version.
 check_negative_smoke_profiles() {
   local full_candidate_mode=$1 full_candidate_version full_candidate_label full_candidate_binary
   for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0; do
@@ -1296,16 +1320,14 @@ check_negative_smoke_profiles() {
     expect_artifact_fail "$full_candidate_label" "$current_archive" "$current_target" native "" "$full_candidate_version"
   done
 }
-smoke_checks=()
+fixture_start=$SECONDS
 for mode in 7 8 9; do
   check_negative_smoke_profiles "$mode" &
-  smoke_checks+=("$!")
+  fixture_pids+=("$!")
+  fixture_labels+=("negative-mode-$mode")
 done
-smoke_status=0
-for pid in "${smoke_checks[@]}"; do
-  wait "$pid" || smoke_status=1
-done
-(( smoke_status == 0 )) || fail_test
+finish_fixture_batch
+printf 'Negative smoke checks completed in %ss\n' "$((SECONDS - fixture_start))"
 
 while IFS='|' read -r unsupported_label unsupported_version; do
   unsupported_binary="$test_root/unsupported-$unsupported_label-binary"

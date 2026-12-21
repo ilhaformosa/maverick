@@ -11,16 +11,21 @@ struct Store {
     inner: InMemoryProfileSecretStore,
     writes: usize,
     fail_at: usize,
+    written: Vec<ProfileSecretRef>,
+    denied: bool,
 }
 
 impl ProfileSecretStore for Store {
     fn put_secret(&mut self, key: &ProfileSecretRef, value: &SecretString) -> Result<()> {
         self.writes += 1;
         ensure!(self.writes != self.fail_at, "injected write failure");
-        self.inner.put_secret(key, value)
+        self.inner.put_secret(key, value)?;
+        self.written.push(key.clone());
+        Ok(())
     }
 
     fn get_secret(&self, key: &ProfileSecretRef) -> Result<SecretString> {
+        ensure!(!self.denied, "store unavailable");
         self.inner.get_secret(key)
     }
 
@@ -120,5 +125,41 @@ fn same_name_updates_preserve_existing_credentials() -> Result<()> {
     invalid.advanced.connect_timeout_ms = 0;
     ensure!(StoredClientProfile::store_from_config("home", &invalid, &mut store).is_err());
     ensure!(before == store.writes);
+    Ok(())
+}
+
+#[test]
+fn record_failed_writes_and_retire_only_the_unselected_references() -> Result<()> {
+    let mut store = Store::default();
+    let previous = fixture()?;
+    let selected = StoredClientProfile::store_from_config("home", &previous, &mut store)?;
+    let metadata = serde_json::to_vec(&selected)?;
+    let saved_count = store.written.len();
+    ensure!(saved_count == 2);
+    let replacement = fixture()?;
+    store.fail_at = store.writes + 2;
+    ensure!(StoredClientProfile::store_from_config("home", &replacement, &mut store).is_err());
+    // One put succeeded before the second failed. The host owns its
+    // retention list and the explicit decision to remove an unused entry.
+    ensure!(store.written.len() == saved_count + 1);
+    let unselected = store.written[saved_count].clone();
+    ensure!(store.get_secret(&unselected)? == replacement.server.secret);
+    let candidate = StoredClientProfile::store_from_config("home", &replacement, &mut store)?;
+    let checked = serde_json::to_vec(&candidate)?;
+    store.denied = true;
+    ensure!(candidate.to_client_config(&store).is_err());
+    ensure!(selected.to_client_config(&store).is_err());
+    store.denied = false;
+    restored(&metadata, &store, &previous)?;
+    restored(&checked, &store, &replacement)?;
+    store.inner.delete_secret(&unselected)?;
+    let error = store
+        .get_secret(&unselected)
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("unexpected retained entry"))?;
+    ensure!(!error.to_string().contains(&unselected.account));
+    ensure!(!error.to_string().contains(&unselected.service));
+    restored(&metadata, &store, &previous)?;
+    restored(&checked, &store, &replacement)?;
     Ok(())
 }

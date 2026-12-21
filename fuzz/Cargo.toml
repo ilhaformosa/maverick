@@ -29,3 +29,10 @@ path = "fuzz_targets/auth_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "client_settings"
+path = "fuzz_targets/client_settings.rs"
+test = false
+doc = false
+bench = false

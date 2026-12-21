@@ -128,6 +128,12 @@ fn burst_deadlines_survive_late_sends() {
     assert_eq!(p95_us(&mut [5, 1, 3]), Some(5));
 }
 
+const LATE_US: u64 = 100_000;
+
+fn us(a: Instant, b: Instant) -> u64 {
+    a.saturating_duration_since(b).as_micros() as u64
+}
+
 #[derive(Default)]
 struct Late {
     plan_only: u64,
@@ -141,18 +147,13 @@ impl Late {
     // Classify each late response once. Include sender-only lateness
     // separately. A round trip can be late with no single leg over 100 ms.
     fn observe(&mut self, due: Instant, sent: Instant, at: Instant, back: Instant, reply: Instant) {
-        let limit = Duration::from_millis(100);
-        if reply.duration_since(sent) <= limit {
-            self.plan_only += u64::from(reply.duration_since(due) > limit);
+        if us(reply, sent) <= LATE_US {
+            self.plan_only += u64::from(us(reply, due) > LATE_US);
             return;
         }
-        let legs = [
-            at.duration_since(sent),
-            back.duration_since(at),
-            reply.duration_since(back),
-        ];
+        let legs = [us(at, sent), us(back, at), us(reply, back)];
         let longest = *legs.iter().max().unwrap();
-        if longest <= limit || legs.iter().filter(|d| **d == longest).count() > 1 {
+        if longest <= LATE_US || legs.iter().filter(|d| **d == longest).count() > 1 {
             self.combined += 1;
         } else if longest == legs[0] {
             self.upload += 1;
@@ -175,6 +176,11 @@ fn separates_sender_upload_echo_download_and_combined_delays() {
     late.observe(start, t(0), t(1), t(2), t(111));
     late.observe(start, t(0), t(70), t(73), t(129));
     late.observe(start, t(0), t(40), t(50), t(100));
+    // The published counters use whole microseconds. Fractions below
+    // the next tick must not create an extra category in the breakdown.
+    let just_below = t(100) + Duration::from_nanos(999);
+    late.observe(start, start, t(40), t(50), just_below);
+    late.observe(start, t(40), t(50), t(60), just_below);
     assert_eq!(
         [
             late.plan_only,
@@ -185,6 +191,14 @@ fn separates_sender_upload_echo_download_and_combined_delays() {
         ],
         [1; 5]
     );
+    late.observe(
+        start,
+        start,
+        t(40),
+        t(50),
+        t(100) + Duration::from_micros(1),
+    );
+    assert_eq!(late.combined, 2);
 }
 
 async fn numbered(
@@ -269,7 +283,6 @@ async fn numbered(
     let mut late = Late::default();
     let mut longest_missing = 0;
     let mut consecutive = 0;
-    let us = |a: Instant, b: Instant| a.saturating_duration_since(b).as_micros() as u64;
     let mut missing = [0usize; 4];
     let mut missed_upload = [0usize; 4];
     for (n, v) in replies.iter().enumerate() {
@@ -323,12 +336,12 @@ async fn numbered(
     Ok(
         json!({"sizes":SIZES,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":rtt.len(),
         "unanswered_by_size":missing,"missing_up_by_size":missed_upload,"p95_us":rtt[(rtt.len()*95).div_ceil(100)-1],
-        "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>100_000).count(),
+        "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>LATE_US).count(),
         "send_late_p95_us":p95_us(&mut lateness),"upload_p95_us":p95_us(&mut upload),
         "target_p95_us":p95_us(&mut echo),"reply_p95_us":p95_us(&mut download),
         "scheduled_p95_us":p95_us(&mut scheduled),
-        "scheduled_over_100ms":scheduled.iter().filter(|v|**v>100_000).count(),
-        "target_sent":at_target,"sender_over_100ms":lateness.iter().filter(|v|**v>100_000).count(),
+        "scheduled_over_100ms":scheduled.iter().filter(|v|**v>LATE_US).count(),
+        "target_sent":at_target,"sender_over_100ms":lateness.iter().filter(|v|**v>LATE_US).count(),
         "plan_only":late.plan_only,"late_upload":late.upload,"late_echo":late.echo,
         "late_download":late.download,"late_combined":late.combined,
         "longest_missing_run":longest_missing,"max_inter_reply_us":reply_gap}),

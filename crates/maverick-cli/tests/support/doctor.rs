@@ -91,6 +91,9 @@ async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
     ensure!(!text.contains("private.example") && !text.contains(SecretString::PREFIX));
     let mut variants = vec![
         ("config", format!("{input}unsupported-key: private-key\n")),
+        ("config", format!("{input}version: 1\n")),
+        ("config", format!("{input}advanced:\n  connect_timeout_ms: 05000\n")),
+        ("config", format!("{input}advanced:\n  connect_timeout_ms: 30\n  connect_timeout_ms: 50\n")),
         ("credential", input.replace(SecretString::PREFIX,"invalid-")),
         ("endpoint", input.replace("invalid:443","invalid:0")),
         ("listener_scope", format!("{input}advanced:\n  allow_non_loopback_listeners: true\n")),

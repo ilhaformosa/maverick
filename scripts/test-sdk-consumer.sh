@@ -5,11 +5,36 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 app=examples/connector-client
 driver="${MAVERICK_CONSUMER_DRIVER:-}"
-output="${CARGO_TARGET_DIR:-$root/target}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+log="$work/consumer.log"
+default_output="$root/target"
+if [[ $# -gt 0 ]]; then
+  [[ $# -eq 2 && "$1" == --snapshot ]] || {
+    echo "usage: $0 [--snapshot TAG_OR_COMMIT]" >&2
+    exit 1
+  }
+  # Keep snapshot-specific binaries out of the product dependency cache.
+  default_output="$work/build"
+  revision="$(git rev-parse --verify --end-of-options "$2^{commit}")"
+  echo "Testing SDK source snapshot $revision"
+  # Move the consumer outside the source. Keep the independent lock
+  # and change only the path to the SDK. Use no parent Cargo workspace.
+  mkdir "$work/source"
+  git archive "$revision" | tar -xf - -C "$work/source"
+  mv "$work/source/$app" "$work/application"
+  app="$work/application"
+  sed 's|path = "../../crates/maverick-sdk"|path = "../source/crates/maverick-sdk"|' \
+    "$app/Cargo.toml" >"$work/app.toml"
+  grep -Fq 'path = "../source/crates/maverick-sdk"' "$work/app.toml"
+  mv "$work/app.toml" "$app/Cargo.toml"
+  cargo metadata --manifest-path "$app/Cargo.toml" --locked --no-deps --format-version 1 |
+    jq -e '.packages | length == 1 and .[0].name == "connector-client" and
+      ([.[0].dependencies[].name | select(startswith("maverick-"))] == ["maverick-sdk"])' >/dev/null
+fi
+output="${CARGO_TARGET_DIR:-$default_output}"
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
-log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
 cargo fmt --manifest-path "$app/Cargo.toml" -- --check
 run_consumer() {
   local label="$1"

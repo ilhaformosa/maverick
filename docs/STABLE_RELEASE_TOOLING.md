@@ -246,7 +246,7 @@ jobs and their recovery steps to have succeeded, including the full Linux
 product harness. This reuses the tested main build. The tag job still
 runs its SBOM regression suite. Immediately before handing the two
 artifact IDs to publication, it clones the RustSec database, logs its
-revision and audits all four locked dependency lists against that snapshot.
+revision and audits all five locked dependency lists against that snapshot.
 A failed fetch, tool error or advisory blocks the handoff. The publishing
 job independently verifies the six files, tag and exact-commit approval.
 

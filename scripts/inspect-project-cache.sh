@@ -40,10 +40,14 @@ capture() (
   temp="$(mktemp -d "${TMPDIR:-/tmp}/maverick-cache-inspect.XXXXXX")"
   trap 'rm -rf -- "$temp"' EXIT
   : >"$temp/files"
-  for scope in workspace fixture pilot; do
+  for scope in workspace fixture consumer pilot; do
     manifest="$repo_root/Cargo.toml"
     if [[ "$scope" == fixture ]]; then
       manifest="$repo_root/crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.toml"
+    elif [[ "$scope" == consumer ]]; then
+      # The separate resolver shares only Cargo's output directory.
+      manifest="$repo_root/examples/connector-client/Cargo.toml"
+      export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target}"
     elif [[ "$scope" == pilot ]]; then
       # Match build-pilot.sh, which uses a separate target directory by default.
       export CARGO_TARGET_DIR="${MAVERICK_PILOT_BUILD_DIR:-$repo_root/target/pilot-artifact}"

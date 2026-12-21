@@ -32,6 +32,8 @@ const VALIDATION_LIMIT: Duration = Duration::from_secs(3_600);
 mod bulk;
 #[path = "support/client_report.rs"]
 mod client_report;
+#[path = "support/consumer.rs"]
+mod consumer;
 #[path = "support/delayed_path.rs"]
 mod delayed_path;
 #[path = "support/h3_generated_config.rs"]

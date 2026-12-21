@@ -13,6 +13,8 @@ on:
       - ".github/workflows/supply-chain.yml"
       - ".github/workflows/pilot-release.yml"
       - "Cargo.lock"
+      - "examples/connector-client/Cargo.lock"
+      - "examples/connector-client/Cargo.toml"
       - "Cargo.toml"
       - "crates/**/Cargo.toml"
       - "crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.lock"

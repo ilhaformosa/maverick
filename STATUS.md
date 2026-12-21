@@ -30,6 +30,16 @@ and independent SDK credential revisions. A trusted checkout can
 [verify the GitHub release proof](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
 These checks do not establish independent user acceptance or field rollback.
 
+## Standalone Rust integration
+
+The [independent consumer](examples/connector-client/README.md) builds
+with its own lock and only one direct Maverick dependency. Local checks
+covered both SDK revisions and both CLI servers, including cancellation,
+flow-slot reuse and automatic H2 fallback. The client-only experiment
+removed seven packages but saved little space in the linked program.
+Retain existing embedded server support. External adoption and real
+network behavior remain unverified.
+
 ## Transfer costs after 1.8.0
 
 [Local comparisons](docs/TRANSPORT_COSTS.md) support keeping the 1.8.0

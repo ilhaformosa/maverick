@@ -1,0 +1,22 @@
+[package]
+name = "connector-client"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Keep this consumer's resolver and lockfile independent of the product.
+[workspace]
+resolver = "2"
+
+[features]
+default = []
+browser = ["maverick-sdk/browser-tls"]
+h3 = ["browser", "maverick-sdk/experimental-h3"]
+
+[dependencies]
+anyhow = "1"
+# Only the local UDP echo target needs an explicit large send buffer.
+socket2 = "0.6"
+maverick-sdk = { path = "../../crates/maverick-sdk", default-features = false }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }

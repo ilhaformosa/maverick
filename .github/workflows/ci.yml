@@ -313,6 +313,8 @@ jobs:
             --manifest-path "$RUNNER_TEMP/maverick-stable-rehearsal/source/Cargo.toml" \
             --target "$MAVERICK_PILOT_TARGET" \
             --target-dir "${MAVERICK_PILOT_BUILD_DIR:-$GITHUB_WORKSPACE/target/pilot-artifact}"
+          cargo clean --workspace --locked --offline --profile dev \
+            --manifest-path examples/connector-client/Cargo.toml --target-dir "$GITHUB_WORKSPACE/target"
           ./scripts/inspect-project-cache.sh capture "$RUNNER_TEMP/project-cache-prepared.json"
           jq -e '.files | length == 0' "$RUNNER_TEMP/project-cache-prepared.json" >/dev/null
           echo 'Identified project executable outputs remaining before cache save: 0'
@@ -510,6 +512,8 @@ jobs:
             --manifest-path "$RUNNER_TEMP/maverick-stable-rehearsal/source/Cargo.toml" \
             --target "$MAVERICK_PILOT_TARGET" \
             --target-dir "${MAVERICK_PILOT_BUILD_DIR:-$GITHUB_WORKSPACE/target/pilot-artifact}"
+          cargo clean --workspace --locked --offline --profile dev \
+            --manifest-path examples/connector-client/Cargo.toml --target-dir "$GITHUB_WORKSPACE/target"
           ./scripts/inspect-project-cache.sh capture "$RUNNER_TEMP/project-cache-prepared.json"
           jq -e '.files | length == 0' "$RUNNER_TEMP/project-cache-prepared.json" >/dev/null
           echo 'Identified project executable outputs remaining before cache save: 0'

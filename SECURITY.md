@@ -114,8 +114,8 @@ directories or turn off a rule to reduce counts.
 
 ## Dependency Gate
 
-The supply-chain workflow checks the workspace, H3 TLS fixture and fuzz
-harness for dependency advisories daily at 03:17 UTC and on relevant pull
+The supply-chain workflow checks the workspace, both H3 fixtures, the independent
+Rust consumer and fuzz harness for advisories daily at 03:17 UTC and on relevant pull
 requests. To assess a new advisory against the public CLI, check the
 platform-specific `.cdx.json` files attached to the latest release.
 
@@ -131,7 +131,7 @@ evidence, not a security sign-off.
 
 For local development without network access use
 `./scripts/security-dependency-inventory.sh --offline`. It checks the same
-four lockfiles and three dependency policies with cached advisory data.
+five lockfiles and four dependency policies with cached advisory data.
 An offline result covers the available local database. Refresh before
 release. The release audit always fetches a fresh database and refuses
 the offline switch.

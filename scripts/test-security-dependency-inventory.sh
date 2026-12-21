@@ -62,7 +62,7 @@ offline_checks="$(
     exec "$1" --offline
   ' _ "$repo_root/scripts/security-dependency-inventory.sh"
 )" || fail
-[[ "$(grep -cx audited <<<"$offline_checks")" == 4 ]] || fail
-[[ "$(grep -cx checked <<<"$offline_checks")" == 3 ]] || fail
+[[ "$(grep -cx audited <<<"$offline_checks")" == 5 ]] || fail
+[[ "$(grep -cx checked <<<"$offline_checks")" == 4 ]] || fail
 
 echo "security inventory focused tests OK (search outcomes and isolated fixture advisory failure)"

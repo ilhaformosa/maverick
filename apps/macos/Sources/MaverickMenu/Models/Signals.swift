@@ -61,12 +61,15 @@ struct Event: Codable, Sendable {
     let sequence: UInt64
     let ageMs: UInt64
 
+    func date(at sample: Date) -> Date { sample.addingTimeInterval(-Double(ageMs) / 1000) }
+
     func follows(_ other: Event?) -> Bool {
         sequence > (other?.sequence ?? 0)
     }
 }
 
 struct Activity: Codable, Sendable {
+    let localAccepted, localFailed, dnsReply: Event?
     let tcpRequested, tcpAdmitted, tcpFailed, tcpFirstReply, tcpIdleTimeout: Event?
     let udpAdmitted, udpFailed, udpFirstReply: Event?
     let h3Unavailable, h3CooldownSkip, h3UdpUnsupported: Event?
@@ -75,6 +78,7 @@ struct Activity: Codable, Sendable {
     // change on idle polls and should never trigger a window relayout.
     var lastSequence: UInt64? {
         [
+            localAccepted, localFailed, dnsReply,
             tcpRequested, tcpAdmitted, tcpFailed, tcpFirstReply, tcpIdleTimeout,
             udpAdmitted, udpFailed, udpFirstReply, h3Unavailable, h3CooldownSkip, h3UdpUnsupported,
         ]
@@ -83,6 +87,7 @@ struct Activity: Codable, Sendable {
 }
 
 struct TCPStats: Codable, Sendable, Equatable {
+    let requests: UInt64
     let activeRelays, h2Admitted, h3Admitted, websocketAdmitted: UInt64
     let flowsWithReply, idleTimeouts, openFailures: UInt64
     let lastAdmittedCarrier: Carrier?
@@ -124,15 +129,22 @@ struct Report: Codable, Sendable {
     let compiledH3: Bool
     let configured: Policy
     let activity: Activity
+    let local: LocalStats
     let tcp: TCPStats
     let udp: UDPStats
     let h3Datagrams: DatagramStats?
     let h3Pool: Pool
     let automaticSelection: Choices
 
+    var latestReply: Event? {
+        let udpReply = udp.deliveredToSocket > 0 ? activity.udpFirstReply : nil
+        return [activity.tcpFirstReply, udpReply].compactMap { $0 }.max { $0.sequence < $1.sequence }
+    }
+
     func sameActivity(as previous: Self) -> Bool {
         activity.lastSequence == previous.activity.lastSequence
-            && tcp == previous.tcp && udp == previous.udp && h3Datagrams == previous.h3Datagrams
+            && local == previous.local && tcp == previous.tcp && udp == previous.udp
+            && h3Datagrams == previous.h3Datagrams
             && h3Pool == previous.h3Pool && automaticSelection == previous.automaticSelection
             && configured == previous.configured
     }

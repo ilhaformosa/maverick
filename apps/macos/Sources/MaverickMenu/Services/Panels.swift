@@ -17,17 +17,36 @@ enum Files {
     }
 }
 
+enum AddressPart: String, CaseIterable {
+    case host = "Host"
+    case port = "Port"
+    case full = "Full address"
+
+    func value(in address: String) -> String {
+        guard let colon = address.lastIndex(of: ":") else { return address }
+        switch self {
+        case .full: return address
+        case .host: return String(address[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        case .port: return String(address[address.index(after: colon)...])
+        }
+    }
+}
+
 extension ClientModel {
     func copySOCKS() {
         if let address = listeners?.socks { copyAddress(address) }
     }
 
-    func copyAddress(_ address: String, to board: NSPasteboard = .general) {
-        guard let listeners, [listeners.socks, listeners.http, listeners.dns].contains(address) else { return }
-        board.clearContents()
-        if board.setString(address, forType: .string) {
-            notice = "Copied \(address) to the clipboard."
+    @discardableResult
+    func copyAddress(_ address: String, part: AddressPart = .full, to board: NSPasteboard = .general) -> Bool {
+        guard let listeners, [listeners.socks, listeners.http, listeners.dns].contains(address) else {
+            return false
         }
+        let value = part.value(in: address)
+        board.clearContents()
+        guard board.setString(value, forType: .string) else { return false }
+        if !guide { notice = "Copied \(value) to the clipboard." }
+        return true
     }
 
     func saveReport() {

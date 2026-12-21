@@ -12,7 +12,13 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
     case loopbackH3 = "loopback_h3"
     case loopbackAuto = "loopback_auto"
     case unavailable, incompatible, interrupted, missing, invalidName, duplicateName
-    case manageWhileRunning, link, portable, report, library, noQR, input
+    case manageWhileRunning, link, portable, report, library, noQR, input, comparison, pair
+    case serverCAMissing = "server_ca_missing"
+    case serverCAMismatch = "server_ca_mismatch"
+    case originCAMissing = "origin_ca_missing"
+    case originCAMismatch = "origin_ca_mismatch"
+    case invalidPort
+    case confirmation
 
     var errorDescription: String? { help }
 
@@ -46,6 +52,16 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
         case .duplicateName: "That name is in use. Give this revision another name to keep both copies."
         case .manageWhileRunning: "Stop the current client before switching profiles."
         case .link: "Choose a portable v2 link. It must come from the same export as the credential file."
+        case .comparison:
+            "Cannot read the earlier profile or one of its CA files. Check the original before updating."
+        case .pair:
+            "Choose the private credential from this exact export. A file from another QR or link won’t work."
+        case .serverCAMissing: "Choose the public server CA from this export."
+        case .serverCAMismatch: "The server CA does not match. Check the original file and remove any extra CA."
+        case .originCAMissing: "Choose the public origin CA for the protected connection."
+        case .originCAMismatch: "The origin CA does not match this export. Ask for the correct public file."
+        case .invalidPort: "Use a port from 1 to 65535, or 0 for an automatic port."
+        case .confirmation: "Review and confirm the changes before saving a new revision."
         case .portable:
             "Check that the link, private credential and any public CA files came from the same export."
         case .report: "Choose a new report filename in a writable folder."

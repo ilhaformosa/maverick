@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct MaverickMenuApp: App {
+    @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(MenuDelegate.self) private var delegate
 
     var body: some Scene {
@@ -15,6 +16,7 @@ struct MaverickMenuApp: App {
                             NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
                         }
                     #endif
+                    delegate.dashboard = openWindow
                     NSApp.activate(ignoringOtherApps: true)
                 }
         }
@@ -23,18 +25,14 @@ struct MaverickMenuApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Proxy") {
-                Button(client.canStop ? "Stop Proxy" : "Start Proxy") {
-                    if client.canStop { client.stop() } else { client.start() }
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!client.canStop && !client.canStart)
-                Button("Copy SOCKS Address") { client.copySOCKS() }
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
-                    .disabled(client.listeners == nil)
+                StatusMenu(client: client, inCommands: true)
                 Divider()
+                Button("Refresh Status") { client.refresh() }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(client.phase != .running)
                 Button("Run Local Check") { client.practice() }
                     .keyboardShortcut("k", modifiers: .command)
-                    .disabled(!client.canManage || client.importing)
+                    .disabled(client.phase != .stopped || client.busy || client.importing || client.showLibrary)
                 Button("Export Summary…") { client.saveReport() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(client.report == nil || client.importing)
@@ -53,6 +51,7 @@ struct MaverickMenuApp: App {
 final class MenuDelegate: NSObject, NSApplicationDelegate {
     let client: ClientModel
     private var terminating = false
+    var dashboard: OpenWindowAction?
 
     override init() {
         var root = URL.applicationSupportDirectory.appending(path: "Maverick Menu", directoryHint: .isDirectory)
@@ -65,6 +64,13 @@ final class MenuDelegate: NSObject, NSApplicationDelegate {
         #endif
         client = ClientModel(library: ProfileLibrary(root: root, core: .bundled()))
         super.init()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let dashboard, !terminating else { return true }
+        dashboard(id: "dashboard")
+        sender.activate(ignoringOtherApps: true)
+        return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

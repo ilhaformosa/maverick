@@ -24,6 +24,21 @@ final class ClientModel {
     private(set) var busy = false
     private(set) var finalSample = false
     private(set) var libraryReady = false
+    private(set) var libraryWarning: LocalIssue?
+    private(set) var recovery: [RecoveryCopy] = []
+    private(set) var recoveryPreview: Preview?
+    private(set) var recoveryItem: RecoveryCopy?
+    private(set) var practiceChecks: [PathResult] = []
+    private(set) var temporary = false
+    private(set) var changedPorts = false
+    private(set) var updating: Profile?
+    private(set) var portRevision = false
+    @ObservationIgnored private var refreshPending = false
+    @ObservationIgnored private var savedReplySequence: UInt64?
+    var guide = false
+    var showChecks = false
+    var showLibrary = false
+    var showActivity = false
     var issue: LocalIssue?
     var notice: String?
     var importing = false
@@ -37,31 +52,45 @@ final class ClientModel {
         do {
             catalog = try library.load()
             libraryReady = true
-        } catch { issue = .library }
+            discover()
+        } catch {
+            libraryWarning = .library
+            discover()
+        }
     }
 
     var canManage: Bool { phase == .stopped && !busy && libraryReady }
-    var canStart: Bool { canManage && catalog.selected != nil && candidate == nil && !importing }
+    var canStart: Bool {
+        canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
+    }
     var canStop: Bool { phase == .running || (phase == .starting && session != nil) }
     var canQuitNow: Bool { !busy && session == nil && candidate == nil }
 
-    func reviewCurrent() {
+    func reviewCurrent(announce: Bool = true) {
         guard canManage, let selected = catalog.selected else { return }
+        preview = nil
         perform {
             self.preview = try await self.library.core.preview(self.library.client(for: selected))
+            if announce { self.notice = "Profile checked offline. The server has not been contacted." }
         }
     }
 
     func practice() {
-        guard !busy && phase == .stopped else { return }
+        guard !busy && phase == .stopped && !importing && !showLibrary else { return }
         perform {
-            try await self.library.core.practice()
-            self.notice = "Local practice passed. Temporary services closed. No remote server was tested."
+            self.practiceChecks = []
+            self.showChecks = true
+            let record = try await self.library.core.practiceResult()
+            self.practiceChecks = record.paths ?? []
+            try self.library.core.validatePractice(record)
+            self.notice = "Local paths passed. Temporary services closed. Your server was not contacted."
         }
     }
 
-    func beginImport() {
-        guard canManage, !importing else { return }
+    func beginImport(updating original: Profile? = nil, ports: Bool = false) {
+        guard canManage, !importing, !showLibrary, !showChecks else { return }
+        updating = original
+        portRevision = ports
         issueBeforeImport = issue
         issue = nil
         notice = nil
@@ -73,13 +102,17 @@ final class ClientModel {
         issue = issueBeforeImport
         issueBeforeImport = nil
         importing = false
+        updating = nil
+        portRevision = false
+        discover()
     }
 
     func prepare(_ source: ImportSource) {
         guard canManage else { return }
         discard()
         perform {
-            self.candidate = try await self.library.prepare(source, comparing: self.catalog.profiles)
+            self.candidate = try await self.library.prepare(
+                source, comparing: self.catalog.profiles, updating: self.updating)
         }
     }
 
@@ -88,9 +121,10 @@ final class ClientModel {
         candidate = nil
     }
 
-    func save(name: String) -> Bool {
+    func save(name: String, confirmed: Bool = false) -> Bool {
         guard canManage, let candidate else { return false }
         do {
+            if candidate.updating != nil && !confirmed { throw LocalIssue.confirmation }
             catalog = try library.save(candidate, name: name, in: catalog)
             preview = candidate.preview
             self.candidate = nil
@@ -100,6 +134,7 @@ final class ClientModel {
             return true
         } catch {
             issue = error as? LocalIssue ?? .save
+            if issue == .save { discover() }
             return false
         }
     }
@@ -132,6 +167,7 @@ final class ClientModel {
     private func start(ephemeralPorts: Bool) {
         guard canStart, let selected = catalog.selected else { return }
         clearSession()
+        preview = nil
         phase = .starting
         perform {
             do {
@@ -154,16 +190,26 @@ final class ClientModel {
             switch event {
             case .listening(let addresses, let observation):
                 latest = (observation, .now)
-                if listeners == addresses, let report, observation.sameActivity(as: report) { return }
-                if ephemeralPorts && listeners == nil {
-                    notice =
-                        "Using temporary ports. Enter the addresses below in your app. Your saved settings are unchanged."
+                if !refreshPending, listeners == addresses, let report, observation.sameActivity(as: report) {
+                    return
                 }
+                refreshPending = false
+                if listeners == nil, let selected = catalog.selected {
+                    temporary = ephemeralPorts
+                    let ports = Ports(addresses)
+                    changedPorts = selected.lastPorts.map { $0 != ports } ?? false
+                    rememberStart(selected, ports: ports)
+                    if ephemeralPorts {
+                        notice = "Using temporary ports. Your saved settings are unchanged."
+                    }
+                }
+                rememberReply(observation, final: false)
                 listeners = addresses
                 report = observation
                 phase = .running
             case .stopped(let observation):
                 latest = (observation, .now)
+                rememberReply(observation, final: true)
                 finalSample = true
                 listeners = nil
                 report = observation
@@ -178,6 +224,12 @@ final class ClientModel {
             if let problem { issue = problem }
         }
         self.session = child
+    }
+
+    func refresh() {
+        guard phase == .running else { return }
+        refreshPending = true
+        session?.refresh()
     }
 
     func stop() {
@@ -208,10 +260,118 @@ final class ClientModel {
         listeners = nil
         report = nil
         finalSample = false
+        savedReplySequence = nil
+        refreshPending = false
+        temporary = false
+        changedPorts = false
         sample = nil
         latest = nil
         issue = nil
         notice = nil
+    }
+
+    func discover() {
+        do {
+            recovery = try library.discover(in: catalog)
+        } catch { libraryWarning = .library }
+    }
+
+    func repair(fromBackup: Bool) {
+        guard !busy, !libraryReady, phase == .stopped else { return }
+        do {
+            catalog = try library.repair(fromBackup: fromBackup)
+            libraryReady = true
+            libraryWarning = nil
+            recoveryPreview = nil
+            recoveryItem = nil
+            discover()
+            notice = "Index ready. Review a profile before choosing it."
+        } catch { issue = .save }
+    }
+
+    func inspect(_ item: RecoveryCopy) {
+        guard canManage else { return }
+        recoveryItem = item
+        recoveryPreview = nil
+        perform {
+            self.recoveryPreview = try await self.library.core.preview(item.file)
+        }
+    }
+
+    func cancelRecovery() {
+        recoveryPreview = nil
+        recoveryItem = nil
+    }
+
+    func register(name: String) {
+        guard canManage, let item = recoveryItem, recoveryPreview != nil else { return }
+        do {
+            catalog = try library.register(item, name: name, in: catalog)
+            cancelRecovery()
+            notice = "Registered privately. Choose the profile to use it."
+            issue = nil
+        } catch { issue = error as? LocalIssue ?? .save }
+        discover()
+    }
+
+    func rename(_ item: Profile, to name: String) {
+        edit {
+            let valid = try $0.checkedName(name, except: item.id)
+            try $0.change(item.id) { $0.name = valid }
+        }
+    }
+
+    func archive(_ item: Profile, archived: Bool) {
+        edit { try $0.change(item.id) { $0.archived = archived } }
+    }
+
+    func retain(_ item: Profile) {
+        edit { try $0.change(item.id) { $0.retained = !item.isRetained } }
+    }
+
+    func move(_ item: Profile, by offset: Int) { edit { $0.move(item, by: offset) } }
+
+    private func edit(_ update: (inout Catalog) throws -> Void) {
+        guard canManage, !importing else { return }
+        do {
+            var updated = catalog
+            try update(&updated)
+            guard updated != catalog else { return }
+            try library.persist(updated)
+            if updated.selectedID != catalog.selectedID {
+                preview = nil
+                clearSession()
+            }
+            catalog = updated
+            issue = nil
+            libraryWarning = nil
+        } catch { issue = error as? LocalIssue ?? .save }
+    }
+
+    private func rememberStart(_ profile: Profile, ports: Ports) {
+        do {
+            var next = catalog
+            try next.change(profile.id) {
+                $0.lastStarted = .now
+                $0.lastPorts = ports
+            }
+            try library.persist(next)
+            catalog = next
+        } catch { libraryWarning = .save }
+    }
+
+    func rememberReply(_ report: Report, final: Bool) {
+        guard let profile = catalog.selected, let event = report.latestReply,
+            savedReplySequence == nil || (final && savedReplySequence != event.sequence)
+        else { return }
+        // Bound writes to the first reply and the final observation.
+        savedReplySequence = event.sequence
+        do {
+            var next = catalog
+            try next.change(profile.id) { $0.lastReply = event.date(at: .now) }
+            try library.persist(next)
+            catalog = next
+        } catch { libraryWarning = .save }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {

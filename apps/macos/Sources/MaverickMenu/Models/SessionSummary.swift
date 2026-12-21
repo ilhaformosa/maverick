@@ -1,0 +1,81 @@
+import Foundation
+
+/// Events from overlapping flows cannot be paired with one another.
+struct SessionSummary {
+    struct Flow {
+        let text: String
+        let warning: Bool
+        let detail: String?
+    }
+    let report: Report
+    let sample: Date
+    let read: Date
+    let now: Date
+
+    var stale: Bool { now.timeIntervalSince(read) > 6 || read.timeIntervalSince(now) > 1 }
+
+    func age(_ event: Event) -> String {
+        let seconds = Int(max(0, now.timeIntervalSince(event.date(at: sample))))
+        if seconds < 5 { return "just now" }
+        if seconds < 60 { return "\(seconds)s ago" }
+        if seconds < 3600 { return "\(seconds / 60)m ago" }
+        if seconds < 86400 { return "\(seconds / 3600)h ago" }
+        return event.date(at: sample).formatted()
+    }
+
+    var latestFailure: Event? {
+        let a = report.activity
+        return [a.localFailed, a.tcpFailed, a.udpFailed].compactMap { $0 }.max { $0.sequence < $1.sequence }
+    }
+
+    var currentLocalIssue: LocalStats.Refusal? {
+        let a = report.activity
+        guard let failed = a.localFailed, failed.follows(a.tcpAdmitted), failed.follows(a.udpAdmitted),
+            failed.follows(a.dnsReply), now.timeIntervalSince(failed.date(at: sample)) < 90
+        else { return nil }
+        return report.local.lastFailure
+    }
+
+    var tcp: Flow {
+        let a = report.activity
+        return flow(
+            requested: a.tcpRequested, opened: a.tcpAdmitted, failed: a.tcpFailed,
+            reply: a.tcpFirstReply, issue: report.tcp.lastFailure,
+            received: false, empty: a.localAccepted == nil ? "Waiting for an app" : "No TCP open yet")
+    }
+    var udp: Flow {
+        let a = report.activity
+        return flow(
+            requested: nil, opened: a.udpAdmitted, failed: a.udpFailed,
+            reply: a.udpFirstReply, issue: report.udp.lastFailure,
+            received: report.udp.received > 0, empty: "No datagrams yet")
+    }
+
+    private func flow(
+        requested: Event?, opened: Event?, failed: Event?, reply: Event?,
+        issue: OpenIssue?, received: Bool, empty: String
+    ) -> Flow {
+        func plain(_ text: String) -> Flow { Flow(text: text, warning: false, detail: nil) }
+        guard !stale else { return plain("Status unavailable") }
+        let events = [requested, opened, failed, reply].compactMap { $0 }
+        guard let last = events.max(by: { $0.sequence < $1.sequence }) else {
+            return plain(received ? "Local contact only" : empty)
+        }
+        guard now.timeIntervalSince(last.date(at: sample)) < 90 else {
+            return plain("No recent events")
+        }
+        if let failed, failed.follows(opened), failed.follows(requested),
+            now.timeIntervalSince(failed.date(at: sample)) < 90
+        {
+            let label = reply == nil ? "Open failed" : "Some requests failed"
+            return Flow(text: "\(label) · \(age(failed))", warning: true, detail: issue?.help)
+        }
+        if let requested, requested.follows(opened), requested.follows(failed) {
+            return plain("Request received · \(age(requested))")
+        }
+        if let reply, reply.follows(opened) {
+            return plain("Reply observed \(age(reply))")
+        }
+        return plain("Accepted · no newer reply")
+    }
+}

@@ -82,16 +82,20 @@ final class ClientSession {
                     }
                     waiting = elapsed + 1
                 } else {
-                    do {
-                        try input?.write(contentsOf: Data([10]))
-                        waiting = 0
-                    } catch {
-                        failure = .interrupted
-                        requestStop()
-                        return
-                    }
+                    refresh()
                 }
             }
+        }
+    }
+
+    func refresh() {
+        guard !stopping, let input, waiting == nil else { return }
+        do {
+            try input.write(contentsOf: Data([10]))
+            waiting = 0
+        } catch {
+            failure = .interrupted
+            requestStop()
         }
     }
 

@@ -1,0 +1,43 @@
+import Foundation
+
+struct LocalStats: Codable, Equatable, Sendable {
+    let socksAccepted, httpAccepted, socksInvalid, httpInvalid, handshakeTimeouts, capacity: UInt64
+    let udpInvalid, udpReceiveErrors, udpSendErrors, dnsRequests, dnsReplies, dnsFailures: UInt64
+    let lastFailure: Refusal?
+
+    enum Refusal: String, Codable, Sendable {
+        case socks = "socks_request"
+        case http = "http_request"
+        case timeout = "handshake_timeout"
+        case capacity
+        case datagram = "udp_request"
+        case receive = "udp_receive"
+        case send = "udp_send"
+        case dns = "dns_relay"
+
+        var title: String {
+            switch self {
+            case .socks: "Invalid SOCKS5 request"
+            case .http: "Invalid CONNECT request"
+            case .timeout: "Local handshake timed out"
+            case .capacity: "Local connection limit reached"
+            case .datagram: "Invalid SOCKS5 datagram"
+            case .receive: "Local UDP read failed"
+            case .send: "Local UDP delivery failed"
+            case .dns: "DNS relay failed"
+            }
+        }
+
+        var help: String {
+            switch self {
+            case .socks: "Choose SOCKS5 without a local login. Check the port in your app."
+            case .http: "Use the HTTP port only with an app that supports CONNECT."
+            case .timeout: "An app connected but did not finish its request. Check its proxy type and port."
+            case .capacity: "Close unused sessions and try the request again."
+            case .datagram: "Use an app that supports SOCKS5 UDP ASSOCIATE."
+            case .receive, .send: "Check that your app still has its UDP session open and retry."
+            case .dns: "Check the DNS relay and ask the operator to verify the configured resolver."
+            }
+        }
+    }
+}

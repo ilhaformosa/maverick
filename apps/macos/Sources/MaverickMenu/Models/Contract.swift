@@ -5,10 +5,16 @@ import Foundation
 struct CheckResult: Decodable, Sendable {
     struct Trust: Decodable, Sendable {
         let outerCa, outerPin, originCa, originPin: Bool
+        let roots: Roots
     }
     struct Identity: Decodable, Sendable {
         let address, name: String
         let origin: String?
+        let listeners: Listeners
+        let changes: [Change]?
+        let bindingRequired: Bool
+        let keyExchange: String
+        let rootEnvironment: Bool
     }
     let interface: Int
     let ok: Bool
@@ -19,6 +25,7 @@ struct CheckResult: Decodable, Sendable {
     let remote: String
     let systemRoutingChanged: Bool
     let trust: Trust?
+    let paths: [PathResult]?
     let configured: Policy?
     let staged: Bool?
     let `private`: Identity?
@@ -44,6 +51,7 @@ struct Preview: Sendable {
             let trust = response.trust, let policy = response.configured,
             !policy.systemRoutingChanged
         else { throw LocalIssue.incompatible }
+        guard !identity.rootEnvironment else { throw LocalIssue.incompatible }
         self.identity = identity
         self.trust = trust
         self.policy = policy

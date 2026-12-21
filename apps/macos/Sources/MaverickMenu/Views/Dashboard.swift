@@ -7,6 +7,7 @@ struct Dashboard: View {
     enum Section: String, CaseIterable {
         case overview = "Overview"
         case activity = "Activity"
+        case profile = "Profile"
         case privacy = "Privacy"
     }
 
@@ -20,9 +21,15 @@ struct Dashboard: View {
                 detail
             }
         }
-        .frame(minWidth: 730, minHeight: 530)
+        .frame(minWidth: 750, minHeight: 550)
         .onChange(of: client.catalog.selectedID) { _, _ in section = .overview }
         .onChange(of: client.phase) { _, state in if state == .starting { section = .overview } }
+        .onChange(of: client.showActivity, initial: true) { _, show in
+            if show {
+                section = .activity
+                client.showActivity = false
+            }
+        }
         .toolbar {
             if !client.catalog.profiles.isEmpty {
                 ToolbarItemGroup {
@@ -32,7 +39,7 @@ struct Dashboard: View {
                         Label("Local Check", systemImage: "stethoscope")
                     }
                     .help("Run a local check while stopped")
-                    .disabled(!client.canManage)
+                    .disabled(client.busy || client.phase != .stopped)
                     Button {
                         client.saveReport()
                     } label: {
@@ -59,9 +66,17 @@ struct Dashboard: View {
         } content: {
             ImportView(client: client)
         }
+        .sheet(isPresented: $client.guide) { AppGuide(client: client) }
+        .sheet(isPresented: $client.showChecks) { LocalCheck(client: client) }
+        .sheet(
+            isPresented: $client.showLibrary,
+            onDismiss: {
+                if !client.catalog.profiles.isEmpty { columns = .all }
+            }
+        ) { LibraryView(client: client) }
         .onAppear {
             columns = client.catalog.profiles.isEmpty ? .detailOnly : .all
-            if client.preview == nil { client.reviewCurrent() }
+            if client.preview == nil { client.reviewCurrent(announce: false) }
         }
     }
 
@@ -78,11 +93,16 @@ struct Dashboard: View {
                     })
             ) {
                 SwiftUI.Section("Profiles") {
-                    ForEach(client.catalog.profiles) { profile in
+                    ForEach(client.catalog.active) { profile in
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(profile.name).lineLimit(1)
-                                Text(profile.source.label).font(.caption).foregroundStyle(.secondary)
+                                Text(
+                                    profile.isRetained
+                                        ? "Kept for recovery"
+                                        : (profile.number > 1
+                                            ? "Revision \(profile.number)" : profile.source.label)
+                                ).font(.caption).foregroundStyle(.secondary)
                             }
                         } icon: {
                             Image(systemName: profile.source == .yaml ? "doc.text" : "link")
@@ -94,20 +114,28 @@ struct Dashboard: View {
             }
             .listStyle(.sidebar)
             .overlay {
-                if client.catalog.profiles.isEmpty {
-                    Text("Imported profiles appear here.").foregroundStyle(.secondary).padding()
+                if client.catalog.active.isEmpty {
+                    Text("Manage archived profiles below.").foregroundStyle(.secondary).padding()
                 }
             }
             .disabled(!client.canManage)
             .accessibilityLabel("Saved profiles")
             Divider()
             VStack(alignment: .leading, spacing: 10) {
-                if let previous = client.catalog.previous {
+                Button {
+                    client.showLibrary = true
+                } label: {
+                    Label("Manage Profiles…", systemImage: "folder")
+                }.buttonStyle(.link).disabled(!client.canManage)
+                    .keyboardShortcut("l", modifiers: .command)
+                if let successful = client.catalog.lastSuccessful, successful.id != client.catalog.selectedID {
                     Button {
-                        client.select(previous)
+                        client.showLibrary = true
                     } label: {
-                        Label("Restore Previous", systemImage: "arrow.uturn.backward")
-                    }.buttonStyle(.link).disabled(!client.canManage).help("Select \(previous.name)")
+                        Label("Last reply · \(successful.name)", systemImage: "clock.arrow.circlepath")
+                            .lineLimit(2)
+                    }.buttonStyle(.link).disabled(!client.canManage).help(
+                        "Review this revision before using it")
                 }
                 if client.phase != .stopped {
                     Text("Stop the proxy to switch profiles.").font(.caption).foregroundStyle(.secondary).frame(
@@ -147,6 +175,7 @@ struct Dashboard: View {
                     .disabled(!client.canStart && !client.canStop)
                     .help("Start or stop the selected profile (⌘ Return)")
             }
+            LibraryNotice(client: client)
             if !client.importing { MessageBar(client: client) }
             Picker("View", selection: $section) {
                 ForEach(Section.allCases, id: \.self) { section in Text(section.rawValue).tag(section) }
@@ -156,6 +185,7 @@ struct Dashboard: View {
                     switch section {
                     case .overview: Overview(client: client)
                     case .activity: ActivityLog(client: client)
+                    case .profile: ProfileDetail(client: client)
                     case .privacy: PrivacyInfo(policy: client.preview?.policy)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
@@ -196,6 +226,10 @@ struct MessageBar: View {
                     .accessibilityHidden(true)
                 Text(text).font(.callout).frame(minWidth: 205, maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .onAppear { if client.issue != nil { AccessibilityNotification.Announcement(text).post() } }
+                    .onChange(of: text) { _, value in
+                        if client.issue != nil { AccessibilityNotification.Announcement(value).post() }
+                    }
                 if client.issue == .addressInUse && client.canStart {
                     Button("Use Free Ports Once") { client.retryWithFreePorts() }
                         .help("Choose fresh local ports once without changing the saved profile")

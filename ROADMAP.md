@@ -7,18 +7,18 @@ contains the execution order, not a second history of completed pull requests.
 
 ## Product priorities
 
-1. Connect the local checks and private comparisons to the Mac client.
-   Keep a recoverable profile library with explicit revisions and
-   distinct records of selection and successful use. Exercise the real
-   app with temporary profiles and application-specific proxy settings.
-2. Make offline operator preparation, preflight, credential handoff
+The [desktop milestone](docs/LOCAL_VALIDATION.md#desktop-recovery-and-credential-experiment)
+has local checks and upgrade evidence. Repeat the application journey
+with the matching release core before delivering the local package.
+
+1. Make offline operator preparation, preflight, credential handoff
    and recovery usable without a running server. Keep original files.
-3. Account for missed and delayed packets on a shared H3 connection,
+2. Account for missed and delayed packets on a shared H3 connection,
    including progress of short TCP requests. Require a reproducible
    cause before changing the transport.
-4. Exercise an independent Rust consumer from a release snapshot.
+3. Exercise an independent Rust consumer from a release snapshot.
    Preserve source compatibility and keep experiments separate.
-5. Qualify a combined user milestone, including local desktop upgrades,
+4. Qualify a combined user milestone, including local desktop upgrades,
    native installations, historical recovery and release verification.
 
 Keep CI timing and user documentation current throughout. No change to

@@ -5,8 +5,14 @@ struct Overview: View {
 
     var body: some View {
         if let ports = client.listeners {
+            TimelineView(.periodic(from: .now, by: 8)) { _ in
+                if let report = client.report, let sample = client.sample, let read = client.latest?.time {
+                    SessionEvidence(
+                        summary: SessionSummary(report: report, sample: sample, read: read, now: .now))
+                }
+            }
             GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     address("SOCKS5", ports.socks)
                     if let http = ports.http {
                         Divider()
@@ -16,27 +22,59 @@ struct Overview: View {
                         Divider()
                         address("DNS relay", dns)
                     }
+                    if client.temporary || client.changedPorts
+                        || client.preview.map({ Ports($0.identity.listeners).automatic }) == true
+                    {
+                        Label(
+                            client.temporary
+                                ? "Temporary ports for this start only. Check them again next time."
+                                : (client.changedPorts
+                                    ? "Ports have changed. Update your app’s settings."
+                                    : "Automatic ports can change on restart."), systemImage: "clock"
+                        )
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.padding(8)
             }
+            HStack {
+                Button {
+                    client.guide = true
+                } label: {
+                    Label("Use in an App…", systemImage: "square.on.square")
+                }.buttonStyle(.borderedProminent).help("Copy a host or port and set up one app (⌘ U)")
+                Spacer()
+                Button("View Activity") { client.showActivity = true }
+            }
             Text(
-                "Use this address in your app and try a request. Listening only confirms local startup. Counts combine all apps."
+                "Only configured apps use these listeners. Counts combine apps. A reply confirms one exchange. Application DNS remains unverified."
             )
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let report = client.report, let sample = client.sample {
-                Evidence(report: report, sample: sample).accessibilityElement(children: .contain)
-            }
         } else if let preview = client.preview {
-            ProfileSummary(preview: preview)
             if client.phase == .stopped {
-                Text(
-                    "Start the proxy to get its local address. Server identity and access are checked when requests arrive."
-                )
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if client.issue == .addressInUse {
+                    Text("Try free ports once or save different ports in a new revision.")
+                    Button("Change Ports…") {
+                        if let item = client.catalog.selected {
+                            client.beginImport(updating: item, ports: true)
+                        }
+                    }.disabled(!client.canManage)
+                } else if client.issue == nil {
+                    Label("Profile checked offline", systemImage: "checkmark.circle")
+                        .font(.headline)
+                    Text(
+                        "Start the proxy, then choose Use in an App. The server is checked when you send a request."
+                    )
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if client.report != nil {
-                    Label("See Activity for the last session.", systemImage: "clock")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Label(
+                        "Restore your app’s settings if you’re finished. See Activity for the last session.",
+                        systemImage: "clock"
+                    )
+                    .font(.callout).foregroundStyle(.secondary)
                 }
             }
+            ProfileSummary(preview: preview)
         } else if !client.busy {
             ContentUnavailableView(
                 "Choose a profile", systemImage: "doc.text",
@@ -90,15 +128,21 @@ struct ProfileSummary: View {
                     DetailRow("Protected origin", value: origin)
                     DetailRow(
                         "Origin trust",
-                        value: rootLabel(custom: preview.trust.originCa, pin: preview.trust.originPin))
+                        value: (preview.trust.originCa ? "Supplied CA only" : "Built-in WebPKI roots")
+                            + " + pin")
                 }
                 DetailRow(
-                    "Server trust", value: rootLabel(custom: preview.trust.outerCa, pin: preview.trust.outerPin)
+                    "Server trust", value: preview.trust.roots.label + (preview.trust.outerPin ? " + pin" : "")
                 )
                 Divider()
                 DetailRow("Route", value: preview.policy.intermediary.title)
                 DetailRow("TCP preference", value: preview.policy.tcpPreference.title)
                 DetailRow("Allowed UDP", value: preview.policy.udpAllowed.title)
+                DetailRow(
+                    "Key exchange",
+                    value: preview.identity.keyExchange == "require_hybrid"
+                        ? "Hybrid required" : "Hybrid preferred")
+                DetailRow("Channel binding", value: preview.identity.bindingRequired ? "Required" : "Optional")
                 DetailRow("Local DNS relay", value: preview.policy.localDnsRelay ? "Enabled" : "Off")
                 if preview.policy.intermediary == .terminating {
                     Label(
@@ -113,72 +157,45 @@ struct ProfileSummary: View {
         }
     }
 
-    private func rootLabel(custom: Bool, pin: Bool) -> String {
-        (custom ? "Custom CA" : "Default roots") + (pin ? " + certificate pin" : "")
-    }
 }
 
-struct Evidence: View {
-    let report: Report
-    let sample: Date
-
+struct SessionEvidence: View {
+    let summary: SessionSummary
     var body: some View {
-        let activity = report.activity
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Observed this session").font(.headline)
-            flow(
-                title: "Connections (TCP)", icon: "arrow.left.arrow.right",
-                route: report.tcp.lastAdmittedCarrier?.title,
-                opened: activity.tcpAdmitted, failed: activity.tcpFailed, issue: report.tcp.lastFailure,
-                evidence: "\(report.tcp.activeRelays) active · \(report.tcp.flowsWithReply) with a reply",
-                requested: activity.tcpRequested, reply: activity.tcpFirstReply,
-                pending: activity.tcpRequested != nil)
-            Divider()
-            flow(
-                title: "Packets (UDP)", icon: "circle.grid.2x2", route: report.udp.lastRoute,
-                opened: activity.udpAdmitted, failed: activity.udpFailed, issue: report.udp.lastFailure,
-                evidence: "\(report.udp.received) received · \(report.udp.targetReplies) replies from targets",
-                requested: nil, reply: activity.udpFirstReply, pending: report.udp.received > 0)
+        VStack(alignment: .leading, spacing: 10) {
+            if summary.stale {
+                Label(
+                    "Status reads are overdue. Refresh or restart the proxy.",
+                    systemImage: "clock.badge.exclamationmark"
+                )
+                .foregroundStyle(.orange)
+            } else if let problem = summary.currentLocalIssue {
+                Label(problem.title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(problem.help).font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else if summary.report.activity.localAccepted != nil
+                && summary.report.activity.tcpRequested == nil && summary.report.udp.received == 0
+            {
+                Text("A local app made contact. No complete proxy request has been observed.")
+            }
+            flow("TCP", summary.tcp)
+            flow("UDP", summary.udp)
+            Text("Last status read · \(summary.read.formatted(date: .omitted, time: .standard))")
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
     }
 
-    private func flow(
-        title: String, icon: String, route: String?, opened: Event?, failed: Event?,
-        issue: OpenIssue?, evidence: String, requested: Event?, reply: Event?, pending: Bool
-    ) -> some View {
-        let recentFailure = failed?.follows(opened) ?? false
-        return VStack(alignment: .leading, spacing: 5) {
+    private func flow(_ label: String, _ flow: SessionSummary.Flow) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Label(title, systemImage: icon).fontWeight(.medium)
+                Text(label).fontWeight(.medium)
                 Spacer()
-                if recentFailure {
-                    Label("Last open failed", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                } else if let route {
-                    Text("Last admitted via \(route)")
-                } else {
-                    Text(pending ? "No admission yet" : "No requests yet").foregroundStyle(.secondary)
-                }
+                Text(flow.text).foregroundStyle(flow.warning ? Color.orange : Color.primary)
+                    .multilineTextAlignment(.trailing)
             }
-            if recentFailure, let issue {
-                Text(issue.help).fixedSize(horizontal: false, vertical: true)
+            if let detail = flow.detail {
+                Text(detail).font(.callout).foregroundStyle(.secondary)
             }
-            Text(evidence).font(.callout).foregroundStyle(.secondary)
-            if let last = [opened, failed, requested, reply].compactMap({ $0 }).max(by: {
-                $0.sequence < $1.sequence
-            }) {
-                let kind =
-                    last.sequence == reply?.sequence
-                    ? "First reply"
-                    : (last.sequence == failed?.sequence
-                        ? "Open failed"
-                        : (last.sequence == requested?.sequence ? "Request observed" : "Open accepted"))
-                let occurred = sample.addingTimeInterval(-Double(last.ageMs) / 1000)
-                Text(
-                    "Latest event · \(kind) · \(occurred, format:.dateTime.month().day().hour().minute().second())"
-                )
-                .font(.caption).foregroundStyle(.secondary)
-            }
-        }.accessibilityElement(children: .combine)
+        }.fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
     }
 }
 

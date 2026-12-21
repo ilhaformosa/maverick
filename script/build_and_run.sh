@@ -14,15 +14,15 @@ pkg="$root/apps/macos"
 build="$root/target/macos"
 mkdir -p "$build"
 expected="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
-version=1.0.0
+version=1.1.0
 identifier=io.github.ilhaformosa.Maverick
 config=debug
 if [[ "$MODE" == --package ]]; then
   config=release
-  dist="${MAVERICK_MAC_OUTPUT:-$root/dist}"
+  dist="${MAVERICK_MAC_OUTPUT:-$root/dist/Maverick-Mac-$version}"
 else
   identifier+=.development
-  dist="$build/dist"
+  dist="$build/$version/dist"
 fi
 [[ "$dist" == /* ]] || { echo "Choose an absolute output directory" >&2; exit 1; }
 mkdir -p "$dist"
@@ -61,6 +61,14 @@ fi
   echo "The core version does not match the checkout" >&2
   exit 1
 }
+"$core" doctor --help | grep -F -- '--compare-with' >/dev/null || {
+  echo "The archive lacks revision review. Build from this checkout instead." >&2
+  exit 1
+}
+"$core" config-uri import --help | grep -F -- '--json' >/dev/null || {
+  echo "The archive lacks structured handoff checks." >&2
+  exit 1
+}
 "$core" client --help | grep -F -- '--ephemeral-ports' >/dev/null || {
   echo "The archive predates the reference client. Build from this checkout instead." >&2
   exit 1
@@ -92,7 +100,7 @@ cat >"$dest/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Maverick.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>MaverickCoreVersion</key><string>$expected</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>

@@ -43,6 +43,53 @@ struct Running {
     address: SocketAddr,
 }
 
+// Drain stderr concurrently so even a noisy child cannot block readiness.
+// Only a fixed label leaves this function. Never print child diagnostics.
+async fn startup_reason(mut stream: impl tokio::io::AsyncRead + Unpin) -> &'static str {
+    let mut prefix = Vec::new();
+    if (&mut stream)
+        .take(4096)
+        .read_to_end(&mut prefix)
+        .await
+        .is_err()
+    {
+        return "unavailable";
+    }
+    let message = String::from_utf8_lossy(&prefix);
+    let reason = if message.contains("Address already in use") {
+        "address in use"
+    } else if message.contains("Permission denied") {
+        "permission denied"
+    } else if message.contains("No such file or directory") {
+        "missing file"
+    } else {
+        "unclassified"
+    };
+    if prefix.len() == 4096 {
+        let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+    }
+    reason
+}
+
+#[tokio::test]
+async fn package_startup_reports_only_fixed_reasons_and_drains_the_stream() {
+    for (message, expected) in [
+        ("Address already in use (os error 98)", "address in use"),
+        ("Address already in use (os error 48)", "address in use"),
+        ("Permission denied", "permission denied"),
+        ("No such file or directory", "missing file"),
+        ("unexpected input", "unclassified"),
+    ] {
+        let data = format!(
+            "Error: {message}\n{}Address already in use",
+            "unprinted".repeat(1024)
+        );
+        let mut bytes = data.as_bytes();
+        assert_eq!(startup_reason(&mut bytes).await, expected);
+        assert!(bytes.is_empty());
+    }
+}
+
 impl Running {
     async fn start(directory: &Path, role: &str, marker: &str) -> Result<Self> {
         let mut child = Command::new(directory.join("maverick"))
@@ -51,14 +98,18 @@ impl Running {
             .env("RUST_LOG", "info,maverick_client::connection_manager=debug")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+        let errors = tokio::spawn(startup_reason(
+            child.stderr.take().context("missing CLI stderr")?,
+        ));
         let mut lines = BufReader::new(child.stdout.take().context("missing CLI stdout")?).lines();
         let address = loop {
             let Some(line) = lines.next_line().await? else {
                 let status = child.wait().await?;
-                anyhow::bail!("packaged {role} exited before readiness ({status})");
+                let reason = errors.await.unwrap_or("unavailable");
+                anyhow::bail!("packaged {role} exited before readiness ({status}, {reason})");
             };
             if line.contains(marker) {
                 let (_, port) = line
@@ -96,6 +147,7 @@ impl Running {
                     );
                 }
             }
+            errors.await?;
             Ok(obs)
         });
         Ok(Self {
@@ -421,17 +473,19 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
         // Every installation and rollback must still bind the original port.
         drop(reservation.take());
         let startup = std::time::Instant::now();
-        // The proxy listens locally without opening a tunnel until transfer().
-        let (running, proxy) = tokio::try_join!(
-            Running::start(&server.directory, "server", marker),
-            Running::start(
-                &client.directory,
-                "client",
-                "Maverick SOCKS5 client listening"
-            ),
-        )
-        .with_context(|| format!("{name} {phase} startup"))?;
+        // The origin must keep the same port through every upgrade. Bind it
+        // before the OS can give that port to the new SOCKS listener.
+        let running = Running::start(&server.directory, "server", marker)
+            .await
+            .with_context(|| format!("{name} {phase} server startup"))?;
         ensure!(running.address == origin);
+        let proxy = Running::start(
+            &client.directory,
+            "client",
+            "Maverick SOCKS5 client listening",
+        )
+        .await
+        .with_context(|| format!("{name} {phase} client startup"))?;
         let ready = startup.elapsed();
         let exchange = std::time::Instant::now();
         let result = transfer(proxy.address).await;

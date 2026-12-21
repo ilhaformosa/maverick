@@ -34,6 +34,20 @@ direction, or the H3 mode, client count and candidate flag. The original
 failed process status still fails the gate. A partial run cannot qualify
 a release. Upgrade and Beta.4 checks follow the native comparison.
 
+A [Linux installation check](https://github.com/ilhaformosa/maverick/actions/runs/50905729154/job/157137461395)
+saw the 1.2.2 server exit before readiness on the protected H2 route
+after changing only the client. The original test discarded stderr.
+A controlled test with the released programs produced the same exit
+status when a client held the server port. It does not establish the
+cause on that runner.
+
+Keep the original server address through all five states. After checking
+both installations offline, start the server and verify its bound address
+before starting the client on an OS-assigned port. The harness drains
+child stderr in memory and classifies only the first 4 KiB using fixed
+labels. It never exports child text or retries a failed startup. An
+unclassified exit is still a failure.
+
 For `--all-published`, prepare public files with up to four concurrent
 downloads before starting traffic. Optionally set `MAVERICK_STABLE_ARCHIVES`
 to an existing local directory of published archives and matching

@@ -302,9 +302,10 @@ inspection, installed trial times and cleanup. Compare cold migration
 separately from warm runs. The macOS development cache omits debug symbols.
 The release build keeps its original options. The historical research
 fixture runs on an independent Mac and remains required. Static checks
-inspect at most three archives at once before any installation. Only
-offline client and server checks and the corresponding pair of listener
-starts overlap. Each route, recovery state and pressure run stays separate.
+inspect at most three archives at once before any installation. The
+offline client and server checks overlap. Start the server first so it
+owns its original port before the OS chooses a client listener address.
+Each route, recovery state and pressure run stays separate.
 
 ## First use, recovery and independent clients in 1.9.0
 

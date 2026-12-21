@@ -213,14 +213,6 @@ impl Policy {
     }
 
     fn client(self, secret: SecretString, files: &Files) -> Result<ClientConfig> {
-        ensure!(
-            ca_digest(files.ca_cert.as_deref())? == self.ca,
-            "supply the matching outer CA with --ca-cert only when requested"
-        );
-        ensure!(
-            ca_digest(files.origin_ca.as_deref())? == self.origin_ca,
-            "supply the matching origin CA with --origin-ca only when requested"
-        );
         let mut cfg = gen_config::starter(ClientServerConfig {
             address: self.endpoint.server,
             server_name: self.endpoint.server_name,
@@ -266,6 +258,11 @@ pub(super) fn export(path: &Path, qr: bool, credential_file: Option<&Path>) -> R
             .and_then(|o| o.ca_cert.clone()),
         ..Files::default()
     };
+    ensure!(
+        ca_digest(local.ca_cert.as_deref())? == policy.ca
+            && ca_digest(local.origin_ca.as_deref())? == policy.origin_ca,
+        "CA changed during export"
+    );
     let restored = policy.client(config.server.secret.clone(), &local)?;
     let original = serde_json::to_value(&config)?;
     let decoded = serde_json::to_value(&restored)?;
@@ -311,19 +308,8 @@ pub(super) fn import(uri: &str, dry_run: bool, output: Option<&Path>, files: &Fi
         println!("origin CA file required: {}", policy.origin_ca.is_some());
         return Ok(());
     };
-    ensure!(
-        config_permission_warning(path)?.is_none(),
-        "credential file must be private (chmod 600)"
-    );
-    let input = fs::read_to_string(path).context("read private credential file")?;
-    let mut lines = input.lines();
-    ensure!(
-        lines.next() == Some(digest(uri.as_bytes()).as_str()),
-        MISMATCH
-    );
-    let secret = SecretString::new(lines.next().context(MISMATCH)?)?;
-    ensure!(lines.next().is_none(), MISMATCH);
-    let config = policy.client(secret, files)?;
+    let config =
+        matched(uri, policy, path, files).map_err(|reason| anyhow::anyhow!(advice(reason)))?;
     let yaml = gen_config::client_yaml(&config)?;
     if let Some(output) = output.filter(|_| !dry_run) {
         write_private_file(output, yaml)?;
@@ -336,4 +322,105 @@ pub(super) fn import(uri: &str, dry_run: bool, output: Option<&Path>, files: &Fi
     }
     println!("remote connection: unverified (offline)");
     Ok(())
+}
+
+fn advice(code: &str) -> &'static str {
+    match code {
+        "permission" => "credential file must be private (chmod 600)",
+        "local_io" => "cannot read private credential or CA file",
+        "pair" => MISMATCH,
+        "server_ca_missing" | "server_ca_mismatch" => {
+            "supply the matching outer CA with --ca-cert only when requested"
+        }
+        "origin_ca_missing" | "origin_ca_mismatch" => {
+            "supply the matching origin CA with --origin-ca only when requested"
+        }
+        "unsupported" => "portable profile incompatible with this build or policy",
+        "save" => "cannot write a new private client",
+        _ => INVALID,
+    }
+}
+
+fn matched(
+    uri: &str,
+    policy: Policy,
+    path: &Path,
+    files: &Files,
+) -> Result<ClientConfig, &'static str> {
+    if config_permission_warning(path)
+        .map_err(|_| "local_io")?
+        .is_some()
+    {
+        return Err("permission");
+    }
+    let input = fs::read_to_string(path).map_err(|_| "local_io")?;
+    let mut lines = input.lines();
+    if lines.next() != Some(digest(uri.as_bytes()).as_str()) {
+        return Err("pair");
+    }
+    let secret = SecretString::new(lines.next().ok_or("pair")?).map_err(|_| "pair")?;
+    if lines.next().is_some() {
+        return Err("pair");
+    }
+    for (path, hash, missing, mismatch) in [
+        (
+            &files.ca_cert,
+            &policy.ca,
+            "server_ca_missing",
+            "server_ca_mismatch",
+        ),
+        (
+            &files.origin_ca,
+            &policy.origin_ca,
+            "origin_ca_missing",
+            "origin_ca_mismatch",
+        ),
+    ] {
+        if hash.is_some() && path.is_none() {
+            return Err(missing);
+        }
+        if ca_digest(path.as_deref()).map_err(|_| "local_io")?.as_ref() != hash.as_ref() {
+            return Err(mismatch);
+        }
+    }
+    policy.client(secret, files).map_err(|_| "unsupported")
+}
+
+pub(super) fn structured(dry_run: bool, output: Option<&Path>, files: &Files) -> Result<()> {
+    use serde_json::json;
+    let mut report = json!({
+        "interface":1, "version":env!("CARGO_PKG_VERSION"), "remote":"unverified",
+        "written":false, "paired":false,
+    });
+    let result = (|| -> Result<(), &'static str> {
+        let input = read_profile_uri_from_stdin().map_err(|_| "link")?;
+        let uri = normalize_profile_uri_payload(&input).map_err(|_| "link")?;
+        let policy = Policy::parse(uri).map_err(|_| "link")?;
+        report["outer_ca"] = json!(policy.ca.is_some());
+        report["origin_ca"] = json!(policy.origin_ca.is_some());
+        let Some(path) = files.credential_file.as_deref() else {
+            return if output.is_some() {
+                Err("pair")
+            } else {
+                Ok(())
+            };
+        };
+        let config = matched(uri, policy, path, files)?;
+        let yaml = gen_config::client_yaml(&config).map_err(|_| "unsupported")?;
+        report["paired"] = json!(true);
+        if let Some(output) = output {
+            check_destination(output).map_err(|_| "save")?;
+            if !dry_run {
+                write_private_file(output, yaml).map_err(|_| "save")?;
+                report["written"] = json!(true);
+            }
+        }
+        Ok(())
+    })();
+    report["ok"] = json!(result.is_ok());
+    if let Err(code) = result {
+        report["reason"] = json!(code);
+    }
+    println!("{report}");
+    result.map_err(|code| anyhow::anyhow!(advice(code)))
 }

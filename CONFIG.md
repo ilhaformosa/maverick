@@ -742,6 +742,56 @@ These fields describe local policy only. `--private-preview` requires
 names. Keep the entire preview local. An argument or process failure
 can yield no record. Do not share stderr.
 
+### Check local paths and compare revisions
+
+In the development CLI, `doctor --json` includes an ordered `paths` list.
+Each entry reports the configured route, the check and its result. A full
+run includes 19 checks. H2, H3 and automatic mode each reject a wrong
+login, echo data through SOCKS TCP, a standalone UDP session, SOCKS UDP
+ASSOCIATE and HTTP CONNECT, then stop and rebind the local listeners.
+H2 also forwards a synthetic DNS question to a private loopback responder.
+H3 and automatic profiles do not support the local DNS listener.
+A failed run can stop at the first problem. Missing entries are untested.
+No application settings or imported credentials participate.
+
+For files delivered together, `doctor -c DIR/client.yaml --relative-to-config`
+uses DIR for CA files, like opening the file in Maverick Menu. Start the
+CLI from DIR or use the newly staged copy in its own directory.
+`--stage` accepts `--socks-port`, `--http-port` and `--dns-port`. These
+change only enabled listeners in a new independent copy. Zero requests
+an OS-assigned port. A free port at the next start is never guaranteed.
+
+For a private review add `--json --private-preview --compare-with OLD_CLIENT`.
+The old file's directory is its CA base. The added fields include local
+listener settings and the categories that changed. Credentials are
+compared in memory without exporting values, identifiers or derived hashes.
+Compare both certificate names and the server address with the operator.
+A different authority, pin, intermediary, binding requirement or key
+exchange policy needs independent confirmation. Keep prior files until
+the new revision has received real replies. Never restore a revoked key.
+
+#### Which issuers are trusted
+
+An outer pin is an additional requirement. It does not replace certificate
+chain, date or name validation. Here are the existing rules for `ca_cert`.
+
+| Route | No file | With a file |
+|---|---|---|
+| Browser TLS on H2 | TLS library default verification paths | Default paths plus the supplied file |
+| rustls on H2 | Bundled WebPKI roots | Supplied file only |
+| H3 | TLS library default verification paths | Supplied file only |
+| Automatic | Default paths | H3 uses only the file. H2 adds it to default paths |
+| Protected origin, independent of the outer TLS session | Bundled WebPKI roots and required pin | Origin file only and required pin |
+
+Default paths are the TLS library's lookup paths. They need not match
+the trust in a particular browser. A terminal can supply `SSL_CERT_FILE`
+or `SSL_CERT_DIR`. The Mac app starts its child without these overrides.
+The private preview reports whether overrides are present without their
+values. To require a specific leaf certificate, verify its pin independently
+and plan for renewal. A custom CA alone does not narrow browser H2 trust.
+Automatic mode never treats an identity rejection as a reason to try H2.
+See [the local trust trials](docs/LOCAL_VALIDATION.md#local-trust-and-listener-checks).
+
 ### Read status from a child process
 
 The 1.9.0 CLI offers a private standard-stream interface
@@ -775,6 +825,15 @@ remote endpoint, security policy and system networking stay unchanged.
   `address_in_use`, `permission`, `local_io`, `unsupported` or `internal`.
   Discard ordinary stderr for shared diagnostics. A parse failure before
   the client starts may produce no JSON.
+
+The development CLI adds a `local` section with counts of accepted SOCKS
+and HTTP connections, incomplete or invalid requests, handshake timeouts,
+capacity refusals, malformed UDP, socket errors, DNS requests, replies and
+failures. A rejected DNS request at capacity counts in both groups.
+`local_accepted`, `local_failed` and `dns_reply` are separate observations.
+`tcp.requests` counts attempts entering remote setup. An app can contact
+a local listener without reaching that point. A send to a local socket
+does not establish receipt by the intended application.
 
 Only the nested `report` uses the [local summary](#local-connection-report)
 allowlist. Never export the whole envelope. The `activity` fields are null
@@ -1199,6 +1258,16 @@ H2 setting are retained. The local SOCKS listener is the only active client
 listener. HTTP CONNECT and the local DNS relay start disabled.
 
 ## Portable client handoff
+
+For a program importing a portable v2 link, the development CLI supports
+`config-uri import --uri - --json`. Pipe in a single link. With no files
+the result reports required outer and origin CA files. This step checks
+syntax only. Add the separate credential and required certificates to
+validate the pair. Only a successful write to a new destination sets
+`written`. Check the exit status, interface, version and `ok`. Error
+categories distinguish link format, credential pairing, permissions,
+missing or mismatched CA files, unsupported policy and local I/O.
+Never interpret ordinary log messages as a machine interface.
 
 Use this with **1.4.0 at both ends**. Profile URI v2 is a
 handoff format for the four starter routes. The running configuration and

@@ -338,6 +338,15 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             let http: SocketAddr = serde_json::from_value(first["listeners"]["http"].clone())?;
             ensure!(first["report"]["activity"]["tcp_requested"].is_null());
             ensure!(first["report"]["tcp"]["last_admitted_carrier"].is_null());
+            let mut wrong = TcpStream::connect(socks).await?;
+            wrong.write_all(b"GE").await?;
+            ensure!(wrong.read_u8().await? == 5);
+            tx.write_all(b"\n").await?;
+            let refused = read_control(&mut lines, &fixture).await?;
+            ensure!(refused["report"]["local"]["socks_accepted"] == 1);
+            ensure!(refused["report"]["local"]["last_failure"] == "socks_request");
+            ensure!(refused["report"]["tcp"]["requests"] == 0);
+            ensure!(refused["report"]["activity"]["tcp_requested"].is_null());
             // Reserve a non-listening port for a real, failed TCP open.
             let unused = tokio::net::TcpSocket::new_v4()?;
             unused.bind("127.0.0.1:0".parse()?)?;
@@ -361,6 +370,8 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             tx.write_all(b"\n").await?;
             let success = read_control(&mut lines, &fixture).await?;
             let now = &success["report"]["activity"];
+            ensure!(success["report"]["local"]["http_accepted"] == 1);
+            ensure!(success["report"]["tcp"]["requests"] == 2);
             ensure!(now["tcp_failed"]["sequence"] == failure);
             let admission = now["tcp_admitted"]["sequence"]
                 .as_u64()

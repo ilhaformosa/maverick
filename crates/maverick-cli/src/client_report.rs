@@ -83,6 +83,9 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
     };
     let activity = stats.activity;
     report["activity"] = json!({
+        "local_accepted":event(activity.local_accepted),
+        "local_failed":event(activity.local_failed),
+        "dns_reply":event(activity.dns_reply),
         "tcp_requested":event(activity.tcp_requested),
         "tcp_admitted":event(activity.tcp_admitted),
         "tcp_failed":event(activity.tcp_failed),
@@ -95,7 +98,18 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
         "h3_cooldown_skip":event(activity.h3_cooldown_skip),
         "h3_udp_unsupported":event(activity.h3_udp_unsupported),
     });
+    let local = stats.local;
+    report["local"] = json!({
+        "socks_accepted":local.socks_accepted, "http_accepted":local.http_accepted,
+        "socks_invalid":local.socks_invalid, "http_invalid":local.http_invalid,
+        "handshake_timeouts":local.handshake_timeouts, "capacity":local.capacity,
+        "udp_invalid":local.udp_invalid, "udp_receive_errors":local.udp_receive_errors,
+        "udp_send_errors":local.udp_send_errors,
+        "dns_requests":local.dns_requests, "dns_replies":local.dns_replies, "dns_failures":local.dns_failures,
+        "last_failure":local.last_failure.map(|f| f.as_str()),
+    });
     report["tcp"] = json!({
+        "requests":stats.tcp_requests,
         "active_relays":stats.active_tcp_relays,
         "h2_admitted":stats.tcp_h2, "h3_admitted":stats.tcp_h3,
         "websocket_admitted":stats.tcp_websocket,

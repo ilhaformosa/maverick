@@ -51,6 +51,39 @@ endurance tests ran during some of the short measurements.
 | Which measurements cover lasting use? | [Continuous load, idle periods and resource release](#endurance-and-release-of-resources) |
 | What is verified for delivery? | [Package and workflow checks](#package-and-workflow-checks) and [starter compatibility](#starter-compatibility) |
 
+## Local trust and listener checks
+
+Use the full CLI's `h3_product` test with the `trust::` filter. It creates
+a different local issuer for each server and runs each client in its own
+process. The default case uses the minimal app environment. The other
+case supplies the fixture's issuer through a process-local verification
+path. Each of four routes has eight checks. They cover explicit, unrelated
+and omitted trust files, a changed default, incorrect names and pins, and
+expired certificates. Success needs target data on the expected carrier.
+Rejection requires the TLS error category, no fallback and no connection
+to the target. The separate protected H2 tests cover swapped inner roots,
+wrong names and pins. The offline chain tests cover time boundaries.
+These checks characterize [trust sources](../CONFIG.md#which-issuers-are-trusted)
+without enumerating the machine's public trust anchors.
+
+A 1.9.0 loopback trial with the start of an HTTP request on SOCKS5
+received a refusal but left the whole connection report unchanged.
+The development tests check that a local failure appears before any
+remote open. They also cover capacity, timeouts, invalid HTTP, DNS
+admission, a first reply after a failed open, final status and socket
+release. The private configuration checks use different working
+directories, issuer files and credentials and verify the installed bytes.
+
+For hosted timings, keep the PR and merged revision together. Record the
+workflow start, completion, cache hit and restore time, compilation, archive
+inspection, installed trial times and cleanup. Compare cold migration
+separately from warm runs. The macOS development cache omits debug symbols.
+The release build keeps its original options. The historical research
+fixture runs on an independent Mac and remains required. Static checks
+inspect at most three archives at once before any installation. Only
+offline client and server checks and the corresponding pair of listener
+starts overlap. Each route, recovery state and pressure run stays separate.
+
 ## First use, recovery and independent clients in 1.9.0
 
 These are engineering checks with temporary identities on loopback. The

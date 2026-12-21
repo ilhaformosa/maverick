@@ -62,6 +62,9 @@ pub(super) enum ConfigUriCommand {
         /// Destination for the private client YAML. Omit for a preview.
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Read a portable v2 link on stdin (--uri -). Return only check categories.
+        #[arg(long, conflicts_with = "clipboard")]
+        json: bool,
         #[command(flatten)]
         files: portable::Files,
     },
@@ -239,6 +242,21 @@ pub(super) fn run_config_uri_command(command: ConfigUriCommand) -> Result<()> {
             dry_run,
             output,
             files,
+            json: true,
+        } => {
+            anyhow::ensure!(
+                uri.as_deref() == Some("-") && !clipboard,
+                "--json requires --uri -"
+            );
+            portable::structured(dry_run, output.as_deref(), &files)
+        }
+        ConfigUriCommand::Import {
+            uri,
+            clipboard,
+            dry_run,
+            output,
+            files,
+            json: false,
         } => import_config_uri_from_args(
             uri.as_deref(),
             clipboard,

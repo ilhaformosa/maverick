@@ -171,7 +171,7 @@ pub struct ClientHandle {
     shutdowns: Vec<oneshot::Sender<()>>,
     joins: Vec<tokio::task::JoinHandle<Result<()>>>,
     tunnel_pool: Arc<ClientTunnelPool>,
-    #[cfg(feature = "tun-runtime")]
+    #[cfg(any(test, feature = "tun-runtime"))]
     flow_limit: Arc<Semaphore>,
     #[cfg(feature = "tun-runtime")]
     tun_runtime: Option<maverick_tun::PacketRuntimeHandle>,
@@ -424,7 +424,7 @@ pub async fn start_client(config: ClientConfig) -> Result<ClientHandle> {
         shutdowns,
         joins,
         tunnel_pool,
-        #[cfg(feature = "tun-runtime")]
+        #[cfg(any(test, feature = "tun-runtime"))]
         flow_limit,
         #[cfg(feature = "tun-runtime")]
         tun_runtime: None,
@@ -504,7 +504,9 @@ async fn serve_socks(
                     warn!(%peer, "rejected non-loopback SOCKS5 peer");
                     continue;
                 }
+                tunnel_pool.stats.accepted(crate::session::ConnectReply::Socks5);
                 let Some(flow_permit) = try_client_flow_permit(&flow_limit) else {
+                    tunnel_pool.stats.local_failure(crate::diagnostics::LocalFailure::Capacity);
                     debug!(%peer, "SOCKS5 connection rejected by client flow limit");
                     continue;
                 };
@@ -573,6 +575,73 @@ mod build_gate_tests {
             log: LogConfig::default(),
             advanced: ClientAdvancedConfig::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn local_refusals_are_visible_before_any_proxy_open() -> Result<()> {
+        use crate::diagnostics::LocalFailure;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+        let mut config = test_client_config();
+        config.local.http_connect = Some(HttpConnectConfig {
+            enabled: true,
+            listen: Some("127.0.0.1:0".parse()?),
+        });
+        config.local.dns = Some(ClientDnsConfig {
+            enabled: true,
+            listen: Some("127.0.0.1:0".parse()?),
+        });
+        config.advanced.connect_timeout_ms = 120;
+        config.advanced.max_concurrent_flows = 1;
+        let client = start_client(config).await?;
+        let http = client.http_connect_addr.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut bad = TcpStream::connect(client.local_addr).await?;
+            bad.write_all(b"GE").await?;
+            assert_eq!(bad.read_u8().await?, 5);
+            let first = client.connection_snapshot();
+            assert_eq!(first.local.last_failure, Some(LocalFailure::SocksRequest));
+            assert_eq!(first.local.socks_invalid, 1);
+            // Wait for the first task to give up the only permit.
+            let permit = client.flow_limit.acquire().await?;
+            let mut full = TcpStream::connect(http).await?;
+            assert_eq!(full.read(&mut [0; 1]).await?, 0);
+            let dns = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+            dns.send_to(b"query", client.dns_addr.unwrap()).await?;
+            while client.connection_snapshot().local.dns_failures == 0 {
+                tokio::task::yield_now().await;
+            }
+            drop(permit);
+            let mut invalid = TcpStream::connect(http).await?;
+            invalid.write_all(b"GET / HTTP/1.1\r\n\r\n").await?;
+            assert_eq!(invalid.read_u8().await?, b'H');
+            drop(client.flow_limit.acquire().await?);
+            let mut silent = TcpStream::connect(client.local_addr).await?;
+            assert_eq!(silent.read_u8().await?, 5);
+            let last = client.connection_snapshot();
+            assert_eq!(
+                last.local.last_failure,
+                Some(LocalFailure::HandshakeTimeout)
+            );
+            assert_eq!(last.local.http_invalid, 1);
+            assert_eq!(last.local.handshake_timeouts, 1);
+            assert_eq!(last.local.capacity, 2);
+            assert_eq!(last.local.dns_requests, 1);
+            assert_eq!(
+                (last.local.socks_accepted, last.local.http_accepted),
+                (2, 2)
+            );
+            assert_eq!(last.tcp_requests, 0);
+            assert!(last.activity.tcp_requested.is_none());
+            assert!(
+                last.activity.local_failed.unwrap().sequence
+                    > last.activity.local_accepted.unwrap().sequence
+            );
+            assert!(last.last_tcp_failure.is_none());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        client.shutdown().await
     }
 
     #[cfg(not(feature = "experimental-h3"))]

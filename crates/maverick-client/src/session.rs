@@ -42,10 +42,16 @@ pub(crate) async fn handle_socks_connection_with_pool(
     let request = match timeout(read_timeout, socks5::read_request(&mut local)).await {
         Ok(Ok(req)) => req,
         Ok(Err(err)) => {
+            tunnel_pool
+                .stats
+                .local_failure(crate::diagnostics::LocalFailure::SocksRequest);
             let _ = socks5::write_failure(&mut local).await;
             return Err(err);
         }
         Err(_) => {
+            tunnel_pool
+                .stats
+                .local_failure(crate::diagnostics::LocalFailure::HandshakeTimeout);
             let _ = socks5::write_failure(&mut local).await;
             bail!("SOCKS request timed out");
         }
@@ -126,6 +132,7 @@ pub(crate) async fn open_tcp_tunnel(
     let deadline = tunnel_pool.setup_deadline();
     {
         let mut stats = tunnel_pool.stats.counters();
+        stats.tcp_requests += 1;
         stats.activity.tcp_requested = Some(stats.activity.stamp());
     }
     let result = async {

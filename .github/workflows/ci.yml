@@ -345,6 +345,31 @@ jobs:
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
 
+  # The candidate builds its own private, immutable historical fixture.
+  # Keep it off the host timing the native program and require both jobs.
+  macos-quiche-candidate:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+        with:
+          toolchain: 1.100.0
+      - name: Evaluate the default-off quiche candidate
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          ./scripts/check.sh quiche-candidate
+
   macos-sbom-gate:
     needs: scope
     if: ${{ needs.scope.outputs.docs_only != 'true' }}
@@ -353,6 +378,9 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      # Keep assertions and overflow checks. Skip DWARF for hosted test
+      # and dev builds only. Release artifacts use a separate profile.
+      CARGO_PROFILE_DEV_DEBUG: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: aarch64-apple-darwin
       MAVERICK_SBOM_TARGET: aarch64-apple-darwin
@@ -376,8 +404,8 @@ jobs:
         id: rust-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # Keep paths stable for v1 restoration. Cargo removes workspace outputs
-          # before v2 saves; child globs alone do not filter recursive tar entries.
+          # Keep the old path list to reuse the registry, tools and release
+          # build dependencies when first migrating this compiler's cache.
           path: |
             ~/.cargo/registry
             ~/.cargo/git
@@ -389,21 +417,26 @@ jobs:
             !**/incremental/**
             !**/target/**/maverick*
             !**/target/**/libmaverick*
-          key: product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-${{ steps.compiler.outputs.inputs }}
+          key: product-v3-dev0-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-${{ steps.compiler.outputs.inputs }}
           restore-keys: |
+            product-v3-dev0-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-
-            product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx059-
-            product-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx059-
       - name: Inventory restored project outputs
         run: ./scripts/inspect-project-cache.sh capture "$RUNNER_TEMP/project-cache-before.json"
+      - name: Exclude old debug artifacts when migrating the hosted cache
+        if: startsWith(steps.rust-cache.outputs.cache-matched-key, 'product-v2-')
+        run: |
+          set -euo pipefail
+          cargo clean --offline --locked --profile dev --target-dir "$GITHUB_WORKSPACE/target"
+          cargo clean --offline --locked --profile dev \
+            --manifest-path crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.toml \
+            --target-dir "$GITHUB_WORKSPACE/crates/maverick-tests/fixtures/quiche-tls-auth/target"
       - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
       - run: cargo fetch --locked --target "$MAVERICK_SBOM_TARGET"
       - name: Verify origin-pinned TLS through a terminating intermediary
         run: cargo test --locked -p maverick-tests --test end_to_end
       - name: Verify upstream H3 authentication and local TCP proxy
         run: ./scripts/check.sh h3
-      - name: Evaluate the default-off quiche candidate
-        run: ./scripts/check.sh quiche-candidate
       - name: Build and verify exact-head macOS candidate artifacts
         id: pilot
         run: |
@@ -556,7 +589,7 @@ jobs:
 
   public-pr-gate:
     if: always()
-    needs: [scope, linux-gate, macos-sbom-gate]
+    needs: [scope, linux-gate, macos-sbom-gate, macos-quiche-candidate]
     permissions:
       contents: read
       security-events: read
@@ -568,21 +601,22 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           LINUX_RESULT: ${{ needs.linux-gate.result }}
+          RESEARCH_RESULT: ${{ needs.macos-quiche-candidate.result }}
           MACOS_RESULT: ${{ needs.macos-sbom-gate.result }}
         run: |
           set -euo pipefail
           [[ "$SCOPE_RESULT" == success ]] || exit 1
           case "$DOCS_ONLY" in
             true)
-              [[ "$LINUX_RESULT" == skipped && "$MACOS_RESULT" == skipped ]] || exit 1
+              [[ "$LINUX_RESULT" == skipped && "$MACOS_RESULT" == skipped && "$RESEARCH_RESULT" == skipped ]] || exit 1
               ;;
             false)
-              [[ "$LINUX_RESULT" == success && "$MACOS_RESULT" == success ]] || exit 1
+              [[ "$LINUX_RESULT" == success && "$MACOS_RESULT" == success && "$RESEARCH_RESULT" == success ]] || exit 1
               ;;
             *) exit 1 ;;
           esac
-          printf 'Scope: %s; Linux: %s; macOS: %s\n' \
-            "$SCOPE_RESULT" "$LINUX_RESULT" "$MACOS_RESULT" >>"$GITHUB_STEP_SUMMARY"
+          printf 'Scope: %s; Linux: %s; macOS: %s; macOS research: %s\n' \
+            "$SCOPE_RESULT" "$LINUX_RESULT" "$MACOS_RESULT" "$RESEARCH_RESULT" >>"$GITHUB_STEP_SUMMARY"
       # Run after native qualification, when CodeQL has analyzed the same
       # revision. A fork's code must never receive alert-reading credentials.
       - name: Check out the scanning check for trusted code changes

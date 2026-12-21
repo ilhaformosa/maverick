@@ -36,14 +36,14 @@ pub(super) fn certificates(path: Option<&Path>) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn relocate(yaml: &str, config: &ClientConfig) -> Result<String> {
+fn relocate(yaml: &str, config: &ClientConfig, changed_ports: bool) -> Result<String> {
     let mut expected = config.clone();
     let options = serde_saphyr::options! {
         duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
         merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
         with_snippet: false,
     };
-    // Edit only certificate paths in the already validated input. Rendering
+    // Edit only certificate paths and explicitly chosen listener ports. Rendering
     // ClientConfig directly would replace credentials with redaction labels.
     let mut document: Value = serde_saphyr::from_str_with_options(yaml, options)?;
     if let Some(ca) = &mut expected.server.ca_cert {
@@ -58,6 +58,16 @@ fn relocate(yaml: &str, config: &ClientConfig) -> Result<String> {
     {
         *ca = "origin.pem".into();
         document["advanced"]["end_to_end"]["ca_cert"] = "origin.pem".into();
+    }
+    if changed_ports {
+        let local = &expected.local;
+        document["local"]["socks5"]["listen"] = serde_json::json!(local.socks5.listen);
+        if let Some(http) = local.http_connect.as_ref().filter(|h| h.enabled) {
+            document["local"]["http_connect"]["listen"] = serde_json::json!(http.listen);
+        }
+        if let Some(dns) = local.dns.as_ref().filter(|d| d.enabled) {
+            document["local"]["dns"]["listen"] = serde_json::json!(dns.listen);
+        }
     }
     let rendered = serde_json::to_string_pretty(&document)?;
     let parsed = ClientConfig::from_yaml_str(&rendered)?;
@@ -76,10 +86,11 @@ pub(super) fn stage(
     config: &ClientConfig,
     outer: Option<&[u8]>,
     inner: Option<&[u8]>,
+    changed_ports: bool,
 ) -> Check<()> {
     let moved;
-    let content = if outer.is_some() || inner.is_some() {
-        moved = relocate(yaml, config).map_err(|_| "preservation")?;
+    let content = if changed_ports || outer.is_some() || inner.is_some() {
+        moved = relocate(yaml, config, changed_ports).map_err(|_| "preservation")?;
         &moved
     } else {
         yaml

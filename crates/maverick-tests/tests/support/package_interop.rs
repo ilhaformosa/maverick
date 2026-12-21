@@ -410,29 +410,42 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
             client.install(c.then_some(new))?;
             server.install(s.then_some(new))?;
         }
-        client
-            .verify("client", if c { new } else { old }, c)
-            .await?;
-        server
-            .verify("server", if s { new } else { old }, s)
-            .await?;
+        // Keep the port reservation until both offline checks pass.
+        let verify = std::time::Instant::now();
+        tokio::try_join!(
+            client.verify("client", if c { new } else { old }, c),
+            server.verify("server", if s { new } else { old }, s)
+        )?;
+        let verified = verify.elapsed();
         let before = relay.as_ref().map(|r| r.capture.lock().unwrap().len());
         // Every installation and rollback must still bind the original port.
         drop(reservation.take());
-        let running = Running::start(&server.directory, "server", marker)
-            .await
-            .with_context(|| format!("{name} {phase} server startup"))?;
-        ensure!(running.address == origin);
-        let proxy = Running::start(
-            &client.directory,
-            "client",
-            "Maverick SOCKS5 client listening",
+        let startup = std::time::Instant::now();
+        // The proxy listens locally without opening a tunnel until transfer().
+        let (running, proxy) = tokio::try_join!(
+            Running::start(&server.directory, "server", marker),
+            Running::start(
+                &client.directory,
+                "client",
+                "Maverick SOCKS5 client listening"
+            ),
         )
-        .await
-        .with_context(|| format!("{name} {phase} client startup"))?;
+        .with_context(|| format!("{name} {phase} startup"))?;
+        ensure!(running.address == origin);
+        let ready = startup.elapsed();
+        let exchange = std::time::Instant::now();
         let result = transfer(proxy.address).await;
+        let sent = exchange.elapsed();
+        let stopping = std::time::Instant::now();
         let observations = proxy.stop(Signal::INT).await;
         let stopped = running.stop(Signal::TERM).await;
+        println!(
+            "package elapsed_ms: offline={} startup={} exchange={} shutdown={}",
+            verified.as_millis(),
+            ready.as_millis(),
+            sent.as_millis(),
+            stopping.elapsed().as_millis()
+        );
         result.with_context(|| {
             let selected = observations.as_ref().ok().map(|obs| &obs.tcp);
             format!("{name} {phase} transfer, automatic TCP selection {selected:?}")

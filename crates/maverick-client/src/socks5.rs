@@ -3,6 +3,7 @@ mod diagnostics;
 use diagnostics::UdpObservation;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use crate::diagnostics::LocalFailure;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -212,10 +213,11 @@ pub(crate) async fn serve_udp_associate_with_pool(
                 }
             }
             datagram = socket.recv_from(&mut udp_buf) => {
-                let (len, peer) = datagram?;
+                let (len, peer) = datagram.inspect_err(|_| tunnel_pool.stats.local_failure(LocalFailure::UdpReceive))?;
                 let packet = match decode_udp_request(&udp_buf[..len]) {
                     Ok(packet) => packet,
                     Err(err) => {
+                        tunnel_pool.stats.local_failure(LocalFailure::UdpRequest);
                         tracing::debug!(error = %err, "dropping malformed SOCKS UDP packet");
                         continue;
                     }
@@ -274,7 +276,11 @@ pub(crate) async fn serve_udp_associate_with_pool(
                         tunnel_pool.stats.counters().socks_udp.reply_oversize += 1;
                     } else if socket.send_to(&encoded, peer).await.is_ok() {
                         tunnel_pool.stats.counters().socks_udp.delivered_to_socket += 1;
+                    } else {
+                        tunnel_pool.stats.local_failure(LocalFailure::UdpSend);
                     }
+                } else {
+                    tunnel_pool.stats.local_failure(LocalFailure::UdpSend);
                 }
             }
         }
@@ -465,8 +471,11 @@ async fn serve_session_udp_associate(
                 }
             }
             received = socket.recv_from(&mut buffer) => {
-                let (size, peer) = received?;
-                let Ok(packet) = decode_udp_request(&buffer[..size]) else { continue };
+                let (size, peer) = received.inspect_err(|_| pool.stats.local_failure(LocalFailure::UdpReceive))?;
+                let Ok(packet) = decode_udp_request(&buffer[..size]) else {
+                    pool.stats.local_failure(LocalFailure::UdpRequest);
+                    continue;
+                };
                 let packet_limit = if pool.config().advanced.udp_policy.is_none() {
                     maverick_core::frame::MAX_NATIVE_UDP_PAYLOAD
                 } else { maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD };
@@ -553,13 +562,13 @@ async fn serve_session_udp_associate(
                                             Ok(Ok(data)) => {
                                                 observation.received_reply(&child_pool.stats);
                                                 let response = UdpPacketPayload::new(child_key.0.clone(), child_key.1, data);
-                                                let encoded = encode_udp_response(&response)?;
+                                                let encoded = encode_udp_response(&response).inspect_err(|_| child_pool.stats.local_failure(LocalFailure::UdpSend))?;
                                                 // The local UDP packet includes the SOCKS header.
                                                 if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD {
                                                     child_pool.stats.counters().socks_udp.reply_oversize += 1;
                                                     continue;
                                                 }
-                                                local.send_to(&encoded, peer).await?;
+                                                local.send_to(&encoded, peer).await.inspect_err(|_| child_pool.stats.local_failure(LocalFailure::UdpSend))?;
                                                 child_pool.stats.counters().socks_udp.delivered_to_socket += 1;
                                             }
                                             Ok(Err(error)) => return Err(error),

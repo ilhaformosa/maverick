@@ -86,6 +86,9 @@ echo "==> security inventory failure handling"
 echo "==> code scanning checks (offline fixtures)"
 ./scripts/test-code-scanning.sh
 
+echo "==> native CI and consumer coverage checks"
+./scripts/test-ci-coverage.sh
+
 echo "==> project-cache inventory checks"
 ./scripts/test-inspect-project-cache.sh
 

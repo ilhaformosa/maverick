@@ -103,18 +103,22 @@ transport_context() {
     }' || echo "macOS network memory unavailable"
 }
 
-test_baseline() {
+prepare_baseline() {
   local base_archive="$1" baseline_version="$2" baseline_revision="$3" baseline_sha="$4"
   local baseline_dir="$scratch/$baseline_version"
-  stage published-identity "$baseline_version"
   [[ "$(hash_file "$base_archive")" == "$baseline_sha" ]] || {
     echo "published baseline digest mismatch: $baseline_version" >&2
     return 1
   }
   ./scripts/verify-pilot-artifact.sh --archive "$base_archive" --expected-version "$baseline_version" \
-    --expected-revision "$baseline_revision" --expected-target "$target" --verification-level static
-  mkdir "$baseline_dir"
+    --expected-revision "$baseline_revision" --expected-target "$target" --verification-level static || return 1
+  mkdir "$baseline_dir" || return 1
   tar -xzf "$base_archive" -C "$baseline_dir" maverick-pilot/maverick
+}
+
+test_baseline() {
+  local baseline_version="$1" baseline_revision="$2" baseline_sha="$3"
+  local baseline_dir="$scratch/$baseline_version"
   export MAVERICK_BASELINE_VERSION="$baseline_version"
   export MAVERICK_BASELINE_CLI="$baseline_dir/maverick-pilot/maverick"
   if [[ "$baseline_version" == 1.2.6 ]]; then
@@ -315,10 +319,22 @@ h3_driver="$(test_driver maverick-cli h3_product --no-default-features --feature
   exit 1
 }
 
-matched=false
+# Static inspection uses independent private directories. Reap the full
+# batch on failure and start no installed program until every check passes.
+pids=()
+selected=()
+wait_for_archives() {
+  local pid result=0
+  for pid in "${pids[@]}"; do
+    wait "$pid" || result=1
+  done
+  pids=()
+  return "$result"
+}
+stage published-identity
 for record in "${baselines[@]}"; do
   read -r baseline_version baseline_revision mac_sha linux_sha <<<"$record"
-  archive="maverick-${baseline_version}-pilot-${target}.tar.gz"
+  archive="maverick-${baseline_version}-pilot-$target.tar.gz"
   if [[ "$selection" == --all-published ]]; then
     base_archive="$scratch/$archive"
   elif [[ "${selection##*/}" == "$archive" ]]; then
@@ -326,10 +342,17 @@ for record in "${baselines[@]}"; do
   else
     continue
   fi
-  matched=true
   baseline_sha="$linux_sha"
   if [[ "$target" == aarch64-apple-darwin ]]; then baseline_sha="$mac_sha"; fi
-  test_baseline "$base_archive" "$baseline_version" "$baseline_revision" "$baseline_sha"
+  selected+=("$baseline_version $baseline_revision $baseline_sha")
+  prepare_baseline "$base_archive" "$baseline_version" "$baseline_revision" "$baseline_sha" &
+  pids+=("$!")
+  if (( ${#pids[@]} == 3 )); then wait_for_archives || exit 1; fi
+done
+if (( ${#pids[@]} )); then wait_for_archives || exit 1; fi
+(( ${#selected[@]} )) || { echo "unsupported baseline archive" >&2; exit 1; }
+for record in "${selected[@]}"; do
+  read -r baseline_version baseline_revision baseline_sha <<<"$record"
+  test_baseline "$baseline_version" "$baseline_revision" "$baseline_sha"
   passed=$((passed+1))
 done
-[[ "$matched" == true ]] || { echo "unsupported baseline archive" >&2; exit 1; }

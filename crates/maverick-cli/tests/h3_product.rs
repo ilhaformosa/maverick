@@ -52,6 +52,8 @@ mod resilience;
 mod shaping;
 #[path = "support/h3_soak.rs"]
 mod soak;
+#[path = "support/trust.rs"]
+mod trust;
 
 // Forward full discovery probes unchanged. The default datagram send
 // buffer on macOS can reject a probe the two product sockets can send.
@@ -334,6 +336,15 @@ impl Fixture {
         connections: usize,
         algorithm: &'static rcgen::SignatureAlgorithm,
     ) -> Result<Self> {
+        Self::with_lifetime(h3, connections, algorithm, false)
+    }
+
+    fn with_lifetime(
+        h3: bool,
+        connections: usize,
+        algorithm: &'static rcgen::SignatureAlgorithm,
+        expired: bool,
+    ) -> Result<Self> {
         let directory = TempDir::new()?;
         let mut ca = CertificateParams::new(Vec::<String>::new())?;
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -344,7 +355,11 @@ impl Fixture {
         let issuer = rcgen::Issuer::from_params(&ca, &ca_key);
         let ca = ca.self_signed(&ca_key)?;
         let key = KeyPair::generate_for(algorithm)?;
-        let cert = CertificateParams::new(vec!["localhost".into()])?.signed_by(&key, &issuer)?;
+        let mut leaf = CertificateParams::new(vec!["localhost".into()])?;
+        if expired {
+            leaf.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        }
+        let cert = leaf.signed_by(&key, &issuer)?;
         let wrong_ca = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         private_file(directory.path(), "ca.pem", ca.pem())?;
         private_file(directory.path(), "wrong-ca.pem", wrong_ca.cert.pem())?;

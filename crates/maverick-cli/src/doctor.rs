@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod material;
+mod review;
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Options {
@@ -26,6 +27,14 @@ pub(super) struct Options {
     /// Save a checked, independent client and its public certificates in a new directory.
     #[arg(long, requires = "config", value_name = "NEW_DIRECTORY")]
     stage: Option<PathBuf>,
+    /// Check CA paths relative to the input file, as in the Mac importer.
+    #[arg(long, requires = "config")]
+    relative_to_config: bool,
+    /// Compare against a previous private copy using its directory for CA paths.
+    #[arg(long, requires = "private_preview", value_name = "OLD_CLIENT")]
+    compare_with: Option<PathBuf>,
+    #[command(flatten)]
+    ports: review::Ports,
 }
 
 type Check<T> = std::result::Result<T, &'static str>;
@@ -38,14 +47,14 @@ pub(super) fn run(options: Options) -> Result<()> {
         "check":if offline {"configuration"} else {"loopback"},
         "remote":"unverified", "system_routing_changed":false,
     });
-    let result = match options.config {
-        Some(path) => inspect(
-            &path,
-            options.stage.as_deref(),
-            options.private_preview,
-            &mut out,
-        ),
-        None => practice(),
+    let result = match &options.config {
+        Some(path) => inspect(path, &options, &mut out),
+        None => {
+            let mut paths = Vec::new();
+            let result = practice(&mut paths);
+            out["paths"] = Value::Array(paths);
+            result
+        }
     };
     out["ok"] = json!(result.is_ok());
     if let Err(reason) = result {
@@ -61,6 +70,20 @@ pub(super) fn run(options: Options) -> Result<()> {
             "H2"
         };
         println!("Maverick {} supports {program}.", env!("CARGO_PKG_VERSION"));
+        if let Some(paths) = out["paths"].as_array() {
+            for check in paths {
+                println!(
+                    "{} {} {}",
+                    check["route"].as_str().unwrap_or(""),
+                    check["path"].as_str().unwrap_or(""),
+                    if check["ok"] == true {
+                        "passed"
+                    } else {
+                        "failed"
+                    }
+                );
+            }
+        }
         if let Err(reason) = result {
             println!("Check failed ({reason}). {}", advice(reason));
         } else if offline {
@@ -68,8 +91,28 @@ pub(super) fn run(options: Options) -> Result<()> {
             if options.stage.is_some() {
                 println!("A separate private copy is ready. In the new directory use maverick client -c client.yaml.");
                 println!("Keep the previous directory and its credentials for recovery.");
+            } else if options.relative_to_config {
+                println!("Start the client from the directory containing the checked file.");
             } else {
                 println!("Start the client with maverick client -c FILE in this directory.");
+            }
+            match out["trust"]["roots"].as_str() {
+                Some("auto_mixed") => println!(
+                    "H3 uses only the supplied CA. H2 also trusts the default verification paths."
+                ),
+                Some("paths_and_custom") => {
+                    println!("The supplied CA is added to the default verification paths.")
+                }
+                Some("custom_only") => {
+                    println!("Only the supplied CA file provides server trust roots.")
+                }
+                Some("default_paths") => {
+                    println!("Server trust uses the TLS library's default verification paths.")
+                }
+                _ => println!("Server trust uses the built-in WebPKI roots."),
+            }
+            if out["trust"]["outer_pin"] == true {
+                println!("The server certificate must also match its pin.");
             }
             if out["trust"]["intermediary"] == "terminating" {
                 println!("The intermediary can read tunnel contents.");
@@ -89,10 +132,10 @@ pub(super) fn run(options: Options) -> Result<()> {
     Ok(())
 }
 
-fn practice() -> Check<()> {
+fn practice(paths: &mut Vec<Value>) -> Check<()> {
     let runtime = network_runtime(None, NetworkService::Other).map_err(|_| "runtime")?;
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(90), local::practice())
+        tokio::time::timeout(Duration::from_secs(90), local::practice(paths))
             .await
             .map_err(|_| "timeout")?
     })
@@ -107,7 +150,7 @@ fn endpoint_ok(address: &str) -> bool {
     })
 }
 
-fn inspect(path: &Path, stage: Option<&Path>, preview: bool, out: &mut Value) -> Check<()> {
+fn read(path: &Path) -> Check<(String, ClientConfig)> {
     if !path.is_file() {
         return Err("local_io");
     }
@@ -125,6 +168,12 @@ fn inspect(path: &Path, stage: Option<&Path>, preview: bool, out: &mut Value) ->
         _ => "config",
     })?;
     check_config::require_cli_support(&config).map_err(|_| "unsupported")?;
+    Ok((yaml, config))
+}
+
+fn inspect(path: &Path, options: &Options, out: &mut Value) -> Check<()> {
+    let (yaml, mut config) = read(path)?;
+    let changed_ports = options.ports.apply(&mut config)?;
     if check_config::client_listener_conflict(&config) {
         return Err("listener_overlap");
     }
@@ -140,23 +189,49 @@ fn inspect(path: &Path, stage: Option<&Path>, preview: bool, out: &mut Value) ->
         return Err("endpoint");
     }
     let settings = client_report::settings(&config).map_err(|_| "unsupported")?;
-    let outer = material::certificates(server.ca_cert.as_deref()).map_err(|_| "outer_ca")?;
-    let inner = material::certificates(origin.and_then(|o| o.ca_cert.as_deref()))
-        .map_err(|_| "origin_ca")?;
-    if let Some(dir) = stage {
-        material::stage(dir, &yaml, &config, outer.as_deref(), inner.as_deref())?;
+    let base = if options.relative_to_config {
+        path.parent().ok_or("local_io")?
+    } else {
+        Path::new("")
+    };
+    let certificates =
+        |file: Option<&Path>| material::certificates(file.map(|p| base.join(p)).as_deref());
+    let outer = certificates(server.ca_cert.as_deref()).map_err(|_| "outer_ca")?;
+    let inner = certificates(origin.and_then(|o| o.ca_cert.as_deref())).map_err(|_| "origin_ca")?;
+    let changes = options
+        .compare_with
+        .as_deref()
+        .map(|old| {
+            review::changes(old, &config, outer.as_deref(), inner.as_deref())
+                .map_err(|_| "comparison")
+        })
+        .transpose()?;
+    if let Some(dir) = &options.stage {
+        material::stage(
+            dir,
+            &yaml,
+            &config,
+            outer.as_deref(),
+            inner.as_deref(),
+            changed_ports,
+        )?;
     }
-    out["staged"] = json!(stage.is_some());
+    out["staged"] = json!(options.stage.is_some());
     out["trust"] = json!({
+        "roots":review::roots(&config),
         "outer_ca":outer.is_some(), "outer_pin":server.cert_pin.is_some(),
         "origin_ca":inner.is_some(), "origin_pin":origin.is_some(),
         "intermediary":settings["configured"]["intermediary"]
     });
     out["configured"] = settings["configured"].clone();
     out["port_availability"] = json!("unverified");
-    if preview {
+    if options.private_preview {
         out["private"] = json!({"address":server.address, "name":server.server_name,
-            "origin":origin.map(|o|&o.server_name)});
+            "origin":origin.map(|o|&o.server_name), "listeners":review::listeners(&config),
+            "key_exchange":config.advanced.tls_key_exchange.as_str(),
+            "binding_required":config.auth.channel_binding.require, "changes":changes,
+            "root_environment":std::env::var_os("SSL_CERT_FILE").is_some()
+                || std::env::var_os("SSL_CERT_DIR").is_some()});
     }
     Ok(())
 }
@@ -169,6 +244,8 @@ fn advice(reason: &str) -> &'static str {
         "unsupported" => "Check this build's transport support. Packet mode needs a separate host.",
         "endpoint" => "Ask the operator to check the server address, port and certificate names.",
         "listener_scope" => "Use a loopback-only client for local practice and managed profiles.",
+        "comparison" => "Check the previous private client and its public CA files. No new copy was installed.",
+        "listener_disabled" => "Only change ports of listeners already enabled in this profile.",
         "listener_overlap" => "Choose different TCP ports for SOCKS and HTTP, or ask the OS to assign them.",
         "outer_ca" => "Check the server CA file from this directory. Use public PEM certificates only.",
         "origin_ca" => "Check the origin CA file from this directory. Use public PEM certificates only.",

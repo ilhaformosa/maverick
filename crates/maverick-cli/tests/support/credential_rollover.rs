@@ -49,7 +49,16 @@ async fn check_client(
         .any(|s| s == format!("selected credential: {verdict}")));
 
     let (tx, mut events) = mpsc::unbounded_channel();
-    let mut client = Cli::spawn(dir, "client", client_file, &["--diagnose-udp"], Some(tx))?;
+    let path = dir.join(client_file);
+    let mut client = Cli::spawn(
+        path.parent().context("client directory")?,
+        "client",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .context("client file")?,
+        &["--diagnose-udp"],
+        Some(tx),
+    )?;
     let socks = client.ready(SOCKS_READY).await?;
     client.ready(HTTP_READY).await?;
     let rejections = async || -> Result<u64> {
@@ -194,4 +203,131 @@ async fn packaged_credential_rollover_and_restore() -> Result<()> {
     timeout(Duration::from_secs(60), drill)
         .await
         .context("packaged credential rollover timed out")?
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepared_rotation_and_server_summary() -> Result<()> {
+    use serde_json::{json, Value};
+    use std::os::unix::fs::PermissionsExt;
+    use time::format_description::well_known::Rfc3339;
+    timeout(Duration::from_secs(60), async {
+        let fixture = Fixture::for_transport(false, 16)?;
+        let dir = fixture.directory.path();
+        fs::create_dir(dir.join("public"))?;
+        private_file(dir, "public/index.html", "Welcome")?;
+        let addr = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+        let address = addr.to_string();
+        let prepared = packaged_command(
+            dir,
+            &[
+                "prepare-pair",
+                "--address",
+                &address,
+                "--listen",
+                &address,
+                "--name",
+                "localhost",
+                "--cert",
+                "cert.pem",
+                "--key",
+                "key.pem",
+                "--ca-cert",
+                "ca.pem",
+                "--public-dir",
+                "public",
+                "--transport",
+                "h2",
+                "--output",
+                "first",
+            ],
+        )
+        .await?;
+        ensure!(prepared.status.success(), "create operator handoff");
+        let server_file = dir.join("server.yaml");
+        let mut server: Value = serde_json::from_slice(&fs::read(dir.join("first/server.yaml"))?)?;
+        server["advanced"]["egress"]["allow_loopback"] = true.into();
+        server["metrics"] = json!({"enabled":true,"listen":"127.0.0.1:0"});
+        let original = serde_json::to_vec_pretty(&server)?;
+        private_file(dir, "server.yaml", &original)?;
+        let old = "first/client/client.yaml";
+        let new = "second/client/client.yaml";
+        let mut client: Value = serde_json::from_slice(&fs::read(dir.join(old))?)?;
+        client["local"]["http_connect"] = json!({"enabled":true,"listen":"127.0.0.1:0"});
+        let before = serde_json::to_vec_pretty(&client)?;
+        fs::write(dir.join(old), &before)?;
+        let now = time::OffsetDateTime::now_utc().replace_nanosecond(0)?;
+        let start = (now - time::Duration::seconds(120)).format(&Rfc3339)?;
+        let end = (now + time::Duration::hours(1)).format(&Rfc3339)?;
+        let prepared = packaged_command(
+            dir,
+            &[
+                "rotate-credential",
+                "--server",
+                "server.yaml",
+                "--client",
+                old,
+                "--prepare",
+                "second",
+                "--not-before",
+                &start,
+                "--not-after",
+                &end,
+            ],
+        )
+        .await?;
+        ensure!(prepared.status.success(), "stage routine credential update");
+        ensure!(fs::read(&server_file)? == original && fs::read(dir.join(old))? == before);
+        let transition = fs::read(dir.join("second/overlap.yaml"))?;
+        let retirement = fs::read(dir.join("second/retired.yaml"))?;
+        for (stage, bytes, old_slot, new_slot) in [
+            ("before", &original, "active", "none"),
+            ("overlap", &transition, "previous", "active"),
+            ("retired", &retirement, "none", "active"),
+            ("restored", &original, "active", "none"),
+        ] {
+            fs::write(&server_file, bytes)?;
+            let name = format!("{stage}.json");
+            let mut server = Cli::spawn(dir, "server", "server.yaml", &["--report", &name], None)?;
+            ensure!(server.ready(H2_SERVER_READY).await? == addr);
+            let metrics = server.ready(METRICS_READY).await?;
+            check_client(dir, old, metrics, "active", old_slot)
+                .await
+                .context("original handoff")?;
+            check_client(dir, new, metrics, "active", new_slot)
+                .await
+                .context("replacement handoff")?;
+            server.stop("-TERM").await?;
+            let path = dir.join(&name);
+            ensure!(path.metadata()?.permissions().mode() & 0o077 == 0);
+            let data = fs::read(&path)?;
+            let report: Value = serde_json::from_slice(&data)?;
+            ensure!(
+                report.as_object().is_some_and(|v| v.len() == 4)
+                    && report["schema"] == 1
+                    && report["version"] == env!("CARGO_PKG_VERSION")
+                    && report["scope"] == "server_shutdown"
+            );
+            let counters = &report["counters"];
+            ensure!(counters
+                .as_object()
+                .is_some_and(|m| m.values().all(Value::is_u64)));
+            ensure!(counters["authenticated_sessions"].as_u64().unwrap_or(0) > 0);
+            ensure!(
+                (counters["unauthenticated_rejections"].as_u64().unwrap_or(0) > 0)
+                    == (stage != "overlap")
+            );
+            ensure!(
+                (counters["rejected_client_hellos"].as_u64().unwrap_or(0) > 0)
+                    == (stage != "overlap")
+            );
+            let existing =
+                packaged_command(dir, &["server", "-c", "server.yaml", "--report", &name]).await?;
+            ensure!(!existing.status.success() && fs::read(path)? == data);
+        }
+        ensure!(fs::read(server_file)? == original && fs::read(dir.join(old))? == before);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("prepared credential rotation timed out")?
 }

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-mod material;
+pub(super) mod material;
 mod review;
 
 #[derive(Debug, clap::Args)]
@@ -141,7 +141,7 @@ fn practice(paths: &mut Vec<Value>) -> Check<()> {
     })
 }
 
-fn endpoint_ok(address: &str) -> bool {
+pub(super) fn endpoint_ok(address: &str) -> bool {
     if let Ok(addr) = address.parse::<std::net::SocketAddr>() {
         return addr.port() != 0;
     }
@@ -150,7 +150,7 @@ fn endpoint_ok(address: &str) -> bool {
     })
 }
 
-fn read(path: &Path) -> Check<(String, ClientConfig)> {
+pub(super) fn read(path: &Path) -> Check<(String, ClientConfig)> {
     if !path.is_file() {
         return Err("local_io");
     }

@@ -173,6 +173,7 @@ test_baseline() {
                        all(.[]; length==2 and all(.[];
                          [.total,.user,.system] | all(.[]; type=="number" and .>=0))))))
     ' "$scratch/installed" >/dev/null
+    jq -eRn -f scripts/check-shared-window.jq "$scratch/installed" >/dev/null
     # Package compatibility can pass even when a pressure trial loses replies.
     # Reuse the recorded trials. The fixed transfer sends UDP from one client.
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -200,6 +201,23 @@ test_baseline() {
         ' "$scratch/installed"
         echo
         echo 'Late counts are received replies over 100 ms from actual or planned send, including the intentional pause in the latter. Short TCP counts requests fully inside the load window out of 32.'
+        printf '\n### Shared H3 delivery and recovery\n\n'
+        echo '| Program | Pause (ms) | Before local receipt | Queue full | QUIC loss up / down | Late up / echo / down / combined | Longest TCP gap (ms) | Host receive buffer drops |'
+        echo '|---|---:|---:|---:|---|---|---:|---:|'
+        jq -enRr '
+          inputs | capture("native_shared (?<data>[{].*[}])$").data | fromjson
+          | .delivery as $d
+          | [(if .candidate then "Candidate" else "Baseline" end),
+             (.requested_pause_ms // 0), ($d.counts.sent - $d.counts.local_received),
+             ($d.transport.client_queue_full + $d.transport.server_queue_full),
+             ([$d.transport.client_loss, $d.transport.server_loss] | join(" / ")),
+             ($d.late | [.upload, .echo, .download, .combined] | join(" / ")),
+             (.short_progress.longest_completion_gap_us / 1000 | round),
+             (.host_delta.receive_full // "n/a")]
+          | "| " + join(" | ") + " |"
+        ' "$scratch/installed"
+        echo
+        echo 'Each shared run verified a new TCP exchange and a UDP reply on the same connection after the window. Host drops include other applications. Missing counters stay unavailable.'
         printf '\n### Single-stream repeatability (64 MiB, default workers)\n\n'
         if cmp -s "$MAVERICK_BASELINE_CLI" "$MAVERICK_CANDIDATE_CLI"; then
           echo 'Both roles used identical executables. Any difference measures variation.'
@@ -236,6 +254,10 @@ test_baseline() {
     "$h3_driver" pq_tls:: | tee "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_reports_direct_groups_and_auto_fallback ... ok' "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_distinguishes_hybrid_edge_and_classical_origin ... ok' "$scratch/pq"
+    stage prepared-credential-recovery "$baseline_version"
+    local prepared=credential_rollover::prepared_rotation_and_server_summary
+    "$h3_driver" "$prepared" --exact | tee "$scratch/prepared"
+    grep -Fxq "test $prepared ... ok" "$scratch/prepared"
     rollover=credential_rollover::packaged_credential_rollover_and_restore
     for executable in "$MAVERICK_BASELINE_CLI" "$MAVERICK_CANDIDATE_CLI"; do
       local role=baseline

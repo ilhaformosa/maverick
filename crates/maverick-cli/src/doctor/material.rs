@@ -8,7 +8,7 @@ use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde_json::Value;
 use std::{fs, path::Path};
 
-pub(super) fn certificates(path: Option<&Path>) -> Result<Option<Vec<u8>>> {
+pub(crate) fn certificates(path: Option<&Path>) -> Result<Option<Vec<u8>>> {
     let Some(path) = path else { return Ok(None) };
     ensure!(path.is_file());
     let bytes = fs::read(path)?;
@@ -36,16 +36,20 @@ pub(super) fn certificates(path: Option<&Path>) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn relocate(yaml: &str, config: &ClientConfig, changed_ports: bool) -> Result<String> {
-    let mut expected = config.clone();
+pub(crate) fn document(yaml: &str) -> Result<Value> {
     let options = serde_saphyr::options! {
         duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
         merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
         with_snippet: false,
     };
+    Ok(serde_saphyr::from_str_with_options(yaml, options)?)
+}
+
+fn relocate(yaml: &str, config: &ClientConfig, changed_ports: bool) -> Result<String> {
+    let mut expected = config.clone();
     // Edit only certificate paths and explicitly chosen listener ports. Rendering
     // ClientConfig directly would replace credentials with redaction labels.
-    let mut document: Value = serde_saphyr::from_str_with_options(yaml, options)?;
+    let mut document = document(yaml)?;
     if let Some(ca) = &mut expected.server.ca_cert {
         *ca = "server.pem".into();
         document["server"]["ca_cert"] = "server.pem".into();
@@ -80,7 +84,7 @@ fn relocate(yaml: &str, config: &ClientConfig, changed_ports: bool) -> Result<St
     Ok(rendered)
 }
 
-pub(super) fn stage(
+pub(crate) fn stage(
     dir: &Path,
     yaml: &str,
     config: &ClientConfig,

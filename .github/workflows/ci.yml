@@ -141,23 +141,27 @@ jobs:
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &linux-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+      - &linux-toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
-      - name: Identify Linux and Rust compiler for dependency cache
+      - &linux-compiler
+        name: Identify Linux and Rust compiler for dependency cache
         id: compiler
         run: |
           set -euo pipefail
           compiler="$( { cat /etc/os-release; rustc -vV; } | sha256sum | cut -d ' ' -f 1)"
           inputs="$(./scripts/inspect-project-cache.sh key)"
           printf 'key=%s\ninputs=%s\n' "$compiler" "$inputs" >>"$GITHUB_OUTPUT"
-      - name: Restore Rust dependencies and build tools
+      - &linux-restore
+        name: Restore Rust dependencies and build tools
         id: rust-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -179,18 +183,16 @@ jobs:
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx059-
             product-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx059-
-      - name: Inventory restored project outputs
+      - &linux-inventory
+        name: Inventory restored project outputs
         run: ./scripts/inspect-project-cache.sh capture "$RUNNER_TEMP/project-cache-before.json"
-      - name: Check the supported rustls build and relay matrix
-        run: ./scripts/check.sh rustls
-      - name: Install Linux build and verification tools
+      - &linux-tools
+        name: Install Linux build and verification tools
         run: ./scripts/install-linux-tools.sh
       - name: Install the SBOM generator
         run: cargo install cargo-cyclonedx --version 0.5.10 --locked
       - name: Verify upstream H3 authentication and local TCP proxy
         run: ./scripts/check.sh h3
-      - name: Evaluate the default-off quiche candidate
-        run: ./scripts/check.sh quiche-candidate
       - name: Run the local product harness
         run: ./scripts/check.sh product
       - name: Build the exact-head GNU/Linux pilot archive
@@ -285,7 +287,8 @@ jobs:
             dist/maverick-${{ steps.pilot.outputs.version }}-pilot-x86_64-unknown-linux-gnu.cdx.json
           if-no-files-found: error
           retention-days: 7
-      - name: Compare project outputs after all checks
+      - &linux-compare
+        name: Compare project outputs after all checks
         run: |
           ./scripts/inspect-project-cache.sh capture "$RUNNER_TEMP/project-cache-after.json"
           ./scripts/inspect-project-cache.sh compare \
@@ -344,6 +347,32 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+
+  # Run both alternate builds on a separate standard Linux host. The
+  # same verified dependency cache is read once here and never saved.
+  linux-variants:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - *linux-source
+      - *linux-toolchain
+      - name: Verify variant revision
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+      - *linux-compiler
+      - *linux-restore
+      - *linux-inventory
+      - *linux-tools
+      - name: Check the supported rustls build and relay matrix
+        run: ./scripts/check.sh rustls
+      - name: Evaluate the default-off quiche candidate
+        run: ./scripts/check.sh quiche-candidate
+      - *linux-compare
 
   # The candidate builds its own private, immutable historical fixture.
   # Keep it off the host timing the native program and require both jobs.
@@ -589,7 +618,7 @@ jobs:
 
   public-pr-gate:
     if: always()
-    needs: [scope, linux-gate, macos-sbom-gate, macos-quiche-candidate]
+    needs: [scope, linux-gate, linux-variants, macos-sbom-gate, macos-quiche-candidate]
     permissions:
       contents: read
       security-events: read
@@ -600,6 +629,7 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          VARIANTS_RESULT: ${{ needs.linux-variants.result }}
           LINUX_RESULT: ${{ needs.linux-gate.result }}
           RESEARCH_RESULT: ${{ needs.macos-quiche-candidate.result }}
           MACOS_RESULT: ${{ needs.macos-sbom-gate.result }}
@@ -608,15 +638,15 @@ jobs:
           [[ "$SCOPE_RESULT" == success ]] || exit 1
           case "$DOCS_ONLY" in
             true)
-              [[ "$LINUX_RESULT" == skipped && "$MACOS_RESULT" == skipped && "$RESEARCH_RESULT" == skipped ]] || exit 1
+              [[ "$LINUX_RESULT" == skipped && "$VARIANTS_RESULT" == skipped && "$MACOS_RESULT" == skipped && "$RESEARCH_RESULT" == skipped ]] || exit 1
               ;;
             false)
-              [[ "$LINUX_RESULT" == success && "$MACOS_RESULT" == success && "$RESEARCH_RESULT" == success ]] || exit 1
+              [[ "$LINUX_RESULT" == success && "$VARIANTS_RESULT" == success && "$MACOS_RESULT" == success && "$RESEARCH_RESULT" == success ]] || exit 1
               ;;
             *) exit 1 ;;
           esac
-          printf 'Scope: %s; Linux: %s; macOS: %s; macOS research: %s\n' \
-            "$SCOPE_RESULT" "$LINUX_RESULT" "$MACOS_RESULT" "$RESEARCH_RESULT" >>"$GITHUB_STEP_SUMMARY"
+          printf 'Scope %s | Linux %s | Linux variants %s | macOS %s | macOS research %s\n' \
+            "$SCOPE_RESULT" "$LINUX_RESULT" "$VARIANTS_RESULT" "$MACOS_RESULT" "$RESEARCH_RESULT" >>"$GITHUB_STEP_SUMMARY"
       # Run after native qualification, when CodeQL has analyzed the same
       # revision. A fork's code must never receive alert-reading credentials.
       - name: Check out the scanning check for trusted code changes

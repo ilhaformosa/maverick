@@ -13,6 +13,8 @@ use tokio::time::timeout;
 
 #[path = "support/doctor.rs"]
 mod doctor;
+#[path = "support/operator.rs"]
+mod operator;
 #[path = "support/portable_profile.rs"]
 mod portable_profile;
 

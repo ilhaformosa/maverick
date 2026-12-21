@@ -6,6 +6,7 @@ mod client_stdio;
 mod doctor;
 mod gen_config;
 mod local;
+mod operator;
 mod profile;
 
 use profile::{run_config_uri_command, ConfigUriCommand};
@@ -79,7 +80,14 @@ enum Commands {
         config: PathBuf,
         #[arg(long)]
         allow_loose_permissions: bool,
+        /// Save aggregate counters to a new private file on clean shutdown.
+        #[arg(long, value_name = "NEW_FILE")]
+        report: Option<PathBuf>,
     },
+    /// Prepare a pinned direct pair and private client handoff offline.
+    PreparePair(operator::Prepare),
+    /// Check server readiness, optionally with the client, without binding or dialing.
+    ServerCheck(operator::Check),
     /// Generate a high-entropy user credential.
     GenUser {
         #[arg(long, default_value = "user")]
@@ -118,15 +126,8 @@ enum Commands {
         #[arg(long, value_parser = ["client", "server"])]
         kind: String,
     },
-    /// Dry-run credential rotation checks for a server config.
-    RotateCredential {
-        #[arg(long)]
-        server: PathBuf,
-        #[arg(long)]
-        user: Option<String>,
-        #[arg(long)]
-        dry_run: bool,
-    },
+    /// Inspect a rotation or prepare an independent replacement and retirement plan.
+    RotateCredential(operator::Rotate),
     /// Print a local-only TUN dry-run plan. Does not apply system network changes.
     TunPlan {
         #[arg(long, default_value = "maverick0")]
@@ -295,6 +296,7 @@ fn main() -> Result<()> {
         Commands::Server {
             config,
             allow_loose_permissions,
+            report,
         } => {
             let cfg = read_server_config_for_start(&config, allow_loose_permissions)?;
             init_tracing(&cfg.log.level, false, false, false);
@@ -308,8 +310,17 @@ fn main() -> Result<()> {
             } else {
                 NetworkService::DirectH2
             };
-            network_runtime(Some(1), service)?.block_on(run_server(cfg))
+            let runtime = network_runtime(Some(1), service)?;
+            if let Some(path) = report {
+                client_report::check_destination(&path)?;
+                let counters = runtime.block_on(maverick_server::server::run_with_summary(cfg))?;
+                operator::save_summary(&path, &counters)
+            } else {
+                runtime.block_on(run_server(cfg))
+            }
         }
+        Commands::PreparePair(options) => options.run(),
+        Commands::ServerCheck(options) => options.run(),
         Commands::GenUser { name } => {
             let secret = SecretString::generate();
             let id = format!("u_{}", random_id());
@@ -331,11 +342,7 @@ fn main() -> Result<()> {
         }
         Commands::MigrateConfig { config, kind } => migrate_config(&config, &kind),
         Commands::KeyInventory { config, kind } => key_inventory(&config, &kind),
-        Commands::RotateCredential {
-            server,
-            user,
-            dry_run,
-        } => rotate_credential(&server, user.as_deref(), dry_run),
+        Commands::RotateCredential(options) => options.run(),
         Commands::TunPlan {
             device,
             include_routes,
@@ -566,11 +573,7 @@ fn key_inventory_report(kind: &str, input: &str) -> Result<Vec<String>> {
     }
 }
 
-fn rotate_credential(path: &Path, user: Option<&str>, dry_run: bool) -> Result<()> {
-    anyhow::ensure!(
-        dry_run,
-        "rotate-credential currently supports --dry-run only"
-    );
+fn inspect_rotation(path: &Path, user: Option<&str>) -> Result<()> {
     warn_if_config_permissions_loose(path)?;
     let input = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let cfg = ServerConfig::from_yaml_str(&input)?;

@@ -15,6 +15,22 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Shared connection checks
+
+[Native pressure evidence](docs/LOCAL_VALIDATION.md#shared-h3-delivery-and-recovery)
+now distinguishes delivery boundaries, planned and actual delay,
+short-request progress, host observations and post-load replies. The
+older concentrated delays and missing datagrams remain unexplained.
+There is no change to UDP delivery semantics or automatic selection.
+
+## Operator changes in development
+
+[Offline operator commands](docs/OPERATOR.md) prepare a pinned direct
+handoff, check the server and optional client, and write separate
+overlap and retirement copies. The server can save aggregate counters
+on shutdown. [Local checks](docs/LOCAL_VALIDATION.md#operator-checks-in-development)
+used generated data. No server was deployed.
+
 ## Desktop changes in development
 
 [Maverick Menu 1.1.0](apps/macos/README.md) adds application setup,

@@ -212,6 +212,7 @@ impl ServerRuntimeMetrics {
             concat!(
                 "{{",
                 "\"authenticated_sessions\":{},",
+                "\"rejected_client_hellos\":{},",
                 "\"unauthenticated_rejections\":{},",
                 "\"fallback_requests\":{},",
                 "\"fallback_overload_rejections\":{},",
@@ -241,6 +242,7 @@ impl ServerRuntimeMetrics {
                 "}}\n"
             ),
             self.authenticated_sessions.load(Ordering::Relaxed),
+            self.rejected_client_hellos.load(Ordering::Relaxed),
             self.unauthenticated_rejections.load(Ordering::Relaxed),
             self.fallback_requests.load(Ordering::Relaxed),
             self.fallback_overload_rejections.load(Ordering::Relaxed),

@@ -1017,6 +1017,11 @@ server-side ECH work and does not fork rustls or vendor an unmerged ECH patch.
 
 ## Metrics
 
+The development CLI can save these aggregate counters at clean shutdown
+with [server --report](docs/OPERATOR.md#4-diagnose-a-failed-connection).
+This includes rejected client hellos that reached authentication. It
+requires no metrics listener and never overwrites an existing file.
+
 Server metrics can be enabled with a loopback-only listener:
 
 ```yaml
@@ -1240,6 +1245,11 @@ control, not a precise billing-grade traffic shaper.
 
 ## Generating a configuration pair
 
+For a pinned direct handoff with an operator-supplied TLS identity,
+use [prepare-pair](docs/OPERATOR.md#1-choose-a-starting-point) in the
+development CLI. The following commands retain the original template
+behavior.
+
 Run `maverick gen-config` in an empty directory with a full H2/H3 binary for a
 dual server and automatic client (`allow_reliable` UDP). Use `--h2` or
 `--quiche-h3` for fixed transport; fixed H3 defaults to `native_required`.
@@ -1408,6 +1418,11 @@ IPv4/IPv6 dual-stack behavior and other running processes require a real
 start. The check opens no sockets. Add `--explain` for the route summary.
 
 ### Compare a client and server configuration offline
+
+Use [server-check](docs/OPERATOR.md#2-check-the-pair) in the development
+CLI to include the service files, certificate dates and identity check.
+Use the following comparison when separate machines hold the files and
+you have only the configuration pair.
 
 In 1.2.3, an operator who already holds both
 private configuration files can check the pair before deployment.

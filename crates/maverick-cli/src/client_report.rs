@@ -38,13 +38,17 @@ pub(super) fn print_privacy(config: &ClientConfig) {
 }
 
 pub(super) fn template(path: &Path, config: &ClientConfig) -> Result<Value> {
+    check_destination(path)?;
+    settings(config)
+}
+
+pub(super) fn check_destination(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => bail!("diagnostic report already exists, choose a new file"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => bail!("cannot inspect diagnostic report destination"),
     }
-    super::check_output_parent(path)?;
-    settings(config)
+    super::check_output_parent(path)
 }
 
 pub(super) fn settings(config: &ClientConfig) -> Result<Value> {

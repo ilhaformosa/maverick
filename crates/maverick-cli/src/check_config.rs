@@ -89,17 +89,8 @@ pub(super) fn report(options: Options) -> Result<()> {
             let config = ClientConfig::from_yaml_str(&yaml).map_err(rejected)?;
             let policy = client_policy(&config)?;
             if check_local {
-                let http = config
-                    .local
-                    .http_connect
-                    .as_ref()
-                    .filter(|http| http.enabled)
-                    .and_then(|http| http.listen);
                 ensure!(
-                    !http.is_some_and(|listen| tcp_listeners_overlap(
-                        config.local.socks5.listen,
-                        listen
-                    )),
+                    !client_listener_conflict(&config),
                     "local.socks5.listen and local.http_connect.listen overlap on TCP"
                 );
             }
@@ -169,6 +160,16 @@ pub(super) fn report(options: Options) -> Result<()> {
         println!("server TLS certificate chain and private key: OK (offline)");
     }
     Ok(())
+}
+
+pub(super) fn client_listener_conflict(config: &ClientConfig) -> bool {
+    config
+        .local
+        .http_connect
+        .as_ref()
+        .filter(|http| http.enabled)
+        .and_then(|http| http.listen)
+        .is_some_and(|listen| tcp_listeners_overlap(config.local.socks5.listen, listen))
 }
 
 fn tcp_listeners_overlap(a: SocketAddr, b: SocketAddr) -> bool {

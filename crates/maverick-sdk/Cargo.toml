@@ -14,6 +14,7 @@ tun-runtime = ["maverick-client/tun-runtime", "dep:maverick-tun"]
 
 [dependencies]
 anyhow.workspace = true
+rand.workspace = true
 maverick-client = { path = "../maverick-client", default-features = false }
 maverick-core = { path = "../maverick-core", default-features = false }
 maverick-server = { path = "../maverick-server" }

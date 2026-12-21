@@ -6,6 +6,10 @@ this without a remote server or changes to your system proxy, DNS or
 routes. Maverick is experimental. A local pass says nothing about field
 connectivity or anonymity.
 
+For a development build after 1.8.0, [run the single-command practice
+or use a client from an operator](CLIENT_SETUP.md). The commands below
+remain suitable for the published 1.8.0 files.
+
 ## Choose the right files
 
 Open the [1.8.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.8.0).

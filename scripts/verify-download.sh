@@ -6,8 +6,15 @@ export LC_ALL=C
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fail() { echo "download verification failed: $1" >&2; exit 1; }
 level=structural
-if [[ "${1:-}" == --full ]]; then level=full; shift; fi
-[[ $# == 1 ]] || { echo "usage: $0 [--full] ARCHIVE.tar.gz" >&2; exit 2; }
+github=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --full) level=full; shift ;;
+    --github) github=true; shift ;;
+    *) break ;;
+  esac
+done
+[[ $# == 1 ]] || { echo "usage: $0 [--github] [--full] ARCHIVE.tar.gz" >&2; exit 2; }
 archive="$1"
 name="${archive##*/}"
 [[ "$name" =~ ^maverick-([0-9]+\.[0-9]+\.[0-9]+)-pilot-(aarch64-apple-darwin|x86_64-unknown-linux-gnu)\.tar\.gz$ ]] || fail "unsupported filename"
@@ -32,6 +39,9 @@ for asset in "$archive" "$archive.sha256" "$sbom"; do
   [[ "$expected" =~ ^[0-9a-f]{64}$ && "${hash%% *}" == "$expected" ]] ||
     fail "file differs from trusted manifest"
 done
+if [[ "$github" == true ]]; then
+  "$repo/scripts/verify-release-proof.sh" "v$version"
+fi
 common=(--expected-version "$version" --expected-revision "$revision" --expected-target "$target")
 "$repo/scripts/verify-pilot-artifact.sh" --archive "$archive" "${common[@]}" --verification-level static
 "$repo/scripts/verify-cyclonedx-sbom.sh" --sbom "$sbom" "${common[@]}" \

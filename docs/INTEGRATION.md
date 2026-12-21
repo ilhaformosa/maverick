@@ -3,14 +3,14 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.4.0.
+interoperability on real networks remains unverified for 1.8.0.
 
 ## Use the Rust SDK
 
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.4.0.
+The following is the supported Rust source surface for 1.8.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
@@ -20,8 +20,8 @@ revision and compile the application with its own lockfile before upgrading.
 | Reuse one connection pool | `ProxyConnector::new` inside Tokio, then `close` to stop new opens |
 | Relay one TCP connection | `connect_tcp(TargetAddr, port)`, `TcpSession::carrier` and `relay` |
 | Open a fixed-target UDP session | Set `UdpPolicy`, call `open_udp(TargetAddr, port)`, then `carrier`, `max_payload`, `send(Bytes)`, `recv` and `close` on `UdpSession` |
-| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. Version 1.4.0 provides `as_str()` for both. |
-| Classify and count | Version 1.4.0 provides `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
+| Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. Use `as_str()` for both. |
+| Classify and count | Use `OpenFailure::classify`, `OpenFailure::as_str` and `connection_snapshot()` returning `ConnectionSnapshot` |
 
 Keep a wildcard when matching non-exhaustive error categories. Read the
 snapshot fields you need. It can gain fields. Use safe labels for reporting.
@@ -97,10 +97,10 @@ anyhow = "1"
 ```
 
 Alternatively, pin the Git dependency to the tag for your package. For a
-1.4.0 stable binary, use this dependency.
+1.8.0 stable binary, use this dependency.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.4.0", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.8.0", features = ["experimental-h3"] }
 ```
 
 The CLI's Apple
@@ -297,7 +297,7 @@ private endpoint details and entire configurations out of UI telemetry/logs.
 
 ### Connection observations
 
-The 1.4.0 SDK exposes `connection_snapshot()` on `ProxyConnector`,
+The SDK exposes `connection_snapshot()` on `ProxyConnector`,
 `MaverickClient` and `GuiClientRuntime`. The latter two return an option
 when no runtime is held. Read it before shutdown/close. Keep the local
 listener state separate from these cumulative observations. For one

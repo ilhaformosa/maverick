@@ -37,6 +37,25 @@ the SBOM offline. It does not execute the downloaded program. Add `--full`
 before the filename to also check the runtime dependency graph against
 the tagged source with Cargo and locally cached dependencies.
 
+For an online release check, add `--github` before the filename. This
+needs a trusted GitHub CLI supporting [release verification](https://cli.github.com/manual/gh_release_verify).
+It contacts GitHub for the named public release. The script checks the
+GitHub-verified statement against the repository, annotated tag object,
+tagged commit and all six manifest digests. It still checks all three local
+files for the selected platform. Repeat for the second platform if needed.
+
+```sh
+./scripts/verify-download.sh --github ../downloads/maverick-1.8.0-pilot-aarch64-apple-darwin.tar.gz
+```
+
+Without a source checkout, use `gh release verify v1.8.0 --repo ilhaformosa/maverick`
+and run [verify-asset](https://cli.github.com/manual/gh_release_verify-asset)
+for each downloaded file, for example
+`gh release verify-asset v1.8.0 ARCHIVE.tar.gz --repo ilhaformosa/maverick`.
+Use the actual filename. This checks release membership only. Keep local
+package and inventory checks as a separate step. A missing or failed proof
+is inconclusive. Stop and investigate rather than assuming a match.
+
 Stop on any mismatch. Never copy a replacement manifest from the downloads
 folder. A separately trusted checkout detects a changed archive even if its
 checksum file changed with it. The records are unsigned and cannot establish

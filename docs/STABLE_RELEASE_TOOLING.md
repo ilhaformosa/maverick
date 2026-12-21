@@ -1,5 +1,31 @@
 # Stable release tooling preparation
 
+## Reviewing package jobs
+
+`test-stable-patch-interop.sh` labels the target, reference version,
+current step and number of completed baselines. Check the last
+`package trial` for the route and installation phase, the paused H2
+direction, or the H3 mode, client count and candidate flag. The original
+failed process status still fails the gate. A partial run cannot qualify
+a release. Upgrade and Beta.4 checks follow the native comparison.
+
+For `--all-published`, prepare public files with up to four concurrent
+downloads before starting traffic. Optionally set `MAVERICK_STABLE_ARCHIVES`
+to an existing local directory of published archives and matching
+`.sha256` sidecars. Present pairs are copied into the private scratch
+directory. Every pair must pass the same pinned digest and static
+checks. A bad copy fails, with no silent replacement. The input directory
+is read only. No remote cache upload is needed.
+
+Cargo selects the installed-comparison and matrix test programs once
+for their original locked feature sets. Keep the workspace, compiler
+and dependency checks unchanged. Each baseline gets separate processes,
+independent fixtures, all route checks and both rollback directions.
+The default-off candidate still checks dependency isolation and the
+peer-push behavior of a separate library experiment. Its registry and
+workspace checks require a quiet build tree. Keep that gate separate
+from concurrent builds or package measurements.
+
 ## Stable 1.8.0
 
 Follow the [stable release policy](V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).

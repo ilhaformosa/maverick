@@ -27,6 +27,10 @@ or [verify the preview](docs/DEPLOYMENT.md#check-the-140-beta1-preview).
 Real-network interoperability, independent devices and field rollback remain unverified.
 Extended field runs are on hold. See the [current release status](STATUS.md).
 
+Using a development build after 1.8.0? [Try local practice or use a
+prepared client](docs/CLIENT_SETUP.md). Packaged 1.8.0 commands are in the
+[quick start](docs/QUICKSTART.md).
+
 ## Which version do I have?
 
 | Source | What you can rely on |

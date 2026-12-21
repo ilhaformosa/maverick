@@ -95,23 +95,52 @@ async fn check_udp_session(mut config: ClientConfig) -> Result<()> {
 }
 
 pub(super) async fn smoke(quiche_h3: bool) -> Result<()> {
-    run(
-        Bench {
-            bytes: 4096,
-            concurrency: 1,
-            rounds: 1,
-            pause_ms: None,
-            mode: "auto".into(),
-            client_shaping: false,
-            server_shaping: false,
-            quiche_h3,
-        },
-        true,
-    )
-    .await
+    run(short_run(quiche_h3), Purpose::Smoke).await
 }
 
-pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
+pub(super) async fn bench(options: Bench) -> Result<()> {
+    run(options, Purpose::Benchmark).await
+}
+
+pub(super) async fn practice() -> Result<(), &'static str> {
+    run(short_run(false), Purpose::Check)
+        .await
+        .map_err(|_| "loopback_h2")?;
+    if cfg!(feature = "experimental-h3") {
+        run(short_run(true), Purpose::Check)
+            .await
+            .map_err(|_| "loopback_h3")?;
+        run(short_run(false), Purpose::CheckAuto)
+            .await
+            .map_err(|_| "loopback_auto")?;
+    }
+    Ok(())
+}
+
+enum Purpose {
+    Benchmark,
+    Smoke,
+    Check,
+    CheckAuto,
+}
+
+fn short_run(quiche_h3: bool) -> Bench {
+    Bench {
+        bytes: 4096,
+        concurrency: 1,
+        rounds: 1,
+        pause_ms: None,
+        mode: "auto".into(),
+        client_shaping: false,
+        server_shaping: false,
+        quiche_h3,
+    }
+}
+
+async fn run(options: Bench, purpose: Purpose) -> Result<()> {
+    let smoke = !matches!(purpose, Purpose::Benchmark);
+    let automatic = matches!(purpose, Purpose::CheckAuto);
+    let verbose = matches!(purpose, Purpose::Smoke | Purpose::Benchmark);
     let Bench {
         bytes,
         concurrency,
@@ -136,7 +165,9 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
         !quiche_h3 || cfg!(feature = "experimental-h3"),
         "--quiche-h3 requires a build with --features experimental-h3"
     );
-    init_tracing("warn", false, false, false);
+    if verbose {
+        init_tracing("warn", false, false, false);
+    }
     let echo_addr = start_echo_server().await?;
     let tmp = tempfile::tempdir()?;
     let cert_path = tmp.path().join("cert.pem");
@@ -154,6 +185,7 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
     let secret = SecretString::generate();
     let mut server_advanced = ServerAdvancedConfig {
         quiche_h3,
+        dual_h2_h3: automatic,
         ..ServerAdvancedConfig::default()
     };
     server_advanced.egress.allow_loopback = true;
@@ -200,6 +232,7 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
     .await?;
     let mut client_advanced = ClientAdvancedConfig {
         quiche_h3,
+        auto_h3: automatic,
         ..ClientAdvancedConfig::default()
     };
     if client_shaping {
@@ -253,9 +286,11 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
     let tls_fingerprint = client_advanced.stealth.tls_fingerprint;
     let config = client_config(secret, client_advanced);
     let client = start_client(config.clone()).await?;
-    println!("carrier: {}", if quiche_h3 { "h3" } else { "h2" });
-    if !quiche_h3 {
-        println!("tls_fingerprint: {}", tls_fingerprint_name(tls_fingerprint));
+    if verbose {
+        println!("carrier: {}", if quiche_h3 { "h3" } else { "h2" });
+        if !quiche_h3 {
+            println!("tls_fingerprint: {}", tls_fingerprint_name(tls_fingerprint));
+        }
     }
     if smoke {
         timeout(
@@ -264,10 +299,14 @@ pub(super) async fn run(options: Bench, smoke: bool) -> Result<()> {
         )
         .await
         .context("correct-credential check timed out")??;
-        println!("wrong_credential_rejected: PASS");
-        println!("correct_credential_roundtrip: PASS");
+        if verbose {
+            println!("wrong_credential_rejected: PASS");
+            println!("correct_credential_roundtrip: PASS");
+        }
         check_udp_session(config).await?;
-        println!("udp_session_roundtrip: PASS");
+        if verbose {
+            println!("udp_session_roundtrip: PASS");
+        }
     } else {
         // A proxied flow consumes two local TCP connections in addition to
         // its direct control. Large consecutive runs exhausted local ports.

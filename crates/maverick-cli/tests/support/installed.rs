@@ -118,6 +118,10 @@ fn transport_metrics(state: &serde_json::Value) -> serde_json::Value {
 }
 
 async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Workers) -> Result<()> {
+    println!(
+        "package trial: profile carrier={} candidate={candidate} workers={workers:?}",
+        route.label()
+    );
     let fixture = Fixture::for_transport(route.uses_h3(), 16)?;
     // Only the latest stable peer runs the profile. Use the same YAML and
     // report flag on both sides. Older packages use mixed_versions alone.
@@ -435,6 +439,9 @@ async fn pressure(
     count: usize,
     mode: Pressure,
 ) -> Result<()> {
+    println!(
+        "package trial: H3 candidate={candidate} clients={count} mode={mode:?} workers={workers:?}"
+    );
     let started = Instant::now();
     let sustained = mode != Pressure::FixedBytes;
     let shared = matches!(mode, Pressure::Shared(_));

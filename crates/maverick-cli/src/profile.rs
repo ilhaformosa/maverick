@@ -129,6 +129,16 @@ fn export_config_uri(path: &Path, include_secret: bool, qr: bool) -> Result<Stri
             "profile URI v1 cannot represent {field}; use the YAML configuration"
         );
     }
+    let defaults = ClientAdvancedConfig {
+        experimental_h3: cfg.advanced.experimental_h3,
+        experimental_ech: cfg.advanced.experimental_ech,
+        experimental_tun: cfg.advanced.experimental_tun,
+        ..ClientAdvancedConfig::default()
+    };
+    anyhow::ensure!(
+        serde_json::to_value(&defaults)? == serde_json::to_value(&cfg.advanced)?,
+        "profile URI v1 cannot preserve customized advanced settings. Use private YAML"
+    );
     let profile = ProfileUri {
         server: cfg.server.address,
         server_name: cfg.server.server_name,
@@ -146,11 +156,15 @@ fn export_config_uri(path: &Path, include_secret: bool, qr: bool) -> Result<Stri
         ProfileUri::parse(&uri).is_ok(),
         "profile URI v1 cannot represent these values in a link of at most 16 KiB. Use the YAML configuration."
     );
-    if qr {
-        render_profile_qr(&uri)
-    } else {
-        Ok(uri)
+    let output = if qr { render_profile_qr(&uri)? } else { uri };
+    if cfg.local.socks5.listen.to_string() != "127.0.0.1:1080"
+        || cfg.local.dns.is_some()
+        || cfg.local.http_connect.is_some()
+        || serde_json::to_value(&cfg.log)? != serde_json::to_value(LogConfig::default())?
+    {
+        eprintln!("warning: profile URI v1 resets local listeners and logging to defaults. Use private YAML to keep them");
     }
+    Ok(output)
 }
 
 fn validate_qr_export(include_secret: bool, qr: bool) -> Result<()> {

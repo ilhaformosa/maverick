@@ -179,6 +179,31 @@ async fn all_starters_round_trip_through_private_files_and_secret_free_links() -
         let restored = client(dir, "imported.yaml")?;
         ensure!(original.server.secret == restored.server.secret);
         ensure!(serde_json::to_value(original)? == serde_json::to_value(restored)?);
+        let staged = cli(
+            dir,
+            &[
+                "doctor",
+                "-c",
+                "imported.yaml",
+                "--stage",
+                "revision",
+                "--json",
+            ],
+            None,
+        )
+        .await?;
+        ensure!(
+            staged.status.success(),
+            "could not stage an imported starter"
+        );
+        let staged_dir = dir.join("revision");
+        let checked = cli(
+            &staged_dir,
+            &["doctor", "-c", "client.yaml", "--json"],
+            None,
+        )
+        .await?;
+        ensure!(checked.status.success());
         let pair = cli(
             dir,
             &[
@@ -346,5 +371,8 @@ async fn portable_rejects_changed_or_ambiguous_profiles_and_unsafe_output() -> R
     fs::write(source, custom)?;
     let result = run(&["--credential-file", "new.key"]).await?;
     ensure!(!result.status.success() && result.stdout.is_empty() && !dir.join("new.key").exists());
+    let message = String::from_utf8(result.stderr)?;
+    ensure!(message.contains("customized advanced") && message.contains("private YAML"));
+    ensure!(!message.contains("example.com") && !message.contains(SecretString::PREFIX));
     Ok(())
 }

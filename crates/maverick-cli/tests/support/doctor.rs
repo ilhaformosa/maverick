@@ -1,0 +1,154 @@
+use super::*;
+use serde_json::Value;
+
+async fn doctor(dir: &Path, args: &[&str], reason: Option<&str>) -> Result<Value> {
+    let mut command = vec!["doctor", "--json"];
+    command.extend_from_slice(args);
+    let output = cli(dir, &command, None).await?;
+    ensure!(
+        output.status.success() == reason.is_none(),
+        "doctor returned an unexpected status for {reason:?}"
+    );
+    let result: Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(
+        result["ok"] == reason.is_none() && result["reason"].as_str() == reason,
+        "unexpected outcome when checking {reason:?}"
+    );
+    ensure!(result["remote"] == "unverified" && result["system_routing_changed"] == false);
+    ensure!(result["compiled_h3"] == cfg!(feature = "experimental-h3"));
+    for bytes in [output.stdout, output.stderr] {
+        let text = String::from_utf8(bytes)?;
+        for private in [
+            "private-test-user",
+            "private-tunnel",
+            "test-client.yaml",
+            "private-key",
+            SecretString::PREFIX,
+        ] {
+            ensure!(
+                !text.contains(private),
+                "sensitive material in doctor output"
+            );
+        }
+        if !args.contains(&"--private-preview") {
+            ensure!(!text.contains("private.example.invalid") && !text.contains("127.0.0.1"));
+        }
+    }
+    Ok(result)
+}
+
+#[tokio::test]
+async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let d = tmp.path();
+    let practice = doctor(d, &[], None).await?;
+    ensure!(practice["check"] == "loopback" && practice.get("configured").is_none());
+    ensure!(fs::read_dir(d)?.next().is_none());
+    let input = client_yaml(&SecretString::generate());
+    private_file(&d.join("test-client.yaml"), &input)?;
+    let args = ["-c", "test-client.yaml"];
+    let checked = doctor(d, &args, None).await?;
+    ensure!(checked["check"] == "configuration" && checked["port_availability"] == "unverified");
+    ensure!(checked.get("private").is_none() && checked["staged"] == false);
+    let preview = doctor(d, &["-c", "test-client.yaml", "--private-preview"], None).await?;
+    ensure!(preview["private"]["name"] == "private.example.invalid");
+    let plain = cli(d, &["doctor", "-c", "test-client.yaml"], None).await?;
+    let text = std::str::from_utf8(&plain.stdout)?;
+    ensure!(plain.status.success() && text.contains("offline") && text.contains("unverified"));
+    ensure!(!text.contains("private.example") && !text.contains(SecretString::PREFIX));
+    let mut variants = vec![
+        ("config", format!("{input}unsupported-key: private-key\n")),
+        ("credential", input.replace(SecretString::PREFIX,"invalid-")),
+        ("endpoint", input.replace("invalid:443","invalid:0")),
+        ("listener_scope", format!("{input}advanced:\n  allow_non_loopback_listeners: true\n")),
+        ("listener_overlap", input.replace("127.0.0.1:0'\n", "127.0.0.1:1081'\n  http_connect:\n    enabled: true\n    listen: '127.0.0.1:1081'\n")),
+        ("outer_ca", format!("{input}  ca_cert: absent.pem\n")),
+    ];
+    if !cfg!(feature = "experimental-h3") {
+        variants.push((
+            "unsupported",
+            format!("{input}advanced:\n  auto_h3: true\n"),
+        ));
+    }
+    for (reason, yaml) in variants {
+        fs::write(d.join("test-client.yaml"), yaml)?;
+        doctor(
+            d,
+            &["-c", "test-client.yaml", "--stage", "unused"],
+            Some(reason),
+        )
+        .await?;
+        ensure!(!d.join("unused").exists());
+        if reason == "unsupported" {
+            let control = cli(
+                d,
+                &["client", "-c", "test-client.yaml", "--control-stdio"],
+                None,
+            )
+            .await?;
+            let event: Value = serde_json::from_slice(&control.stdout)?;
+            ensure!(!control.status.success() && event["reason"] == "unsupported");
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            d.join("test-client.yaml"),
+            fs::Permissions::from_mode(0o644),
+        )?;
+        doctor(d, &args, Some("permission")).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn copy_preserves_rotation_keeps_trust_and_never_overwrites() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let d = tmp.path();
+    let active = SecretString::generate();
+    let next = SecretString::generate();
+    let mut yaml = client_yaml(&active);
+    yaml.push_str(&format!("  ca_cert: issuer.pem\nauth:\n  rotation:\n    active_epoch: '2026062901'\n    next_credential_id: rotated\n    next:\n      id: rotated\n      secret: '{}'\n      not_before: '2026-07-01T00:00:00Z'\n",next.expose_secret()));
+    private_file(&d.join("test-client.yaml"), &yaml)?;
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?
+        .cert
+        .pem();
+    let source = d.join("issuer.pem");
+    let args = ["-c", "test-client.yaml", "--stage", "first"];
+    for rejected in ["invalid".to_owned(), format!("{cert}\nprivate-key\n")] {
+        fs::write(&source, rejected)?;
+        doctor(d, &args, Some("outer_ca")).await?;
+        ensure!(!d.join("first").exists());
+    }
+    fs::write(&source, &cert)?;
+    let saved = doctor(d, &args, None).await?;
+    ensure!(saved["trust"]["outer_ca"] == true && saved["staged"] == true);
+    let first = d.join("first");
+    let yaml_path = first.join("client.yaml");
+    let restored = ClientConfig::from_yaml_str(&fs::read_to_string(&yaml_path)?)?;
+    ensure!(
+        restored.server.secret == active && restored.auth.rotation.next.unwrap().secret == next
+    );
+    ensure!(restored.server.ca_cert.as_deref() == Some(Path::new("server.pem")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for p in [&first, &yaml_path, &first.join("server.pem")] {
+            ensure!(p.metadata()?.permissions().mode() & 0o077 == 0);
+        }
+    }
+    let before = fs::read(&yaml_path)?;
+    fs::write(
+        d.join("test-client.yaml"),
+        client_yaml(&SecretString::generate()),
+    )?;
+    doctor(d, &args, Some("conflict")).await?;
+    doctor(d, &["-c", "test-client.yaml", "--stage", "second"], None).await?;
+    fs::write(&source, "replaced")?;
+    ensure!(
+        fs::read(yaml_path)? == before && fs::read_to_string(first.join("server.pem"))? == cert
+    );
+    doctor(&first, &["-c", "client.yaml"], None).await?;
+    Ok(())
+}

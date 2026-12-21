@@ -32,10 +32,16 @@ fn start(path: &Path) -> Result<()> {
     if super::config_permission_warning(path)?.is_some() {
         return Err(StartFailure::Permission.into());
     }
-    let config = ClientConfig::from_yaml_str(&std::fs::read_to_string(path)?)?;
+    let config =
+        ClientConfig::from_yaml_private(&std::fs::read_to_string(path)?).map_err(|e| match e {
+            maverick_core::config::ClientConfigIssue::Unsupported => StartFailure::Unsupported,
+            _ => StartFailure::Config,
+        })?;
     if config.advanced.allow_non_loopback_listeners || config.advanced.experimental_tun {
         return Err(StartFailure::Unsupported.into());
     }
+    // Classify an unsupported carrier before rendering the policy summary.
+    maverick_client::check_runtime_support(&config)?;
     let settings = client_report::settings(&config)?;
     super::client_runtime(&config)?.block_on(async {
         let stop = maverick_client::process_stop_signal()?;

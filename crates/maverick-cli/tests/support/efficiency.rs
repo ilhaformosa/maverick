@@ -580,6 +580,10 @@ async fn paused_readers() -> Result<()> {
             let f = Fixture::for_transport(false, 16)?;
             let mut p = soak::start_observed_pair(&f, route, true).await?;
             for upload in [true, false] {
+                println!(
+                    "package trial: paused readers carrier={} upload={upload}",
+                    route.label()
+                );
                 let established = socks_pair(p.socks).await?;
                 let progress = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
                 let mut tasks = JoinSet::new();

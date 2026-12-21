@@ -23,7 +23,12 @@ run_consumer() {
   grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"
   # Single-threaded libtest puts the test name on the first output line.
   local prefix='^(test consumer::external_client [.][.][.] )?independent consumer'
-  [[ "$(grep -Ec "$prefix $MAVERICK_CONSUMER_BUILD [a-z0-9]+ [a-z_]+ OK$" "$log")" == "$expected" ]]
+  local observed
+  observed="$(grep -Ec "$prefix $MAVERICK_CONSUMER_BUILD [a-z0-9]+ [a-z_]+ OK$" "$log")" || return 1
+  [[ "$observed" == "$expected" ]] || {
+    echo "Incomplete SDK coverage for $MAVERICK_CONSUMER_BUILD against $label" >&2
+    return 1
+  }
 }
 for variant in minimal browser h3; do
   flags=(--manifest-path "$app/Cargo.toml" --locked --target-dir "$output" --no-default-features)

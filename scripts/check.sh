@@ -22,7 +22,7 @@ case "${1:-all}" in
       bulk::efficiency::request_plans_are_ordered_and_fit_the_window
     cargo run --quiet --locked -p maverick-sdk --features experimental-h3 \
       --example connector_loopback -- auto allow_reliable
-    echo "quick development checks OK"
+    printf 'quick development checks OK in %ss\n' "$SECONDS"
     ;;
   macos) exec ./script/test_macos.sh ;;
   load) exec bash ./scripts/check-local-load.sh ;;

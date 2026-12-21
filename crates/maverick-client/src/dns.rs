@@ -9,6 +9,7 @@ use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinSet;
 use tracing::{debug, warn};
 
+use crate::diagnostics::LocalFailure;
 use crate::tunnel;
 use crate::ClientTunnelPool;
 
@@ -59,6 +60,7 @@ pub(crate) async fn serve_dns_with_pool(
                     warn!(%peer, "rejected non-loopback DNS peer");
                     continue;
                 }
+                tunnel_pool.stats.counters().local.dns_requests += 1;
                 let query = Bytes::copy_from_slice(&buf[..len]);
                 let socket = Arc::clone(&socket);
                 let tunnel_pool = Arc::clone(&tunnel_pool);
@@ -66,6 +68,7 @@ pub(crate) async fn serve_dns_with_pool(
                 let flow_permit = match flow_limit.try_acquire_owned() {
                     Ok(permit) => permit,
                     Err(_) => {
+                        tunnel_pool.stats.local_failure(LocalFailure::DnsCapacity);
                         debug!(%peer, "DNS relay query rejected by client flow limit");
                         continue;
                     }
@@ -74,9 +77,16 @@ pub(crate) async fn serve_dns_with_pool(
                     let _flow_permit = flow_permit;
                     match resolve_via_pool(&tunnel_pool, query).await {
                         Ok(response) => {
-                            let _ = socket.send_to(&response, peer).await;
+                            if socket.send_to(&response, peer).await.is_ok() {
+                                let mut stats = tunnel_pool.stats.counters();
+                                stats.local.dns_replies += 1;
+                                stats.activity.dns_reply = Some(stats.activity.stamp());
+                            } else {
+                                tunnel_pool.stats.local_failure(LocalFailure::DnsRelay);
+                            }
                         }
                         Err(err) => {
+                            tunnel_pool.stats.local_failure(LocalFailure::DnsRelay);
                             debug!(error = %err, "DNS relay query failed");
                         }
                     }

@@ -174,6 +174,9 @@ pub struct ObservationTime {
 #[non_exhaustive]
 pub struct ConnectionActivity {
     sequence: u64,
+    pub local_accepted: Option<ObservationTime>,
+    pub local_failed: Option<ObservationTime>,
+    pub dns_reply: Option<ObservationTime>,
     pub tcp_requested: Option<ObservationTime>,
     pub tcp_admitted: Option<ObservationTime>,
     pub tcp_failed: Option<ObservationTime>,
@@ -203,6 +206,8 @@ impl ConnectionActivity {
 #[non_exhaustive]
 pub struct ConnectionSnapshot {
     pub activity: ConnectionActivity,
+    pub local: LocalSnapshot,
+    pub tcp_requests: u64,
     /// TCP relays currently forwarding or waiting for data. Excludes pending
     /// opens and SDK sessions that have not started relay().
     pub active_tcp_relays: u64,
@@ -242,6 +247,54 @@ pub struct ConnectionSnapshot {
     pub socks_udp: SocksUdpSnapshot,
 }
 
+/// Counts at this process's listeners. They do not identify an application.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct LocalSnapshot {
+    pub socks_accepted: u64,
+    pub http_accepted: u64,
+    pub socks_invalid: u64,
+    pub http_invalid: u64,
+    pub handshake_timeouts: u64,
+    pub capacity: u64,
+    pub udp_invalid: u64,
+    pub udp_receive_errors: u64,
+    pub udp_send_errors: u64,
+    pub dns_requests: u64,
+    pub dns_replies: u64,
+    pub dns_failures: u64,
+    pub last_failure: Option<LocalFailure>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LocalFailure {
+    SocksRequest,
+    HttpRequest,
+    HandshakeTimeout,
+    Capacity,
+    UdpRequest,
+    UdpReceive,
+    UdpSend,
+    DnsRelay,
+    DnsCapacity,
+}
+
+impl LocalFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SocksRequest => "socks_request",
+            Self::HttpRequest => "http_request",
+            Self::HandshakeTimeout => "handshake_timeout",
+            Self::Capacity | Self::DnsCapacity => "capacity",
+            Self::UdpRequest => "udp_request",
+            Self::UdpReceive => "udp_receive",
+            Self::UdpSend => "udp_send",
+            Self::DnsRelay => "dns_relay",
+        }
+    }
+}
+
 /// Local SOCKS datagrams only. A queued packet may still be lost in transit.
 /// No endpoints, payloads, credential identifiers or filenames are retained.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -270,6 +323,37 @@ pub(crate) struct Observations(Mutex<ConnectionSnapshot>);
 impl Observations {
     pub(crate) fn counters(&self) -> MutexGuard<'_, ConnectionSnapshot> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn accepted(&self, reply: crate::session::ConnectReply) {
+        let mut stats = self.counters();
+        match reply {
+            crate::session::ConnectReply::Socks5 => stats.local.socks_accepted += 1,
+            crate::session::ConnectReply::HttpConnect => stats.local.http_accepted += 1,
+        }
+        stats.activity.local_accepted = Some(stats.activity.stamp());
+    }
+
+    pub(crate) fn local_failure(&self, reason: LocalFailure) {
+        use LocalFailure::*;
+        let mut stats = self.counters();
+        let local = &mut stats.local;
+        match reason {
+            SocksRequest => local.socks_invalid += 1,
+            HttpRequest => local.http_invalid += 1,
+            HandshakeTimeout => local.handshake_timeouts += 1,
+            Capacity => local.capacity += 1,
+            UdpRequest => local.udp_invalid += 1,
+            UdpReceive => local.udp_receive_errors += 1,
+            UdpSend => local.udp_send_errors += 1,
+            DnsRelay => local.dns_failures += 1,
+            DnsCapacity => {
+                local.capacity += 1;
+                local.dns_failures += 1;
+            }
+        }
+        local.last_failure = Some(reason);
+        stats.activity.local_failed = Some(stats.activity.stamp());
     }
 
     pub(crate) fn tcp(&self, result: Result<TransportKind, &Error>, elapsed: Duration) {

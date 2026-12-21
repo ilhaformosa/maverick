@@ -376,3 +376,91 @@ async fn portable_rejects_changed_or_ambiguous_profiles_and_unsafe_output() -> R
     ensure!(!message.contains("example.com") && !message.contains(SecretString::PREFIX));
     Ok(())
 }
+
+#[tokio::test]
+async fn structured_import_lists_only_required_files_and_safe_reasons() -> Result<()> {
+    let tmp = generate(&["--h2"]).await?;
+    let dir = tmp.path();
+    let source = dir.join("client.generated.yaml");
+    fs::write(
+        &source,
+        fs::read_to_string(&source)?.replace("ca_cert: null", "ca_cert: origin.pem"),
+    )?;
+    let link = export(dir, "credential").await?;
+    export(dir, "other").await?;
+    fs::write(dir.join("wrong.pem"), "wrong")?;
+    let mut cases = vec![
+        (vec![], None),
+        (vec!["--credential-file", "other"], Some("pair")),
+        (
+            vec!["--credential-file", "credential"],
+            Some("server_ca_missing"),
+        ),
+        (
+            vec!["--credential-file", "credential", "--ca-cert", "wrong.pem"],
+            Some("server_ca_mismatch"),
+        ),
+        (
+            vec![
+                "--credential-file",
+                "credential",
+                "--ca-cert",
+                "origin.pem",
+                "--output",
+                "copy.yaml",
+            ],
+            None,
+        ),
+        (
+            vec![
+                "--credential-file",
+                "credential",
+                "--ca-cert",
+                "origin.pem",
+                "--output",
+                "copy.yaml",
+            ],
+            Some("save"),
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(dir.join("public"), "invalid")?;
+        fs::set_permissions(dir.join("public"), fs::Permissions::from_mode(0o644))?;
+        cases.push((vec!["--credential-file", "public"], Some("permission")));
+    }
+    for (mut args, reason) in cases {
+        args.push("--json");
+        let output = import(dir, &link, &args).await?;
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        ensure!(output.status.success() == reason.is_none() && result["ok"] == reason.is_none());
+        ensure!(result["reason"].as_str() == reason && result["remote"] == "unverified");
+        ensure!(result["outer_ca"] == true && result["origin_ca"] == false);
+        ensure!(result["written"] == (reason.is_none() && args.contains(&"--output")));
+        for bytes in [output.stdout, output.stderr] {
+            let data = std::str::from_utf8(&bytes)?;
+            for marker in [
+                SecretString::PREFIX,
+                "example.com",
+                "origin.pem",
+                "u_example",
+                "wrong.pem",
+                "sha256/",
+            ] {
+                ensure!(!data.contains(marker));
+            }
+        }
+    }
+    for text in [
+        b"invalid".as_slice(),
+        b"maverick://profile/v1?secret=private",
+        b"bad\ninput",
+    ] {
+        let out = import(dir, text, &["--json"]).await?;
+        ensure!(!out.status.success());
+        let result: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        ensure!(result["reason"] == "link" && !result.to_string().contains("private"));
+    }
+    Ok(())
+}

@@ -61,7 +61,9 @@ pub(crate) async fn serve_http_connect_with_pool(
                     warn!(%peer, "rejected non-loopback HTTP CONNECT peer");
                     continue;
                 }
+                tunnel_pool.stats.accepted(crate::session::ConnectReply::HttpConnect);
                 let Some(flow_permit) = crate::try_client_flow_permit(&flow_limit) else {
+                    tunnel_pool.stats.local_failure(crate::diagnostics::LocalFailure::Capacity);
                     debug!(%peer, "HTTP CONNECT rejected by client flow limit");
                     continue;
                 };
@@ -95,12 +97,18 @@ async fn handle_http_connect(
         match timeout(read_timeout, read_connect_target(&mut stream)).await {
             Ok(Ok(target)) => target,
             Ok(Err(err)) => {
+                tunnel_pool
+                    .stats
+                    .local_failure(crate::diagnostics::LocalFailure::HttpRequest);
                 let _ = stream
                     .write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n")
                     .await;
                 return Err(err);
             }
             Err(_) => {
+                tunnel_pool
+                    .stats
+                    .local_failure(crate::diagnostics::LocalFailure::HandshakeTimeout);
                 let _ = stream
                     .write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n")
                     .await;

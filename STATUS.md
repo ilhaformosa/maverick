@@ -15,6 +15,17 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Client checks in development
+
+The [development CLI](CONFIG.md#check-local-paths-and-compare-revisions)
+checks real local proxy entrances, reports local refusals and compares a
+new profile with an earlier private copy. New ports apply to a separate
+revision. A portable link can list required CA files before pairing.
+The [trust tests](docs/LOCAL_VALIDATION.md#local-trust-and-listener-checks)
+distinguish additive browser H2 trust from the file-only behavior of
+rustls H2 and H3. Existing trust, authentication and automatic selection
+remain unchanged. These additions are outside the published 1.9.0 files.
+
 ## Maverick 1.9.0
 
 The [1.9.0 changes](docs/releases/v1.9.0.md) pair the CLI and SDK

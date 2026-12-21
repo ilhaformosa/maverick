@@ -1,10 +1,12 @@
 //! Real loopback endpoints shared by user-smoke and bench-local.
+mod paths;
 use super::{init_tracing, mode_name, parse_mode, tls_fingerprint_name, write_private_file};
 use anyhow::{ensure, Context, Result};
 use maverick_client::start_client;
 use maverick_core::config::{
-    ClientAdvancedConfig, ClientServerConfig, FallbackConfig, LocalConfig, LogConfig,
-    MaverickServerConfig, ServerAdvancedConfig, ShapingConfig, Socks5Config, TlsConfig, UserConfig,
+    ClientAdvancedConfig, ClientDnsConfig, ClientServerConfig, FallbackConfig, HttpConnectConfig,
+    LocalConfig, LogConfig, MaverickServerConfig, ServerAdvancedConfig, ServerDnsConfig,
+    ShapingConfig, Socks5Config, TlsConfig, UdpPolicy, UserConfig,
 };
 use maverick_core::{ClientConfig, SecretString, ServerConfig};
 use maverick_server::start_server;
@@ -102,26 +104,46 @@ pub(super) async fn bench(options: Bench) -> Result<()> {
     run(options, Purpose::Benchmark).await
 }
 
-pub(super) async fn practice() -> Result<(), &'static str> {
-    run(short_run(false), Purpose::Check)
-        .await
-        .map_err(|_| "loopback_h2")?;
-    if cfg!(feature = "experimental-h3") {
-        run(short_run(true), Purpose::Check)
+pub(super) async fn practice(results: &mut Vec<serde_json::Value>) -> Result<(), &'static str> {
+    for (route, reason) in [
+        ("h2", "loopback_h2"),
+        ("h3", "loopback_h3"),
+        ("auto", "loopback_auto"),
+    ] {
+        if route != "h2" && !cfg!(feature = "experimental-h3") {
+            break;
+        }
+        run(short_run(route == "h3"), Purpose::Check { route, results })
             .await
-            .map_err(|_| "loopback_h3")?;
-        run(short_run(false), Purpose::CheckAuto)
-            .await
-            .map_err(|_| "loopback_auto")?;
+            .map_err(|_| reason)?;
     }
     Ok(())
 }
 
-enum Purpose {
+enum Purpose<'a> {
     Benchmark,
     Smoke,
-    Check,
-    CheckAuto,
+    Check {
+        route: &'static str,
+        results: &'a mut Vec<serde_json::Value>,
+    },
+}
+
+impl Purpose<'_> {
+    async fn verify(
+        &mut self,
+        path: &'static str,
+        check: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let result = timeout(Duration::from_secs(15), check)
+            .await
+            .context("local check timed out")
+            .and_then(|r| r);
+        if let Self::Check { route, results } = self {
+            results.push(serde_json::json!({"route":route, "path":path, "ok":result.is_ok()}));
+        }
+        result
+    }
 }
 
 fn short_run(quiche_h3: bool) -> Bench {
@@ -137,9 +159,10 @@ fn short_run(quiche_h3: bool) -> Bench {
     }
 }
 
-async fn run(options: Bench, purpose: Purpose) -> Result<()> {
+async fn run(options: Bench, mut purpose: Purpose<'_>) -> Result<()> {
     let smoke = !matches!(purpose, Purpose::Benchmark);
-    let automatic = matches!(purpose, Purpose::CheckAuto);
+    let automatic = matches!(purpose, Purpose::Check { route: "auto", .. });
+    let practice = matches!(purpose, Purpose::Check { .. });
     let verbose = matches!(purpose, Purpose::Smoke | Purpose::Benchmark);
     let Bench {
         bytes,
@@ -168,7 +191,13 @@ async fn run(options: Bench, purpose: Purpose) -> Result<()> {
     if verbose {
         init_tracing("warn", false, false, false);
     }
-    let echo_addr = start_echo_server().await?;
+    let (echo_addr, echo_task) = start_echo_server().await?;
+    let upstream = if practice && !automatic && !quiche_h3 {
+        Some(tokio::net::UdpSocket::bind("127.0.0.1:0").await?)
+    } else {
+        None
+    };
+    let loopback = "127.0.0.1:0".parse()?;
     let tmp = tempfile::tempdir()?;
     let cert_path = tmp.path().join("cert.pem");
     let key_path = tmp.path().join("key.pem");
@@ -224,7 +253,14 @@ async fn run(options: Bench, purpose: Purpose) -> Result<()> {
             index: "index.html".into(),
         },
         auth: Default::default(),
-        dns: None,
+        dns: upstream
+            .as_ref()
+            .map(|socket| socket.local_addr())
+            .transpose()?
+            .map(|addr| ServerDnsConfig {
+                upstream: addr.to_string(),
+                timeout_ms: 2_000,
+            }),
         metrics: None,
         log: LogConfig::default(),
         advanced: server_advanced,
@@ -233,6 +269,11 @@ async fn run(options: Bench, purpose: Purpose) -> Result<()> {
     let mut client_advanced = ClientAdvancedConfig {
         quiche_h3,
         auto_h3: automatic,
+        udp_policy: practice.then_some(if quiche_h3 {
+            UdpPolicy::NativeRequired
+        } else {
+            UdpPolicy::AllowReliable
+        }),
         ..ClientAdvancedConfig::default()
     };
     if client_shaping {
@@ -248,8 +289,14 @@ async fn run(options: Bench, purpose: Purpose) -> Result<()> {
             socks5: Socks5Config {
                 listen: "127.0.0.1:0".parse().expect("valid loopback address"),
             },
-            dns: None,
-            http_connect: None,
+            dns: upstream.as_ref().map(|_| ClientDnsConfig {
+                enabled: true,
+                listen: Some(loopback),
+            }),
+            http_connect: practice.then_some(HttpConnectConfig {
+                enabled: true,
+                listen: Some(loopback),
+            }),
         },
         server: ClientServerConfig {
             address: server.local_addr.to_string(),
@@ -271,17 +318,17 @@ async fn run(options: Bench, purpose: Purpose) -> Result<()> {
             client_advanced.clone(),
         ))
         .await?;
-        let (_, status) = timeout(
-            Duration::from_secs(15),
-            socks_open(wrong_client.local_addr, echo_addr),
-        )
-        .await
-        .context("wrong-credential check timed out")??;
-        wrong_client.shutdown().await?;
-        ensure!(
-            status != 0 && server.rejected_client_hellos() > 0,
-            "missing server authentication rejection or SOCKS failure"
-        );
+        purpose
+            .verify("login_rejected", async {
+                let (_, status) = socks_open(wrong_client.local_addr, echo_addr).await?;
+                wrong_client.shutdown().await?;
+                ensure!(
+                    status != 0 && server.rejected_client_hellos() > 0,
+                    "missing server authentication rejection or SOCKS failure"
+                );
+                Ok(())
+            })
+            .await?;
     }
     let tls_fingerprint = client_advanced.stealth.tls_fingerprint;
     let config = client_config(secret, client_advanced);
@@ -293,17 +340,33 @@ async fn run(options: Bench, purpose: Purpose) -> Result<()> {
         }
     }
     if smoke {
-        timeout(
-            Duration::from_secs(15),
-            measure_flow(Some(client.local_addr), echo_addr, bytes),
-        )
-        .await
-        .context("correct-credential check timed out")??;
+        purpose
+            .verify("socks_tcp", async {
+                measure_flow(Some(client.local_addr), echo_addr, bytes).await?;
+                Ok(())
+            })
+            .await?;
         if verbose {
             println!("wrong_credential_rejected: PASS");
             println!("correct_credential_roundtrip: PASS");
         }
-        check_udp_session(config).await?;
+        purpose.verify("sdk_udp", check_udp_session(config)).await?;
+        if practice {
+            purpose
+                .verify("socks_udp", paths::socks_udp(client.local_addr))
+                .await?;
+            purpose
+                .verify(
+                    "http_connect",
+                    paths::http(client.http_connect_addr, echo_addr),
+                )
+                .await?;
+            if let Some(upstream) = upstream.as_ref() {
+                purpose
+                    .verify("dns", paths::dns(client.dns_addr, upstream))
+                    .await?;
+            }
+        }
         if verbose {
             println!("udp_session_roundtrip: PASS");
         }
@@ -353,9 +416,25 @@ async fn run(options: Bench, purpose: Purpose) -> Result<()> {
             "benchmark stopped after a failed round. For local port pressure, increase --pause-ms"
         );
     }
-    client.shutdown().await?;
-    server.shutdown().await?;
-    Ok(())
+    purpose
+        .verify("shutdown", async {
+            let socks = client.local_addr;
+            let http = client.http_connect_addr;
+            let dns = client.dns_addr;
+            client.shutdown().await?;
+            server.shutdown().await?;
+            echo_task.abort();
+            let _ = echo_task.await;
+            if practice {
+                let _socks = TcpListener::bind(socks).await?;
+                let _http = TcpListener::bind(http.context("missing HTTP listener")?).await?;
+                if let Some(addr) = dns {
+                    let _dns = tokio::net::UdpSocket::bind(addr).await?;
+                }
+            }
+            Ok(())
+        })
+        .await
 }
 
 async fn socks_open(proxy: SocketAddr, target: SocketAddr) -> Result<(TcpStream, u8)> {
@@ -521,10 +600,10 @@ fn summarize(sorted: &[f64]) -> [f64; 4] {
     ]
 }
 
-async fn start_echo_server() -> Result<SocketAddr> {
+async fn start_echo_server() -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             tokio::spawn(async move {
                 let mut buf = [0u8; 16 * 1024];
@@ -541,7 +620,7 @@ async fn start_echo_server() -> Result<SocketAddr> {
             });
         }
     });
-    Ok(addr)
+    Ok((addr, task))
 }
 
 #[cfg(test)]

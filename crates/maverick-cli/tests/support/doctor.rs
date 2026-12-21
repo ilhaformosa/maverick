@@ -43,6 +43,39 @@ async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
     let d = tmp.path();
     let practice = doctor(d, &[], None).await?;
     ensure!(practice["check"] == "loopback" && practice.get("configured").is_none());
+    let paths = practice["paths"]
+        .as_array()
+        .context("missing local results")?;
+    ensure!(
+        paths.len()
+            == if cfg!(feature = "experimental-h3") {
+                19
+            } else {
+                7
+            }
+    );
+    for route in ["h2", "h3", "auto"] {
+        if route != "h2" && !cfg!(feature = "experimental-h3") {
+            continue;
+        }
+        let passed: Vec<_> = paths
+            .iter()
+            .filter(|p| p["route"] == route && p["ok"] == true)
+            .filter_map(|p| p["path"].as_str())
+            .collect();
+        let mut expected = vec![
+            "login_rejected",
+            "socks_tcp",
+            "sdk_udp",
+            "socks_udp",
+            "http_connect",
+        ];
+        if route == "h2" {
+            expected.push("dns");
+        }
+        expected.push("shutdown");
+        ensure!(passed == expected);
+    }
     ensure!(fs::read_dir(d)?.next().is_none());
     let input = client_yaml(&SecretString::generate());
     private_file(&d.join("test-client.yaml"), &input)?;
@@ -214,5 +247,82 @@ async fn temporary_ports_apply_to_one_private_child_only() -> Result<()> {
         let result: Value = serde_json::from_slice(&output.stdout)?;
         ensure!(result["state"] == "error");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn compare_private_copies_and_override_only_local_ports() -> Result<()> {
+    let temp = TempDir::new()?;
+    let dir = temp.path();
+    let source = dir.join("source");
+    fs::create_dir(&source)?;
+    let path = source.join("test-client.yaml");
+    let ca = || -> Result<String> {
+        Ok(
+            rcgen::generate_simple_self_signed(vec!["localhost".into()])?
+                .cert
+                .pem(),
+        )
+    };
+    let original = client_yaml(&SecretString::generate()) + "  ca_cert: issuer.pem\n";
+    private_file(&path, &original)?;
+    fs::write(source.join("issuer.pem"), ca()?)?;
+    let cfg = ["-c", "source/test-client.yaml"];
+    doctor(dir, &cfg, Some("outer_ca")).await?;
+    let args = [
+        "-c",
+        "source/test-client.yaml",
+        "--relative-to-config",
+        "--private-preview",
+    ];
+    let mut old = args.to_vec();
+    old.extend(["--stage", "old"]);
+    let first = doctor(dir, &old, None).await?;
+    ensure!(
+        first["trust"]["roots"]
+            == if cfg!(feature = "browser-tls") {
+                "paths_and_custom"
+            } else {
+                "custom_only"
+            }
+    );
+    let previous = dir.join("old/client.yaml");
+    let previous_bytes = fs::read(&previous)?;
+    let mut options = args.to_vec();
+    options.extend(["--compare-with", "old/client.yaml"]);
+    let same = doctor(dir, &options, None).await?;
+    ensure!(same["private"]["changes"] == serde_json::json!([]));
+    let next = client_yaml(&SecretString::generate()) + "  ca_cert: issuer.pem\n";
+    fs::write(&path, &next)?;
+    fs::write(source.join("issuer.pem"), ca()?)?;
+    let reserved = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = reserved.local_addr()?.port().to_string();
+    options.extend(["--stage", "new", "--socks-port", &port]);
+    let mut disabled = options.clone();
+    disabled.extend(["--http-port", &port]);
+    doctor(dir, &disabled, Some("listener_disabled")).await?;
+    ensure!(!dir.join("new").exists());
+    let checked = doctor(dir, &options, None).await?;
+    ensure!(
+        checked["private"]["changes"]
+            == serde_json::json!(["server_ca", "credential", "listeners"])
+    );
+    ensure!(checked["private"]["listeners"]["socks"] == reserved.local_addr()?.to_string());
+    let moved = ClientConfig::from_yaml_str(&fs::read_to_string(dir.join("new/client.yaml"))?)?;
+    ensure!(moved.local.socks5.listen == reserved.local_addr()?);
+    ensure!(moved.server.secret == ClientConfig::from_yaml_str(&next)?.server.secret);
+    ensure!(fs::read(previous)? == previous_bytes && fs::read_to_string(&path)? == next);
+    let missing = [
+        "-c",
+        "old/client.yaml",
+        "--relative-to-config",
+        "--private-preview",
+        "--compare-with",
+        "missing",
+        "--stage",
+        "unused",
+    ];
+    doctor(dir, &missing, Some("comparison")).await?;
+    ensure!(!dir.join("unused").exists());
     Ok(())
 }

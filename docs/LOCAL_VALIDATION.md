@@ -9,6 +9,7 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+For 1.9.0 see [first use, profile recovery, SDK integration and Mac checks](#first-use-recovery-and-independent-clients-in-190).
 For 1.8.0 see [transfer costs and limits](TRANSPORT_COSTS.md),
 [H2 credit sharing](TRANSPORT_1_8.md#direct-h2-receive-credit),
 [published packages](#published-180-packages),
@@ -48,6 +49,117 @@ endurance tests ran during some of the short measurements.
 | What happens during disruption? | [Suspension, certificate changes and packet loss](#concurrent-applications-and-recovery) |
 | Which measurements cover lasting use? | [Continuous load, idle periods and resource release](#endurance-and-release-of-resources) |
 | What is verified for delivery? | [Package and workflow checks](#package-and-workflow-checks) and [starter compatibility](#starter-compatibility) |
+
+## First use, recovery and independent clients in 1.9.0
+
+These are engineering checks with temporary identities on loopback. The
+operator, end user and integrator have different tasks. Use a private
+directory for each exercise. Only the trusted program and generated data
+belong in a trial. No unattended remote probe, real user data or system
+network changes are needed.
+
+| Task | Evidence to require | What remains unknown |
+|---|---|---|
+| Start with no server | `doctor` must receive TCP and UDP replies and reject a wrong credential on each compiled practice route. Check that the services exit. | Whether an operator's real service is reachable. |
+| Accept a prepared client | Review the server and trust material. Save a new private copy. Keep the old file, certificate chain and credential revisions. | Trust in the sender, clock and actual remote identity. |
+| Correct a bad import | Reject malformed credentials, unsupported policy, invalid CA material and mismatched link credentials. Check that the old selection still opens. | How an unfamiliar user responds to each explanation. |
+| Start and observe | Record bound ports from the program. A new listener has no admission or reply history. Send traffic on a known local path. | The identity and DNS behavior of a particular application. |
+| Distinguish traffic from failure | Record an accepted open with no reply, a reply, a later failed open and a new success. Order events by sequence. Keep TCP and UDP separate. | Delivery of the next request. |
+| Restore the old profile | Keep the failed revision separate. Stop, select the previous profile, restart and check fresh data. | Unassisted recovery in the field. |
+| Finish | Verify stop, restart, pipe EOF, loss of an individual child and termination of the app. Rebind released listener ports. | Sleep, roaming and changing network interfaces. |
+
+### Reference app observations
+
+The [Mac client](../apps/macos/README.md) uses the same configuration
+checks and client executable as the CLI. In local development trials:
+
+* A private client file with a relative test CA was saved and started.
+  The initial screen reported listening with no request. A loopback SOCKS5
+  connection and HTTP CONNECT delivered a reply after a TCP half-close.
+  Three UDP packets, including an empty packet, returned intact.
+* The automatic client used H2 when the test server offered H2 and its
+  UDP port stayed silent. The observed reliable UDP route, failed H3
+  attempt and cooldown skips were distinct. A separate H3 trial showed
+  native UDP. A deliberately failed TCP open coexisted with two earlier
+  replies. A later successful request updated the latest evidence.
+* The first failure exercise timed out at the test caller while waiting
+  for refusal. Bounding the test server's target connect time let both
+  the caller and the UI observe the same rejection. No product timeout
+  or transport selection default changed.
+* A reserved local TCP port prevented startup. Choosing fresh ports
+  explicitly allowed one session. The original port still conflicted on
+  the next ordinary start. Selecting the earlier revision also worked.
+  Closing the window left the proxy usable. Quit released its listeners.
+  Forcibly ending only the development app also released its child and
+  ports. A normal relaunch reopened the app stopped with its selection intact.
+* A long status message could push controls outside the window. A failed
+  import could leave a warning on the previous profile. Checks now cover
+  message layout in both appearances and import cancellation. The tests
+  also check typed export, owner-only files and a private pasteboard.
+  Review the [manual export limits](../apps/macos/README.md#private-files-and-diagnostics)
+  before sharing any summary.
+
+With a prepared local profile, a single keyboard command started the
+proxy. In one developer walkthrough, import through confirmation took
+about 19 seconds for a YAML file and 57 seconds for a QR, credential
+and public CA together. The timings include file selection and operator
+review in an already running development build. They exclude download,
+verification and configuration preparation.
+
+A development window with a listening H2 child used 1.17 seconds of CPU
+in an idle 30-second interval. Polling every second while avoiding layout
+updates for unchanged counts and event sequences reduced window CPU to
+0.12 seconds in the next interval. After traffic it used 0.14 seconds
+in another idle interval. The child used 0.03 seconds in each. Each export
+takes the latest observation. Activity shows the sample time and Overview
+uses local event times. A later failure and recovery were both visible.
+These are short development measurements on one Mac. They cannot predict
+a user's battery life, sustained transfer CPU or performance on a network.
+
+This exercise supports using a separate native client process. It shares
+the validated command-line implementation without maintaining a Swift
+binding for Rust transport internals. The menu app still needs a local
+copy of private files and has a separate update lifecycle. A test of
+keyboard controls and accessible labels is not an independent assistive
+technology review.
+
+### Rust consumer and maintenance cost
+
+The [standalone application](../examples/connector-client/README.md)
+uses one public Maverick dependency. The same client source was built
+against the 1.8.0 SDK and the updated SDK, then paired with both server
+programs. Six cases per pair covered minimal H2, browser TLS, native H3,
+two automatic policies and H2 fallback. All 24 combinations passed.
+The maximum-payload test required a sufficiently large socket buffer on
+the local UDP echo target. That adjustment was confined to the test.
+
+An isolated client-only build experiment removed the embedded server
+dependency from a temporary source snapshot. On one Apple Silicon host,
+normal and build dependencies including the consumer fell from 123 to
+116 for minimal H2 and from 161 to 154 for H3. Two clean release builds
+per configuration ran in opposite order with six build jobs. The minimal
+program took 27.74 and 27.50 seconds with the current API and 25.73 and
+25.65 seconds without the server dependency. Linked size changed from
+9,043,472 to 9,040,000 bytes. These measurements do not justify breaking
+the embedded server API for existing consumers. Revisit the split if
+independent consumers report meaningful build or deployment costs.
+
+### Independent acceptance still needed
+
+A user with a ready profile can import, review, start and stop without
+editing YAML. In a future independent walkthrough, time local practice
+after verification, the import of an already prepared file and the first
+successful application reply separately. Targets are five minutes for
+practice, about one minute for import and one action to start a selected
+profile. Ask participants to explain scope, diagnose a failure and
+restore an earlier profile. Do not count developer timings or automated
+successes as independent outcomes.
+
+Prioritize observed setup, recovery and integration failures. A system
+tunnel needs demonstrated demand from applications without explicit proxy
+support and its own platform validation. A new client platform needs a
+concrete use case and maintenance capacity. Field trials would be needed
+before changing automatic transport policy based on these local results.
 
 ## One-hour validation limit
 

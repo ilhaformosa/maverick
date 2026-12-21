@@ -5,9 +5,9 @@ Date: 2026-12-21
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## Product development after 1.8.0
+## Client delivery in 1.9.0
 
-1. Qualify the client, configuration and SDK improvements as one Stable
+1. Confirm the client, configuration and SDK improvements as one Stable
    milestone. Keep the reference app version separate from the CLI and SDK.
    Exercise the packaged CLI in the Mac checks.
 2. Review first use, failure recovery and the independent SDK application.

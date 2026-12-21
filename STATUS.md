@@ -15,17 +15,25 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Client observations on main
+## Maverick 1.9.0 qualification
 
-Development after 1.8.0 now covers the explicit local proxy and Rust
-connector. The [SDK](docs/INTEGRATION.md#observations-in-development-builds-after-180)
+The [1.9.0 changes](docs/releases/v1.9.0.md) pair the CLI and SDK
+without changing the wire format, runtime configuration version or
+automatic selection policy. See the [task checks and their limits](docs/LOCAL_VALIDATION.md#first-use-recovery-and-independent-clients-in-190).
+Publication requires exact-commit verification. Retain the 1.8.0
+downloads and original profile files for recovery.
+
+### Client observations
+
+Maverick 1.9.0 covers the explicit local proxy and Rust
+connector. The [SDK](docs/INTEGRATION.md#observations-in-190)
 shares finished H3 statistics with the listener and exposes ordered
 observations. Local runtime diagnostics distinguish startup errors and
 report actual bound ports. A parent can [inspect its own CLI child](CONFIG.md#read-status-from-a-child-process)
 and stop it by closing the pipe. This does not establish field
-connectivity. The packaged release below predates these changes.
+connectivity.
 
-Development builds also include [first use and rollback](docs/CLIENT_SETUP.md)
+The release also includes [first use and rollback](docs/CLIENT_SETUP.md)
 and independent SDK credential revisions. A trusted checkout can
 [verify the GitHub release proof](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
 These checks do not establish independent user acceptance or field rollback.

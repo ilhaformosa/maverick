@@ -29,16 +29,16 @@ or [verify the preview](docs/DEPLOYMENT.md#check-the-140-beta1-preview).
 Real-network interoperability, independent devices and field rollback remain unverified.
 Extended field runs are on hold. See the [current release status](STATUS.md).
 
-Using a development build after 1.8.0? [Try local practice or use a
-prepared client](docs/CLIENT_SETUP.md). Packaged 1.8.0 commands are in the
-[quick start](docs/QUICKSTART.md). For a local Apple Silicon app build,
-see [Maverick for Mac](apps/macos/README.md).
+Using the 1.9.0 source? [Run the local check or use a prepared
+client](docs/CLIENT_SETUP.md). For a local Apple Silicon build, see
+[Maverick for Mac](apps/macos/README.md).
 
 ## Which version do I have?
 
 | Source | What you can rely on |
 |---|---|
-| `v1.8.0` | See the [release notes](docs/releases/v1.8.0.md), [H2 credit sharing and limits](docs/TRANSPORT_1_8.md) and [installation guide](docs/STABLE_START_HERE.txt). |
+| 1.9.0 source | See [client changes](docs/releases/v1.9.0.md), [setup](docs/CLIENT_SETUP.md) and the [installation guide](docs/STABLE_START_HERE.txt). |
+| `v1.8.0` | See the [release notes](docs/releases/v1.8.0.md), [H2 credit sharing and limits](docs/TRANSPORT_1_8.md) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.8.0.txt). |
 | `v1.7.0` | See [single-connection transfers and recovery](docs/releases/v1.7.0.md), the [low-level adapter migration](docs/INTEGRATION.md#low-level-h3-adapters) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.7.0.txt). |
 | `v1.6.2` | See [macOS H3 upload pacing](docs/releases/v1.6.2.md) and the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.2.txt). Keep both programs and private YAML for rollback. |
 | `v1.6.1` | See the [native UDP fixes](docs/releases/v1.6.1.md) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.1.txt). |

@@ -1,4 +1,4 @@
-Maverick 1.8.0
+Maverick 1.9.0
 
 This stable release supports Apple Silicon macOS and Linux x86_64.
 Maverick remains experimental. Qualification used local loopback. Real
@@ -9,8 +9,10 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.8.0 Git tag from a trusted checkout.
-Checksums detect changes. They do not establish the publisher's identity.
+Compare SOURCE.txt with the v1.9.0 Git tag from a trusted checkout.
+Checksums detect changes. Use the trusted checkout and matching manifest
+for download verification. For optional GitHub release verification,
+see docs/DEPLOYMENT.md. The Mac menu app has a separate local build.
 
 Open a terminal in the extracted maverick-pilot folder and run the block.
 
@@ -22,13 +24,18 @@ Open a terminal in the extracted maverick-pilot folder and run the block.
   fi
 ) &&
 ./maverick version &&
-./maverick user-smoke &&
-./maverick user-smoke --quiche-h3
+./maverick doctor
 
-The two tests use temporary loopback endpoints. They do not contact
-an external server or change system proxy settings.
+This local check uses temporary identities and listeners on this computer.
+It requires real TCP and UDP replies and a rejected login on H2, H3 and
+automatic selection. It leaves host networking alone. It cannot tell you
+whether an external server will accept your requests.
 
-2. Try a private configuration handoff without starting a service
+Already have a private client file from a trusted operator? Skip to step 4.
+For a portable link or QR with a separate credential, see docs/CLIENT_SETUP.md
+in the trusted source. Keep any public CA files with the profile.
+
+2. Optional practice for operators
 
 Use a new directory. The practice files contain a matching client and
 server credential. Never upload them, paste their contents into a bug
@@ -57,7 +64,7 @@ information. Keep both private and deliver the matching plaintext credential
 file separately. Custom CA files need separate verification and transfer.
 For custom settings, keep the original private YAML.
 
-3. Choose a transport
+3. Optional transport settings for operators
 
 Automatic selection tries H3 first for new connections. Compatible H3
 peers can share an outer connection across multiple TCP and UDP targets.
@@ -86,11 +93,16 @@ Use only a verified, private configuration for a destination you control.
 The following example assumes that client.yaml already exists. Choose a
 fresh report filename for every run.
 
-./maverick check-config --kind client -c client.yaml --check-local &&
+./maverick doctor -c client.yaml &&
 ./maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
 
-Stop the client with Control-C to write the report. Opening the local
-listener, remote admission and an actual target reply are different events.
+Choose SOCKS5 in one app and enter the printed host and port. Ask that
+app to forward names through the proxy. Try a request and look for its
+reply. Stop the client with Control-C to write the report.
+
+A listening socket, admission through the proxy and a reply from the
+target are separate events. The activity section orders observations per
+session. A previous success cannot confirm access after a later failure.
 Compare h3_datagrams with the SOCKS UDP totals. On the client, check
 inbound_datagram_drops for undelivered replies. Check h3_pool for
 outer connections and reused streams. A dropped connection interrupts all
@@ -113,9 +125,11 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Save both 1.7.0 executables and their original private YAML before upgrading.
+Save both 1.8.0 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
 and rename it into place. Restore both programs and their saved YAML together
 for rollback. Restart and check a fresh TCP response and UDP reply.
-Restoring 1.7.0 also restores its earlier transfer behavior.
+The earlier CLI lacks doctor and the menu control interface. Run its own
+documented checks. Keep client files, any public certificates and the
+matching credentials together.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

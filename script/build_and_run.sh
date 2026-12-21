@@ -45,7 +45,8 @@ trap 'rm -rf "$tmp"' EXIT
 if [[ -n "${MAVERICK_MAC_ARCHIVE:-}" ]]; then
   [[ "${MAVERICK_MAC_ARCHIVE##*/}" == "maverick-$expected-pilot-aarch64-apple-darwin.tar.gz" ]]
   ./scripts/verify-download.sh "$MAVERICK_MAC_ARCHIVE"
-  tar -xzf "$MAVERICK_MAC_ARCHIVE" -C "$tmp" maverick-pilot/maverick
+  tar -xzf "$MAVERICK_MAC_ARCHIVE" -C "$tmp" maverick-pilot/maverick \
+    maverick-pilot/SOURCE.txt maverick-pilot/START_HERE.txt
   core="$tmp/maverick-pilot/maverick"
 else
   profile=dev
@@ -65,6 +66,11 @@ mkdir -p "$tmp/Maverick.app/Contents/"{MacOS,Helpers,Resources}
 dest="$tmp/Maverick.app/Contents"
 install -m 755 "$binary" "$dest/MacOS/MaverickMenu"
 install -m 755 "$core" "$dest/Helpers/maverick"
+install -m 644 LICENSE "$dest/Resources/LICENSE.txt"
+if [[ -n "${MAVERICK_MAC_ARCHIVE:-}" ]]; then
+  install -m 644 "$tmp/maverick-pilot/SOURCE.txt" "$dest/Resources/CoreSource.txt"
+  install -m 644 "$tmp/maverick-pilot/START_HERE.txt" "$dest/Resources/CoreGuide.txt"
+fi
 swiftc -parse-as-library "$pkg/Sources/MaverickMenu/Views/BrandMark.swift" \
   "$root/script/RenderIcon.swift" -o "$tmp/render-icon"
 "$tmp/render-icon" "$tmp/Maverick.iconset"

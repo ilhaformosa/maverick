@@ -12,7 +12,7 @@ Build it separately from a trusted checkout.
 
 ## Choose the right files
 
-Find version 1.10.0 on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
+Open the [1.10.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.10.0).
 If you have an older program, follow the guide at its tag.
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
@@ -47,7 +47,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-1.10.0 manifest added after publication to
+[1.10.0 manifest](releases/v1.10.0.manifest) to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching

@@ -124,6 +124,7 @@ release_manifests=(
   docs/releases/v1.7.0.manifest
   docs/releases/v1.8.0.manifest
   docs/releases/v1.9.0.manifest
+  docs/releases/v1.10.0.manifest
 )
 active_docs=(
   AGENTS.md
@@ -163,6 +164,7 @@ active_docs=(
   docs/DEPLOYMENT.md
   docs/OPERATOR.md
   docs/DEVELOPMENT.md
+  docs/ACCEPTANCE_1_10.md
   docs/NATIVE_UDP_AND_SELECTION.md
   docs/TEST_SERVER_PREPARATION.md
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md
@@ -181,7 +183,8 @@ rg -q "$active_privacy_pattern" \
   AGENTS.md README.md STATUS.md ROADMAP.md CONFIG.md THREAT_MODEL.md SECURITY.md \
   docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md "$release_note" \
   docs/STABLE_RELEASE_TOOLING.md docs/STABLE_START_HERE.txt docs/releases/v1.4.0-beta.1-START_HERE.txt \
-  docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/QUICKSTART.md docs/CLIENT_SETUP.md docs/DEPLOYMENT.md docs/OPERATOR.md docs/DEVELOPMENT.md deploy/maverick.service \
+  docs/INTEGRATION.md docs/LOCAL_VALIDATION.md docs/QUICKSTART.md docs/CLIENT_SETUP.md docs/DEPLOYMENT.md docs/OPERATOR.md docs/DEVELOPMENT.md \
+  docs/ACCEPTANCE_1_10.md deploy/maverick.service \
   docs/LOCAL_RESULTS.md docs/CORE_TRANSPORT_1_4.md docs/TRANSPORT_1_5.md \
   docs/TRANSPORT_1_6.md docs/TRANSPORT_1_7.md docs/TRANSPORT_1_8.md scripts/check-local-load.sh \
   scripts/test-stable-patch-interop.sh scripts/test-n-minus-one-release-drill.sh \

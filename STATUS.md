@@ -15,13 +15,21 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## 1.10.0 qualification
+## Maverick 1.10.0
 
-This checkout prepares [Maverick 1.10.0](docs/releases/v1.10.0.md).
-For published downloads use [GitHub Releases](https://github.com/ilhaformosa/maverick/releases)
-and choose the matching guide. The package checks retain all 21
-previous releases and 630 cases per platform. The Mac application
-has a separate local delivery.
+[Maverick 1.10.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.10.0) is Stable and Latest.
+The [main run](https://github.com/ilhaformosa/maverick/actions/runs/50884063266) qualified
+[`a68e509`](https://github.com/ilhaformosa/maverick/commit/a68e509288d6057a68e869c5dbb3573e6ce70048) with
+630 interoperability, upgrade and recovery cases on each native
+platform against 21 previous releases. The [publication run](https://github.com/ilhaformosa/maverick/actions/runs/50888311061)
+used those artifacts. All six downloads matched the qualified files
+and the verified GitHub statement. The one-commit approval was retired.
+
+Check the [release notes](docs/releases/v1.10.0.md), [unsigned manifest](docs/releases/v1.10.0.manifest)
+and [acceptance record](docs/ACCEPTANCE_1_10.md). The current recovery
+matrix includes 1.10.0 as the 22nd release, with 660 cases per platform.
+Keep the 1.9.0 executables, original configuration and matching trust
+materials for recovery. Keep the Mac app and its private library together.
 
 ## Independent SDK checks
 
@@ -67,23 +75,14 @@ revision. A portable link can list required CA files before pairing.
 The [trust tests](docs/LOCAL_VALIDATION.md#local-trust-and-listener-checks)
 distinguish additive browser H2 trust from the file-only behavior of
 rustls H2 and H3. Existing trust, authentication and automatic selection
-remain unchanged. These additions are outside the published 1.9.0 files.
+remain unchanged.
 
-## Maverick 1.9.0
+## Previous release
 
-The [1.9.0 changes](docs/releases/v1.9.0.md) pair the CLI and SDK
-without changing the wire format, runtime configuration version or
-automatic selection policy. See the [task checks and their limits](docs/LOCAL_VALIDATION.md#first-use-recovery-and-independent-clients-in-190).
-[Maverick 1.9.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.9.0)
-is the previous Stable baseline. The [qualified run](https://github.com/ilhaformosa/maverick/actions/runs/50733242620)
-for `ddaa7fa` passed 600 compatibility, upgrade and recovery cases
-per platform against 20 published releases. The [tag workflow](https://github.com/ilhaformosa/maverick/actions/runs/50737169578)
-rechecked publication and dependencies. All six files matched the reviewed
-main artifacts and the GitHub release statement. The one-commit approval
-was retired. See the [unsigned manifest](docs/releases/v1.9.0.manifest)
-and [download checks](docs/LOCAL_VALIDATION.md#published-190-packages).
-With 1.9.0 pinned, the matrix contains 21 releases and 630 cases per platform.
-Retain the 1.8.0 downloads and original profile files for recovery.
+[1.9.0](docs/releases/v1.9.0.md) remains available with its
+[manifest](docs/releases/v1.9.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.9.0.txt)
+and [qualification evidence](docs/LOCAL_VALIDATION.md#published-190-packages).
+Preserve the original private files and never reuse revoked credentials.
 
 ## Supported surface
 

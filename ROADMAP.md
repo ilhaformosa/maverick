@@ -6,17 +6,28 @@ Use [status](STATUS.md) for current capabilities, [the development guide](docs/D
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## Next deliverables
+## Next decisions
 
-1. Qualify the next combined milestone on both native platforms. Exercise
-   local setup, application traffic, a failed update, recovery, credential
-   replacement and the independent consumer against verified programs.
-2. Check the exact merged revision and its dependencies. Publish the six
-   qualified CLI assets only after the [stable policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
-   is satisfied. Check the downloaded bytes and retain the recovery matrix.
-3. Deliver the local Mac build separately. Verify an upgrade, rollback,
-   fresh replies and shutdown using a disposable library, then publish
-   the evidence limits alongside the local handoff instructions.
+Review the [1.10.0 evidence](docs/ACCEPTANCE_1_10.md) before choosing
+the next milestone. The following items are open questions.
+
+1. Check whether people can complete a private handoff, identify the
+   application that needs proxy settings and recover from a failed update.
+   Local scripted success leaves independent usability open.
+2. Separate missing UDP handoffs from slow replies using the existing
+   counters and matched controls. Preserve outcome, timing and scheduling
+   data for all cases. If the [64 MiB H3 uploads](docs/ACCEPTANCE_1_10.md#checking-h3-upload-results)
+   remain slower, isolate startup time and CPU per transfer on the same
+   machine. Change transport behavior only for a repeatable cause.
+3. Revisit native credential storage only with separate approval for an
+   isolated store, a stable application identity and recovery trials.
+   Preserve the existing private files.
+4. For the next product change, compare native setup and recovery times
+   with the current records. Keep the coverage and improve the slowest
+   measured step. Publish a core release for a useful milestone.
+
+There is no scheduled runtime migration, deployment, broader performance
+study or public desktop distribution.
 
 ## What would justify more work?
 

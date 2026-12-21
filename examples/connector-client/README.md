@@ -74,6 +74,12 @@ All 24 local cases passed. The first trial exposed a small default send
 buffer at the temporary UDP echo target. The corrected fixture keeps
 the full payload limits and checks the actual reply.
 
+The [1.9.0 package checks](../../docs/LOCAL_VALIDATION.md#published-190-packages)
+also ran the 1.9.0 SDK with the 1.8.0 and 1.9.0 servers on both native
+platforms. After a new release is pinned, the two server executables
+can be identical. Use the package revisions to distinguish a repeated
+check from a version upgrade.
+
 ### Dependency assessment
 
 An isolated experiment removed the embedded server and its dependency

@@ -9,7 +9,8 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-For 1.9.0 see [first use, profile recovery, SDK integration and Mac checks](#first-use-recovery-and-independent-clients-in-190).
+For 1.9.0 see [first use, profile recovery, SDK integration and Mac checks](#first-use-recovery-and-independent-clients-in-190)
+and [published packages](#published-190-packages).
 For 1.8.0 see [transfer costs and limits](TRANSPORT_COSTS.md),
 [H2 credit sharing](TRANSPORT_1_8.md#direct-h2-receive-credit),
 [published packages](#published-180-packages),
@@ -716,6 +717,65 @@ after verification. The Linux save took 30 seconds for about 2,059 MiB
 and the macOS save took 157 seconds for about 5,244 MiB. These are the
 costs of writing the new entries. Restoring, building the workspace
 and running the checks still take time even on an exact hit.
+
+## Published 1.9.0 packages
+
+The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50733242620)
+for [`ddaa7fa`](https://github.com/ilhaformosa/maverick/commit/ddaa7fa3744f5e2fcc936f3fb3e29f5b64195e15)
+qualified native Apple Silicon macOS and x86-64 Linux archives. The
+executables on each target matched the ones reviewed in
+[the pull request](https://github.com/ilhaformosa/maverick/pull/204).
+Each platform passed 600 interoperability, upgrade and recovery cases
+against 20 published releases, plus twelve independent Rust client
+cases across two server versions. The Mac job passed nine native app
+tests with the packaged CLI. The reference app is built separately.
+
+The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50737169578)
+refreshed the [RustSec database](https://github.com/RustSec/advisory-db/commit/6fe4086e32f60eab01f048dee05c271c9b681994),
+audited five lockfiles and ran 61 negative inventory checks before
+publication. Each of the six [downloads](https://github.com/ilhaformosa/maverick/releases/tag/v1.9.0)
+matched the corresponding main artifact byte for byte. GitHub release
+verification and individual asset checks agreed on the annotated tag
+and six digests. The [unsigned record](releases/v1.9.0.manifest) also
+identifies the underlying commit. Release membership does not establish
+how a binary was built. The two locked runtime inventories kept the
+external components and dependency edges from 1.8.0.
+
+The local combined check ran for 2,536 seconds including preparation
+on the 1.9.0 development build, before a final change to four packaging
+and test scripts. The Rust product sources were identical to the tagged
+sources. It exercised H3, automatic selection, H2, recovery and idle
+connections. All 540,000 mixed-load UDP requests reached the loopback targets
+and returned replies.
+
+On the two main runners, the candidate returned
+184,000 of 184,000 replies per platform in the default-worker pressure
+trials. In the unpaused shared trials, all 48,000 per platform returned
+within 100 ms of sending. With deliberate reader pauses, 868 replies
+on macOS and 42 on Linux exceeded 100 ms. The observed application
+queues recorded no drops. Each 16-target trial used one H3 connection
+with 111 reuses. These counts do not guarantee UDP delivery.
+
+### Checking an H2 throughput outlier
+
+The 64 MiB profile compared 1.8.0 with 1.9.0 in balanced order. Each
+program ran four times with three downloads per run. On the Mac main
+runner the median of run medians fell from 8.56 to 6.65 Gbit/s. On the
+Mac pull request runner it moved from 7.72 to 7.60 with the same
+executables. The Linux comparisons differed by less than 2% for downloads.
+
+A local replay using the 64 MiB package procedure and the exact Mac
+executables measured 19.98 and 20.23 Gbit/s. The client and server
+together used 0.832 and 0.817 CPU seconds per GiB across this profile.
+A separate local H2 comparison used four alternating blocks of four
+runs and a release-mode traffic generator. For 256 MiB downloads, the
+paired change was +0.57% (95% interval -3.45% to +4.75%). At the
+same size uploads changed by -0.70%. Combined CPU per GiB across all
+sizes changed by +0.36%. A two-block comparison of 1.9.0 against itself
+showed +1.94% on downloads. Host reference times varied and rates drifted
+between blocks even with normal thermal and memory readings. The
+observations do not establish a general speed change or explain the
+slow runner. Keep the [remaining costs](TRANSPORT_COSTS.md) open.
 
 ## Published 1.8.0 packages
 

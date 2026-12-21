@@ -212,6 +212,8 @@ test_baseline() {
         ' "$scratch/installed"
       } >>"$GITHUB_STEP_SUMMARY"
     fi
+    stage independent-sdk "$baseline_version"
+    MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
     stage configuration-handoff "$baseline_version"
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 --test config_handoff
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \

@@ -7,12 +7,11 @@ contains the execution order, not a second history of completed pull requests.
 
 ## Product development after 1.8.0
 
-1. Check the public connector from an independent Rust application.
-2. Evaluate a local macOS menu app for explicit proxy use. Require a
+1. Evaluate a local macOS menu app for explicit proxy use. Require a
    working lifecycle, accurate status and recovery before packaging.
    Keep system integration, other platforms and external distribution
    decisions separate.
-3. Review user tasks, independent consumption and maintenance cost.
+2. Review user tasks, independent consumption and maintenance cost.
    Do not infer independent usability or field performance from CI.
 
 ## Ongoing transport checks

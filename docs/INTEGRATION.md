@@ -127,6 +127,24 @@ proxy front end needs. Use the configuration and independently verified trust
 delivered by your operator in the real application; keep the example's
 loopback egress allowance out of deployment configuration.
 
+### Verify from a separate application
+
+Run `./scripts/test-sdk-consumer.sh` from a trusted checkout. The
+[standalone consumer](../examples/connector-client/README.md) uses
+its own Cargo manifest and lockfile. It receives a generated test
+configuration through a pipe and talks to a separate CLI server. The
+sample covers minimal H2, browser TLS, H3 and automatic fallback. It
+also tests cancellation, closure, typed failures, TCP half-close and
+the negotiated UDP payload boundary. Native package jobs repeat the
+cases against the previous trusted server.
+
+Use `ClientConfig::from_yaml_private` in development builds after 1.8.0
+when a UI needs fixed failure classes. Keep the existing
+`client_config_from_yaml` result private if you need parser detail.
+A profile rejected by an older or smaller build may still be valid for
+the build that produced it. Review the [credential storage contract](../CONFIG.md#stored-client-profile-json)
+before updating a stored profile.
+
 ### Rust source compatibility with the 1.3.0 CLI
 
 The CLI version identifies the packaged programs. The SDK is consumed from

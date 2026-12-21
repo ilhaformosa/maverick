@@ -19,6 +19,8 @@ and [earlier local results](docs/LOCAL_RESULTS.md) for methods and limits.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
 For the Rust SDK, use the release tag that matches your CLI archive.
+The [standalone Rust application](examples/connector-client/README.md)
+shows TCP and UDP with an independently resolved SDK dependency.
 
 Before extracting, use a separately trusted checkout to
 [check stable downloads](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)

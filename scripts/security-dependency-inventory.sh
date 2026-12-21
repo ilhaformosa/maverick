@@ -35,7 +35,8 @@ require_cargo_subcommand audit
 
 fixture="crates/maverick-tests/fixtures/quiche-tls-auth"
 locks=(Cargo.lock "$fixture/Cargo.lock"
-  crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock fuzz/Cargo.lock)
+  crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock fuzz/Cargo.lock
+  examples/connector-client/Cargo.lock)
 # The daily check refreshes on its first audit. A release must fetch even
 # when a runner already has a usable database from an earlier check.
 if [[ "$release_audit" == true ]]; then
@@ -69,12 +70,13 @@ if [[ "$offline" == true ]]; then deny+=(--frozen); fi
 "${deny[@]}" check advisories bans licenses sources
 "${deny[@]}" --manifest-path "$fixture/Cargo.toml" check advisories bans licenses sources
 "${deny[@]}" --manifest-path fuzz/Cargo.toml check advisories bans licenses sources
+"${deny[@]}" --manifest-path examples/connector-client/Cargo.toml check advisories bans licenses sources
 
 echo "==> first-party unsafe-code inventory"
 unsafe_pattern='(^|[^[:alnum:]_])unsafe[[:space:]]*(\{|fn|impl|trait|extern)'
 unsafe_pattern+='|#\[[[:space:]]*(allow|warn|deny)[[:space:]]*\([[:space:]]*unsafe_code[[:space:]]*\)'
 unsafe_status=0
-rg -n "$unsafe_pattern" crates fuzz conformance scripts -g '*.rs' \
+rg -n "$unsafe_pattern" crates examples fuzz conformance scripts -g '*.rs' \
   -g '!crates/maverick-tests/src/bin/maverick-tun-phase2/linux_tun.rs' || unsafe_status=$?
 case "$unsafe_status" in
   0)

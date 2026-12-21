@@ -139,6 +139,7 @@ active_docs=(
   docs/TRANSPORT_ARCHITECTURE.md
   docs/END_TO_END_PROTECTION.md
   docs/INTEGRATION.md
+  examples/connector-client/README.md
   docs/LOCAL_VALIDATION.md
   docs/LOCAL_RESULTS.md
   docs/CORE_TRANSPORT_1_4.md
@@ -187,7 +188,7 @@ rg -q "$active_privacy_pattern" \
   scripts/test-release-gates.sh scripts/check-code-scanning.sh scripts/test-code-scanning.sh \
   scripts/release-channel.sh scripts/release-publication-flags.sh \
   scripts/test-stable-release-rehearsal.sh \
-  crates config .github/workflows 2>/dev/null || active_privacy_status=$?
+  crates config examples/connector-client scripts/test-sdk-consumer.sh .github/workflows 2>/dev/null || active_privacy_status=$?
 case "$active_privacy_status" in
   0)
     echo "active source contains a private path or key marker" >&2

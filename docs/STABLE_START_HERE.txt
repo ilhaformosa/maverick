@@ -1,4 +1,4 @@
-Maverick 1.9.0
+Maverick 1.10.0
 
 This stable release supports Apple Silicon macOS and Linux x86_64.
 Maverick remains experimental. Qualification used local loopback. Real
@@ -9,7 +9,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.9.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.10.0 Git tag from a trusted checkout.
 Checksums detect changes. Use the trusted checkout and matching manifest
 for download verification. For optional GitHub release verification,
 see docs/DEPLOYMENT.md. The Mac menu app has a separate local build.
@@ -27,15 +27,22 @@ Open a terminal in the extracted maverick-pilot folder and run the block.
 ./maverick doctor
 
 This local check uses temporary identities and listeners on this computer.
-It requires real TCP and UDP replies and a rejected login on H2, H3 and
-automatic selection. It leaves host networking alone. It cannot tell you
-whether an external server will accept your requests.
+It checks 19 steps on H2, H3 and automatic selection. Expect a rejected
+login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
+The local DNS relay runs on H2. No system network setting changes.
+The check cannot tell you whether an external server will accept requests.
 
 Already have a private client file from a trusted operator? Skip to step 4.
 For a portable link or QR with a separate credential, see docs/CLIENT_SETUP.md
 in the trusted source. Keep any public CA files with the profile.
 
 2. Optional practice for operators
+
+For a service with a verified TLS identity, read docs/OPERATOR.md at
+the matching tag. Use prepare-pair for a pinned direct pair, server-check
+for offline preflight and rotate-credential --prepare for a planned update.
+Keep the original pair private for recovery. Deliver only the client folder
+through an authenticated private channel. The server key stays at the service.
 
 Use a new directory. The practice files contain a matching client and
 server credential. Never upload them, paste their contents into a bug
@@ -102,7 +109,10 @@ reply. Stop the client with Control-C to write the report.
 
 A listening socket, admission through the proxy and a reply from the
 target are separate events. The activity section orders observations per
-session. A previous success cannot confirm access after a later failure.
+session. Check the local section for protocol mismatch, capacity and
+handshake failures before blaming the server. A past reply cannot confirm
+access after a later failure. Restoring the original app settings before
+stopping the proxy prevents failures from a stale local proxy address.
 Compare h3_datagrams with the SOCKS UDP totals. On the client, check
 inbound_datagram_drops for undelivered replies. Check h3_pool for
 outer connections and reused streams. A dropped connection interrupts all
@@ -110,6 +120,8 @@ its streams. Active requests are never moved or replayed on another carrier.
 Review counts and timings before sharing. Keep normal logs and private
 configuration files local. See docs/QUICKSTART.md for setup help.
 
+For aggregate server counters on clean shutdown, use server --report
+with a new file in a private writable folder. No extra listener is needed.
 For an H3 server with local metrics enabled, compare the queue peak,
 packet drops and native datagram drops. Check h3_inbound_datagram_drops
 for uploads lost between QUIC and target forwarding. Each endpoint can
@@ -125,11 +137,12 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Save both 1.8.0 executables and their original private YAML before upgrading.
+Save both 1.9.0 executables and their original private YAML before upgrading.
 Stop the processes before switching binaries. On macOS stage a fresh file
 and rename it into place. Restore both programs and their saved YAML together
 for rollback. Restart and check a fresh TCP response and UDP reply.
-The earlier CLI lacks doctor and the menu control interface. Run its own
-documented checks. Keep client files, any public certificates and the
-matching credentials together.
+Use the 1.9.0 guide with that CLI. The newer desktop app needs its own
+matching core. Restore the old app and its library backup together. Keep
+client files, public certificates and matching credentials together.
+Never restore a revoked or exposed credential.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

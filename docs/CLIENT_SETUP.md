@@ -1,7 +1,7 @@
 # Use a client someone prepared for you
 
-Use these steps with the 1.9.0 CLI. For 1.8.0, use its
-[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.8.0.txt).
+Use these steps with the 1.10.0 CLI. For 1.9.0, use its
+[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.9.0.txt).
 Maverick is experimental.
 
 Have a local Mac app build? Use the [window and menu](../apps/macos/README.md#first-use)
@@ -20,8 +20,9 @@ inside that directory in Terminal.
 The temporary server uses a new identity on this computer. The check
 requires a rejected login plus real TCP and UDP replies for every route it
 tries. A full build tries H2, H3 and automatic selection. An H2 build tries H2.
-The command closes its services on exit. No real account is needed.
-A pass confirms local operation only.
+Look for SOCKS5 TCP and UDP, HTTP CONNECT, H2 DNS and port release.
+The full CLI runs 19 checks. The command closes its services on exit.
+No real account is needed. A pass confirms local operation only.
 
 ## Choose one delivery method
 
@@ -72,6 +73,7 @@ For `127.0.0.1:1080` the host is `127.0.0.1` and the port is `1080`.
 Use the actual port shown at startup. If the app has no explicit proxy
 option, this workflow cannot route it. Leave system network settings alone.
 
+For examples, see [Firefox and curl](../apps/macos/README.md#two-application-examples).
 Try a destination you are authorized to use. Look for a reply in that app.
 A first reply confirms data on a flow. It does not cover every app or
 destination. Server access can later fail. For UDP, sending a packet does
@@ -81,14 +83,23 @@ Only connections sent to the proxy can use it. Where supported, ask the
 app to forward names through SOCKS5. Lookups already made on the device
 stay outside the proxy. The server sees destinations and any plaintext
 content. An intermediary terminating TLS can also read contents unless
-inner protection is configured. Use HTTPS. Stop with Control-C and restore
-the app's previous setting when finished.
+inner protection is configured. Use HTTPS. Restore the app's previous
+setting before stopping the client with Control-C.
 
 ## Keep the previous setup
 
 Before an upgrade, keep the old program, private client, trust files
 and matching credentials together. Check the replacement in its own
-directory. For an independent local copy, run this beside the new YAML.
+directory. To [compare private revisions](../CONFIG.md#check-local-paths-and-compare-revisions)
+from the new directory, replace the old path in this example. Keep the
+output private. It includes endpoint and certificate names.
+
+```sh
+"$cli" doctor -c client.yaml --json --private-preview --compare-with ../previous/client.yaml
+```
+
+Check new addresses, trust files, pins and credential changes with the
+operator. For an independent local copy, run this beside the new YAML.
 
 ```sh
 "$cli" doctor -c client.yaml --stage next &&
@@ -105,7 +116,8 @@ Run `(cd next && "$cli" client -c client.yaml)` and verify a reply.
 If it fails, stop the replacement, return to the previous directory and
 start the old program with its matching client. The server must still
 accept the old credential and trust chain. Ask the operator about
-overlap before a planned rotation. Never bypass a certificate warning.
+overlap before a planned rotation. Never restore a revoked credential
+or bypass a certificate warning.
 
 Operators can use [deployment and handoff](DEPLOYMENT.md).
 Applications embedding Rust can use the [SDK guide](INTEGRATION.md).

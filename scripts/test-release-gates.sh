@@ -149,7 +149,7 @@ pack_payload() {
 # Keep fixture expectations independent of the production classifier.
 fixture_has_full_profile() {
   case "$1" in
-    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[012] | 1.7.0 | 1.8.0 | 1.9.0) return 0 ;;
+    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[012] | 1.7.0 | 1.8.0 | 1.9.0 | 1.10.0) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -275,9 +275,9 @@ make_payload() {
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.2.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.3.3 ]]; then
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.3.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[012] || "$version" == 1.7.0 || "$version" == 1.8.0 ]]; then
+  elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[012] || "$version" == 1.7.0 || "$version" == 1.8.0 || "$version" == 1.9.0 ]]; then
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.$version.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.9.0 ]]; then
+  elif [[ "$version" == 1.10.0 ]]; then
     cp "$repo_root/docs/STABLE_START_HERE.txt" "$root/START_HERE.txt"
   elif [[ "$version" == 1.4.0-beta.1 ]]; then
     cp "$repo_root/docs/releases/v1.4.0-beta.1-START_HERE.txt" "$root/START_HERE.txt"
@@ -1086,6 +1086,10 @@ publication_case 1.9.0 '' denied
 publication_case 1.9.0 2222222222222222222222222222222222222222 denied
 publication_case 1.9.0 "$TEST_REVISION" stable
 publication_case 1.9.1 "$TEST_REVISION" denied
+publication_case 1.10.0 '' denied
+publication_case 1.10.0 2222222222222222222222222222222222222222 denied
+publication_case 1.10.0 "$TEST_REVISION" stable
+publication_case 1.10.1 "$TEST_REVISION" denied
 publication_case 1.4.1 "$TEST_REVISION" denied
 publication_case 1.2.9 "$TEST_REVISION" denied
 publication_case 1.2.0+build "$TEST_REVISION" denied
@@ -1300,7 +1304,7 @@ check_supported_release() {
 fixture_start=$SECONDS
 for supported_version in \
   "$TEST_BETA_ONE_VERSION" "$TEST_BETA_MULTIDIGIT_VERSION" \
-  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0"; do
+  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0" "1.10.0"; do
   check_supported_release "$supported_version" &
   fixture_pids+=("$!")
   fixture_labels+=("$supported_version")
@@ -1312,7 +1316,7 @@ printf 'Supported artifact checks completed in %ss\n' "$((SECONDS - fixture_star
 # Negative smoke cases are independent by mode and version.
 check_negative_smoke_profiles() {
   local full_candidate_mode=$1 full_candidate_version full_candidate_label full_candidate_binary
-  for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0; do
+  for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0; do
     full_candidate_label="full-candidate-$full_candidate_version-$full_candidate_mode"
     full_candidate_binary="$test_root/$full_candidate_label"
     compile_fixture_binary "$full_candidate_binary" "$full_candidate_mode" "" "$full_candidate_version"
@@ -1882,7 +1886,7 @@ expect_tag_pass annotated-rc-main "$tag_repo" "v$TEST_RC_VERSION" \
   "$second_commit" "$TEST_RC_VERSION" main
 
 for release_version in \
-  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0"; do
+  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0" "1.10.0"; do
   git -C "$tag_repo" tag -a "v$release_version" \
     -m "annotated multi-digit fixture" "$second_commit"
   expect_tag_pass "annotated-$release_version" "$tag_repo" \

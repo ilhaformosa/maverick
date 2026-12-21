@@ -15,6 +15,14 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## 1.10.0 qualification
+
+This checkout prepares [Maverick 1.10.0](docs/releases/v1.10.0.md).
+For published downloads use [GitHub Releases](https://github.com/ilhaformosa/maverick/releases)
+and choose the matching guide. The package checks retain all 21
+previous releases and 630 cases per platform. The Mac application
+has a separate local delivery.
+
 ## Independent SDK checks
 
 The [detached source check](docs/INTEGRATION.md#verify-from-a-separate-application)
@@ -31,7 +39,7 @@ short-request progress, host observations and post-load replies. The
 older concentrated delays and missing datagrams remain unexplained.
 There is no change to UDP delivery semantics or automatic selection.
 
-## Operator changes in development
+## Server and operator
 
 [Offline operator commands](docs/OPERATOR.md) prepare a pinned direct
 handoff, check the server and optional client, and write separate
@@ -39,7 +47,7 @@ overlap and retirement copies. The server can save aggregate counters
 on shutdown. [Local checks](docs/LOCAL_VALIDATION.md#operator-checks-in-development)
 used generated data. No server was deployed.
 
-## Desktop changes in development
+## Desktop client
 
 [Maverick Menu 1.1.0](apps/macos/README.md) adds application setup,
 per-route local practice, separate read and reply times, a shared daily
@@ -50,9 +58,9 @@ cover interrupted saves and practice with generated data. Installed
 credentials remain in private plaintext files. This is a local build
 without a public desktop release.
 
-## Client checks in development
+## Local and profile checks
 
-The [development CLI](CONFIG.md#check-local-paths-and-compare-revisions)
+The [1.10.0 CLI](CONFIG.md#check-local-paths-and-compare-revisions)
 checks real local proxy entrances, reports local refusals and compares a
 new profile with an earlier private copy. New ports apply to a separate
 revision. A portable link can list required CA files before pairing.
@@ -67,7 +75,7 @@ The [1.9.0 changes](docs/releases/v1.9.0.md) pair the CLI and SDK
 without changing the wire format, runtime configuration version or
 automatic selection policy. See the [task checks and their limits](docs/LOCAL_VALIDATION.md#first-use-recovery-and-independent-clients-in-190).
 [Maverick 1.9.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.9.0)
-is Stable and Latest. The [qualified run](https://github.com/ilhaformosa/maverick/actions/runs/50733242620)
+is the previous Stable baseline. The [qualified run](https://github.com/ilhaformosa/maverick/actions/runs/50733242620)
 for `ddaa7fa` passed 600 compatibility, upgrade and recovery cases
 per platform against 20 published releases. The [tag workflow](https://github.com/ilhaformosa/maverick/actions/runs/50737169578)
 rechecked publication and dependencies. All six files matched the reviewed

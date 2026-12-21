@@ -1,6 +1,6 @@
 # Prepare a server and hand off access
 
-Use this procedure with the development CLI. The published 1.9.0 tools
+Use this procedure with the 1.10.0 CLI. The published 1.9.0 tools
 support the [manual workflow](DEPLOYMENT.md#prepare-private-configuration).
 Work in a private directory as the future service account. Keep the
 working server, matching client, TLS identity and public roots together
@@ -89,9 +89,10 @@ retiring an older installation. See [deployment and recovery](DEPLOYMENT.md).
 
 ## 3. Prepare a routine credential rotation
 
-The following example uses illustrative UTC instants. Choose your own
-whole-second window with a future end. Use this for planned replacement
-of an active credential. If it may be exposed, do not grant it an overlap.
+For routine replacement of an active credential, replace all example
+UTC times below. Choose a whole-second window with a future end **inside
+the certificate validity period**. Use the same start and end for the
+checks. If a credential may be exposed, do not grant it an overlap.
 
 ```sh
 maverick rotate-credential --server initial/server.yaml \

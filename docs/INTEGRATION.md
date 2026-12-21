@@ -331,6 +331,37 @@ The local HTTP adapter returns 504 for setup timeouts and 503 for reported
 capacity failures. Other remote open failures return 502. SOCKS reports a
 general proxy failure when no actual destination refusal is known.
 
+### Observations in development builds after 1.8.0
+
+Use `ConnectionSnapshot::activity` for the latest event of each kind.
+Each optional `ObservationTime` carries a monotonic instant and a sequence
+number scoped to the pool. Read `tcp_requested`, `tcp_admitted`,
+`tcp_failed`, `tcp_idle_timeout` and `tcp_first_reply` separately.
+The first write of target bytes counts once per TCP relay. Inspect
+`active_tcp_relays` while forwarding. Dropping a relay releases its
+count, including on cancellation. UDP records admission, failed opens
+and a first reply per session, including empty replies. A reply can be
+from a different flow than the latest open. SDK packets never advance
+the SOCKS-specific counters.
+
+Both the connector and the listener now include H3 packet observations.
+`h3_finished_traffic` indicates that a finished driver has contributed
+incoming packet statistics. When false, zero datagram totals cannot
+demonstrate an absence of drops. Drivers still running are absent from
+the final QUIC totals. Local handoff drop counters are sampled live.
+Closing the connector retires idle entries asynchronously. It does not
+wait for live sessions or guarantee all final statistics are available
+in the next sample. Reading again does not add a second copy.
+
+For local listeners use `MaverickClient::local_addr`, `http_connect_addr`
+and `dns_addr`. While listening, `GuiClientRuntime::diagnostics` uses all
+three bound addresses, including OS-assigned ports. Before startup and
+after stopping, diagnostics describe configuration. Use
+`GuiClientRuntime::last_start_failure` for a typed local error. The
+existing broad GUI category still groups bind failures under network.
+A local listener result cannot establish remote health. A diagnostics
+snapshot with a profile name and local addresses is private.
+
 ## Implement the wire protocol independently
 
 Use TLS/HTTP implementations with certificate-chain, hostname, leaf pin and

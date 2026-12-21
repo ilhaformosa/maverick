@@ -188,6 +188,11 @@ async fn tcp_matrix(protected: bool, carrier: u8) -> Result<()> {
                 })
         );
         ensure!(observed.tcp_h2 + observed.tcp_h3 == 2 && observed.tcp_with_reply == 2);
+        ensure!(observed.active_tcp_relays == 0);
+        let events = observed.activity;
+        ensure!(events.tcp_requested.unwrap().sequence < events.tcp_admitted.unwrap().sequence);
+        ensure!(events.tcp_admitted.unwrap().sequence < events.tcp_first_reply.unwrap().sequence);
+        ensure!(events.tcp_failed.is_none());
         if carrier == 0 {
             ensure!(
                 connector.h2_pool_snapshot().connections_created == 1,
@@ -380,6 +385,8 @@ async fn idle_flow_is_distinct_from_open_failure_and_eof() -> Result<()> {
     let snapshot = proxy.connection_snapshot();
     ensure!(snapshot.tcp_h2 == 1 && snapshot.tcp_with_reply == 0);
     ensure!(snapshot.tcp_idle_timeouts == 1 && snapshot.tcp_open_failures == 0);
+    ensure!(snapshot.activity.tcp_first_reply.is_none());
+    ensure!(snapshot.activity.tcp_idle_timeout.is_some() && snapshot.active_tcp_relays == 0);
     ensure!(snapshot.last_tcp_failure.is_none());
     proxy.close();
     fixture.server.shutdown().await
@@ -430,6 +437,8 @@ async fn udp_session_matrix(protected: bool, carrier: u8, policy: UdpPolicy) -> 
         let mut session = connector.open_udp(address.clone(), port).await?;
         let snapshot = connector.connection_snapshot();
         ensure!(snapshot.last_udp_carrier == Some(session.carrier()));
+        ensure!(snapshot.activity.udp_first_reply.is_none());
+        let admission = snapshot.activity.udp_admitted.unwrap();
         ensure!(snapshot.udp_h2_reliable + snapshot.udp_h3_native == 1);
         ensure!(
             session.carrier()
@@ -459,7 +468,14 @@ async fn udp_session_matrix(protected: bool, carrier: u8, policy: UdpPolicy) -> 
         target.send_to(b"first", source).await?;
         target.send_to(b"second", source).await?;
         ensure!(session.recv().await?.as_ref() == b"first");
+        let first_reply = connector
+            .connection_snapshot()
+            .activity
+            .udp_first_reply
+            .unwrap();
+        ensure!(first_reply.sequence > admission.sequence);
         ensure!(session.recv().await?.as_ref() == b"second");
+        ensure!(connector.connection_snapshot().activity.udp_first_reply == Some(first_reply));
         // Target silence neither causes replay nor destroys the admitted path.
         ensure!(
             timeout(Duration::from_millis(80), target.recv_from(&mut buffer))
@@ -614,4 +630,47 @@ async fn native_udp_slow_reader_keeps_replies_on_its_own_stream() -> Result<()> 
     })
     .await;
     result.with_context(|| format!("received {delivered} of 320 deferred replies"))?
+}
+
+#[cfg(feature = "experimental-h3")]
+#[tokio::test]
+async fn observed_datagrams_survive_pool_shutdown_once() -> Result<()> {
+    timeout(Duration::from_secs(12), async {
+        let mut fixture = Fixture::start(false, 1).await?;
+        fixture.client.advanced.udp_policy = Some(UdpPolicy::NativeRequired);
+        let connector = ProxyConnector::new(fixture.client)?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let mut session = connector
+            .open_udp(
+                TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+                target.local_addr()?.port(),
+            )
+            .await?;
+        ensure!(session.send(Bytes::from_static(b"ping"))?);
+        let mut buf = [0; 16];
+        let (n, peer) = target.recv_from(&mut buf).await?;
+        ensure!(&buf[..n] == b"ping");
+        target.send_to(b"pong", peer).await?;
+        ensure!(session.recv().await?.as_ref() == b"pong");
+        session.close().await?;
+        connector.close();
+        // The last requester releases its driver asynchronously.
+        let final_stats = timeout(Duration::from_secs(5), async {
+            loop {
+                let s = connector.connection_snapshot();
+                if s.h3_finished_traffic {
+                    break s;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("completed H3 driver statistics missing")?;
+        ensure!(final_stats.h3_datagrams_sent == 1 && final_stats.h3_datagrams_received == 1);
+        ensure!(final_stats.socks_udp == SocksUdpSnapshot::default());
+        assert_eq!(final_stats, connector.connection_snapshot());
+        fixture.server.shutdown().await
+    })
+    .await
+    .context("SDK datagram observation timed out")?
 }

@@ -182,23 +182,7 @@ pub struct ClientHandle {
 impl ClientHandle {
     /// Cumulative observations since this client started, without private endpoints.
     pub fn connection_snapshot(&self) -> diagnostics::ConnectionSnapshot {
-        let snapshot = *self.tunnel_pool.stats.counters();
-        #[cfg(feature = "experimental-h3")]
-        let snapshot = {
-            use std::sync::atomic::Ordering::Relaxed;
-            let c = &self.tunnel_pool.h3.counters;
-            diagnostics::ConnectionSnapshot {
-                h3_datagrams_sent: c.datagrams_sent.load(Relaxed),
-                h3_datagrams_received: c.datagrams_received.load(Relaxed),
-                h3_datagrams_lost: c.datagrams_lost.load(Relaxed),
-                h3_datagrams_evicted: c.datagrams_evicted.load(Relaxed),
-                h3_datagrams_unread: c.datagrams_unread.load(Relaxed),
-                h3_inbound_datagram_drops: c.inbound_datagram_drops.load(Relaxed),
-                h3_outbound_datagram_drops: c.outbound_datagram_drops.load(Relaxed),
-                ..snapshot
-            }
-        };
-        snapshot
+        self.tunnel_pool.connection_snapshot()
     }
 
     pub fn h2_connection_pool_snapshot(&self) -> H2ConnectionPoolSnapshot {
@@ -296,15 +280,16 @@ impl ClientHandle {
 /// Check the listener runtime's compiled capabilities after validating the
 /// policy. This does not open files, sockets or packet devices.
 pub fn check_runtime_support(config: &ClientConfig) -> Result<()> {
-    anyhow::ensure!(
-        cfg!(feature = "experimental-h3")
-            || (!config.advanced.quiche_h3 && !config.advanced.auto_h3),
-        "advanced.quiche_h3 requires the experimental-h3 build feature"
-    );
-    anyhow::ensure!(
-        cfg!(feature = "tun-runtime") || !config.advanced.experimental_tun,
-        "advanced.experimental_tun requires the tun-runtime build feature"
-    );
+    if !(cfg!(feature = "experimental-h3")
+        || (!config.advanced.quiche_h3 && !config.advanced.auto_h3))
+    {
+        return Err(anyhow::Error::new(diagnostics::StartFailure::Unsupported)
+            .context("advanced.quiche_h3 requires the experimental-h3 build feature"));
+    }
+    if !(cfg!(feature = "tun-runtime") || !config.advanced.experimental_tun) {
+        return Err(anyhow::Error::new(diagnostics::StartFailure::Unsupported)
+            .context("advanced.experimental_tun requires the tun-runtime build feature"));
+    }
     Ok(())
 }
 
@@ -452,10 +437,9 @@ pub async fn run_client(config: ClientConfig) -> Result<()> {
     run_client_with_snapshot(config).await.map(|_| ())
 }
 
-/// Standalone process entry point. Embedded callers own their signal policy.
-pub async fn run_client_with_snapshot(
-    config: ClientConfig,
-) -> Result<diagnostics::ConnectionSnapshot> {
+/// Register stop signals for the standalone CLI. Embedded clients supply
+/// their own lifecycle and should call start_client directly.
+pub fn process_stop_signal() -> Result<impl std::future::Future<Output = ()>> {
     #[cfg(unix)]
     let stopping = {
         use tokio::signal::unix::{signal, SignalKind};
@@ -469,6 +453,14 @@ pub async fn run_client_with_snapshot(
     let stopping = async {
         let _ = tokio::signal::ctrl_c().await;
     };
+    Ok(stopping)
+}
+
+/// Standalone process entry point. Embedded callers own their signal policy.
+pub async fn run_client_with_snapshot(
+    config: ClientConfig,
+) -> Result<diagnostics::ConnectionSnapshot> {
+    let stopping = process_stop_signal()?;
     let handle = start_client(config).await?;
     info!(listen = %handle.local_addr, "Maverick SOCKS5 client listening");
     if let Some(dns_addr) = handle.dns_addr {

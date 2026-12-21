@@ -2,6 +2,7 @@
 
 mod check_config;
 mod client_report;
+mod client_stdio;
 mod gen_config;
 mod local;
 mod profile;
@@ -60,6 +61,10 @@ enum Commands {
         /// Write a new private JSON summary on clean shutdown. Never replaces a file.
         #[arg(long, value_name = "NEW_FILE")]
         report: Option<PathBuf>,
+        /// Run for a local controller. Print status JSON at startup and on each newline.
+        /// Close standard input to stop. Local addresses in the envelope are private.
+        #[arg(long, conflicts_with_all=["allow_loose_permissions","diagnose_udp","diagnose_tls","diagnose_tcp","report"])]
+        control_stdio: bool,
     },
     /// Start the configured TLS proxy server.
     Server {
@@ -234,6 +239,22 @@ fn network_runtime(
     builder.enable_all().build().context("start async runtime")
 }
 
+fn client_runtime(cfg: &ClientConfig) -> Result<tokio::runtime::Runtime> {
+    let workers = if cfg.advanced.end_to_end.is_some() {
+        2
+    } else {
+        1
+    };
+    let service = if cfg.advanced.quiche_h3 {
+        NetworkService::DedicatedH3
+    } else if cfg.advanced.auto_h3 || cfg.advanced.tls_terminating_fronting_enabled() {
+        NetworkService::Other
+    } else {
+        NetworkService::DirectH2
+    };
+    network_runtime(Some(workers), service)
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -244,7 +265,11 @@ fn main() -> Result<()> {
             diagnose_tls,
             diagnose_tcp,
             report,
+            control_stdio,
         } => {
+            if control_stdio {
+                return client_stdio::run(&config);
+            }
             let cfg = read_client_config_for_start(&config, allow_loose_permissions)?;
             check_config::require_cli_support(&cfg)?;
             init_tracing(&cfg.log.level, diagnose_udp, diagnose_tls, diagnose_tcp);
@@ -252,20 +277,8 @@ fn main() -> Result<()> {
                 .as_ref()
                 .map(|path| client_report::template(path, &cfg))
                 .transpose()?;
-            let workers = if cfg.advanced.end_to_end.is_some() {
-                2
-            } else {
-                1
-            };
-            let service = if cfg.advanced.quiche_h3 {
-                NetworkService::DedicatedH3
-            } else if cfg.advanced.auto_h3 || cfg.advanced.tls_terminating_fronting_enabled() {
-                NetworkService::Other
-            } else {
-                NetworkService::DirectH2
-            };
-            let snapshot = network_runtime(Some(workers), service)?
-                .block_on(maverick_client::run_client_with_snapshot(cfg))?;
+            let snapshot =
+                client_runtime(&cfg)?.block_on(maverick_client::run_client_with_snapshot(cfg))?;
             if let (Some(path), Some(template)) = (report, summary) {
                 client_report::write(&path, template, snapshot)?;
             }

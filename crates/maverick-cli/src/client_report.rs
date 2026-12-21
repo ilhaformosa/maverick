@@ -1,7 +1,7 @@
 //! Only allowlisted values enter the optional JSON file. Do not serialize
 //! ClientConfig, log lines, private paths or errors into this report.
 use anyhow::{bail, Result};
-use maverick_client::diagnostics::{ConnectionSnapshot, OpenFailure};
+use maverick_client::diagnostics::{ConnectionSnapshot, ObservationTime, OpenFailure};
 use maverick_client::transport::{TransportKind, UdpRoute};
 use maverick_client::udp_session::UdpCarrier;
 use maverick_core::{ClientConfig, Mode};
@@ -44,6 +44,10 @@ pub(super) fn template(path: &Path, config: &ClientConfig) -> Result<Value> {
         Err(_) => bail!("cannot inspect diagnostic report destination"),
     }
     super::check_output_parent(path)?;
+    settings(config)
+}
+
+pub(super) fn settings(config: &ClientConfig) -> Result<Value> {
     let (route, _) = super::check_config::client_policy(config)?;
     Ok(json!({
         "schema": 1,
@@ -52,6 +56,12 @@ pub(super) fn template(path: &Path, config: &ClientConfig) -> Result<Value> {
         "compiled_h3":cfg!(feature="experimental-h3"),
         "configured": {
             "tcp_route":route,
+            "tcp_preference": if config.advanced.auto_h3 { "auto" } else {
+                maverick_client::transport::default_transport_kind(config).as_str()
+            },
+            "intermediary":if config.advanced.end_to_end.is_some() { "protected" }
+                else if config.advanced.tls_terminating_fronting_enabled() { "terminating" }
+                else { "none" },
             "udp_allowed":UdpRoute::configured(config).allowed(),
             "tls_key_exchange":config.advanced.tls_key_exchange.as_str(),
             "local_dns_relay":dns_listener(config),
@@ -62,8 +72,31 @@ pub(super) fn template(path: &Path, config: &ClientConfig) -> Result<Value> {
     }))
 }
 
-pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -> Result<()> {
+pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
+    let now = std::time::Instant::now();
+    let event = |time: Option<ObservationTime>| {
+        time.map(|t| {
+            json!({
+                "sequence":t.sequence, "age_ms":now.saturating_duration_since(t.at).as_millis()
+            })
+        })
+    };
+    let activity = stats.activity;
+    report["activity"] = json!({
+        "tcp_requested":event(activity.tcp_requested),
+        "tcp_admitted":event(activity.tcp_admitted),
+        "tcp_failed":event(activity.tcp_failed),
+        "tcp_first_reply":event(activity.tcp_first_reply),
+        "tcp_idle_timeout":event(activity.tcp_idle_timeout),
+        "udp_admitted":event(activity.udp_admitted),
+        "udp_failed":event(activity.udp_failed),
+        "udp_first_reply":event(activity.udp_first_reply),
+        "h3_unavailable":event(activity.h3_unavailable),
+        "h3_cooldown_skip":event(activity.h3_cooldown_skip),
+        "h3_udp_unsupported":event(activity.h3_udp_unsupported),
+    });
     report["tcp"] = json!({
+        "active_relays":stats.active_tcp_relays,
         "h2_admitted":stats.tcp_h2, "h3_admitted":stats.tcp_h3,
         "websocket_admitted":stats.tcp_websocket,
         "flows_with_reply":stats.tcp_with_reply,
@@ -92,6 +125,7 @@ pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -
     #[cfg(feature = "experimental-h3")]
     {
         report["h3_datagrams"] = json!({
+            "finished_traffic":stats.h3_finished_traffic,
             "datagrams_sent":stats.h3_datagrams_sent,
             "datagrams_received":stats.h3_datagrams_received,
             "datagrams_lost":stats.h3_datagrams_lost,
@@ -112,5 +146,9 @@ pub(super) fn write(path: &Path, mut report: Value, stats: ConnectionSnapshot) -
         "h3_cooldown_skips":stats.h3_cooldown_skips,
         "h3_udp_unsupported":stats.h3_udp_unsupported,
     });
-    super::write_private_file(path, serde_json::to_vec_pretty(&report)?)
+    report
+}
+
+pub(super) fn write(path: &Path, settings: Value, stats: ConnectionSnapshot) -> Result<()> {
+    super::write_private_file(path, serde_json::to_vec_pretty(&summary(settings, stats))?)
 }

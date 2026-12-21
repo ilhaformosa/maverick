@@ -53,6 +53,7 @@ impl UdpObservation {
             stats.socks_udp.target_replies += 1;
             if !self.saw_reply {
                 stats.socks_udp.last_first_reply = Some(self.started.elapsed());
+                stats.activity.udp_first_reply = Some(stats.activity.stamp());
             }
         }
         if !self.saw_reply {

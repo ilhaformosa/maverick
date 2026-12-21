@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::diagnostics::{Observations, OpenFailure};
+use crate::diagnostics::{ConnectionSnapshot, Observations, OpenFailure};
 use anyhow::{bail, Context, Result};
 use maverick_core::ClientConfig;
 use tokio::sync::{watch, Mutex as AsyncMutex};
@@ -85,6 +85,27 @@ impl ClientTunnelPool {
         &self.config
     }
 
+    pub(crate) fn connection_snapshot(&self) -> ConnectionSnapshot {
+        let snapshot = *self.stats.counters();
+        #[cfg(feature = "experimental-h3")]
+        let snapshot = {
+            use std::sync::atomic::Ordering::{Acquire, Relaxed};
+            let c = &self.h3.counters;
+            ConnectionSnapshot {
+                h3_finished_traffic: c.received.load(Acquire) > 0,
+                h3_datagrams_sent: c.datagrams_sent.load(Relaxed),
+                h3_datagrams_received: c.datagrams_received.load(Relaxed),
+                h3_datagrams_lost: c.datagrams_lost.load(Relaxed),
+                h3_datagrams_evicted: c.datagrams_evicted.load(Relaxed),
+                h3_datagrams_unread: c.datagrams_unread.load(Relaxed),
+                h3_inbound_datagram_drops: c.inbound_datagram_drops.load(Relaxed),
+                h3_outbound_datagram_drops: c.outbound_datagram_drops.load(Relaxed),
+                ..snapshot
+            }
+        };
+        snapshot
+    }
+
     pub(crate) fn setup_deadline(&self) -> Deadline {
         Deadline::now() + Duration::from_millis(self.config.advanced.connect_timeout_ms)
     }
@@ -141,13 +162,18 @@ impl ClientTunnelPool {
             .unwrap_or_else(|e| e.into_inner())
             .is_some_and(|until| until > Instant::now());
         if skip_h3 {
-            self.stats.counters().h3_cooldown_skips += 1;
+            let mut counts = self.stats.counters();
+            counts.h3_cooldown_skips += 1;
+            counts.activity.h3_cooldown_skip = Some(counts.activity.stamp());
             return Ok(None);
         }
         let connected =
             crate::h3_transport::auto_connect(&self.config, Some(&self.h3.counters)).await?;
         if connected.is_none() {
-            self.stats.counters().h3_unavailable += 1;
+            let mut counts = self.stats.counters();
+            counts.h3_unavailable += 1;
+            counts.activity.h3_unavailable = Some(counts.activity.stamp());
+            drop(counts);
             *self
                 .h3_unavailable_until
                 .lock()

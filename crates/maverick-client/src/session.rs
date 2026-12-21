@@ -124,6 +124,10 @@ pub(crate) async fn open_tcp_tunnel(
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
     let started = tokio::time::Instant::now();
     let deadline = tunnel_pool.setup_deadline();
+    {
+        let mut stats = tunnel_pool.stats.counters();
+        stats.activity.tcp_requested = Some(stats.activity.stamp());
+    }
     let result = async {
         let tunnel = tunnel_pool.open_until(deadline).await?;
         open_tcp_on_tunnel(tunnel, target, port, deadline).await
@@ -243,7 +247,10 @@ where
         .as_ref()
         .is_err_and(|error| error.is::<TcpIdleTimeout>())
     {
-        stats.counters().tcp_idle_timeouts += 1;
+        let mut counts = stats.counters();
+        counts.tcp_idle_timeouts += 1;
+        counts.activity.tcp_idle_timeout = Some(counts.activity.stamp());
+        drop(counts);
         tracing::debug!(target: "maverick::tcp_open", "TCP stage=relay_ended reason=idle_timeout");
     }
     result

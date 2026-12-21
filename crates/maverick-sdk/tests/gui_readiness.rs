@@ -2,7 +2,7 @@ use anyhow::{ensure, Context, Result};
 use maverick_core::config::{ClientDnsConfig, HttpConnectConfig};
 use maverick_sdk::{
     client_config_builder, GuiClientRuntime, GuiConnectionState, GuiErrorClass, GuiTransportStatus,
-    SecretString,
+    SecretString, StartFailure,
 };
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -140,6 +140,10 @@ async fn local_bind_failure_is_error_without_a_listening_handle() -> Result<()> 
         assert_eq!(snapshot.connection_state, GuiConnectionState::Error);
         assert_eq!(snapshot.transport_status, GuiTransportStatus::Unverified);
         assert_eq!(snapshot.last_error_class, Some(GuiErrorClass::Network));
+        assert_eq!(
+            runtime.last_start_failure(),
+            Some(StartFailure::AddressInUse)
+        );
         assert!(!runtime.is_listening());
         assert!(runtime.local_addr().is_none());
         runtime.disconnect().await?;
@@ -204,6 +208,7 @@ async fn optional_listener_failure_allows_immediate_sdk_retry() -> Result<()> {
         assert_eq!(started.connection_state, GuiConnectionState::Listening);
         assert_eq!(started.transport_status, GuiTransportStatus::Unverified);
         assert_eq!(started.last_error_class, None);
+        assert_eq!(runtime.last_start_failure(), None);
 
         runtime.disconnect().await?;
         assert!(!runtime.is_listening());
@@ -214,4 +219,65 @@ async fn optional_listener_failure_allows_immediate_sdk_retry() -> Result<()> {
     })
     .await
     .context("SDK retry test timed out")?
+}
+
+#[tokio::test]
+async fn observed_listeners_follow_the_running_client() -> Result<()> {
+    let any = "127.0.0.1:0".parse()?;
+    let unused = TcpListener::bind(any).await?;
+    let mut config = client_config_builder()
+        .local_socks5(any)
+        .server_address(unused.local_addr()?.to_string())
+        .server_name("localhost")
+        .credential("listener-test", SecretString::generate())
+        .build()?;
+    config.local.dns = Some(ClientDnsConfig {
+        enabled: true,
+        listen: Some(any),
+    });
+    config.local.http_connect = Some(HttpConnectConfig {
+        enabled: true,
+        listen: Some(any),
+    });
+    let mut runtime = GuiClientRuntime::new("listener-test", config)?;
+    runtime.connect().await?;
+    let observed = runtime.diagnostics();
+    let http = observed
+        .http_connect_listener
+        .context("HTTP listener missing")?;
+    let dns = observed.dns_listener.context("DNS listener missing")?;
+    ensure!(
+        http.port() != 0 && dns.port() != 0,
+        "configured zero reported after bind"
+    );
+    ensure!(std::net::TcpListener::bind(http).is_err());
+    ensure!(std::net::UdpSocket::bind(dns).is_err());
+    runtime.disconnect().await?;
+    let _http = std::net::TcpListener::bind(http)?;
+    let _dns = std::net::UdpSocket::bind(dns)?;
+    Ok(())
+}
+
+#[cfg(not(feature = "tun-runtime"))]
+#[tokio::test]
+async fn observed_unsupported_start_reports_configuration_error() -> Result<()> {
+    let peer = TcpListener::bind("127.0.0.1:0").await?;
+    let mut config = client_config_builder()
+        .local_socks5("127.0.0.1:0".parse()?)
+        .server_address(peer.local_addr()?.to_string())
+        .server_name("localhost")
+        .credential("listener-test", SecretString::generate())
+        .build()?;
+    config.advanced.experimental_tun = true;
+    let mut runtime = GuiClientRuntime::new("unsupported", config)?;
+    ensure!(runtime.connect().await.is_err());
+    assert_eq!(
+        runtime.diagnostics().last_error_class,
+        Some(GuiErrorClass::Config)
+    );
+    assert_eq!(
+        runtime.last_start_failure(),
+        Some(StartFailure::Unsupported)
+    );
+    Ok(())
 }

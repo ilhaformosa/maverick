@@ -12,6 +12,8 @@ on:
       - ".cargo/**"
       - ".github/workflows/supply-chain.yml"
       - ".github/workflows/pilot-release.yml"
+      - "scripts/install-linux-tools.sh"
+      - "scripts/test-install-linux-tools.sh"
       - "Cargo.lock"
       - "examples/connector-client/Cargo.lock"
       - "examples/connector-client/Cargo.toml"
@@ -67,11 +69,7 @@ jobs:
         id: security-tools-cache
         uses: ./.github/actions/restore-security-tools
       - name: Install ripgrep if missing
-        run: |
-          if ! command -v rg >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y ripgrep
-          fi
+        run: ./scripts/install-linux-tools.sh --audit
       - name: Test pinned tool installation decisions
         run: ./scripts/test-install-security-tools.sh
       - name: Install missing or mismatched security tools

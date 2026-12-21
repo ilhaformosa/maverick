@@ -51,7 +51,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0
-      - run: sudo apt-get update && sudo apt-get install -y binutils clang cmake file ripgrep shellcheck
+      - run: ./scripts/install-linux-tools.sh --release-verify
       - name: Restore pinned security tools
         id: security-tools-cache
         uses: ./.github/actions/restore-security-tools
@@ -194,7 +194,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0
-      - run: sudo apt-get update && sudo apt-get install -y binutils file
+      - run: ./scripts/install-linux-tools.sh --release-publish
       - name: Fetch both release-target dependency closures
         run: |
           cargo fetch --locked --target x86_64-unknown-linux-gnu

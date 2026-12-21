@@ -40,11 +40,24 @@ the matrix only after public downloads match the reviewed release files.
 A GitHub release statement covers the annotated tag and files. It does
 not attest to the build process.
 
+### Hosted Linux tools
+
+A hosted job can fail during package setup when an unrelated vendor
+repository rejects an index request. For product checks, dependency
+audits and release jobs, [the installer](../scripts/install-linux-tools.sh)
+uses the [Ubuntu source file](https://manpages.debian.org/trixie/apt/sources.list.5.en.html)
+from the [runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/scripts/build/configure-apt.sh).
+The [APT options](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)
+apply only to index refresh and installation. A missing source file, a
+failed Ubuntu refresh or a failed install stops the job. Keep signature
+checks enabled. Test-server preparation has its own procedure.
+
 ### Publication procedure
 
 Follow the [stable release policy](V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy).
 Only a green first-attempt main run for the precise reviewed commit qualifies.
-Verify both CodeQL analyses and the open alert inventory before tagging.
+Verify the Rust, Swift and Actions analyses and the open alert inventory
+before tagging.
 Confirm the stable approval variable is free, set `MAVERICK_STABLE_APPROVED_SHA`
 to that commit, verify the annotated tag locally and push just that tag.
 The tag workflow repeats the main scanning check, refreshes advisories,
@@ -278,10 +291,11 @@ job independently verifies the six files, tag and exact-commit approval.
 The existing release gate suite tests valid/invalid versions, annotation/main
 checks, artifact tampering and H3/UDP omissions. It also executes the workflow's
 actual publication-argument block using a local `gh` stand-in. Missing/wrong
-Stable approval must never reach that stand-in; approved Stable, Beta and RC
-must pass exactly the expected arguments and six files. Existing workflow hash
-and mutation checks remain. Synthetic annotated markers exist only in isolated
-test repositories, not in the Maverick repository or on GitHub.
+Stable approval must never reach that stand-in. Approved Stable, Beta
+and RC runs must pass exactly the expected arguments and six files.
+The workflow, Linux tool installer and final publication step have separate
+digest checks. Mutation tests check for altered inputs. Synthetic tags
+exist only in isolated test repositories.
 
 The release workflow lists push runs of `ci.yml` on `main` for the tagged
 commit. It reads completion and success directly from each run. A partial

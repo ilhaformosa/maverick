@@ -74,6 +74,9 @@ CARGO_BIN="$cargo_bin" ./scripts/user-smoke.sh
 echo "==> isolated test-server preparation checks"
 ./scripts/test-prepare-test-server.sh
 
+echo "==> hosted Linux tool installation checks"
+./scripts/test-install-linux-tools.sh
+
 echo "==> security-tool installer checks"
 ./scripts/test-install-security-tools.sh
 

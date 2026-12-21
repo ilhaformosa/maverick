@@ -100,7 +100,9 @@ squash commit respectively.
 ./scripts/check-code-scanning.sh "$main_sha"
 ```
 
-Inspect both the Rust and Actions analysis for the specified commit and
+Check the current remote reference and the newest Rust, Swift and Actions
+analysis for that exact commit. An older commit's results can arrive later.
+A new failure for the requested commit still blocks qualification. Review
 the [open alert inventory](https://docs.github.com/en/rest/code-scanning/code-scanning#list-code-scanning-alerts-for-a-repository)
 for its ref. Review every open ID. CI performs this check for same-repository
 code changes and for stable publication. For forks, use the trusted script

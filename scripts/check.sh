@@ -28,7 +28,7 @@ case "${1:-all}" in
   load) exec bash ./scripts/check-local-load.sh ;;
   product) exec ./scripts/local-harness.sh ;;
   rustls) exec ./scripts/check-rustls.sh ;;
-  h3) exec ./scripts/check-h3.sh ;;
+  h3) shift; exec ./scripts/check-h3.sh "$@" ;;
   quiche-candidate) exec ./scripts/check-quiche-candidate.sh ;;
   all)
     checks=(product rustls h3 quiche-candidate)

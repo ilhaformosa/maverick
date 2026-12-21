@@ -32,7 +32,10 @@ for release in 1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0; do
   revision="$(awk '$1 == "commit" {print $2}' "$manifest")"
   mac_sha="$(awk -v version="$release" '$2 == "maverick-" version "-pilot-aarch64-apple-darwin.tar.gz" {print $1}' "$manifest")"
   linux_sha="$(awk -v version="$release" '$2 == "maverick-" version "-pilot-x86_64-unknown-linux-gnu.tar.gz" {print $1}' "$manifest")"
-  [[ "$revision" =~ ^[0-9a-f]{40}$ && "$mac_sha" =~ ^[0-9a-f]{64}$ && "$linux_sha" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$revision" =~ ^[0-9a-f]{40}$ && "$mac_sha" =~ ^[0-9a-f]{64}$ && "$linux_sha" =~ ^[0-9a-f]{64}$ ]] || {
+    echo "Invalid published identity for $release" >&2
+    exit 1
+  }
   baselines+=("$release $revision $mac_sha $linux_sha")
 done
 latest="${baselines[${#baselines[@]}-1]%% *}"
@@ -307,7 +310,10 @@ test_driver() {
 stage package-test-build
 matrix_driver="$(test_driver maverick-tests end_to_end)"
 h3_driver="$(test_driver maverick-cli h3_product --no-default-features --features experimental-h3)"
-[[ -x "$matrix_driver" && -x "$h3_driver" ]]
+[[ -x "$matrix_driver" && -x "$h3_driver" ]] || {
+  echo "Missing the compiled package test driver" >&2
+  exit 1
+}
 
 matched=false
 for record in "${baselines[@]}"; do

@@ -43,7 +43,10 @@ fi
 tmp="$(mktemp -d "$build/stage.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 if [[ -n "${MAVERICK_MAC_ARCHIVE:-}" ]]; then
-  [[ "${MAVERICK_MAC_ARCHIVE##*/}" == "maverick-$expected-pilot-aarch64-apple-darwin.tar.gz" ]]
+  [[ "${MAVERICK_MAC_ARCHIVE##*/}" == "maverick-$expected-pilot-aarch64-apple-darwin.tar.gz" ]] || {
+    echo "Expected the Apple Silicon archive for Maverick $expected" >&2
+    exit 1
+  }
   ./scripts/verify-download.sh "$MAVERICK_MAC_ARCHIVE"
   tar -xzf "$MAVERICK_MAC_ARCHIVE" -C "$tmp" maverick-pilot/maverick \
     maverick-pilot/SOURCE.txt maverick-pilot/START_HERE.txt
@@ -54,7 +57,10 @@ else
   cargo build --locked --profile "$profile" -p maverick-cli --no-default-features --features experimental-h3
   core="${CARGO_TARGET_DIR:-$root/target}/$config/maverick"
 fi
-[[ "$("$core" version | head -n 1)" == "maverick $expected" ]]
+[[ "$("$core" version | head -n 1)" == "maverick $expected" ]] || {
+  echo "The core version does not match the checkout" >&2
+  exit 1
+}
 "$core" client --help | grep -F -- '--ephemeral-ports' >/dev/null || {
   echo "The archive predates the reference client. Build from this checkout instead." >&2
   exit 1
@@ -100,10 +106,13 @@ codesign --force --sign - --timestamp=none "$tmp/Maverick.app"
 codesign --verify --strict --deep "$tmp/Maverick.app"
 cmp "$core" "$dest/Helpers/maverick"
 if [[ "$config" == debug && -d "$app" && ! -L "$app" ]]; then
-  [[ "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" == "$identifier" ]]
+  [[ "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" == "$identifier" ]] || {
+    echo "Refusing to replace a different application" >&2
+    exit 1
+  }
   mv "$app" "$tmp/previous.app"
 fi
-[[ ! -e "$app" && ! -L "$app" ]]
+[[ ! -e "$app" && ! -L "$app" ]] || { echo "Application path is occupied" >&2; exit 1; }
 mv "$tmp/Maverick.app" "$app"
 printf 'Local Maverick %s (%s) with core %s\n' "$version" "$config" "$expected"
 

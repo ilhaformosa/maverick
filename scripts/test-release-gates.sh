@@ -935,7 +935,7 @@ if [[ "$1" == api ]]; then
   esac
   exit 0
 fi
-[[ "$1 $2" == 'release create' ]]
+[[ "$1 $2" == 'release create' ]] || exit 1
 printf '%s\n' "$@" >"${MOCK_RELEASE_ARGS:?}"
 MOCK_GH
 # Redirect the release's real Git clone to a disposable, local database.
@@ -948,8 +948,8 @@ cat >"$mock_bin/cargo" <<'MOCK_CARGO'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$*" == "audit --help" ]] && exit 0
-[[ $# -eq 6 && "$1" == audit && "$2" == --db && "$4" == --no-fetch && "$5" == --file ]]
-[[ "$(git -C "$3" rev-parse HEAD)" == "$MOCK_AUDIT_REVISION" ]]
+[[ $# -eq 6 && "$1" == audit && "$2" == --db && "$4" == --no-fetch && "$5" == --file ]] || exit 1
+[[ "$(git -C "$3" rev-parse HEAD)" == "$MOCK_AUDIT_REVISION" ]] || exit 1
 echo "checked $6"
 case "${MOCK_AUDIT_FAILURE:-}" in
   "$6") exit 1 ;;

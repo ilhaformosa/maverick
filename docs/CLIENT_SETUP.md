@@ -10,7 +10,8 @@ for practice, import, startup and recovery. Below are the terminal steps.
 ## Try the program first
 
 After [checking your download](DEPLOYMENT.md#check-downloaded-files-before-extraction)
-and extracting it into a new directory, open that directory in Terminal.
+and extracting it into a new directory, open the `maverick-pilot` folder
+inside that directory in Terminal.
 
 ```sh
 ./maverick doctor

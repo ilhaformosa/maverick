@@ -7,37 +7,39 @@ makes no production-readiness, anonymity, censorship-resistance or
 browser-equivalence claim.
 
 Download the archive, SHA-256 checksum and software bill of materials (SBOM)
-for your platform from [Maverick 1.8.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.8.0).
-Use the matching [release notes](docs/releases/v1.8.0.md) and
-[unsigned download manifest](docs/releases/v1.8.0.manifest).
+for your platform from [Maverick 1.9.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.9.0).
+Use the matching [release notes](docs/releases/v1.9.0.md) and
+[unsigned download manifest](docs/releases/v1.9.0.manifest).
 
-H3 can reuse one encrypted connection for multiple TCP and UDP targets.
-Each request still authenticates and passes its own target and capacity checks.
-See [direct H2 performance and limits](docs/TRANSPORT_1_8.md),
-[package comparisons](docs/LOCAL_VALIDATION.md#published-180-packages)
-and [earlier local results](docs/LOCAL_RESULTS.md) for methods and limits.
 Use `aarch64-apple-darwin` for Apple Silicon macOS and `x86_64-unknown-linux-gnu`
 for Linux x86_64. Each archive includes the CLI and `START_HERE.txt`.
+Before extracting, use a separately trusted checkout to
+[check the three stable downloads](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
+
+After verification, extract into a fresh directory. Run `./maverick doctor`
+inside `maverick-pilot`. It exercises a temporary server on this machine
+and leaves system networking unchanged. [Use a prepared profile](docs/CLIENT_SETUP.md)
+or [build the local Mac reference app](apps/macos/README.md).
+The Mac app has its own local build, version and distribution limits.
+
 For the Rust SDK, use the release tag that matches your CLI archive.
 The [standalone Rust application](examples/connector-client/README.md)
 shows TCP and UDP with an independently resolved SDK dependency.
 
-Before extracting, use a separately trusted checkout to
-[check stable downloads](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-or [verify the preview](docs/DEPLOYMENT.md#check-the-140-beta1-preview).
+H3 can reuse one encrypted connection for multiple TCP and UDP targets.
+Each request still authenticates and passes its own target and capacity checks.
+See [direct H2 performance and limits](docs/TRANSPORT_1_8.md),
+[package checks](docs/LOCAL_VALIDATION.md#published-190-packages)
+and [earlier local results](docs/LOCAL_RESULTS.md) for methods and limits.
 
 Real-network interoperability, independent devices and field rollback remain unverified.
 Extended field runs are on hold. See the [current release status](STATUS.md).
-
-Using the 1.9.0 source? [Run the local check or use a prepared
-client](docs/CLIENT_SETUP.md). For a local Apple Silicon build, see
-[Maverick for Mac](apps/macos/README.md).
 
 ## Which version do I have?
 
 | Source | What you can rely on |
 |---|---|
-| 1.9.0 source | See [client changes](docs/releases/v1.9.0.md), [setup](docs/CLIENT_SETUP.md) and the [installation guide](docs/STABLE_START_HERE.txt). |
+| `v1.9.0` | See [client changes](docs/releases/v1.9.0.md), [setup](docs/CLIENT_SETUP.md) and the [installation guide](docs/STABLE_START_HERE.txt). |
 | `v1.8.0` | See the [release notes](docs/releases/v1.8.0.md), [H2 credit sharing and limits](docs/TRANSPORT_1_8.md) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.8.0.txt). |
 | `v1.7.0` | See [single-connection transfers and recovery](docs/releases/v1.7.0.md), the [low-level adapter migration](docs/INTEGRATION.md#low-level-h3-adapters) and [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.7.0.txt). |
 | `v1.6.2` | See [macOS H3 upload pacing](docs/releases/v1.6.2.md) and the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.6.2.txt). Keep both programs and private YAML for rollback. |
@@ -46,8 +48,8 @@ client](docs/CLIENT_SETUP.md). For a local Apple Silicon build, see
 | `v1.5.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.5.0.txt) and [1.5.0 release notes](docs/releases/v1.5.0.md). |
 | `v1.4.0` | Use the [original installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.4.0.txt) and [1.4.0 release notes](docs/releases/v1.4.0.md). |
 | `v1.3.3` | Use the matching [release instructions](docs/releases/v1.3.3.md) and SDK tag. Look for the source revision in the archive’s `SOURCE.txt`. |
-| Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt). Check the revision as well as the version when comparing a local build with an archive. |
-| Recovery baselines | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8, 1.3.0–1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1, 1.6.2, 1.7.0 and 1.8.0. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
+| Preview `v1.4.0-beta.1` | Use the [preview guide](docs/releases/v1.4.0-beta.1-START_HERE.txt) and [preview verification](docs/DEPLOYMENT.md#check-the-140-beta1-preview). Check the revision as well as the version when comparing a local build with an archive. |
+| Recovery baselines | [Upgrade and restore checks](docs/STABLE_RELEASE_TOOLING.md#offline-development-after-133) cover 1.2.0–1.2.8, 1.3.0–1.3.3, 1.4.0, 1.5.0, 1.6.0, 1.6.1, 1.6.2, 1.7.0, 1.8.0 and 1.9.0. The [offline download check](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction) requires a separately trusted manifest for that version. |
 
 The recovery matrix tests specific combinations. It makes no commitment
 to maintain every old version or backport future fixes. Keep the matching

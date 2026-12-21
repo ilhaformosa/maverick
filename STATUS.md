@@ -15,13 +15,21 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.9.0 qualification
+## Maverick 1.9.0
 
 The [1.9.0 changes](docs/releases/v1.9.0.md) pair the CLI and SDK
 without changing the wire format, runtime configuration version or
 automatic selection policy. See the [task checks and their limits](docs/LOCAL_VALIDATION.md#first-use-recovery-and-independent-clients-in-190).
-Publication requires exact-commit verification. Retain the 1.8.0
-downloads and original profile files for recovery.
+[Maverick 1.9.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.9.0)
+is Stable and Latest. The [qualified run](https://github.com/ilhaformosa/maverick/actions/runs/50733242620)
+for `ddaa7fa` passed 600 compatibility, upgrade and recovery cases
+per platform against 20 published releases. The [tag workflow](https://github.com/ilhaformosa/maverick/actions/runs/50737169578)
+rechecked publication and dependencies. All six files matched the reviewed
+main artifacts and the GitHub release statement. The one-commit approval
+was retired. See the [unsigned manifest](docs/releases/v1.9.0.manifest)
+and [download checks](docs/LOCAL_VALIDATION.md#published-190-packages).
+With 1.9.0 pinned, the matrix contains 21 releases and 630 cases per platform.
+Retain the 1.8.0 downloads and original profile files for recovery.
 
 ### Client observations
 
@@ -97,7 +105,7 @@ These measurements leave the transport and its defaults unchanged.
 ## Maverick 1.8.0
 
 [Maverick 1.8.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.8.0)
-is Stable and Latest. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50554779227)
+was published as Stable. The [first main run](https://github.com/ilhaformosa/maverick/actions/runs/50554779227)
 for `93b6028` passed 570 compatibility, upgrade and recovery cases
 per platform against 19 previous releases. The [tag run](https://github.com/ilhaformosa/maverick/actions/runs/50559517710)
 checked four lockfiles against RustSec `c5d0516`. All six downloads matched
@@ -105,7 +113,7 @@ the reviewed artifacts byte for byte. The one-commit approval has been
 retired. See the [unsigned manifest](docs/releases/v1.8.0.manifest),
 [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and [download checks](docs/LOCAL_VALIDATION.md#published-180-packages).
-The matrix now covers 20 releases and 600 cases per platform.
+With 1.8.0 pinned, the matrix covered 20 releases and 600 cases per platform.
 
 The [1.8.0 release](docs/releases/v1.8.0.md) changes how much data a
 direct H2 peer can have in flight. The server makes additional credit

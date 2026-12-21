@@ -5,19 +5,22 @@ Date: 2026-12-21
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## Client delivery in 1.9.0
+## After 1.9.0
 
-1. Confirm the client, configuration and SDK improvements as one Stable
-   milestone. Keep the reference app version separate from the CLI and SDK.
-   Exercise the packaged CLI in the Mac checks.
-2. Review first use, failure recovery and the independent SDK application.
-   Preserve the [local app boundary](apps/macos/README.md#design-and-limits).
-   Device transitions, field performance, independent usability and public
-   app distribution still require their own evidence or decision.
+1. Maintain the [client journey](docs/LOCAL_VALIDATION.md#first-use-recovery-and-independent-clients-in-190)
+   and the [independent Rust consumer](examples/connector-client/README.md).
+   Prioritize reproducible setup failures, unclear status and recovery gaps.
+2. Keep app and core versions separate. Check the Mac client against the
+   verified packaged CLI. Preserve explicit proxy scope and passive
+   observations. Independent usability, field trials and public desktop
+   distribution need additional evidence or a separate decision.
+3. Review the time spent on native builds and historical comparisons.
+   Retain verified downloads, separate test processes and all recovery
+   cases. Avoid overlapping load comparisons with builds.
 
 ## Ongoing transport checks
 
-Use [1.8.0](docs/releases/v1.8.0.manifest) as the packaged control.
+Use [1.9.0](docs/releases/v1.9.0.manifest) as the packaged control.
 Keep the [comparison methods](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
 and [results by workload](docs/TRANSPORT_1_8.md) together. The
 [follow-up study](docs/TRANSPORT_COSTS.md) closes the current round
@@ -45,8 +48,8 @@ specific mechanism can reduce work on the complete path.
    and continuous use. Compare the sum of the first two transfers.
    For scheduling changes, measure occasional requests beside downloads
    before scaling up. Retain an independent schedule for final validation.
-4. Retain all 20 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
-   and 600 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
+4. Retain all 21 [pinned baselines](docs/STABLE_RELEASE_TOOLING.md)
+   and 630 cases per platform. Follow the [stable release policy](docs/V1_2_RC_STABLE_RELEASE_CONTRACT.md#stable-release-policy)
    for security review, qualification, publication and recovery.
 
 The one-hour total limit remains in force. Independent devices, field

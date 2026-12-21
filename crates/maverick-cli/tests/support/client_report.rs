@@ -131,7 +131,14 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
                     && udp["session_queue_full"] == 0
             );
             ensure!(udp["target_replies"] == 1 && udp["delivered_to_socket"] == 1);
+            let events = &report["activity"];
+            ensure!(events["tcp_failed"].is_null() && events["udp_failed"].is_null());
+            ensure!(events["tcp_first_reply"]["age_ms"].is_number());
+            ensure!(events["udp_first_reply"]["age_ms"].is_number());
+            ensure!(events["h3_unavailable"].is_null() == h3);
+            ensure!(events["h3_cooldown_skip"].is_null() == h3);
             let datagrams = &report["h3_datagrams"];
+            ensure!(datagrams["finished_traffic"] == h3);
             ensure!(datagrams["datagrams_sent"] == if h3 { 2 } else { 0 });
             ensure!(datagrams["datagrams_received"] == u64::from(h3));
             ensure!(datagrams["datagrams_unread"] == 0 && datagrams["datagrams_evicted"] == 0);
@@ -268,4 +275,143 @@ async fn local_idle_expiry_is_counted_after_admission() -> Result<()> {
     })
     .await
     .context("local idle report timed out")?
+}
+
+async fn read_control(
+    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    fixture: &Fixture,
+) -> Result<serde_json::Value> {
+    let line = lines.next_line().await?.context("missing client status")?;
+    for private in [
+        fixture.secret.expose_secret(),
+        &fixture.pin,
+        "client.yaml",
+        "local-test-user",
+        "localhost",
+        "not-in-a-report",
+    ] {
+        ensure!(
+            !line.contains(private),
+            "controller included private values"
+        );
+    }
+    let status: serde_json::Value = serde_json::from_str(&line)?;
+    ensure!(status["interface"] == 1);
+    let report = status["report"].to_string();
+    ensure!(!report.contains("127.0.0.1") && !report.contains("listeners"));
+    Ok(status)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> {
+    use tokio::io::AsyncBufReadExt;
+    timeout(Duration::from_secs(25), async {
+        for h3 in [false, true] {
+            let fixture = Fixture::for_transport(h3, 8)?;
+            fixture.server_config(true)?;
+            let dir = fixture.directory.path();
+            // Leave room for the server's target error to cross the tunnel
+            // even on hosts that silently drop traffic to a reserved port.
+            let path = dir.join("server.yaml");
+            let yaml = std::fs::read_to_string(&path)?
+                .replace("  egress:", "  tcp_connect_timeout_ms: 500\n  egress:");
+            std::fs::write(path, yaml)?;
+            let mut server = Cli::start(dir, "server", "server.yaml")?;
+            let addr = server
+                .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
+                .await?;
+            fixture.client_config("client.yaml", addr, true, Fault::None)?;
+            let mut child = tokio::process::Command::new(tested_cli())
+                .current_dir(dir)
+                .kill_on_drop(true)
+                .args(["client", "-c", "client.yaml", "--control-stdio"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("RUST_LOG", "trace")
+                .spawn()?;
+            let mut tx = child.stdin.take().unwrap();
+            let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            let first = read_control(&mut lines, &fixture).await?;
+            ensure!(first["state"] == "listening");
+            let socks: SocketAddr = serde_json::from_value(first["listeners"]["socks"].clone())?;
+            let http: SocketAddr = serde_json::from_value(first["listeners"]["http"].clone())?;
+            ensure!(first["report"]["activity"]["tcp_requested"].is_null());
+            ensure!(first["report"]["tcp"]["last_admitted_carrier"].is_null());
+            // Reserve a non-listening port for a real, failed TCP open.
+            let unused = tokio::net::TcpSocket::new_v4()?;
+            unused.bind("127.0.0.1:0".parse()?)?;
+            ensure!(socks_connect(socks, unused.local_addr()?).await?.1 != 0);
+            tx.write_all(b"\n").await?;
+            let failed = read_control(&mut lines, &fixture).await?;
+            let failure = failed["report"]["activity"]["tcp_failed"]["sequence"]
+                .as_u64()
+                .context("missing failure")?;
+            ensure!(failed["report"]["tcp"]["last_failure"] == "target_connect");
+            let target = TcpListener::bind("127.0.0.1:0").await?;
+            let mut stream = http_connect(http, target.local_addr()?).await?;
+            let mut peer = target.accept().await?.0;
+            stream.write_u8(1).await?;
+            ensure!(peer.read_u8().await? == 1);
+            tx.write_all(b"\n").await?;
+            let active = read_control(&mut lines, &fixture).await?;
+            ensure!(active["report"]["activity"]["tcp_first_reply"].is_null());
+            ensure!(active["report"]["tcp"]["active_relays"] == 1);
+            tokio::try_join!(echo(peer), exchange_payload(stream, b"not-in-a-report"))?;
+            tx.write_all(b"\n").await?;
+            let success = read_control(&mut lines, &fixture).await?;
+            let now = &success["report"]["activity"];
+            ensure!(now["tcp_failed"]["sequence"] == failure);
+            let admission = now["tcp_admitted"]["sequence"]
+                .as_u64()
+                .context("missing admission")?;
+            let reply = now["tcp_first_reply"]["sequence"]
+                .as_u64()
+                .context("missing first reply")?;
+            ensure!(failure < admission && admission < reply);
+            ensure!(now["tcp_first_reply"]["age_ms"].is_number());
+            ensure!(
+                success["report"]["tcp"]["last_admitted_carrier"] == if h3 { "h3" } else { "h2" }
+            );
+            drop(tx);
+            let end = read_control(&mut lines, &fixture).await?;
+            ensure!(end["state"] == "stopped" && end["report"]["tcp"]["active_relays"] == 0);
+            ensure!(end["report"]["tcp"]["flows_with_reply"] == 1);
+            ensure!(child.wait().await?.success());
+            ensure!(lines.next_line().await?.is_none());
+            let mut err = Vec::new();
+            child.stderr.take().unwrap().read_to_end(&mut err).await?;
+            ensure!(err.is_empty(), "controller emitted a raw diagnostic");
+            let _a = TcpListener::bind(socks).await?;
+            let _b = TcpListener::bind(http).await?;
+            server.stop("-TERM").await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("local control lifecycle timed out")?
+}
+
+#[tokio::test]
+async fn control_stdio_rejects_invalid_private_input_without_logging_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    private_file(
+        dir.path(),
+        "private-name.yaml",
+        "not-in-a-report: malformed",
+    )?;
+    let out = tokio::process::Command::new(tested_cli())
+        .kill_on_drop(true)
+        .current_dir(dir.path())
+        .args(["client", "-c", "private-name.yaml", "--control-stdio"])
+        .output()
+        .await?;
+    ensure!(!out.status.success());
+    let line: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    ensure!(line["state"] == "error" && line["reason"] == "config");
+    for raw in [out.stdout, out.stderr] {
+        let text = String::from_utf8(raw)?;
+        ensure!(!text.contains("private-name") && !text.contains("not-in-a-report"));
+    }
+    Ok(())
 }

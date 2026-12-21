@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-20
+Date: 2026-12-21
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -14,6 +14,16 @@ the clock by splitting or restarting tasks. This remains in force until
 the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
+
+## Client observations on main
+
+Development after 1.8.0 now covers the explicit local proxy and Rust
+connector. The [SDK](docs/INTEGRATION.md#observations-in-development-builds-after-180)
+shares finished H3 statistics with the listener and exposes ordered
+observations. Local runtime diagnostics distinguish startup errors and
+report actual bound ports. A parent can [inspect its own CLI child](CONFIG.md#read-status-from-a-child-process)
+and stop it by closing the pipe. This does not establish field
+connectivity. The packaged release below predates these changes.
 
 ## Transfer costs after 1.8.0
 

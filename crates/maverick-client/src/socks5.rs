@@ -234,7 +234,7 @@ pub(crate) async fn serve_udp_associate_with_pool(
                     let mut observation = UdpObservation::opening(tunnel_pool.config());
                     match crate::udp::UdpAssociation::open_with_pool(&tunnel_pool).await {
                         Ok(opened) => {
-                            tunnel_pool.stats.counters().udp_h2_legacy += 1;
+                            tunnel_pool.stats.legacy_udp();
                             observation.admitted(match opened.carrier() {
                                 TransportKind::H2 => "h2_legacy",
                                 TransportKind::CloudflareWs => "websocket",

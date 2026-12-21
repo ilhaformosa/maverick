@@ -317,8 +317,9 @@ impl TransportCounters {
             .fetch_add(evicted as u64, Ordering::Relaxed);
         self.datagrams_unread
             .fetch_add(unread as u64, Ordering::Relaxed);
+        // Publish that at least one finished driver contributed packet totals.
         self.received
-            .fetch_add(stats.recv as u64, Ordering::Relaxed);
+            .fetch_add(stats.recv as u64, Ordering::Release);
         self.sent.fetch_add(stats.sent as u64, Ordering::Relaxed);
         self.lost.fetch_add(stats.lost as u64, Ordering::Relaxed);
         self.retransmitted_bytes

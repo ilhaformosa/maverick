@@ -4,11 +4,61 @@ use crate::udp_session::UdpCarrier;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use anyhow::Error;
 use maverick_core::frame::ErrorCode;
+
+/// Why a local client could not start. Does not classify remote connections.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum StartFailure {
+    Config,
+    Unsupported,
+    AddressInUse,
+    Permission,
+    LocalIo,
+    Internal,
+}
+
+impl StartFailure {
+    pub fn classify(err: &Error) -> Self {
+        if let Some(&kind) = err.downcast_ref::<Self>() {
+            return kind;
+        }
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::AddrInUse => Self::AddressInUse,
+                std::io::ErrorKind::PermissionDenied => Self::Permission,
+                _ => Self::LocalIo,
+            };
+        }
+        if OpenFailure::classify(err) == OpenFailure::Config {
+            return Self::Config;
+        }
+        Self::Internal
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Unsupported => "unsupported",
+            Self::AddressInUse => "address_in_use",
+            Self::Permission => "permission",
+            Self::LocalIo => "local_io",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for StartFailure {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -110,11 +160,52 @@ impl std::fmt::Display for TcpIdleTimeout {
 
 impl std::error::Error for TcpIdleTimeout {}
 
+/// An event on this pool's monotonic clock. Compare sequence numbers within
+/// one pool, even when several events occur in the same clock tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObservationTime {
+    pub sequence: u64,
+    pub at: Instant,
+}
+
+/// One bounded record per kind. Concurrent opens can finish in any order.
+/// A reply can belong to an earlier admission. No endpoint identifiers are kept.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ConnectionActivity {
+    sequence: u64,
+    pub tcp_requested: Option<ObservationTime>,
+    pub tcp_admitted: Option<ObservationTime>,
+    pub tcp_failed: Option<ObservationTime>,
+    pub tcp_first_reply: Option<ObservationTime>,
+    pub tcp_idle_timeout: Option<ObservationTime>,
+    pub udp_admitted: Option<ObservationTime>,
+    pub udp_failed: Option<ObservationTime>,
+    pub udp_first_reply: Option<ObservationTime>,
+    pub h3_unavailable: Option<ObservationTime>,
+    pub h3_cooldown_skip: Option<ObservationTime>,
+    pub h3_udp_unsupported: Option<ObservationTime>,
+}
+
+impl ConnectionActivity {
+    pub(crate) fn stamp(&mut self) -> ObservationTime {
+        self.sequence += 1;
+        ObservationTime {
+            sequence: self.sequence,
+            at: Instant::now(),
+        }
+    }
+}
+
 /// Local totals since startup. Last admission and most recent failure are
 /// separate historical observations. Neither is a live health check.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct ConnectionSnapshot {
+    pub activity: ConnectionActivity,
+    /// TCP relays currently forwarding or waiting for data. Excludes pending
+    /// opens and SDK sessions that have not started relay().
+    pub active_tcp_relays: u64,
     pub tcp_h2: u64,
     pub tcp_h3: u64,
     pub tcp_websocket: u64,
@@ -137,6 +228,9 @@ pub struct ConnectionSnapshot {
     pub h3_unavailable: u64,
     pub h3_cooldown_skips: u64,
     pub h3_udp_unsupported: u64,
+    /// Some completed H3 driver has contributed received packets. Live
+    /// drivers can still have unreported traffic, including after close().
+    pub h3_finished_traffic: bool,
     /// QUIC DATAGRAM totals from completed drivers, independent of SOCKS delivery.
     pub h3_datagrams_sent: u64,
     pub h3_datagrams_received: u64,
@@ -191,6 +285,7 @@ impl Observations {
                 }
                 stats.last_tcp_carrier = Some(carrier);
                 stats.last_tcp_setup = Some(elapsed);
+                stats.activity.tcp_admitted = Some(stats.activity.stamp());
             }
             Err(error) => {
                 let failure = OpenFailure::classify(error);
@@ -199,6 +294,7 @@ impl Observations {
                 let mut stats = self.counters();
                 stats.tcp_open_failures += 1;
                 stats.last_tcp_failure = Some(failure);
+                stats.activity.tcp_failed = Some(stats.activity.stamp());
             }
         }
     }
@@ -212,12 +308,25 @@ impl Observations {
                     UdpCarrier::H3Native => stats.udp_h3_native += 1,
                 }
                 stats.last_udp_carrier = Some(carrier);
+                stats.activity.udp_admitted = Some(stats.activity.stamp());
             }
             Err(error) => {
                 stats.udp_open_failures += 1;
                 stats.last_udp_failure = Some(OpenFailure::classify(error));
+                stats.activity.udp_failed = Some(stats.activity.stamp());
             }
         }
+    }
+
+    pub(crate) fn legacy_udp(&self) {
+        let mut stats = self.counters();
+        stats.udp_h2_legacy += 1;
+        stats.activity.udp_admitted = Some(stats.activity.stamp());
+    }
+
+    pub(crate) fn udp_reply(&self) {
+        let mut stats = self.counters();
+        stats.activity.udp_first_reply = Some(stats.activity.stamp());
     }
 
     /// Wrap only the data relay, after any local SOCKS/HTTP success reply.
@@ -225,16 +334,25 @@ impl Observations {
         self: &Arc<Self>,
         stream: S,
     ) -> impl AsyncRead + AsyncWrite + Unpin {
+        self.counters().active_tcp_relays += 1;
         FirstReply {
             stream,
-            pending: Some(Arc::clone(self)),
+            stats: Arc::clone(self),
+            pending: true,
         }
     }
 }
 
 struct FirstReply<S> {
     stream: S,
-    pending: Option<Arc<Observations>>,
+    stats: Arc<Observations>,
+    pending: bool,
+}
+
+impl<S> Drop for FirstReply<S> {
+    fn drop(&mut self) {
+        self.stats.counters().active_tcp_relays -= 1;
+    }
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for FirstReply<S> {
@@ -249,10 +367,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for FirstReply<S> {
 
 impl<S> FirstReply<S> {
     fn observe(&mut self, result: Poll<std::io::Result<usize>>) -> Poll<std::io::Result<usize>> {
-        if let Poll::Ready(Ok(1..)) = result {
-            if let Some(stats) = self.pending.take() {
-                stats.counters().tcp_with_reply += 1;
-            }
+        if self.pending && matches!(result, Poll::Ready(Ok(1..))) {
+            self.pending = false;
+            let mut stats = self.stats.counters();
+            stats.tcp_with_reply += 1;
+            stats.activity.tcp_first_reply = Some(stats.activity.stamp());
         }
         result
     }
@@ -298,6 +417,7 @@ mod tests {
         let (local, mut peer) = duplex(5);
         let mut stream = counts.observe_reply(local);
         assert!(stream.is_write_vectored());
+        assert_eq!(counts.counters().active_tcp_relays, 1);
         assert_eq!(stream.write_vectored(&[IoSlice::new(&[])]).await?, 0);
         assert_eq!(counts.counters().tcp_with_reply, 0);
         let parts = [IoSlice::new(b"hi"), IoSlice::new(b"1234")];
@@ -306,9 +426,54 @@ mod tests {
         peer.read_exact(&mut buf).await?;
         assert_eq!(&buf, b"hi123");
         assert_eq!(counts.counters().tcp_with_reply, 1);
+        let first = counts.counters().activity.tcp_first_reply.unwrap();
         stream.write_all(b"4").await?;
+        drop(stream);
         assert_eq!(counts.counters().tcp_with_reply, 1);
+        assert_eq!(counts.counters().activity.tcp_first_reply, Some(first));
+        assert_eq!(counts.counters().active_tcp_relays, 0);
         Ok(())
+    }
+
+    #[test]
+    fn events_keep_failure_order_across_recovery_without_a_clock_delay() {
+        let stats = Observations::default();
+        let failure = Error::new(OpenFailure::Tls);
+        stats.tcp(Err(&failure), Duration::ZERO);
+        stats.udp(Ok(UdpCarrier::H2Reliable));
+        stats.tcp(Ok(TransportKind::H2), Duration::ZERO);
+        let first = *stats.counters();
+        assert_eq!(first.last_tcp_failure, Some(OpenFailure::Tls));
+        assert!(first.activity.tcp_first_reply.is_none());
+        let admitted = first.activity.tcp_admitted.unwrap();
+        assert!(first.activity.tcp_failed.unwrap().sequence < admitted.sequence);
+        stats.tcp(Err(&failure), Duration::ZERO);
+        stats.udp(Err(&failure));
+        let last = *stats.counters();
+        assert_eq!(last.last_tcp_carrier, Some(TransportKind::H2));
+        assert!(last.activity.tcp_failed.unwrap().sequence > admitted.sequence);
+        assert!(
+            last.activity.udp_failed.unwrap().sequence
+                > last.activity.udp_admitted.unwrap().sequence
+        );
+        assert_eq!(last.tcp_open_failures, 2);
+    }
+
+    #[test]
+    fn local_start_errors_are_typed() {
+        use std::io::ErrorKind;
+        for (kind, expected) in [
+            (ErrorKind::AddrInUse, StartFailure::AddressInUse),
+            (ErrorKind::PermissionDenied, StartFailure::Permission),
+            (ErrorKind::AddrNotAvailable, StartFailure::LocalIo),
+        ] {
+            let error = Error::new(std::io::Error::from(kind)).context("test-only details");
+            assert_eq!(StartFailure::classify(&error), expected);
+        }
+        assert_eq!(
+            StartFailure::classify(&anyhow::anyhow!("address_in_use")),
+            StartFailure::Internal
+        );
     }
 
     #[test]

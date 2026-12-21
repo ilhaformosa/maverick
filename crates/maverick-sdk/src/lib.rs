@@ -49,7 +49,8 @@ pub use maverick_client::connector::{
     UdpPacketPayload, UdpSession,
 };
 pub use maverick_client::diagnostics::{
-    ConnectionSnapshot, OpenFailure, SocksUdpSnapshot, TcpIdleTimeout,
+    ConnectionActivity, ConnectionSnapshot, ObservationTime, OpenFailure, SocksUdpSnapshot,
+    StartFailure, TcpIdleTimeout,
 };
 pub use maverick_client::transport::TransportKind;
 pub use maverick_core::config::UdpPolicy;
@@ -80,6 +81,15 @@ impl MaverickClient {
 
     pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
         self.handle.as_ref().map(|handle| handle.local_addr)
+    }
+
+    /// Actual optional listener addresses, including ports assigned by the OS.
+    pub fn http_connect_addr(&self) -> Option<SocketAddr> {
+        self.handle.as_ref()?.http_connect_addr
+    }
+
+    pub fn dns_addr(&self) -> Option<SocketAddr> {
+        self.handle.as_ref()?.dns_addr
     }
 
     pub fn connection_snapshot(&self) -> Option<ConnectionSnapshot> {
@@ -139,7 +149,7 @@ pub struct GuiClientRuntime {
     profile_name: String,
     config: ClientConfig,
     client: Option<MaverickClient>,
-    last_error_class: Option<GuiErrorClass>,
+    last_start_failure: Option<StartFailure>,
 }
 
 impl GuiClientRuntime {
@@ -149,7 +159,7 @@ impl GuiClientRuntime {
             profile_name: profile_name.into(),
             config,
             client: None,
-            last_error_class: None,
+            last_start_failure: None,
         })
     }
 
@@ -176,10 +186,14 @@ impl GuiClientRuntime {
             .and_then(MaverickClient::connection_snapshot)
     }
 
+    pub fn last_start_failure(&self) -> Option<StartFailure> {
+        self.last_start_failure
+    }
+
     pub fn diagnostics(&self) -> GuiDiagnosticsSnapshot {
         let connection_state = if self.client.is_some() {
             GuiConnectionState::Listening
-        } else if self.last_error_class.is_some() {
+        } else if self.last_start_failure.is_some() {
             GuiConnectionState::Error
         } else {
             GuiConnectionState::Disconnected
@@ -188,10 +202,18 @@ impl GuiClientRuntime {
             &self.profile_name,
             &self.config,
             connection_state,
-            self.last_error_class,
+            self.last_start_failure.map(|failure| match failure {
+                StartFailure::Unsupported | StartFailure::Config => GuiErrorClass::Config,
+                StartFailure::AddressInUse | StartFailure::LocalIo => GuiErrorClass::Network,
+                _ => GuiErrorClass::Internal,
+            }),
         );
-        if let Some(local_addr) = self.local_addr() {
-            snapshot.local_socks5 = local_addr;
+        if let Some(client) = &self.client {
+            if let Some(addr) = client.local_addr() {
+                snapshot.local_socks5 = addr;
+            }
+            snapshot.http_connect_listener = client.http_connect_addr();
+            snapshot.dns_listener = client.dns_addr();
         }
         snapshot
     }
@@ -205,11 +227,11 @@ impl GuiClientRuntime {
         match MaverickClient::start(self.config.clone()).await {
             Ok(client) => {
                 self.client = Some(client);
-                self.last_error_class = None;
+                self.last_start_failure = None;
                 Ok(())
             }
             Err(err) => {
-                self.last_error_class = Some(GuiErrorClass::Network);
+                self.last_start_failure = Some(StartFailure::classify(&err));
                 Err(err)
             }
         }
@@ -221,7 +243,7 @@ impl GuiClientRuntime {
             return Ok(());
         };
         client.shutdown().await?;
-        self.last_error_class = None;
+        self.last_start_failure = None;
         Ok(())
     }
 }

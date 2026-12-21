@@ -716,6 +716,50 @@ relay idle expiry. See [error categories](docs/INTEGRATION.md#connection-observa
 No entry in this report proves protection of other applications or current
 network health.
 
+### Read status from a child process
+
+The development CLI after 1.8.0 offers a private standard-stream interface
+for an application that launches its own local client. Use
+`maverick client -c client.yaml --control-stdio` with pipes for standard
+input and output. Keep input open for the lifetime of this child. This
+mode uses the normal configuration and permission checks, requires
+loopback-only listener policy and conflicts with log and report options.
+It opens no management port, starts no remote probe and does not modify
+host networking. Use a separate process for each start.
+
+* Read one JSON line when startup finishes. Require `interface: 1`.
+  `state: listening` means the listeners started. The private `listeners`
+  object contains the actual SOCKS address in `socks`, and optional
+  `http` and `dns` addresses. It can contain local network information.
+* Write a single LF byte for another observation. Read that line before
+  asking again. Send no paths, credentials, commands or configuration.
+  Other input ends control with an error. Keep reading until EOF.
+* Close the input pipe to request shutdown. On a clean stop the last line
+  has `state: stopped` and a final report. Wait for the process to exit.
+  Losing the child or a failed exit invalidates live listener state.
+  A forced stop may have no final report.
+* `state: error` supplies a fixed `reason` such as `config`,
+  `address_in_use`, `permission`, `local_io`, `unsupported` or `internal`.
+  Discard ordinary stderr for shared diagnostics. A parse failure before
+  the client starts may produce no JSON.
+
+Only the nested `report` uses the [local summary](#local-connection-report)
+allowlist. Never export the whole envelope. The `activity` fields are null
+before the corresponding event. Each observation has a sequence within this
+client and an age in milliseconds at sampling time. Sequence disambiguates
+observations within a single millisecond. Compare `tcp_admitted` and
+`tcp_failed` to order completed opens. `tcp_first_reply` refers to the most
+recent first delivery on any TCP flow. A concurrent flow may have supplied
+it. `tcp.active_relays` counts relays running at sampling, including idle
+ones, and excludes opens in progress. UDP first replies may be empty.
+The three H3 selection events count attempts or decisions. They cannot
+identify the carrier of an unrelated successful request.
+
+For example, a later failure and an earlier successful reply can both
+appear in one observation. Keep both, show the order and report what
+remains unknown. Neither successful history nor silence establishes
+current reachability, which application used the proxy or its DNS path.
+
 ## Experimental Packet Runtime
 
 `advanced.experimental_tun` defaults to `false`. It is a second runtime gate in

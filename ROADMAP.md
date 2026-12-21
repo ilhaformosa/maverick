@@ -1,11 +1,28 @@
 # Maverick Roadmap
 
-Date: 2026-12-20
+Date: 2026-12-21
 
 [STATUS.md](STATUS.md) records current capabilities and evidence. This file
 contains the execution order, not a second history of completed pull requests.
 
-## After 1.8.0
+## Product development after 1.8.0
+
+1. Keep the local client and [connector observations](docs/INTEGRATION.md#observations-in-development-builds-after-180)
+   consistent. Distinguish configuration, startup, admission, reply,
+   failure and stop. Check recovery on an existing pool.
+2. Simplify handoff, local practice, troubleshooting and rollback. Keep
+   configuration and credentials private and preserve existing formats.
+3. Check download provenance and improve failure reporting without
+   removing compatibility, dependency or security checks.
+4. Check the public connector from an independent Rust application.
+5. Evaluate a local macOS menu app for explicit proxy use. Require a
+   working lifecycle, accurate status and recovery before packaging.
+   Keep system integration, other platforms and external distribution
+   decisions separate.
+6. Review user tasks, independent consumption and maintenance cost.
+   Do not infer independent usability or field performance from CI.
+
+## Ongoing transport checks
 
 Use [1.8.0](docs/releases/v1.8.0.manifest) as the packaged control.
 Keep the [comparison methods](docs/LOCAL_VALIDATION.md#comparing-programs-on-a-shared-machine)
@@ -40,7 +57,7 @@ specific mechanism can reduce work on the complete path.
    for security review, qualification, publication and recovery.
 
 The one-hour total limit remains in force. Independent devices, field
-trials, deployments and long-term product work remain on hold.
+trials and deployments remain on hold.
 
 ## 1.4.0 and continuing constraints
 
@@ -66,8 +83,7 @@ remains a prerelease. Separate devices, a first independent installation
 and real networks remain unverified. They are outside routine qualification.
 Revisit field work only with a named owner-controlled environment and
 explicit authorization. Availability of those resources alone does not lift
-the time limit. Do not arrange 24–72 hour tests. Hold phase five and all
-long-term product choices for discussion. Deliver qualified code through
+the time limit. Do not arrange 24–72 hour tests. Deliver qualified code through
 [the main-branch workflow](AGENTS.md#delivery-to-main). No deployment, host
 networking changes or new protocols are planned.
 

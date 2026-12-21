@@ -78,16 +78,24 @@ impl ProxyConnector {
             || config.advanced.quiche_h3
             || config.advanced.auto_h3
         {
-            return crate::udp_session::exchange(&self.pool, packet).await;
+            let reply = crate::udp_session::exchange(&self.pool, packet).await?;
+            self.pool.stats.udp_reply();
+            return Ok(reply);
         }
-        let mut association = timeout(
+        let opened = timeout(
             Duration::from_millis(config.advanced.connect_timeout_ms),
             crate::udp::UdpAssociation::open_with_pool(&self.pool),
         )
         .await
-        .context("connector UDP open timed out")??;
+        .context("connector UDP open timed out")
+        .and_then(|result| result);
+        let mut association = opened.inspect_err(|e| self.pool.stats.udp(Err(e)))?;
+        self.pool.stats.legacy_udp();
         let result = association.relay_packet(packet).await;
         let _ = association.close().await;
+        if result.is_ok() {
+            self.pool.stats.udp_reply();
+        }
         result
     }
 
@@ -102,13 +110,14 @@ impl ProxyConnector {
         let inner = opened?;
         Ok(NativeUdpSession {
             inner,
+            first_reply: Some(Arc::clone(&self.pool.stats)),
             _permit: permit,
         })
     }
 
     /// Counts completed remote admission attempts and first TCP replies.
     pub fn connection_snapshot(&self) -> ConnectionSnapshot {
-        *self.pool.stats.counters()
+        self.pool.connection_snapshot()
     }
 
     pub fn h2_pool_snapshot(&self) -> H2ConnectionPoolSnapshot {
@@ -122,6 +131,7 @@ impl ProxyConnector {
         let inner = crate::udp_session::DatagramSession::open(&self.pool, target, port).await?;
         Ok(UdpSession {
             inner,
+            first_reply: Some(Arc::clone(&self.pool.stats)),
             _permit: permit,
         })
     }
@@ -135,6 +145,7 @@ impl ProxyConnector {
 }
 
 pub struct UdpSession {
+    first_reply: Option<Arc<Observations>>,
     inner: crate::udp_session::DatagramSession,
     _permit: OwnedSemaphorePermit,
 }
@@ -150,7 +161,11 @@ impl UdpSession {
         self.inner.send(packet)
     }
     pub async fn recv(&mut self) -> Result<Bytes> {
-        self.inner.recv().await
+        let payload = self.inner.recv().await?;
+        if let Some(stats) = self.first_reply.take() {
+            stats.udp_reply();
+        }
+        Ok(payload)
     }
     pub async fn close(self) -> Result<()> {
         self.inner.close().await
@@ -200,6 +215,7 @@ impl TcpSession {
 
 #[cfg(feature = "experimental-h3")]
 pub struct NativeUdpSession {
+    first_reply: Option<Arc<Observations>>,
     inner: crate::h3::NativeUdpAssociation,
     _permit: OwnedSemaphorePermit,
 }
@@ -214,7 +230,11 @@ impl NativeUdpSession {
         self.inner.send(payload)
     }
     pub async fn recv(&mut self) -> Result<Bytes> {
-        self.inner.recv().await
+        let payload = self.inner.recv().await?;
+        if let Some(stats) = self.first_reply.take() {
+            stats.udp_reply();
+        }
+        Ok(payload)
     }
     pub async fn close(self) -> Result<()> {
         self.inner.close().await

@@ -149,7 +149,9 @@ impl DatagramSession {
                             || error.downcast_ref::<UdpCapabilityUnsupported>().is_some()) =>
                 {
                     if error.is::<UdpCapabilityUnsupported>() {
-                        pool.stats.counters().h3_udp_unsupported += 1;
+                        let mut counts = pool.stats.counters();
+                        counts.h3_udp_unsupported += 1;
+                        counts.activity.h3_udp_unsupported = Some(counts.activity.stamp());
                     }
                 }
                 Err(error) => return Err(error),

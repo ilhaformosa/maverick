@@ -18,7 +18,8 @@ readonly TEST_RELEASE_NOTE_VERSION="1.2.0-beta.3"
 readonly TEST_REVISION="1111111111111111111111111111111111111111"
 readonly TEST_MARKER="SYNTH_PRIVATE_MARKER_DO_NOT_ECHO"
 readonly FEATURES_LINE="features: tls13,h2,browser-tls-default,cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke"
-readonly PILOT_RELEASE_WORKFLOW_SHA256="19c38f1f8dd89926367c5a536843fd0f7d742591358f1c0e2662506c55604024"
+readonly PILOT_RELEASE_WORKFLOW_SHA256="46fefbe12351c002ba734f6dcdac98bb8b2e602936471160d69ef9f5e98eb5ea"
+readonly LINUX_TOOL_INSTALLER_SHA256="aaa6a73ccae364fc82972a240851a7565d20d4348978cb094929f2aa7ed94b00"
 readonly PILOT_RELEASE_PUBLISH_STEP_SHA256="0e45d06ca05f55900189324ecd492ec149ed69b2f206db90d0829291476a0ae5"
 
 cleanup() {
@@ -826,6 +827,8 @@ notes_file_line="$(exact_line_in "$release_workflow" "$notes_file_pattern")"
 [[ "$(grep -Fc '            --verification-level full' \
   "$release_workflow")" -eq 2 ]] || fail_test
 workflow_contract_matches "$release_workflow" || fail_test
+[[ "$(sha256_file "$repo_root/scripts/install-linux-tools.sh")" == "$LINUX_TOOL_INSTALLER_SHA256" ]] ||
+  fail_test
 grep -Fxq '  security-events: read' "$release_workflow" || fail_test
 # shellcheck disable=SC2016
 grep -Fxq '        run: ./scripts/check-code-scanning.sh "$GITHUB_SHA"' "$release_workflow" || fail_test

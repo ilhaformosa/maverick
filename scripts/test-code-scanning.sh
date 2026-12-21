@@ -6,46 +6,61 @@ export GITHUB_REPOSITORY=example/maverick
 export SHA=1111111111111111111111111111111111111111
 export CASE REF
 gh() {
+  if [[ "$*" == "api repos/$GITHUB_REPOSITORY/git/ref/${REF#refs/}" ]]; then
+    if [[ "$CASE" == unreadable ]]; then return 1; fi
+    jq -cn --arg ref "$REF" --arg sha "$SHA" --arg mode "$CASE" '
+      {ref:$ref, object:{type:"commit", sha:(if $mode=="advanced" then "other" else $sha end)}}'
+    return
+  fi
   [[ "$*" == *"ref=$REF"* ]] || return 1
   case "$*" in
     *'/code-scanning/analyses'*)
       local revision="$SHA"
       if [[ "$CASE" == stale ]]; then revision=old; fi
       jq -cn --arg ref "$REF" --arg sha "$revision" --arg mode "$CASE" '
-        ["rust", "actions"] | map(select(. != "actions" or $mode != "missing")
-        | {ref:$ref, commit_sha:$sha, category:("/language:" + .), tool:{name:"CodeQL"},
-           error:(if $mode == "failed" then "unavailable" else "" end)})'
+        ["rust", "actions", "swift"] |
+        map(select((. != "actions" or $mode != "missing") and
+                   (. != "swift" or $mode != "no_swift") and
+                   (. != "rust" or $mode != "no_rust"))
+        | {ref:(if $mode == "wrong_ref" then "other" else $ref end), commit_sha:$sha,
+           category:("/language:" + .), tool:{name:"CodeQL"},
+           error:(if $mode == "failed" then "unavailable" else "" end)}) |
+        if $mode == "late_upload" then [(.[1] | .commit_sha = "old")] + .
+        elif $mode == "new_failure" then [(.[2] | .error = "failed")] + .
+        else . end'
       ;;
     *'/code-scanning/alerts'*)
       [[ "$*" == *'--paginate --slurp'* && "$*" == *'state=open'* ]] || return 1
       case "$CASE" in
         denied) return 1 ;;
         malformed) echo '[[] , {}]' ;;
-        empty) echo '[[]]' ;;
-        *) jq -cn --arg level "$CASE" '
+        low | medium | high | critical | unknown) jq -cn --arg level "$CASE" '
           [[], [{number:17, state:"open", message:"PRIVATE_TEST_SENTINEL",
              rule:{security_severity_level:$level}}]]' ;;
+        *) echo '[[]]' ;;
       esac
       ;;
     *) return 1 ;;
   esac
 }
 export -f gh
+fail_case() { echo "Unexpected result in scanning fixture $CASE" >&2; exit 1; }
 
-for CASE in empty low medium high critical unknown stale missing failed denied malformed; do
+for CASE in empty low medium high critical unknown stale missing failed denied malformed \
+  late_upload new_failure no_swift no_rust wrong_ref advanced unreadable; do
   REF=refs/heads/main
   args=("$SHA")
-  if [[ "$CASE" == low || "$CASE" == critical ]]; then
+  if [[ "$CASE" == low || "$CASE" == critical || "$CASE" == advanced ]]; then
     REF=refs/pull/7/head
     args+=(7)
   fi
   code=0
   result="$(bash scripts/check-code-scanning.sh "${args[@]}" 2>&1)" || code=$?
-  [[ "$result" != *PRIVATE_TEST_SENTINEL* ]]
+  [[ "$result" != *PRIVATE_TEST_SENTINEL* ]] || exit 1
   case "$CASE" in
-    empty | low | medium) [[ "$code" == 0 ]] ;;
-    high | critical) [[ "$code" != 0 && "$result" == *'high_or_critical":[17]'* ]] ;;
-    *) [[ "$code" != 0 ]] ;;
+    empty | low | medium | late_upload) test "$code" = 0 || fail_case ;;
+    high | critical) [[ "$code" != 0 && "$result" == *'high_or_critical":[17]'* ]] || fail_case ;;
+    *) test "$code" != 0 || fail_case ;;
   esac
 done
 echo "Code scanning reference and severity checks passed"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only. Check the specified PR head or main after both CodeQL jobs finish.
+# Read-only. Check the specified PR head or main after CodeQL finishes.
 set -euo pipefail
 export LC_ALL=C
 
@@ -15,15 +15,23 @@ if [[ $# == 2 ]]; then
   ref="refs/pull/$2/head"
 fi
 
-# A green PR check alone does not describe outstanding main alerts.
-# Require the latest analysis in each configured language at this commit.
+# An older commit's scan can finish after the current one. Verify the
+# live reference independently before selecting analysis records by SHA.
+gh api "repos/$repo/git/ref/${ref#refs/}" |
+  jq -e --arg sha "$sha" --arg ref "$ref" '
+    .ref == $ref and .object.type == "commit" and .object.sha == $sha
+  ' >/dev/null || fail 'reference moved or unavailable'
+
+# Results are newest first. Check the most recent result for each language
+# at this exact revision, including failures that supersede older successes.
 gh api --method GET "repos/$repo/code-scanning/analyses" \
   -f ref="$ref" -f tool_name=CodeQL -F per_page=100 |
   jq -e --arg sha "$sha" --arg ref "$ref" '
     def verified($language):
-      [.[] | select(.tool.name == "CodeQL" and .category == ("/language:" + $language))][0]
-      | .ref == $ref and .commit_sha == $sha and .error == "";
-    type == "array" and verified("rust") and verified("actions")
+      [.[] | select(.tool.name == "CodeQL" and .category == ("/language:" + $language)
+                    and .ref == $ref and .commit_sha == $sha)][0]
+      | .error == "";
+    type == "array" and verified("rust") and verified("actions") and verified("swift")
   ' >/dev/null || fail 'missing, stale or unsuccessful analysis'
 
 # Only counts and numeric IDs enter logs. Never auto-dismiss an alert.

@@ -288,6 +288,44 @@ failed Mac attempt produced 22 additional shared trials. All 352,000
 replies arrived, 97 after 100 ms. These are outside the paired table.
 No failure was cleared by retrying an identical revision.
 
+## After publication
+
+[Change 212](https://github.com/ilhaformosa/maverick/pull/212)
+added the published 1.10.0 baseline. Its PR checks passed 660
+installation and recovery cases per platform. Both executables matched
+the respective 1.10.0 downloads byte for byte. On Mac the median 64 MiB
+H2 download rates differed by 20.45% between slots even with identical
+programs. This illustrates the variation on a shared host.
+
+Keep these later [Mac measurements](https://github.com/ilhaformosa/maverick/actions/runs/50892571436/job/157092489058)
+separate from release qualification.
+
+- With requested 20 ms pauses, all 16,000 messages reached their targets.
+  The server sent 16,000 replies. The client received 15,920 and the
+  server reported 80 lost datagrams. The receive-buffer counter for the
+  whole host rose by 15. Neither endpoint reported a full application
+  queue. All short requests finished in time. Both recovery probes passed.
+- In an unpaused four-client test, 3,999 of 4,000 messages reached the
+  targets and returned. The first client reported 1,000 datagrams sent.
+  The server received 999 from it. The client transport recorded 11
+  losses. Only one application message was missing.
+- A [Linux throughput control](https://github.com/ilhaformosa/maverick/actions/runs/50892571436/job/157092489054)
+  recorded two server socket drops with a single worker on each side.
+  The default configuration showed none.
+- A local control with the downloaded Mac program in both positions
+  returned all 352,000 shared messages and all 8,000 in the four-client
+  windows. The hosted losses remain unexplained.
+
+The [merged check](https://github.com/ilhaformosa/maverick/actions/runs/50896506911)
+completed the Linux matrix, the variant builds and all three code
+analyses. The Mac H3 step stayed active for over 26 minutes before the
+stop request. The remaining Mac steps in 11 earlier successful runs
+took at least 621 seconds. Less time remained in the combined one-hour
+budget. The workflow was cancelled. The Mac job had no downloadable
+log, so its last command and the reason it stopped advancing are unknown.
+The earlier PR and original release results remain separate from this
+incomplete run. See the [H3 checks](DEVELOPMENT.md#diagnosing-a-stalled-h3-check).
+
 ## What remains unknown
 
 Independent users, independent devices, real networks, long-running

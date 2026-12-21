@@ -44,7 +44,8 @@ local refusals. Public connector calls remain available.
 [Native pressure evidence](docs/LOCAL_VALIDATION.md#shared-h3-delivery-and-recovery)
 now distinguishes delivery boundaries, planned and actual delay,
 short-request progress, host observations and post-load replies. The
-older concentrated delays and missing datagrams remain unexplained.
+[post-release checks](docs/ACCEPTANCE_1_10.md#after-publication) show
+two more localized gaps. The underlying cause remains open.
 There is no change to UDP delivery semantics or automatic selection.
 
 ## Server and operator

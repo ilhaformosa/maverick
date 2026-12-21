@@ -154,6 +154,28 @@ filter with `shaping::` for configured Auto/Stable padding behavior. Separate
 authenticated client tests verify frame ordering and batching with a paused
 clock. These checks have no performance thresholds and change no host networking.
 
+### Diagnosing a stalled H3 check
+
+Both native jobs expose the same five steps. Read the last started step
+and its conclusion even when the job archive is unavailable. Use
+`./scripts/check.sh h3 GROUP` to isolate that group locally.
+
+| Group | Coverage |
+|---|---|
+| `loopback` | Concurrent CLI product and SDK connector suites |
+| `sdk` | H3 and automatic examples, both UDP policies and SDK lint |
+| `transport` | Relay, initial packets, client, server and transport libraries |
+| `cli` | Configuration, startup, desktop readiness, lint and dependency selections |
+| `upstream` | Authentication fixture, release logging, proxy smoke test and feature checks |
+
+`./scripts/check.sh h3` still runs all five groups in order. Each hosted
+step has a [12-minute timeout](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepstimeout-minutes).
+The job and [total time limit](../STATUS.md) still apply. Count setup,
+retries, any local confirmation and cleanup on the same clock. A failed,
+timed-out or cancelled group leaves the check incomplete. Save completed
+observations and the exact revision. A missing log cannot distinguish a
+stalled test from an unresponsive runner.
+
 ## Manual Performance and Resource Measurements
 
 **Current temporary limit.** Budget at most one hour of wall time per

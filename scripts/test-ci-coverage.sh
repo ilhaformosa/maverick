@@ -50,6 +50,40 @@ if grep -q '^Client SDK browser' "$work/result"; then
   exit 1
 fi
 
+# A selected H3 group must report a failed command, including failure
+# in either concurrent loopback suite. Wait for the other suite to exit.
+cat >"$work/cargo" <<'H3'
+#!/usr/bin/env bash
+case " $* " in
+  *" --test connector "*) suite=connector ;;
+  *" --test h3_product "*) suite=h3_product ;;
+  *) exit 21 ;;
+esac
+if [[ "$suite" == "$FAIL_SUITE" ]]; then exit 22; fi
+sleep 0.1
+touch "$H3_PEER"
+H3
+chmod +x "$work/cargo"
+for suite in connector h3_product; do
+  result=0
+  CARGO_BIN="$work/cargo" FAIL_SUITE="$suite" H3_PEER="$work/peer-$suite" \
+    ./scripts/check.sh h3 loopback >"$work/h3" 2>&1 || result=$?
+  [[ "$result" == 22 && -f "$work/peer-$suite" ]] || {
+    echo "H3 loopback lost the $suite failure or returned before its peer" >&2
+    exit 1
+  }
+done
+for group in sdk transport cli upstream unknown; do
+  result=0
+  expected=21
+  if [[ "$group" == unknown ]]; then expected=2; fi
+  CARGO_BIN="$work/cargo" ./scripts/check.sh h3 "$group" >"$work/h3" 2>&1 || result=$?
+  [[ "$result" == "$expected" ]] || {
+    echo "H3 selection failed for $group (status $result)" >&2
+    exit 1
+  }
+done
+
 # Exercise record completeness without a network or a speed threshold.
 jq -nr '
   (false,true) as $candidate

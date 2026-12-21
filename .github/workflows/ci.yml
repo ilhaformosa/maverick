@@ -191,8 +191,26 @@ jobs:
         run: ./scripts/install-linux-tools.sh
       - name: Install the SBOM generator
         run: cargo install cargo-cyclonedx --version 0.5.10 --locked
-      - name: Verify upstream H3 authentication and local TCP proxy
-        run: ./scripts/check.sh h3
+      - &h3-loopback
+        name: Verify H3 and automatic connections through the CLI and SDK
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 loopback
+      - &h3-sdk
+        name: Run H3 SDK examples and lint the public API
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 sdk
+      - &h3-transport
+        name: Check H3 transport libraries, relay and connection setup
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 transport
+      - &h3-cli
+        name: Check H3 configuration, startup and runtime integration
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 cli
+      - &h3-upstream
+        name: Verify upstream QUIC authentication, logging and local proxy
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 upstream
       - name: Run the local product harness
         run: ./scripts/check.sh product
       - name: Build the exact-head GNU/Linux pilot archive
@@ -466,8 +484,11 @@ jobs:
       - run: cargo fetch --locked --target "$MAVERICK_SBOM_TARGET"
       - name: Verify origin-pinned TLS through a terminating intermediary
         run: cargo test --locked -p maverick-tests --test end_to_end
-      - name: Verify upstream H3 authentication and local TCP proxy
-        run: ./scripts/check.sh h3
+      - *h3-loopback
+      - *h3-sdk
+      - *h3-transport
+      - *h3-cli
+      - *h3-upstream
       - name: Build and verify exact-head macOS candidate artifacts
         id: pilot
         run: |

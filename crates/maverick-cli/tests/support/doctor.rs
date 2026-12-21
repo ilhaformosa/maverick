@@ -152,3 +152,67 @@ async fn copy_preserves_rotation_keeps_trust_and_never_overwrites() -> Result<()
     doctor(&first, &["-c", "client.yaml"], None).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn temporary_ports_apply_to_one_private_child_only() -> Result<()> {
+    use std::net::{SocketAddr, TcpListener, UdpSocket};
+    let tmp = TempDir::new()?;
+    let d = tmp.path();
+    let socks = TcpListener::bind("127.0.0.1:0")?;
+    let http = TcpListener::bind("127.0.0.1:0")?;
+    let dns = UdpSocket::bind("127.0.0.1:0")?;
+    let source = client_yaml(&SecretString::generate());
+    let input = source.replace(
+        "127.0.0.1:0'\n",
+        &format!("{}'\n  http_connect:\n    enabled: true\n    listen: '{}'\n  dns:\n    enabled: true\n    listen: '{}'\n", socks.local_addr()?, http.local_addr()?, dns.local_addr()?),
+    );
+    let file = d.join("test-client.yaml");
+    private_file(&file, &input)?;
+    let plain = ["client", "-c", "test-client.yaml", "--control-stdio"];
+    let mut temporary = plain.to_vec();
+    temporary.push("--ephemeral-ports");
+    let mut unmanaged = plain[..3].to_vec();
+    unmanaged.push("--ephemeral-ports");
+    ensure!(cli(d, &unmanaged, None).await?.status.code() == Some(2));
+
+    for args in [&plain[..], &temporary[..], &plain[..]] {
+        let output = cli(d, args, None).await?;
+        let records: Vec<_> = serde_json::Deserializer::from_slice(&output.stdout)
+            .into_iter::<Value>()
+            .collect::<Result<_, _>>()?;
+        if args == plain {
+            ensure!(!output.status.success() && records.len() == 1);
+            ensure!(records[0]["state"] == "error" && records[0]["reason"] == "address_in_use");
+            continue;
+        }
+        ensure!(output.status.success() && records.len() == 2);
+        ensure!(records[0]["state"] == "listening" && records[1]["state"] == "stopped");
+        for (key, reserved) in [
+            ("socks", socks.local_addr()?),
+            ("http", http.local_addr()?),
+            ("dns", dns.local_addr()?),
+        ] {
+            let actual: SocketAddr = serde_json::from_value(records[0]["listeners"][key].clone())?;
+            ensure!(actual.ip() == reserved.ip() && actual.port() != 0 && actual != reserved);
+        }
+        ensure!(records[0]["report"]["configured"]["local_dns_relay"] == true);
+        ensure!(
+            fs::read(&file)? == input.as_bytes(),
+            "changed original file"
+        );
+    }
+    for invalid in [
+        input.replace(
+            &http.local_addr()?.to_string(),
+            &socks.local_addr()?.to_string(),
+        ),
+        format!("{input}advanced:\n  allow_non_loopback_listeners: true\n"),
+    ] {
+        fs::write(&file, invalid)?;
+        let output = cli(d, &temporary, None).await?;
+        ensure!(!output.status.success());
+        let result: Value = serde_json::from_slice(&output.stdout)?;
+        ensure!(result["state"] == "error");
+    }
+    Ok(())
+}

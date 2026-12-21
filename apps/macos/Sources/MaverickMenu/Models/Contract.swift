@@ -1,0 +1,113 @@
+import Foundation
+
+// This contract belongs to a local parent and its own bundled executable.
+// Local addresses and server names must stay out of exported diagnostics.
+struct CheckResult: Decodable, Sendable {
+    struct Trust: Decodable, Sendable {
+        let outerCa, outerPin, originCa, originPin: Bool
+    }
+    struct Identity: Decodable, Sendable {
+        let address, name: String
+        let origin: String?
+    }
+    let interface: Int
+    let ok: Bool
+    let version: String
+    let compiledH3: Bool
+    let check: String
+    let reason: String?
+    let remote: String
+    let systemRoutingChanged: Bool
+    let trust: Trust?
+    let configured: Policy?
+    let staged: Bool?
+    let `private`: Identity?
+
+    func validate(_ version: String, kind: String) throws {
+        guard interface == 1, self.version == version, compiledH3, check == kind,
+            remote == "unverified", !systemRoutingChanged
+        else {
+            throw LocalIssue.incompatible
+        }
+        guard ok else { throw LocalIssue(rawValue: reason ?? "") ?? .unavailable }
+    }
+}
+
+struct Preview: Sendable {
+    let identity: CheckResult.Identity
+    let trust: CheckResult.Trust
+    let policy: Policy
+
+    init(_ response: CheckResult, version: String, staged: Bool) throws {
+        try response.validate(version, kind: "configuration")
+        guard response.staged == staged, let identity = response.private,
+            let trust = response.trust, let policy = response.configured,
+            !policy.systemRoutingChanged
+        else { throw LocalIssue.incompatible }
+        self.identity = identity
+        self.trust = trust
+        self.policy = policy
+    }
+}
+
+struct Listeners: Decodable, Sendable, Equatable {
+    let socks: String
+    let http: String?
+    let dns: String?
+
+    func validate() throws {
+        for value in [socks, http, dns].compactMap({ $0 }) {
+            guard let i = value.lastIndex(of: ":"),
+                let port = UInt16(value[value.index(after: i)...]), port != 0
+            else { throw LocalIssue.incompatible }
+            let host = value[..<i]
+            if host == "[::1]" { continue }
+            let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard octets.count == 4, octets.first == "127",
+                octets.allSatisfy({ UInt8($0) != nil })
+            else { throw LocalIssue.listenerScope }
+        }
+    }
+}
+
+enum ClientStatus: Sendable {
+    case listening(Listeners, Report)
+    case stopped(Report)
+
+    private struct Envelope: Decodable {
+        let interface: Int
+        let state: String
+        let reason: String?
+        let listeners: Listeners?
+        let report: Report?
+    }
+
+    static func read(_ data: Data, version: String) throws -> ClientStatus {
+        let record = try JSONDecoder.maverick.decode(Envelope.self, from: data)
+        guard record.interface == 1 else { throw LocalIssue.incompatible }
+        if record.state == "error" {
+            throw LocalIssue(rawValue: record.reason ?? "") ?? .unavailable
+        }
+        guard let report = record.report, report.version == version, report.schema == 1,
+            report.compiledH3, !report.configured.systemRoutingChanged
+        else {
+            throw LocalIssue.incompatible
+        }
+        switch record.state {
+        case "listening":
+            guard let listeners = record.listeners else { throw LocalIssue.incompatible }
+            try listeners.validate()
+            return .listening(listeners, report)
+        case "stopped": return .stopped(report)
+        default: throw LocalIssue.incompatible
+        }
+    }
+}
+
+extension JSONDecoder {
+    static var maverick: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
+    }
+}

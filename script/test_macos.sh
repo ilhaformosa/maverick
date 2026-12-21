@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The native job supplies its CLI after checking the package.
+set -euo pipefail
+umask 077
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+[[ "$(uname -sm)" == "Darwin arm64" ]] || { echo "Requires an Apple Silicon Mac" >&2; exit 1; }
+core="${MAVERICK_CANDIDATE_CLI:-}"
+if [[ -z "$core" ]]; then
+  cargo build --locked -p maverick-cli --features experimental-h3
+  core="${CARGO_TARGET_DIR:-$root/target}/debug/maverick"
+fi
+[[ -x "$core" ]]
+MAVERICK_TEST_CORE="$(cd "$(dirname "$core")" && pwd)/$(basename "$core")"
+MAVERICK_TEST_VERSION="$(awk -F'"' '/^version =/ { print $2; exit }' Cargo.toml)"
+export MAVERICK_TEST_CORE MAVERICK_TEST_VERSION
+[[ "$("$MAVERICK_TEST_CORE" version | head -n 1)" == "maverick $MAVERICK_TEST_VERSION" ]]
+scratch="${RUNNER_TEMP:-$root/target/macos}"
+mkdir -p "$scratch"
+MAVERICK_TEST_HOME="$(mktemp -d "$scratch/menu-tests.XXXXXX")"
+export MAVERICK_TEST_HOME
+trap 'rm -rf "$MAVERICK_TEST_HOME"' EXIT
+swift test --package-path apps/macos --scratch-path "$scratch/swift" -Xswiftc -warnings-as-errors

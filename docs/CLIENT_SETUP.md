@@ -3,6 +3,9 @@
 These instructions apply to development builds after 1.8.0. For a published
 1.8.0 package, follow the [quick start](QUICKSTART.md). Maverick is experimental.
 
+Have a local Mac app build? Use the [window and menu](../apps/macos/README.md#first-use)
+for practice, import, startup and recovery. Below are the terminal steps.
+
 ## Try the program first
 
 After [checking your download](DEPLOYMENT.md#check-downloaded-files-before-extraction)

@@ -7,12 +7,13 @@ contains the execution order, not a second history of completed pull requests.
 
 ## Product development after 1.8.0
 
-1. Evaluate a local macOS menu app for explicit proxy use. Require a
-   working lifecycle, accurate status and recovery before packaging.
-   Keep system integration, other platforms and external distribution
-   decisions separate.
-2. Review user tasks, independent consumption and maintenance cost.
-   Do not infer independent usability or field performance from CI.
+1. Qualify the client, configuration and SDK improvements as one Stable
+   milestone. Keep the reference app version separate from the CLI and SDK.
+   Exercise the packaged CLI in the Mac checks.
+2. Review first use, failure recovery and the independent SDK application.
+   Preserve the [local app boundary](apps/macos/README.md#design-and-limits).
+   Device transitions, field performance, independent usability and public
+   app distribution still require their own evidence or decision.
 
 ## Ongoing transport checks
 

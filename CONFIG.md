@@ -753,6 +753,13 @@ loopback-only listener policy and conflicts with log and report options.
 It opens no management port, starts no remote probe and does not modify
 host networking. Use a separate process for each start.
 
+For a local port conflict, a controller can offer a one-time retry with
+`--ephemeral-ports`. This flag requires `--control-stdio`. The original
+profile must still pass validation. The OS picks ports for SOCKS and any
+enabled HTTP CONNECT or DNS listeners on the same loopback hosts.
+Use the new addresses for this session only. The profile on disk,
+remote endpoint, security policy and system networking stay unchanged.
+
 * Read one JSON line when startup finishes. Require `interface: 1`.
   `state: listening` means the listeners started. The private `listeners`
   object contains the actual SOCKS address in `socks`, and optional

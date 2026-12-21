@@ -40,6 +40,20 @@ removed seven packages but saved little space in the linked program.
 Retain existing embedded server support. External adoption and real
 network behavior remain unverified.
 
+## Local macOS reference client
+
+The [SwiftUI app](apps/macos/README.md) is built locally for Apple Silicon.
+It uses the full CLI over a private pipe. It can import private YAML or a
+portable v2 handoff, keep separate revisions and start stopped after relaunch.
+It exposes actual local listeners and received traffic. An explicit one-time
+port retry leaves stored settings alone. The menu stays active when the
+window closes. Quitting or losing the parent closes the private proxy.
+
+Local trials covered real CLI traffic over loopback, including native H3,
+automatic H2 fallback, target failure and recovery. The Mac job checks the
+app against the packaged core. Public app distribution, independent users,
+device transitions and field connectivity remain outside this evidence.
+
 ## Transfer costs after 1.8.0
 
 [Local comparisons](docs/TRANSPORT_COSTS.md) support keeping the 1.8.0

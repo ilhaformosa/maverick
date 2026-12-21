@@ -24,13 +24,16 @@ case "${1:-all}" in
       --example connector_loopback -- auto allow_reliable
     echo "quick development checks OK"
     ;;
+  macos) exec ./script/test_macos.sh ;;
   load) exec bash ./scripts/check-local-load.sh ;;
   product) exec ./scripts/local-harness.sh ;;
   rustls) exec ./scripts/check-rustls.sh ;;
   h3) exec ./scripts/check-h3.sh ;;
   quiche-candidate) exec ./scripts/check-quiche-candidate.sh ;;
   all)
-    for check in product rustls h3 quiche-candidate; do
+    checks=(product rustls h3 quiche-candidate)
+    if [[ "$(uname -sm)" == "Darwin arm64" ]]; then checks+=(macos); fi
+    for check in "${checks[@]}"; do
       echo "==> $check"
       started=$SECONDS
       result=0
@@ -41,7 +44,7 @@ case "${1:-all}" in
     exit 0
     ;;
   *)
-    echo "usage: $0 [quick|all|product|rustls|h3|quiche-candidate|load]" >&2
+    echo "usage: $0 [quick|all|product|rustls|h3|quiche-candidate|macos|load]" >&2
     exit 2
     ;;
 esac

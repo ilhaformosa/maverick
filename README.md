@@ -31,7 +31,8 @@ Extended field runs are on hold. See the [current release status](STATUS.md).
 
 Using a development build after 1.8.0? [Try local practice or use a
 prepared client](docs/CLIENT_SETUP.md). Packaged 1.8.0 commands are in the
-[quick start](docs/QUICKSTART.md).
+[quick start](docs/QUICKSTART.md). For a local Apple Silicon app build,
+see [Maverick for Mac](apps/macos/README.md).
 
 ## Which version do I have?
 

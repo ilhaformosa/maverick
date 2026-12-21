@@ -1,0 +1,114 @@
+import Foundation
+
+/// The only long-lived child. Its standard input is a lease on the proxy.
+/// Consume replies in order, and never queue multiple observations.
+@MainActor
+final class ClientSession {
+    private let core: CoreProgram
+    private var process: Process?
+    private var input: FileHandle?
+    private var reader: Task<Void, Never>?
+    private var poller: Task<Void, Never>?
+    private var grace: Task<Void, Never>?
+    private var waiting: Int?
+    private var failure: LocalIssue?
+    private(set) var stopping = false
+
+    #if DEBUG
+        var testChildID: Int32? { process?.processIdentifier }
+    #endif
+
+    init(core: CoreProgram) { self.core = core }
+
+    func start(
+        in directory: URL, ephemeralPorts: Bool = false, onStatus: @escaping @MainActor (ClientStatus) -> Void,
+        onEnd: @escaping @MainActor (LocalIssue?) -> Void
+    ) throws {
+        guard process == nil, !stopping else { throw LocalIssue.manageWhileRunning }
+        var arguments = ["client", "-c", "client.yaml", "--control-stdio"]
+        if ephemeralPorts { arguments.append("--ephemeral-ports") }
+        let child = try core.process(arguments, directory: directory)
+        let source = Pipe()
+        let output = Pipe()
+        try source.fileHandleForWriting.prepareForChild()
+        child.standardInput = source
+        child.standardOutput = output
+        try child.run()
+        input = source.fileHandleForWriting
+        process = child
+        waiting = 0
+        let termination = Task.detached { () -> Bool in
+            child.waitUntilExit()
+            return child.terminationReason == .exit && child.terminationStatus == 0
+        }
+        reader = Task { [self] in
+            var cleanStop = false
+            do {
+                for try await line in output.fileHandleForReading.bytes.lines {
+                    guard !cleanStop else { throw LocalIssue.incompatible }
+                    let event = try ClientStatus.read(Data(line.utf8), version: core.version)
+                    waiting = nil
+                    switch event {
+                    case .listening:
+                        if !stopping { onStatus(event) }
+                    case .stopped:
+                        cleanStop = true
+                        onStatus(event)
+                    }
+                }
+            } catch {
+                failure = error as? LocalIssue ?? .incompatible
+                requestStop()
+            }
+            if !cleanStop && !stopping { requestStop() }
+            let success = await termination.value
+            poller?.cancel()
+            grace?.cancel()
+            try? input?.close()
+            input = nil
+            process = nil
+            let expectedExit = stopping && cleanStop && success
+            onEnd(failure ?? (expectedExit ? nil : .interrupted))
+        }
+        poller = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, !stopping else { return }
+                if let elapsed = waiting {
+                    if elapsed >= 10 {
+                        failure = .timeout
+                        requestStop()
+                        return
+                    }
+                    waiting = elapsed + 1
+                } else {
+                    do {
+                        try input?.write(contentsOf: Data([10]))
+                        waiting = 0
+                    } catch {
+                        failure = .interrupted
+                        requestStop()
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func requestStop() {
+        guard !stopping, let child = process else { return }
+        stopping = true
+        poller?.cancel()
+        try? input?.close()
+        input = nil
+        grace = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if child.isRunning { child.terminate() }
+        }
+    }
+
+    func stop() async {
+        requestStop()
+        await reader?.value
+    }
+}

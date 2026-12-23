@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 #[cfg(any(unix, target_os = "windows"))]
 use std::process::Command;
 
-mod portable;
+pub(super) mod portable;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum ConfigUriCommand {

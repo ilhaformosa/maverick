@@ -17,6 +17,7 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
     case serverCAMismatch = "server_ca_mismatch"
     case originCAMissing = "origin_ca_missing"
     case originCAMismatch = "origin_ca_mismatch"
+    case session, unchangedPorts, onceBusy, onceFailed
     case invalidPort
     case confirmation
 
@@ -60,6 +61,11 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
         case .serverCAMismatch: "The server CA does not match. Check the original file and remove any extra CA."
         case .originCAMissing: "Choose the public origin CA for the protected connection."
         case .originCAMismatch: "The origin CA does not match this export. Ask for the correct public file."
+        case .onceBusy: "Session ended because a port is busy. Review the original again and choose automatic ports."
+        case .onceFailed:
+            "The temporary session failed or was interrupted. Nothing saved. Review the original to retry."
+        case .session: "Private transfer failed. Use a matching core and a profile of at most 1 MiB after review."
+        case .unchangedPorts: "These ports are already configured. Use the current profile or change a port."
         case .invalidPort: "Use a port from 1 to 65535, or 0 for an automatic port."
         case .confirmation: "Review and confirm the changes before saving a new revision."
         case .portable:

@@ -253,7 +253,18 @@ final class ClientTests: XCTestCase {
         let model = ClientModel(library: fixture.library)
         model.prepare(.yaml(fixture.yaml))
         try await until { !model.busy }
+        XCTAssertTrue(model.useOnce())
+        model.endImport()
+        try await until { model.phase == .stopped }
+        XCTAssertEqual(model.issue, .onceBusy)
+        XCTAssertNil(model.listeners)
+        XCTAssertNil(model.catalog.selected)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.library.root.path).isEmpty)
+        model.beginImport()
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
         XCTAssertTrue(model.save(name: "Reserved"))
+        model.endImport()
         let file = fixture.library.client(for: try XCTUnwrap(model.catalog.selected))
         let initial = try Data(contentsOf: file)
         model.retryWithFreePorts()
@@ -373,6 +384,35 @@ final class ClientTests: XCTestCase {
     }
 
     #if DEBUG
+        func testStoppedChildCannotHoldQuitOrTheListener() async throws {
+            let fixture = try LocalFixture()
+            let candidate = try await fixture.library.prepare(.yaml(fixture.yaml))
+            defer { fixture.library.discard(candidate) }
+            let session = ClientSession(core: fixture.core)
+            var port: UInt16?
+            var result: LocalIssue?
+            try session.start(in: candidate.checked, document: candidate.document) { event in
+                if case .listening(let addresses, _) = event { port = Ports(addresses).socks }
+            } onEnd: {
+                result = $0
+            }
+            try await until { port != nil || result != nil }
+            let pid = try XCTUnwrap(session.testChildID)
+            guard pid > 1 else { throw LocalIssue.missing }
+            XCTAssertEqual(Darwin.kill(pid, SIGSTOP), 0)
+            session.requestStop()
+            do {
+                try await until { session.testChildID == nil }
+            } catch {
+                if session.testChildID == pid { Darwin.kill(pid, SIGKILL) }
+                await session.stop()
+                throw error
+            }
+            XCTAssertEqual(result, .interrupted)
+            let address = try XCTUnwrap(port)
+            XCTAssertEqual(try freePort(address), address)
+        }
+
         func testChildLossDoesNotReportAHealthyClient() async throws {
             let fixture = try LocalFixture()
             let staged = try await fixture.library.prepare(.yaml(fixture.yaml))
@@ -454,12 +494,13 @@ extension ClientTests {
         try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
         XCTAssertThrowsError(try library.save(draft, name: "Test", in: Catalog()))
         try FileManager.default.removeItem(at: index)
-        let entries = try library.discover(in: Catalog())
-        XCTAssertEqual(entries.count, 1)
-        XCTAssertTrue(try XCTUnwrap(entries.first).unfinished)
+        XCTAssertTrue(try library.discover(in: Catalog()).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draft.checked.appending(path: "client.yaml").path))
         let saved = try library.save(draft, name: "Test", in: Catalog())
         XCTAssertEqual(saved.selected?.name, "Test")
-        _ = try await library.prepare(.yaml(f.yaml))
+        let interrupted = try await library.prepare(.yaml(f.yaml))
+        // Simulate an interrupted explicit save, after writing the checked client.
+        try interrupted.document.save(to: interrupted.checked.appending(path: "client.yaml"))
         let relaunch = ClientModel(library: library)
         XCTAssertEqual(relaunch.recovery.count, 1)
         let pending = try XCTUnwrap(relaunch.recovery.first)
@@ -599,7 +640,8 @@ extension ClientTests {
     func testInterruptedMoveListsOneRecoverableCopy() async throws {
         let f = try LocalFixture()
         let library = f.library
-        _ = try await library.prepare(.yaml(f.yaml))
+        let interrupted = try await library.prepare(.yaml(f.yaml))
+        try interrupted.document.save(to: interrupted.checked.appending(path: "client.yaml"))
         let preview = try XCTUnwrap(library.discover(in: Catalog()).first)
         let installed = library.root.appending(path: preview.id.uuidString)
         try FileManager.default.moveItem(at: preview.file.deletingLastPathComponent(), to: installed)
@@ -665,7 +707,8 @@ extension ClientTests {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let raw = try encoder.encode(initial)
-        func reading(_ events: [String: Int], delivered: Int = 0, targets: Int = 0, active: Int = 0) throws
+        func reading(_ events: [String: Int], delivered: Int = 0, targets: Int = 0, active: Int = 0, drops: Int = 0)
+            throws
             -> Report
         {
             var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
@@ -673,6 +716,7 @@ extension ClientTests {
             var udp = try XCTUnwrap(fields["udp"] as? [String: Any])
             udp["delivered_to_socket"] = delivered
             udp["target_replies"] = targets
+            udp["reply_oversize"] = drops
             fields["udp"] = udp
             var tcp = try XCTUnwrap(fields["tcp"] as? [String: Any])
             tcp["active_relays"] = active
@@ -691,6 +735,11 @@ extension ClientTests {
         let earlier = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 1, targets: 1)
         let later = try reading(["udp_first_delivery": 2, "udp_first_reply": 3], delivered: 1, targets: 2)
         XCTAssertEqual(ActivityCheck.compare(initial, earlier), .udp)
+        let dropped = try reading(["udp_first_reply": 1], targets: 1, drops: 1)
+        XCTAssertEqual(ActivityCheck.compare(initial, dropped), .dropped)
+        let partial = try reading(["udp_first_delivery": 2], delivered: 1, targets: 2, drops: 1)
+        XCTAssertEqual(ActivityCheck.compare(initial, partial), .mixed)
+        XCTAssertEqual(ActivityCheck.compare(dropped, partial), .udp)
         XCTAssertEqual(ActivityCheck.compare(earlier, later), .target)
         XCTAssertEqual(later.latestReply?.sequence, 2)
         XCTAssertTrue(summary(later).udp.text.hasPrefix("Reply at proxy"))
@@ -771,5 +820,103 @@ extension ClientTests {
         XCTAssertTrue(replacement.preview.protectionWarning(from: before)?.contains("pinned certificate") == true)
         XCTAssertNil(before.protectionWarning(from: before))
         XCTAssertNil(replacement.preview.identity.serverPin)
+    }
+}
+
+extension ClientTests {
+    func testReviewAndUseOnceDoNotPersistOrChangeSelection() async throws {
+        let f = try LocalFixture()
+        let model = ClientModel(library: f.library)
+        let original = try Data(contentsOf: f.yaml)
+        for source in [ImportSource.yaml(f.yaml), try f.portable()] {
+            model.beginImport()
+            model.prepare(source)
+            try await until { !model.busy }
+            let candidate = try XCTUnwrap(model.candidate)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: candidate.checked.path).isEmpty)
+            XCTAssertTrue(try f.library.load().profiles.isEmpty)
+            XCTAssertTrue(model.useOnce(freePorts: true))
+            model.endImport()
+            XCTAssertTrue(model.usingOnce)
+            XCTAssertNil(model.candidate)
+            try await until { model.phase == .running || model.issue != nil }
+            XCTAssertNil(model.issue)
+            XCTAssertEqual(model.menuProfileName, "One-Time Session")
+            XCTAssertTrue(try f.library.discover(in: model.catalog).isEmpty)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: candidate.checked.path).isEmpty)
+            model.refresh()
+            await stop(model)
+            XCTAssertNil(model.issue)
+            XCTAssertNil(model.preview)
+            XCTAssertNil(model.report)
+            XCTAssertNil(model.latest)
+            XCTAssertNil(model.catalog.selectedID)
+            XCTAssertFalse(model.usingOnce)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.library.root.path).isEmpty)
+        }
+        model.beginImport()
+        model.prepare(.yaml(f.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Saved"))
+        model.endImport()
+        let catalog = model.catalog
+        let saved = try XCTUnwrap(catalog.selected)
+        let index = f.library.root.appending(path: "profiles.json")
+        let bytes = try Data(contentsOf: index)
+        model.beginImport(updating: saved, ports: true)
+        model.prepare(.ports(saved, Ports(socks: 0, http: 0, dns: nil)))
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .unchangedPorts)
+        XCTAssertNil(model.candidate)
+        model.prepare(.ports(saved, Ports(socks: try freePort(), http: 0, dns: nil)))
+        try await until { !model.busy }
+        XCTAssertFalse(model.useOnce())
+        XCTAssertEqual(model.issue, .confirmation)
+        XCTAssertTrue(model.useOnce(confirmed: true, freePorts: true))
+        model.endImport()
+        try await until { model.phase == .running || model.issue != nil }
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(model.catalog, catalog)
+        await stop(model)
+        XCTAssertEqual(model.catalog, catalog)
+        XCTAssertEqual(try f.library.load(), catalog)
+        XCTAssertTrue(try Data(contentsOf: index) == bytes)
+        XCTAssertTrue(try Data(contentsOf: f.yaml) == original)
+        XCTAssertTrue(try Data(contentsOf: f.library.client(for: saved)) == original)
+    }
+
+    func testCancelOrQuitDuringLargePrivateReview() async throws {
+        let f = try LocalFixture()
+        let model = ClientModel(library: f.library)
+        // Larger than one pipe buffer. Never log the document or put it in an argument.
+        let tail = "\n#" + String(repeating: "x", count: 128 * 1024) + "\n"
+        let text = try String(contentsOf: f.yaml, encoding: .utf8) + tail
+        try text.write(to: f.yaml, atomically: false, encoding: .utf8)
+        for attempt in 0...2 {
+            model.beginImport()
+            model.prepare(.yaml(f.yaml))
+            try await until { !model.busy }
+            XCTAssertNotNil(model.candidate)
+            if attempt != 0 { XCTAssertTrue(model.useOnce()) }
+            model.endImport()
+            if attempt == 1 { await stop(model) }
+            if attempt == 2 { await model.shutdown() }
+            XCTAssertNil(model.issue)
+            XCTAssertEqual(model.phase, .stopped)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.library.root.path).isEmpty)
+        }
+    }
+
+    func testFrameAndAddressChangesAreUnambiguous() throws {
+        for bad in [
+            Data(), Data([77, 86, 83, 1, 0, 0, 0, 1]),
+            Data([77, 86, 83, 2, 0, 0, 0, 1, 1]), Data([77, 86, 83, 1, 0, 0, 0, 1, 1, 1]),
+        ] {
+            XCTAssertThrowsError(try SessionDocument(frame: bad))
+        }
+        let before = Listeners(socks: "127.0.0.1:0", http: nil, dns: nil)
+        let moved = Listeners(socks: "[::1]:0", http: nil, dns: nil)
+        let label = try XCTUnwrap(moved.changes(from: before).first)
+        XCTAssertTrue(label.contains("127.0.0.1") && label.contains("[::1]") && label.contains("automatic"))
     }
 }

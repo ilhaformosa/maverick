@@ -30,6 +30,9 @@ final class ClientModel {
     private(set) var recoveryItem: RecoveryCopy?
     private(set) var practiceChecks: [PathResult] = []
     private(set) var temporary = false
+    private var once: (workspace: ReviewWorkspace, saved: Preview?, previousPorts: Ports?)?
+    var usingOnce: Bool { once != nil }
+    @ObservationIgnored private var startedFromImport = false
     private(set) var portChanges: [String] = []
     var changedPorts: Bool { !portChanges.isEmpty }
     private(set) var updating: Profile?
@@ -45,6 +48,11 @@ final class ClientModel {
     var showVersions = false
     var issue: LocalIssue?
     var notice: String?
+    private var onceFailure: LocalIssue?
+    var message: String? {
+        if issue == .onceFailed, let onceFailure { return LocalIssue.onceFailed.help + " " + onceFailure.help }
+        return issue?.help ?? notice
+    }
     var importing = false
     @ObservationIgnored private var issueBeforeImport: LocalIssue?
     @ObservationIgnored private var session: ClientSession?
@@ -96,6 +104,7 @@ final class ClientModel {
         updating = original
         portRevision = ports
         issueBeforeImport = issue
+        startedFromImport = false
         issue = nil
         notice = nil
         importing = true
@@ -103,8 +112,9 @@ final class ClientModel {
 
     func endImport() {
         discard()
-        issue = issueBeforeImport
+        if !startedFromImport { issue = issueBeforeImport }
         issueBeforeImport = nil
+        startedFromImport = false
         importing = false
         updating = nil
         portRevision = false
@@ -134,7 +144,8 @@ final class ClientModel {
             self.candidate = nil
             issueBeforeImport = nil
             clearSession()
-            notice = candidate.updating == nil
+            notice =
+                candidate.updating == nil
                 ? "Saved privately on this Mac. Start when you’re ready."
                 : "Trial revision saved. The previous files are unchanged."
             return true
@@ -142,6 +153,43 @@ final class ClientModel {
             issue = error as? LocalIssue ?? .save
             if issue == .save { discover() }
             return false
+        }
+    }
+
+    func useOnce(confirmed: Bool = false, freePorts: Bool = false) -> Bool {
+        guard canManage, let candidate else { return false }
+        if candidate.updating != nil && !confirmed {
+            issue = .confirmation
+            return false
+        }
+        clearSession()
+        phase = .starting
+        do {
+            try launch(
+                in: candidate.checked, ephemeralPorts: freePorts, document: candidate.document)
+        } catch {
+            phase = .stopped
+            issue = error as? LocalIssue ?? .session
+            return false
+        }
+        once = (candidate.workspace, preview, candidate.updating.flatMap(catalog.recentPorts(for:)))
+        preview = candidate.preview
+        self.candidate = nil
+        startedFromImport = true
+        return true
+    }
+
+    private func finishOnce(_ problem: LocalIssue?) {
+        guard let once else { return }
+        once.workspace.discard()
+        preview = once.saved
+        self.once = nil
+        clearSession()
+        if let problem {
+            onceFailure = problem
+            issue = problem == .addressInUse ? .onceBusy : .onceFailed
+        } else {
+            notice = "Session ended. Nothing saved. Restore your app’s settings."
         }
     }
 
@@ -168,8 +216,9 @@ final class ClientModel {
     }
 
     func keepUpdate() {
-        guard !busy, phase == .running || phase == .stopped,
-            let selected = catalog.selected, selected.preferred != true else { return }
+        guard !busy, !usingOnce, phase == .running || phase == .stopped,
+            let selected = catalog.selected, selected.preferred != true
+        else { return }
         var next = catalog
         do {
             try next.prefer(selected)
@@ -211,7 +260,7 @@ final class ClientModel {
                 let file = self.library.client(for: selected)
                 self.preview = try await self.library.core.preview(file)
                 try Task.checkCancellation()
-                try self.launch(file, ephemeralPorts: ephemeralPorts)
+                try self.launch(in: file.deletingLastPathComponent(), ephemeralPorts: ephemeralPorts)
             } catch {
                 self.phase = .stopped
                 throw error
@@ -219,9 +268,9 @@ final class ClientModel {
         }
     }
 
-    private func launch(_ file: URL, ephemeralPorts: Bool) throws {
-        let child = ClientSession(core: self.library.core)
-        try child.start(in: file.deletingLastPathComponent(), ephemeralPorts: ephemeralPorts) {
+    private func launch(in directory: URL, ephemeralPorts: Bool, document: SessionDocument? = nil) throws {
+        let child = ClientSession(core: library.core)
+        try child.start(in: directory, ephemeralPorts: ephemeralPorts, document: document) {
             [weak self] event in
             guard let self else { return }
             switch event {
@@ -231,11 +280,15 @@ final class ClientModel {
                     return
                 }
                 refreshPending = false
-                if listeners == nil, let selected = catalog.selected {
+                if listeners == nil {
                     temporary = ephemeralPorts
                     let ports = Ports(addresses)
-                    portChanges = catalog.recentPorts(for: selected).map { ports.changes(from: $0) } ?? []
-                    rememberStart(selected, ports: ports)
+                    if let once {
+                        portChanges = once.previousPorts.map { ports.changes(from: $0) } ?? []
+                    } else if let selected = catalog.selected {
+                        portChanges = catalog.recentPorts(for: selected).map { ports.changes(from: $0) } ?? []
+                        rememberStart(selected, ports: ports)
+                    }
                     if ephemeralPorts {
                         notice = "Using temporary ports. Your saved settings are unchanged."
                     }
@@ -258,7 +311,11 @@ final class ClientModel {
             listeners = nil
             phase = .stopped
             session = nil
-            if let problem { issue = problem }
+            if usingOnce {
+                finishOnce(problem)
+            } else if let problem {
+                issue = problem
+            }
         }
         self.session = child
     }
@@ -414,7 +471,7 @@ final class ClientModel {
     }
 
     func rememberReply(_ report: Report, final: Bool) {
-        guard let profile = catalog.selected, let event = report.latestReply,
+        guard !usingOnce, let profile = catalog.selected, let event = report.latestReply,
             final ? savedReplySequence != event.sequence : !firstSaveAttempted
         else { return }
         // One live attempt and one final opportunity, even if the first

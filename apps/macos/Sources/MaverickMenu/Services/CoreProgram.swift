@@ -23,13 +23,20 @@ struct CoreProgram: Sendable {
         return process
     }
 
+    struct Response: Sendable {
+        let success: Bool
+        let data: Data
+        let document: SessionDocument?
+    }
+
     // Offline helpers produce one response. Bound the whole exchange,
     // including input and waiting for exit, without blocking the main actor.
     func command(
-        _ arguments: [String], directory: URL, input: Data? = nil, limit: Duration = .seconds(12)
-    ) async throws -> (Bool, Data) {
+        _ arguments: [String], directory: URL, input: Data? = nil,
+        limit: Duration = .seconds(12), session: Bool = false
+    ) async throws -> Response {
         let child = try process(arguments, directory: directory)
-        return try await withThrowingTaskGroup(of: (Bool, Data).self) { tasks in
+        return try await withThrowingTaskGroup(of: Response.self) { tasks in
             tasks.addTask {
                 try await Task.sleep(for: limit)
                 throw LocalIssue.timeout
@@ -37,30 +44,37 @@ struct CoreProgram: Sendable {
             tasks.addTask(priority: .userInitiated) {
                 try await withTaskCancellationHandler {
                     let output = Pipe()
-                    let source = Pipe()
                     child.standardOutput = output
-                    child.standardInput = source
-                    let writer = source.fileHandleForWriting
-                    try writer.prepareForChild()
+                    let channel = session ? try ReviewChannel() : nil
+                    var writer: FileHandle?
+                    if let channel {
+                        child.standardInput = channel.child
+                    } else {
+                        let source = Pipe()
+                        child.standardInput = source
+                        writer = source.fileHandleForWriting
+                        try writer?.prepareForChild()
+                    }
                     try Task.checkCancellation()
                     try child.run()
                     do {
                         try Task.checkCancellation()
-                        if let input { try writer.write(contentsOf: input) }
-                        try writer.close()
+                        let document = try channel?.exchange(input)
+                        if let input { try writer?.write(contentsOf: input) }
+                        try writer?.close()
                         let data = try output.fileHandleForReading.readToEnd() ?? Data()
                         child.waitUntilExit()
                         try Task.checkCancellation()
-                        return (child.terminationStatus == 0, data)
+                        return Response(success: child.terminationStatus == 0, data: data, document: document)
                     } catch {
-                        try? writer.close()
-                        if child.isRunning { child.terminate() }
+                        try? writer?.close()
+                        child.stopUnresponsiveHelper()
                         child.waitUntilExit()
                         try Task.checkCancellation()
                         throw LocalIssue.unavailable
                     }
                 } onCancel: {
-                    if child.isRunning { child.terminate() }
+                    child.stopUnresponsiveHelper()
                 }
             }
             defer { tasks.cancelAll() }
@@ -70,18 +84,21 @@ struct CoreProgram: Sendable {
         }
     }
 
-    private func doctor(_ args: [String], in directory: URL) async throws -> CheckResult {
+    private func doctor(
+        _ args: [String], in directory: URL, link: Data? = nil, session: Bool = false
+    ) async throws -> (CheckResult, SessionDocument?) {
         // The full loopback doctor has its own 90-second deadline.
-        let (success, data) = try await command(
-            ["doctor", "--json"] + args, directory: directory, limit: .seconds(args.isEmpty ? 100 : 12))
-        guard let record = try? JSONDecoder.maverick.decode(CheckResult.self, from: data),
-            record.ok == success
+        let response = try await command(
+            ["doctor", "--json"] + args, directory: directory, input: link,
+            limit: .seconds(args.isEmpty ? 100 : 12), session: session)
+        guard let record = try? JSONDecoder.maverick.decode(CheckResult.self, from: response.data),
+            record.ok == response.success
         else { throw LocalIssue.incompatible }
-        return record
+        return (record, response.document)
     }
 
     func practiceResult() async throws -> CheckResult {
-        try await doctor([], in: FileManager.default.temporaryDirectory)
+        try await doctor([], in: FileManager.default.temporaryDirectory).0
     }
 
     func practice() async throws {
@@ -93,51 +110,67 @@ struct CoreProgram: Sendable {
         guard let checks = record.paths, PathResult.complete(checks) else { throw LocalIssue.incompatible }
     }
 
-    func preview(
-        _ file: URL, stage: URL? = nil, previous: URL? = nil, ports: Ports? = nil,
-        showPins: Bool = false
-    ) async throws -> Preview {
+    func preview(_ file: URL, showPins: Bool = false) async throws -> Preview {
         var options = ["--private-preview", "-c", "./" + file.lastPathComponent]
         if showPins { options.append("--show-certificate-pins") }
-        if let stage { options += ["--stage", stage.path] }
+        let (record, _) = try await doctor(options, in: file.deletingLastPathComponent())
+        return try Preview(record, version: version, staged: false)
+    }
+
+    func prepare(
+        _ source: ImportSource, stage: URL, previous: URL?
+    ) async throws -> (Preview, SessionDocument) {
+        var options = ["--private-preview", "--show-certificate-pins", "--stage", stage.path, "--session-preview"]
+        var directory = stage.deletingLastPathComponent()
+        var link: Data?
+        var ports: Ports?
+        switch source {
+        case .yaml(let file):
+            directory = file.deletingLastPathComponent()
+            options += ["-c", "./" + file.lastPathComponent]
+        case .ports(_, let changes):
+            guard let previous else { throw LocalIssue.comparison }
+            directory = previous.deletingLastPathComponent()
+            options += ["-c", "client.yaml"]
+            ports = changes
+        case .link(let data, let credential, let issuer, let origin):
+            link = try normalizedLink(data)
+            options += ["--credential-file", credential.path]
+            if let issuer { options += ["--ca-cert", issuer.path] }
+            if let origin { options += ["--origin-ca", origin.path] }
+        }
         if let previous { options += ["--compare-with", previous.path] }
         if let ports {
             options += ["--socks-port", String(ports.socks)]
             if let port = ports.http { options += ["--http-port", String(port)] }
             if let port = ports.dns { options += ["--dns-port", String(port)] }
         }
-        let record = try await doctor(options, in: file.deletingLastPathComponent())
-        if previous != nil && record.ok && record.private?.changes == nil { throw LocalIssue.incompatible }
-        return try Preview(record, version: version, staged: stage != nil)
+        let (record, document) = try await doctor(options, in: directory, link: link, session: true)
+        let preview = try Preview(record, version: version, staged: true)
+        guard record.sessionFrame == 1, let document,
+            previous == nil || preview.identity.changes != nil
+        else { throw LocalIssue.incompatible }
+        return (preview, document)
     }
 
-    func linkRequirements(_ data: Data) async throws -> LinkRequirements {
-        try await portable(data, options: [], destination: nil)
-    }
-
-    func importLink(_ data: Data, credential: URL, issuer: URL?, origin: URL?, to destination: URL) async throws
-    {
-        var paths = ["--credential-file", credential.path, "--output", destination.lastPathComponent]
-        if let issuer { paths += ["--ca-cert", issuer.path] }
-        if let origin { paths += ["--origin-ca", origin.path] }
-        _ = try await portable(data, options: paths, destination: destination)
-    }
-
-    private func portable(_ data: Data, options: [String], destination: URL?) async throws -> LinkRequirements {
+    private func normalizedLink(_ data: Data) throws -> Data {
         guard data.count <= 16 * 1024 + 2,
             let link = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
             link.hasPrefix("maverick://profile/v2?")
         else { throw LocalIssue.link }
-        let (success, response) = try await command(
-            ["config-uri", "import", "--uri", "-", "--json"] + options,
-            directory: destination?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory,
-            input: Data(link.utf8))
-        guard let result = try? JSONDecoder.maverick.decode(PortableResult.self, from: response),
+        return Data(link.utf8)
+    }
+
+    func linkRequirements(_ data: Data) async throws -> LinkRequirements {
+        let response = try await command(
+            ["config-uri", "import", "--uri", "-", "--json"],
+            directory: FileManager.default.temporaryDirectory, input: normalizedLink(data))
+        guard let result = try? JSONDecoder.maverick.decode(PortableResult.self, from: response.data),
             result.interface == 1, result.version == version, result.remote == "unverified",
-            result.ok == success
+            result.ok == response.success
         else { throw LocalIssue.incompatible }
-        guard success else { throw LocalIssue(rawValue: result.reason ?? "") ?? .portable }
-        guard result.written == (destination != nil), result.paired == result.written,
+        guard response.success else { throw LocalIssue(rawValue: result.reason ?? "") ?? .portable }
+        guard !result.written, !result.paired,
             let outer = result.outerCa, let origin = result.originCa
         else { throw LocalIssue.incompatible }
         return LinkRequirements(outer: outer, origin: origin)
@@ -148,5 +181,15 @@ extension FileHandle {
     func prepareForChild() throws {
         // A terminated child must result in a local write error, not SIGPIPE.
         guard fcntl(fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { throw LocalIssue.unavailable }
+    }
+}
+
+extension Process {
+    // Only for our own helper after a deadline or cancelled offline command.
+    // A suspended process cannot act on SIGTERM or read a closed input pipe.
+    func stopUnresponsiveHelper() {
+        guard isRunning else { return }
+        let pid = processIdentifier
+        if pid > 1 { Darwin.kill(pid, SIGKILL) }
     }
 }

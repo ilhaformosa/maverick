@@ -749,7 +749,7 @@ blocks the operation. Leave incomplete copies unselected.
 Check the process status and `ok` field. The `check` is `loopback` or
 `configuration`. The latter can include `configured` and `trust`.
 These fields describe local policy only. `--private-preview` requires
-`-c` and `--json`, and adds the private server address and certificate
+a client source and `--json`, and adds the private server address and certificate
 names. Keep the entire preview local. An argument or process failure
 can yield no record. Do not share stderr.
 
@@ -787,6 +787,25 @@ A different authority, pin, intermediary, binding requirement or key
 exchange policy needs independent confirmation. Keep prior files until
 the new revision has received real replies. Never restore a revoked key.
 
+#### One-time local review
+
+Source builds also support a private app handoff. Only a controller with
+an inherited, unnamed Unix socket pair on standard input should request
+`doctor --json --private-preview --stage NEW_DIRECTORY --session-preview`.
+Supply `-c CLIENT` or a v2 `--credential-file FILE` and the required CA
+files. For a portable profile write the link on the socket, then close
+the writing half. The helper checks the credential pair and places only
+the public certificates in the new directory. On success the checked
+document returns on the private socket and the JSON includes
+`session_frame: 1`. Verify both results and the process exit before use.
+A regular file or pipe cannot receive the document. There is no fallback
+to stdout, stderr or a client file.
+
+The frame begins with ASCII `MVS`, byte 1 and a big-endian unsigned
+32-bit byte count. The body is 1 to 1,048,576 bytes of UTF-8 client
+configuration, including any scheduled credential. Keep the frame private.
+The ordinary file-based CLI is unchanged.
+
 #### Which issuers are trusted
 
 An outer pin is an additional requirement. It does not replace certificate
@@ -819,6 +838,13 @@ mode uses the normal configuration and permission checks, requires
 loopback-only listener policy and conflicts with log and report options.
 It opens no management port, starts no remote probe and does not modify
 host networking. Use a separate process for each start.
+
+To use a [one-time review](#one-time-local-review), run the child in the
+checked certificate directory with `client --control-stdio --session-config`
+and no `-c`. First write exactly one private frame to its input pipe.
+Invalid or truncated input fails startup. The remaining input is the same
+control lease described below. The app sends no credential through command
+arguments, the environment, a listener, status records or a report.
 
 For a local port conflict, a controller can offer a one-time retry with
 `--ephemeral-ports`. This flag requires `--control-stdio`. The original

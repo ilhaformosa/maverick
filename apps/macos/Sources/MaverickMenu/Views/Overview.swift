@@ -4,7 +4,10 @@ struct Overview: View {
     let client: ClientModel
 
     var body: some View {
-        if let item = client.catalog.selected,
+        if client.usingOnce {
+            Label("One session only. Stopping discards this profile and its activity.", systemImage: "clock")
+                .font(.callout)
+        } else if let item = client.catalog.selected,
             item.isTrial || (item.preferred != true && client.catalog.revisions(of: item).count > 1)
         {
             RevisionChoice(client: client, item: item)
@@ -198,7 +201,10 @@ struct ProfileSummary: View {
                 DetailRow("Allowed UDP", value: preview.policy.udpAllowed.title)
                 DetailRow("Key exchange", value: preview.exchange)
                 DetailRow("Channel binding", value: preview.binding)
-                DetailRow("Local DNS relay", value: preview.policy.localDnsRelay ? "Enabled" : "Off")
+                let endpoints = preview.identity.listeners
+                DetailRow("Configured SOCKS5", value: Listeners.setting(endpoints.socks))
+                DetailRow("HTTP CONNECT", value: Listeners.setting(endpoints.http))
+                DetailRow("Local DNS relay", value: Listeners.setting(endpoints.dns))
                 if preview.policy.intermediary == .terminating {
                     Label(
                         "Only continue if you trust the intermediary with the tunnel contents.",
@@ -284,7 +290,7 @@ struct PrivacyInfo: View {
         }
         paragraph(
             "folder", "Private files",
-            "Profiles include plaintext credentials in an owner-only folder on this Mac. Deselecting keeps those files. Only export the prepared summary for troubleshooting."
+            "Saved profiles include plaintext credentials in owner-only files. One-time sessions do not save a profile or change your originals. Only share the prepared summary for troubleshooting."
         )
     }
 

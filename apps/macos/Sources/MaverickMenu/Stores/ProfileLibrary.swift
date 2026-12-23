@@ -7,8 +7,16 @@ enum ImportSource: Sendable {
     case link(Data, credential: URL, issuer: URL?, origin: URL?)
 }
 
-struct Candidate: Sendable {
+struct ReviewWorkspace: Sendable {
     fileprivate let root: URL
+    var checked: URL { root.appending(path: "checked", directoryHint: .isDirectory) }
+    func discard() { try? FileManager.default.removeItem(at: root) }
+}
+
+struct Candidate: Sendable {
+    let workspace: ReviewWorkspace
+    var checked: URL { workspace.checked }
+    let document: SessionDocument
     fileprivate let id: UUID
     let source: Profile.Source
     let preview: Preview
@@ -23,7 +31,8 @@ struct RecoveryCopy: Identifiable, Sendable, Equatable {
     let unfinished: Bool
     let date: Date?
     var file: URL { directory.appending(path: unfinished ? "checked/client.yaml" : "client.yaml") }
-    var label: String { unfinished ? "Interrupted preview" : "Unlisted profile" }
+    var label: String { unfinished ? "Interrupted private copy" : "Unlisted profile" }
+    var reviewable: Bool { FileManager.default.fileExists(atPath: file.path) }
 }
 
 struct ProfileLibrary: Sendable {
@@ -80,7 +89,13 @@ struct ProfileLibrary: Sendable {
             // A save moves the checked folder before replacing the index.
             // Its former preview can still exist after an interruption.
             if preview && files.fileExists(atPath: root.appending(path: id.uuidString).path) { return nil }
-            return RecoveryCopy(id: id, directory: url, unfinished: preview, date: values.creationDate)
+            let copy = RecoveryCopy(id: id, directory: url, unfinished: preview, date: values.creationDate)
+            // A session review has only public certificates. Do not treat
+            // it as a damaged index. Older partial imports may hold a YAML.
+            if preview && !copy.reviewable && !files.fileExists(atPath: url.appending(path: "import.yaml").path) {
+                return nil
+            }
+            return copy
         }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
     }
 
@@ -149,43 +164,32 @@ struct ProfileLibrary: Sendable {
                 at: workspace, withIntermediateDirectories: false, attributes: permissions)
         } catch { throw LocalIssue.library }
         do {
-            let imported = workspace.appending(path: "import.yaml")
-            let file: URL
             let source: Profile.Source
-            var ports: Ports?
             switch input {
-            case .ports(let original, let newPorts):
-                file = client(for: original)
+            case .ports(let original, _):
+                guard original.id == updating?.id else { throw LocalIssue.comparison }
                 source = original.source
-                ports = newPorts
-            case .yaml(let original):
-                file = original
-                source = .yaml
-            case .link(let data, let credential, let issuer, let origin):
-                file = imported
-                try await core.importLink(
-                    data, credential: credential, issuer: issuer, origin: origin, to: file)
-                source = .portable
+            case .yaml: source = .yaml
+            case .link: source = .portable
             }
             var previous: Preview?
             if let updating {
-                do { previous = try await core.preview(client(for: updating), showPins: true) }
-                catch is CancellationError { throw CancellationError() }
-                catch { throw LocalIssue.comparison }
+                do {
+                    previous = try await core.preview(client(for: updating), showPins: true)
+                } catch is CancellationError { throw CancellationError() } catch { throw LocalIssue.comparison }
             }
-            let preview = try await core.preview(
-                file, stage: workspace.appending(path: "checked"),
-                previous: updating.map(client(for:)), ports: ports, showPins: true)
-            try Task.checkCancellation()
-            // A port-only revision inherits its source label. Only a
-            // fresh link creates a disposable file inside this preview.
-            if case .link = input { try files.removeItem(at: imported) }
-            // Compare staged bytes locally. Avoid retaining a separate identifier
-            // derived from a credential or calling similar settings identical.
+            if case .ports(_, let ports) = input, let previous, Ports(previous.identity.listeners) == ports {
+                throw LocalIssue.unchangedPorts
+            }
             let checked = workspace.appending(path: "checked")
+            let (preview, document) = try await core.prepare(
+                input, stage: checked, previous: updating.map(client(for:)))
+            try Task.checkCancellation()
+            // Match exact bytes locally without retaining a credential-derived ID.
             let match = profiles.first { profile in
                 let installed = directory(for: profile)
-                var names = ["client.yaml"]
+                guard !profile.isArchived, document.matches(client(for: profile)) else { return false }
+                var names = [String]()
                 if preview.trust.outerCa { names.append("server.pem") }
                 if preview.trust.originCa { names.append("origin.pem") }
                 return names.allSatisfy { name in
@@ -195,7 +199,8 @@ struct ProfileLibrary: Sendable {
                 }
             }
             return Candidate(
-                root: workspace, id: id, source: source, preview: preview,
+                workspace: ReviewWorkspace(root: workspace), document: document, id: id, source: source,
+                preview: preview,
                 duplicateName: match?.name, updating: updating, previous: previous)
         } catch {
             try? files.removeItem(at: workspace)
@@ -206,7 +211,7 @@ struct ProfileLibrary: Sendable {
     func discard(_ candidate: Candidate) {
         // This private workspace belongs to this one preview. It never
         // contains the operator's originals or an installed profile.
-        try? files.removeItem(at: candidate.root)
+        candidate.workspace.discard()
     }
 
     func save(_ candidate: Candidate, name: String, in catalog: Catalog) throws -> Catalog {
@@ -221,15 +226,24 @@ struct ProfileLibrary: Sendable {
         var updated = catalog
         updated.profiles.append(profile)
         try updated.select(profile.id)
+        // Only an explicit save can create a client file. Remove this new
+        // file on a failed move or a successful rollback, allowing a retry.
+        let client = candidate.checked.appending(path: "client.yaml")
+        try candidate.document.save(to: client)
         do {
-            try files.moveItem(at: candidate.root.appending(path: "checked"), to: directory(for: profile))
-        } catch { throw LocalIssue.save }
+            try files.moveItem(at: candidate.checked, to: directory(for: profile))
+        } catch {
+            try? files.removeItem(at: client)
+            throw LocalIssue.save
+        }
         do {
             try persist(updated)
         } catch {
             // Keep a retryable preview. A second failure leaves an unlisted
             // revision that recovery can find without deleting either copy.
-            try? files.moveItem(at: directory(for: profile), to: candidate.root.appending(path: "checked"))
+            if (try? files.moveItem(at: directory(for: profile), to: candidate.checked)) != nil {
+                try? files.removeItem(at: client)
+            }
             throw error
         }
         discard(candidate)

@@ -84,14 +84,22 @@ fn relocate(yaml: &str, config: &ClientConfig, changed_ports: bool) -> Result<St
     Ok(rendered)
 }
 
+pub(crate) enum Stage<'a> {
+    File(&'a Path),
+    Session(&'a Path),
+}
+
 pub(crate) fn stage(
-    dir: &Path,
+    destination: Stage<'_>,
     yaml: &str,
     config: &ClientConfig,
     outer: Option<&[u8]>,
     inner: Option<&[u8]>,
     changed_ports: bool,
 ) -> Check<()> {
+    let dir = match destination {
+        Stage::File(path) | Stage::Session(path) => path,
+    };
     let moved;
     let content = if changed_ports || outer.is_some() || inner.is_some() {
         moved = relocate(yaml, config, changed_ports).map_err(|_| "preservation")?;
@@ -119,5 +127,10 @@ pub(crate) fn stage(
         write_private_file(dir.join("origin.pem"), bytes).map_err(|_| "save")?;
     }
     // The config is the last file. Never replace an existing installation.
-    write_private_file(dir.join("client.yaml"), content).map_err(|_| "save")
+    match destination {
+        Stage::File(_) => write_private_file(dir.join("client.yaml"), content).map_err(|_| "save"),
+        Stage::Session(_) => {
+            crate::private_session::return_to_parent(content).map_err(|_| "session")
+        }
+    }
 }

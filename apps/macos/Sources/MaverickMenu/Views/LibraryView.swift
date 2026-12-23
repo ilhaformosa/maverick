@@ -102,7 +102,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review unlisted copies").font(.headline)
             Text(
-                "Review checks a file offline. Register only copies you recognize. If a preview is incomplete, import the original files again."
+                "Review checks a saved file offline. Register only copies you recognize and still have permission to use. An interrupted save or older import may contain credentials."
             )
             .foregroundStyle(.secondary)
             ForEach(client.recovery) { item in
@@ -121,7 +121,10 @@ struct LibraryView: View {
                                 recoveryName = client.catalog.suggestedName
                                 client.inspect(item)
                             }
-                            .disabled(!client.canManage)
+                            .disabled(!client.canManage || !item.reviewable)
+                        }
+                        if !item.reviewable {
+                            Text("No checked client file. Keep this folder private and import the originals again.")
                         }
                         if client.recoveryItem == item, let preview = client.recoveryPreview {
                             ProfileSummary(preview: preview)

@@ -3,7 +3,7 @@ import Foundation
 /// A user-requested comparison of two readings in one running session.
 /// A delta can come from any application. Never pair overlapping flows.
 enum ActivityCheck: Equatable {
-    case waiting, contact, requested, admitted, target, tcp, udp, both, mixed, unavailable
+    case waiting, contact, requested, admitted, target, tcp, udp, both, dropped, mixed, unavailable
     case failed(String)
 
     static func compare(_ initial: Report, _ current: Report) -> Self {
@@ -30,6 +30,14 @@ enum ActivityCheck: Equatable {
             }
             return .failed(help ?? "Open Activity to review the latest failure.")
         }
+        let old = initial.udp
+        let next = current.udp
+        if next.oversize > old.oversize || next.replyOversize > old.replyOversize
+            || next.queueFull > old.queueFull || next.sessionLimit > old.sessionLimit
+            || next.sessionClosed > old.sessionClosed
+        {
+            return tcp || udp ? .mixed : .dropped
+        }
         if tcp && udp { return .both }
         if tcp { return .tcp }
         if udp { return .udp }
@@ -50,6 +58,7 @@ enum ActivityCheck: Equatable {
         case .tcp: "New TCP reply sent locally"
         case .udp: "New UDP reply sent locally"
         case .both: "TCP and UDP replies sent locally"
+        case .dropped: "UDP datagrams dropped"
         case .mixed: "Replies and failures observed"
         case .failed: "A request failed"
         case .unavailable: "Status unavailable"
@@ -70,6 +79,7 @@ enum ActivityCheck: Equatable {
             "Confirm the result in your app. Another request could have produced this reply."
         case .mixed:
             "Some traffic succeeded. Check the result in your app and review failures in Activity."
+        case .dropped: "Check datagram size and local capacity in Activity before trying again."
         case .failed(let help): help
         case .unavailable: "Check the local proxy in Overview before trying again."
         }

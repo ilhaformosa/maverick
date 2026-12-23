@@ -15,7 +15,7 @@ const MISMATCH: &str = "credential does not match this portable profile";
 pub(crate) struct Files {
     /// Matching private file from the same v2 export. The client YAML uses version 1.
     #[arg(long)]
-    credential_file: Option<PathBuf>,
+    pub(crate) credential_file: Option<PathBuf>,
     /// Local copy of the outer CA file named by digest in a portable profile.
     #[arg(long, requires = "credential_file")]
     ca_cert: Option<PathBuf>,
@@ -384,6 +384,16 @@ fn matched(
         }
     }
     policy.client(secret, files).map_err(|_| "unsupported")
+}
+
+/// Pair a link for a private review without creating an intermediate YAML file.
+pub(crate) fn for_review(files: &Files) -> Result<String, &'static str> {
+    let input = read_profile_uri_from_stdin().map_err(|_| "link")?;
+    let uri = normalize_profile_uri_payload(&input).map_err(|_| "link")?;
+    let policy = Policy::parse(uri).map_err(|_| "link")?;
+    let path = files.credential_file.as_deref().ok_or("pair")?;
+    let config = matched(uri, policy, path, files)?;
+    gen_config::client_yaml(&config).map_err(|_| "unsupported")
 }
 
 pub(super) fn structured(dry_run: bool, output: Option<&Path>, files: &Files) -> Result<()> {

@@ -15,6 +15,8 @@ struct ImportView: View {
     @State private var requirements: LinkRequirements?
     @State private var checkedLink: Data?
     @State private var confirmed = false
+    @State private var saveCopy = false
+    @State private var freePorts = false
     @State private var socksPort = ""
     @State private var httpPort = ""
     @State private var dnsPort = ""
@@ -24,39 +26,57 @@ struct ImportView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.title2.bold())
             if let previous = client.updating {
-                Text("New revision of “\(previous.name)”").foregroundStyle(.secondary)
+                Text("Compare with “\(previous.name)”").foregroundStyle(.secondary)
                     .lineLimit(2)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let candidate = client.candidate {
-                        TextField("Profile name", text: $name, prompt: Text("A name you’ll recognize"))
-                            .textFieldStyle(.roundedBorder).controlSize(.large)
-                            .focused($editingName)
-                            .onAppear {
-                                if name.isEmpty {
-                                    name =
-                                        candidate.updating.map(client.catalog.nextName(for:))
-                                        ?? client.catalog.suggestedName
-                                }
-                                editingName = true
-                            }
-                        if let duplicate = candidate.duplicateName {
-                            Label(
-                                "This copy matches “\(duplicate)”. Cancel to reuse it or choose a new name to keep both.",
-                                systemImage: "doc.on.doc"
+                        Picker("After review", selection: $saveCopy) {
+                            Text("Use Once").tag(false)
+                            Text("Save on This Mac").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        if saveCopy {
+                            Text(
+                                "Save a separate copy with plaintext credentials in owner-only files. You can start it later."
                             )
-                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            .fixedSize(horizontal: false, vertical: true)
+                            TextField("Profile name", text: $name, prompt: Text("A name you’ll recognize"))
+                                .textFieldStyle(.roundedBorder).controlSize(.large)
+                                .focused($editingName)
+                                .onAppear {
+                                    if name.isEmpty {
+                                        name =
+                                            candidate.updating.map(client.catalog.nextName(for:))
+                                            ?? client.catalog.suggestedName
+                                    }
+                                    editingName = true
+                                }
+                            if let duplicate = candidate.duplicateName {
+                                Label(
+                                    "Matches “\(duplicate)”. Cancel to reuse it or choose a new name to keep both.",
+                                    systemImage: "doc.on.doc"
+                                )
+                                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            Text(
+                                "Start without saving a profile, credentials or history. Keep your original files to use it again."
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
+                            let ports = Ports(candidate.preview.identity.listeners)
+                            if [ports.socks, ports.http, ports.dns].contains(where: { ($0 ?? 0) != 0 }) {
+                                Toggle("Use automatic ports this time", isOn: $freePorts)
+                            }
                         }
                         DetailRow("Source", value: candidate.source.label)
                         if let previous = candidate.previous, let changes = candidate.preview.identity.changes {
                             RevisionReview(previous: previous, proposed: candidate.preview, changes: changes)
                         }
                         ProfileSummary(preview: candidate.preview)
-                        Text(
-                            "Confirm these details with the operator. Your private copy includes credentials and public certificates. Existing profiles stay available."
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
+                        Text("Confirm these details with the operator before continuing.")
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if client.portRevision, let preview = client.preview {
                         PortFields(
                             socks: $socksPort, http: $httpPort, dns: $dnsPort,
@@ -79,6 +99,8 @@ struct ImportView: View {
                 if client.candidate != nil {
                     Button("Back") {
                         confirmed = false
+                        freePorts = false
+                        saveCopy = false
                         client.discard()
                         client.issue = nil
                     }
@@ -86,12 +108,17 @@ struct ImportView: View {
                 Spacer()
                 if client.busy || decoding { ProgressView().controlSize(.small) }
                 if client.candidate != nil {
-                    Button(client.updating == nil ? "Save Profile" : "Save Revision") {
-                        if client.save(name: name, confirmed: confirmed) { dismiss() }
-                    }.keyboardShortcut(.defaultAction)
-                        .disabled(
-                            !client.canManage || (client.updating != nil && !confirmed)
-                                || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    let allowed = client.canManage && (client.updating == nil || confirmed)
+                    if saveCopy {
+                        Button(client.updating == nil ? "Save Profile" : "Save Revision") {
+                            if client.save(name: name, confirmed: confirmed) { dismiss() }
+                        }.keyboardShortcut(.defaultAction)
+                            .disabled(!allowed || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else {
+                        Button("Start Once") {
+                            if client.useOnce(confirmed: confirmed, freePorts: freePorts) { dismiss() }
+                        }.buttonStyle(.borderedProminent).disabled(!allowed)
+                    }
                 } else {
                     Button("Review") { review() }
                         .keyboardShortcut(.defaultAction)

@@ -35,8 +35,12 @@ notarized desktop app. Leave system security protections on.
    [Trust sources differ by route](../../CONFIG.md#which-issuers-are-trusted).
    A custom CA on browser H2 adds trust. On H3 and rustls H2 it supplies
    the only roots. A pin is an additional requirement. Cancel if unsure.
-4. Give the copy a recognizable name. Choose **Save Profile** and then
-   **Start Proxy** (Command-Return). Listening confirms local startup.
+4. Choose **Use Once** and **Start Once** for a temporary session.
+   You can request automatic ports if the suggested ones are busy.
+   For repeat use, choose **Save on This Mac**, name the copy, choose
+   **Save Profile**, then **Start Proxy** (Command-Return). Saved
+   credentials are plaintext in private files. Listening confirms only
+   local startup.
 5. Open **Use in an App** (Command-U). Record the other app's original
    settings before changing them. Copy the host and port separately
    or copy the whole address. Select SOCKS5 without a local login,
@@ -107,12 +111,15 @@ child too. Reopening after quit restores the selection and starts stopped.
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
   A session reminder stays visible. Compare the previous and new ports
   across revisions and use **Copy Port** for the number alone. To keep a new port, stop and choose
-  **Profile → Change Ports**. Use 0 for automatic assignment. Save a new
-  revision. Update your other app after an address change.
+  **Profile → Change Ports**. Use 0 for automatic assignment. Try changes
+  with **Use Once** to avoid another credential copy, or explicitly save
+  a separate revision. Update your other app after an address change.
 * **New handoff.** Stop and choose **Profile → Import Update**. Compare
   the earlier and proposed settings. Verify any change to trust, pins,
   credentials or intermediary protection independently before confirming.
-  A trial revision keeps the old files. Start the trial and check a
+  **Use Once** leaves the saved selection and history alone. To keep
+  a trial revision, choose **Save on This Mac**. The old files remain
+  available. Start the trial and check a
   fresh reply in your own app. **Make Preferred** requires both a local
   reply record and your confirmation. Nothing switches automatically.
   The sidebar shows one revision per profile. While a trial is selected
@@ -132,12 +139,20 @@ child too. Reopening after quit restores the selection and starts stopped.
 * **Missing or damaged index.** Keep a private copy of the whole folder.
   Choose **Review Library**. Restore an available index backup or start an
   empty list. Repair retains the damaged index and starts with no selection.
-  Review each unlisted installation or interrupted preview offline before
-  registering it. If a preview is incomplete, import the original handoff.
+  Review each unlisted installation, interrupted save or older preview
+  offline before registering it. Treat incomplete folders as private.
+  If no checked client is available, import the original handoff.
   Registration cannot reconstruct earlier links or authorizations from
   the files alone. Check access and disk space before retrying saves.
 
 ## Private files and diagnostics
+
+Review, comparison and one-time use keep the checked credentials in memory.
+Only public CA copies go into the private review folder. Cancel, stop or quit
+to discard the review. A crash can leave the folder behind. The app never
+deletes the original handoff. This does not protect against memory capture
+or an exposed original file. After a one-time session ends, import the
+original again to retry. The previous saved selection remains stopped.
 
 The private library is in **Application Support → Maverick Menu**.
 Use **Options → Show Profiles in Finder** to locate it. Each revision
@@ -191,11 +206,14 @@ uses the CLI in that checkout. The app and core versions are independent.
 
 One model owns the SwiftUI window, menus and at most one active proxy
 child. A [private pipe](../../CONFIG.md#read-status-from-a-child-process)
-carries typed observations. Closing it stops the child. No control socket
-or privileged helper is installed. A terminal's trust environment and
+carries typed observations after any one-time startup document. Closing
+it requests shutdown. After five seconds the app asks a slow child to
+terminate. Two seconds later it ends an unresponsive child and reports
+the interruption. Offline review uses an anonymous socket pair between
+the app and its own helper. No network service or privileged helper is installed. A terminal's trust environment and
 the app's minimal child environment can differ.
 
-The test-only [credential experiment](../../docs/LOCAL_VALIDATION.md#desktop-recovery-and-credential-experiment)
-uses synthetic data. The local signature does not establish stable cross-build
-Keychain access. Independent usability, sleep or roaming, real networks
+A [local test with synthetic items](../../docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
+found that a rebuilt probe could not read the previous build's Keychain
+items. This app does not store profiles in Keychain. Independent usability, sleep or roaming, real networks
 and public desktop distribution remain unverified.

@@ -234,6 +234,12 @@ fn file_source(size: u64) -> Result<std::fs::File> {
     Ok(source)
 }
 
+const H3_SIZES_MIB: [usize; 5] = [8, 32, 64, 128, 256];
+
+fn directions(n: usize) -> [(&'static str, usize, usize); 3] {
+    [("download", 0, n), ("upload", n, 0), ("duplex", n, n)]
+}
+
 // Run between complete blocks, never alongside a measured CLI. These
 // controls expose changes in host speed without adjusting the CLI scores.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -269,11 +275,17 @@ async fn host_reference() -> Result<()> {
     } else {
         None
     };
-    println!(
-        "reference {}",
-        json!({"compute_us":compute_us,"copy_us":copy_us,
-        "plain_s":plain,"paced_s":paced,"cpu_s":after-before,"file_s":file})
-    );
+    let mut reference = json!({"compute_us":compute_us,"copy_us":copy_us,
+        "plain_s":plain,"paced_s":paced,"cpu_s":after-before,"file_s":file});
+    if std::env::var_os("MAVERICK_H3_SIZE_BLOCK").is_some() {
+        for mib in H3_SIZES_MIB {
+            for (direction, up, down) in directions(mib * MIB) {
+                let (_, elapsed) = trial("direct", None, &tls, up, down, 0).await?;
+                reference[format!("direct_{direction}_{mib}_s")] = json!(elapsed);
+            }
+        }
+    }
+    println!("reference {reference}");
     Ok(())
 }
 

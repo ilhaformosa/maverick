@@ -152,6 +152,73 @@ async fn finish(
     Ok(())
 }
 
+// Start a new CLI pair per size and direction. Verify exactly one
+// connection and exactly one reuse, rather than inferring it from time.
+// The extra pair keeps the installed profile's 64 KiB warm-up followed by
+// three rounds of 64 MiB down, up and duplex on the same connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual H3 size, direction and prior-stream controls"]
+async fn h3_sizes() -> Result<()> {
+    ensure!(!cfg!(debug_assertions), "use --release");
+    let block: usize = std::env::var("MAVERICK_H3_SIZE_BLOCK")?.parse()?;
+    ensure!(block < 12 && routes()? == [Some(LoadRoute::H3)]);
+    timeout(Duration::from_secs(180), async {
+        let tls = identity()?;
+        let start = Instant::now();
+        println!("h3_size_before {}", host_context::sample()?);
+        // Every case moves to a different quarter across four blocks.
+        for position in 0..16 {
+            let case = (position + block * 4 + block / 4) % 16;
+            let profile = case == 15;
+            let mib = if profile { 64 } else { H3_SIZES_MIB[case / 3] };
+            let fixture = Fixture::for_transport(true, 16)?;
+            let launch = Instant::now();
+            let p = soak::start_observed_pair(&fixture, LoadRoute::H3, true).await?;
+            let launch_ms = launch.elapsed().as_secs_f64() * 1000.;
+            if profile {
+                trial("h3", Some(p.socks), &tls, BLOCK, BLOCK, 0).await?;
+            }
+            let ids = [p.client.child.id(), p.server.child.id(), std::process::id()];
+            let work = if profile { 9 } else { 2 };
+            for i in 0..work {
+                let (phase, index, repeat) = if profile {
+                    ("profile", i % 3, i / 3)
+                } else {
+                    (["cold", "reuse"][i], case % 3, 0)
+                };
+                let (direction, up, down) = directions(mib * MIB)[index];
+                let start_ms = start.elapsed().as_secs_f64() * 1000.;
+                let before = soak::process_clocks(ids)?;
+                let (setup_ms, seconds) = trial("h3", Some(p.socks), &tls, up, down, 0).await?;
+                let after = soak::process_clocks(ids)?;
+                let cpu = [0, 1, 2].map(|j| after[j].elapsed_ms(before[j]));
+                let state = soak::metrics(p.metrics).await?;
+                println!(
+                    "h3_size {}",
+                    json!({"route":"h3","block":block,"position":position,"phase":phase,
+                    "direction":direction,"mib":mib,"repeat":repeat,"verified_bytes":up+down,
+                    "launch_ms":launch_ms,"start_ms":start_ms,"setup_ms":setup_ms,
+                    "transfer_ms":seconds*1000.,"cpu_ms":cpu,
+                    "queue_drops":state["h3_packet_queue_drops"]})
+                );
+            }
+            finish(
+                p,
+                &fixture,
+                LoadRoute::H3,
+                work + usize::from(profile),
+                true,
+                false,
+            )
+            .await?;
+        }
+        println!("h3_size_after {}", host_context::sample()?);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("H3 size comparison exceeded budget")?
+}
+
 // Each size visits each position once over seven comparison blocks.
 // Both binaries always see the same order within a block.
 const SIZES_KIB: [usize; 7] = [4, 64, 256, 1024, 4096, 8192, 16384];

@@ -9,6 +9,13 @@ mod efficiency;
 #[path = "installed.rs"]
 mod installed;
 
+// Keep the opt-in control matrix outside the installed release gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual H3 delivery and scheduling controls"]
+async fn delivery_controls() -> Result<()> {
+    installed::controls::compare().await
+}
+
 const MIB: usize = 1024 * 1024;
 const BLOCK: usize = 64 * 1024;
 

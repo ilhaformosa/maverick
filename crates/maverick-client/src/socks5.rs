@@ -275,7 +275,7 @@ pub(crate) async fn serve_udp_associate_with_pool(
                     if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD {
                         tunnel_pool.stats.counters().socks_udp.reply_oversize += 1;
                     } else if socket.send_to(&encoded, peer).await.is_ok() {
-                        tunnel_pool.stats.counters().socks_udp.delivered_to_socket += 1;
+                        observation.delivered(&tunnel_pool.stats);
                     } else {
                         tunnel_pool.stats.local_failure(LocalFailure::UdpSend);
                     }
@@ -569,7 +569,7 @@ async fn serve_session_udp_associate(
                                                     continue;
                                                 }
                                                 local.send_to(&encoded, peer).await.inspect_err(|_| child_pool.stats.local_failure(LocalFailure::UdpSend))?;
-                                                child_pool.stats.counters().socks_udp.delivered_to_socket += 1;
+                                                observation.delivered(&child_pool.stats);
                                             }
                                             Ok(Err(error)) => return Err(error),
                                             Err(_) => break,
@@ -611,6 +611,42 @@ mod tests {
     use std::net::SocketAddr;
     use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn delivery_follows_the_first_successful_local_send_in_each_association() {
+        let stats = crate::diagnostics::Observations::default();
+        let mut cfg = retired_h3_config();
+        cfg.advanced.experimental_h3 = false;
+        let mut first = UdpObservation::opening(&cfg);
+        let mut second = UdpObservation::opening(&cfg);
+        first.received_reply(&stats);
+        assert!(stats.counters().activity.udp_first_delivery.is_none());
+        first.delivered(&stats);
+        let first_send = stats.counters().activity.udp_first_delivery.unwrap();
+
+        // The second target replied, but that payload could not be delivered.
+        second.received_reply(&stats);
+        let target = stats.counters().activity.udp_first_reply.unwrap();
+        assert!(target.sequence > first_send.sequence);
+        assert_eq!(
+            stats.counters().activity.udp_first_delivery,
+            Some(first_send)
+        );
+        first.received_reply(&stats);
+        first.delivered(&stats);
+        assert_eq!(
+            stats.counters().activity.udp_first_delivery,
+            Some(first_send)
+        );
+
+        second.received_reply(&stats);
+        second.delivered(&stats);
+        let result = stats.counters();
+        assert!(result.activity.udp_first_delivery.unwrap().sequence > target.sequence);
+        assert_eq!(result.activity.udp_first_reply, Some(target));
+        assert_eq!(result.socks_udp.target_replies, 4);
+        assert_eq!(result.socks_udp.delivered_to_socket, 3);
+    }
 
     #[test]
     fn udp_target_queue_bounds_payload_bytes_and_releases_capacity() {

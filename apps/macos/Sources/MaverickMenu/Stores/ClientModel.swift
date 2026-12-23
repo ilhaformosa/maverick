@@ -30,15 +30,19 @@ final class ClientModel {
     private(set) var recoveryItem: RecoveryCopy?
     private(set) var practiceChecks: [PathResult] = []
     private(set) var temporary = false
-    private(set) var changedPorts = false
+    private(set) var portChanges: [String] = []
+    var changedPorts: Bool { !portChanges.isEmpty }
     private(set) var updating: Profile?
     private(set) var portRevision = false
     @ObservationIgnored private var refreshPending = false
+    private(set) var replySaveFailed = false
+    @ObservationIgnored private var firstSaveAttempted = false
     @ObservationIgnored private var savedReplySequence: UInt64?
     var guide = false
     var showChecks = false
     var showLibrary = false
     var showActivity = false
+    var showVersions = false
     var issue: LocalIssue?
     var notice: String?
     var importing = false
@@ -63,14 +67,14 @@ final class ClientModel {
     var canStart: Bool {
         canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
     }
-    var canStop: Bool { phase == .running || (phase == .starting && session != nil) }
+    var canStop: Bool { phase == .running || phase == .starting }
     var canQuitNow: Bool { !busy && session == nil && candidate == nil }
 
     func reviewCurrent(announce: Bool = true) {
         guard canManage, let selected = catalog.selected else { return }
         preview = nil
         perform {
-            self.preview = try await self.library.core.preview(self.library.client(for: selected))
+            self.preview = try await self.library.core.preview(self.library.client(for: selected), showPins: announce)
             if announce { self.notice = "Profile checked offline. The server has not been contacted." }
         }
     }
@@ -130,7 +134,9 @@ final class ClientModel {
             self.candidate = nil
             issueBeforeImport = nil
             clearSession()
-            notice = "Saved privately on this Mac. Start when you’re ready."
+            notice = candidate.updating == nil
+                ? "Saved privately on this Mac. Start when you’re ready."
+                : "Trial revision saved. The previous files are unchanged."
             return true
         } catch {
             issue = error as? LocalIssue ?? .save
@@ -139,8 +145,12 @@ final class ClientModel {
         }
     }
 
-    func select(_ profile: Profile?) {
+    func select(_ profile: Profile?, confirmed: Bool = false) {
         guard canManage, candidate == nil, profile?.id != catalog.selectedID else { return }
+        if let profile, catalog.needsReview(profile), !confirmed {
+            issue = .confirmation
+            return
+        }
         perform {
             var next = self.catalog
             try next.select(profile?.id)
@@ -155,6 +165,19 @@ final class ClientModel {
             self.preview = newPreview
             self.clearSession()
         }
+    }
+
+    func keepUpdate() {
+        guard !busy, phase == .running || phase == .stopped,
+            let selected = catalog.selected, selected.preferred != true else { return }
+        var next = catalog
+        do {
+            try next.prefer(selected)
+            try library.persist(next)
+            catalog = next
+            issue = nil
+            notice = "Preferred revision updated. Earlier files remain available."
+        } catch { issue = error as? LocalIssue ?? .save }
     }
 
     var portNotice: String? {
@@ -211,7 +234,7 @@ final class ClientModel {
                 if listeners == nil, let selected = catalog.selected {
                     temporary = ephemeralPorts
                     let ports = Ports(addresses)
-                    changedPorts = selected.lastPorts.map { $0 != ports } ?? false
+                    portChanges = catalog.recentPorts(for: selected).map { ports.changes(from: $0) } ?? []
                     rememberStart(selected, ports: ports)
                     if ephemeralPorts {
                         notice = "Using temporary ports. Your saved settings are unchanged."
@@ -240,14 +263,28 @@ final class ClientModel {
         self.session = child
     }
 
+    func summary(at now: Date) -> SessionSummary? {
+        guard let report, let sample, let read = latest?.time else { return nil }
+        return SessionSummary(report: report, sample: sample, read: read, now: now)
+    }
+
     func refresh() {
         guard phase == .running else { return }
         refreshPending = true
         session?.refresh()
     }
 
+    func cancelPractice() {
+        guard showChecks, busy, phase == .stopped else { return }
+        operation?.cancel()
+        showChecks = false
+    }
+
     func stop() {
-        guard let session else { return }
+        guard let session else {
+            if phase == .starting { operation?.cancel() }
+            return
+        }
         phase = .stopping
         notice = nil
         listeners = nil
@@ -274,10 +311,12 @@ final class ClientModel {
         listeners = nil
         report = nil
         finalSample = false
+        firstSaveAttempted = false
         savedReplySequence = nil
         refreshPending = false
+        guide = false
         temporary = false
-        changedPorts = false
+        portChanges = []
         sample = nil
         latest = nil
         issue = nil
@@ -376,16 +415,24 @@ final class ClientModel {
 
     func rememberReply(_ report: Report, final: Bool) {
         guard let profile = catalog.selected, let event = report.latestReply,
-            savedReplySequence == nil || (final && savedReplySequence != event.sequence)
+            final ? savedReplySequence != event.sequence : !firstSaveAttempted
         else { return }
-        // Bound writes to the first reply and the final observation.
-        savedReplySequence = event.sequence
+        // One live attempt and one final opportunity, even if the first
+        // write failed and the most recent event has not changed.
+        firstSaveAttempted = true
+        let time = latest?.time ?? .now
         do {
             var next = catalog
-            try next.change(profile.id) { $0.lastReply = event.date(at: .now) }
+            try next.change(profile.id) { item in
+                item.lastReply = event.date(at: time)
+                if let tcp = report.activity.tcpFirstReply { item.lastTCPReply = tcp.date(at: time) }
+                if let udp = report.activity.udpFirstDelivery { item.lastUDPDelivery = udp.date(at: time) }
+            }
             try library.persist(next)
             catalog = next
-        } catch { libraryWarning = .save }
+            savedReplySequence = event.sequence
+            replySaveFailed = false
+        } catch { replySaveFailed = true }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {

@@ -24,6 +24,9 @@ pub(super) struct Options {
     /// Include private server names and address for local review only.
     #[arg(long, requires_all = ["config", "json"])]
     private_preview: bool,
+    /// Show configured public certificate pins in the private review only.
+    #[arg(long, requires = "private_preview")]
+    show_certificate_pins: bool,
     /// Save a checked, independent client and its public certificates in a new directory.
     #[arg(long, requires = "config", value_name = "NEW_DIRECTORY")]
     stage: Option<PathBuf>,
@@ -229,9 +232,14 @@ fn inspect(path: &Path, options: &Options, out: &mut Value) -> Check<()> {
         out["private"] = json!({"address":server.address, "name":server.server_name,
             "origin":origin.map(|o|&o.server_name), "listeners":review::listeners(&config),
             "key_exchange":config.advanced.tls_key_exchange.as_str(),
+            "binding_enabled":config.auth.channel_binding.enabled,
             "binding_required":config.auth.channel_binding.require, "changes":changes,
             "root_environment":std::env::var_os("SSL_CERT_FILE").is_some()
                 || std::env::var_os("SSL_CERT_DIR").is_some()});
+        if options.show_certificate_pins {
+            out["private"]["server_pin"] = json!(server.cert_pin);
+            out["private"]["origin_pin"] = json!(origin.map(|o| &o.cert_pin));
+        }
     }
     Ok(())
 }

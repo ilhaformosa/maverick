@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-21
+Date: 2026-12-23
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -30,6 +30,14 @@ and [acceptance record](docs/ACCEPTANCE_1_10.md). The current recovery
 matrix includes 1.10.0 as the 22nd release, with 660 cases per platform.
 Keep the 1.9.0 executables, original configuration and matching trust
 materials for recovery. Keep the Mac app and its private library together.
+
+## In development
+
+The current source records UDP target replies and first successful local
+sends independently. [Menu 1.2.0 development builds](apps/macos/README.md#first-use)
+offer an optional local activity check, trial revisions, private certificate
+pin review and port comparisons across revisions. These changes are outside the published 1.10.0 packages.
+A local send does not identify the app or confirm a read.
 
 ## Independent SDK checks
 

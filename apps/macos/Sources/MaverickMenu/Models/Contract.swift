@@ -10,9 +10,11 @@ struct CheckResult: Decodable, Sendable {
     struct Identity: Decodable, Sendable {
         let address, name: String
         let origin: String?
+        let serverPin, originPin: String?
         let listeners: Listeners
         let changes: [Change]?
         let bindingRequired: Bool
+        let bindingEnabled: Bool?
         let keyExchange: String
         let rootEnvironment: Bool
     }

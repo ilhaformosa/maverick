@@ -28,9 +28,22 @@ struct SessionSummary {
         return [a.localFailed, a.tcpFailed, a.udpFailed].compactMap { $0 }.max { $0.sequence < $1.sequence }
     }
 
+    var recentFailure: Event? {
+        guard !stale, let failure = latestFailure,
+            now.timeIntervalSince(failure.date(at: sample)) < 90
+        else { return nil }
+        return failure
+    }
+
+    var failureLabel: String? {
+        guard let failure = recentFailure else { return nil }
+        return report.latestReply?.follows(failure) == true ? "Earlier failure" : "Recent failure"
+    }
+
     var currentLocalIssue: LocalStats.Refusal? {
         let a = report.activity
-        guard let failed = a.localFailed, failed.follows(a.tcpAdmitted), failed.follows(a.udpAdmitted),
+        guard !stale, let failed = a.localFailed, failed.follows(a.tcpAdmitted),
+            failed.follows(a.udpAdmitted), failed.follows(report.latestReply),
             failed.follows(a.dnsReply), now.timeIntervalSince(failed.date(at: sample)) < 90
         else { return nil }
         return report.local.lastFailure
@@ -41,40 +54,50 @@ struct SessionSummary {
         return flow(
             requested: a.tcpRequested, opened: a.tcpAdmitted, failed: a.tcpFailed,
             reply: a.tcpFirstReply, issue: report.tcp.lastFailure,
-            received: false, empty: a.localAccepted == nil ? "Waiting for an app" : "No TCP open yet")
+            active: report.tcp.activeRelays, received: false,
+            empty: a.localAccepted == nil ? "Waiting for an app" : "No TCP open yet")
     }
     var udp: Flow {
         let a = report.activity
         return flow(
             requested: nil, opened: a.udpAdmitted, failed: a.udpFailed,
-            reply: a.udpFirstReply, issue: report.udp.lastFailure,
+            reply: a.udpFirstDelivery, target: a.udpFirstReply, issue: report.udp.lastFailure,
             received: report.udp.received > 0, empty: "No datagrams yet")
     }
 
     private func flow(
         requested: Event?, opened: Event?, failed: Event?, reply: Event?,
-        issue: OpenIssue?, received: Bool, empty: String
+        target: Event? = nil, issue: OpenIssue?, active: UInt64 = 0, received: Bool, empty: String
     ) -> Flow {
         func plain(_ text: String) -> Flow { Flow(text: text, warning: false, detail: nil) }
         guard !stale else { return plain("Status unavailable") }
-        let events = [requested, opened, failed, reply].compactMap { $0 }
+        let ongoing = active == 1 ? "1 active connection" : "\(active) active connections"
+        let events = [requested, opened, failed, reply, target].compactMap { $0 }
         guard let last = events.max(by: { $0.sequence < $1.sequence }) else {
+            if active > 0 { return plain(ongoing) }
             return plain(received ? "Local contact only" : empty)
         }
         guard now.timeIntervalSince(last.date(at: sample)) < 90 else {
-            return plain("No recent events")
+            return plain(active > 0 ? ongoing : "No recent events")
         }
-        if let failed, failed.follows(opened), failed.follows(requested),
+        if let target, target.sequence == last.sequence {
+            return Flow(
+                text: "Reply at proxy · \(age(target))", warning: false,
+                detail: "Local delivery is unconfirmed. Check the app and UDP details in Activity.")
+        }
+        if let failed, failed.follows(opened), failed.follows(requested), failed.follows(reply),
             now.timeIntervalSince(failed.date(at: sample)) < 90
         {
             let label = reply == nil ? "Open failed" : "Some requests failed"
             return Flow(text: "\(label) · \(age(failed))", warning: true, detail: issue?.help)
         }
-        if let requested, requested.follows(opened), requested.follows(failed) {
+        if let requested, requested.sequence == last.sequence {
             return plain("Request received · \(age(requested))")
         }
-        if let reply, reply.follows(opened) {
-            return plain("Reply observed \(age(reply))")
+        if let reply, reply.sequence == last.sequence {
+            return Flow(
+                text: "Reply observed \(age(reply))", warning: false,
+                detail: active > 0 ? ongoing : nil)
         }
         return plain("Accepted · no newer reply")
     }

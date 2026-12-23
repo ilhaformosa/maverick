@@ -33,7 +33,8 @@ struct HistoryItem: Identifiable {
         add(
             a.udpFailed, "UDP open failed", report.udp.lastFailure?.help ?? "No additional detail.",
             warning: true)
-        add(a.udpFirstReply, "UDP reply", "A session received its first response.")
+        add(a.udpFirstReply, "UDP target replied", "A response reached the proxy.")
+        add(a.udpFirstDelivery, "UDP sent locally", "The local socket accepted a session’s first reply.")
         add(a.h3Unavailable, "H3 unavailable", "No initial response. An eligible request can try H2.")
         add(a.h3CooldownSkip, "H3 cooldown", "A new request skipped H3 during the cooldown.")
         add(
@@ -62,12 +63,16 @@ struct ActivityLog: View {
                         .help("Read status from the local core (⌘ R)")
                     }
                 }
-                TimelineView(.periodic(from: .now, by: 8)) { _ in
+                TimelineView(.periodic(from: .now, by: 4)) { _ in
+                    if client.phase == .running, client.summary(at: .now)?.stale == true {
+                        Label("Status unavailable. Showing the last reading.", systemImage: "clock.badge.exclamationmark")
+                            .foregroundStyle(.orange)
+                    }
                     DetailRow(
                         "Last status read",
                         value: (client.latest?.time ?? sample).formatted(date: .abbreviated, time: .standard))
                 }
-                DetailRow("Latest first reply", value: time(report.latestReply, at: sample))
+                DetailRow("Latest local reply", value: time(report.latestReply, at: sample))
                 DetailRow("Last failure", value: time(items.first(where: \.warning)?.event, at: sample))
                 if client.phase == .stopped && !client.finalSample {
                     Label(
@@ -75,7 +80,7 @@ struct ActivityLog: View {
                         systemImage: "exclamationmark.triangle")
                 }
                 Text(
-                    "Latest event of each kind, newest first. Reply times mark the first response on each flow. Concurrent replies and failures can belong to different requests."
+                    "Latest event of each kind, newest first. Times mark first replies per flow. The app may not have read them. Replies and failures can belong to different requests."
                 )
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -135,7 +140,9 @@ struct ActivityLog: View {
                 DetailRow("UDP replies from targets", value: String(report.udp.targetReplies))
                 DetailRow("Configured TCP", value: report.configured.tcpPreference.title)
                 DetailRow("Allowed UDP", value: report.configured.udpAllowed.title)
-                DetailRow("UDP delivered locally", value: String(report.udp.deliveredToSocket))
+                DetailRow("UDP replies at proxy", value: String(report.udp.targetReplies))
+                DetailRow("UDP sent locally", value: String(report.udp.deliveredToSocket))
+                DetailRow("UDP replies too large", value: String(report.udp.replyOversize))
                 DetailRow("UDP queue full", value: String(report.udp.queueFull))
                 if report.udp.queueFull > 0 {
                     DetailRow("At UDP input", value: String(report.udp.ingressQueueFull))

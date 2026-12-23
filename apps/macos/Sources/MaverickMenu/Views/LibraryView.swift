@@ -35,7 +35,7 @@ struct LibraryView: View {
                             Text("Previously selected · \(previous.name)")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        entries("In sidebar", client.catalog.active)
+                        entries("Available revisions", client.catalog.active)
                         entries("Archived", client.catalog.profiles.filter(\.isArchived))
                         if client.catalog.profiles.isEmpty && client.recovery.isEmpty {
                             Text("No local copies found. Import the original handoff to start again.")
@@ -71,14 +71,12 @@ struct LibraryView: View {
                 titleVisibility: .visible, presenting: selection
             ) { item in
                 Button("Check and Select") {
-                    client.select(item)
+                    client.select(item, confirmed: true)
                     dismiss()
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { item in
-                Text(
-                    "Confirm “\(item.name)” is still authorized. Never use a revoked or exposed credential. Review trust again before starting."
-                )
+                Text(item.selectionWarning)
             }
     }
 
@@ -149,7 +147,7 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             if item.isRetained {
-                                Image(systemName: "bookmark.fill").accessibilityLabel("Kept for recovery")
+                                Image(systemName: "bookmark.fill").accessibilityLabel("Bookmarked")
                             }
                             Text(item.name).fontWeight(.semibold).lineLimit(2)
                             Spacer()
@@ -165,7 +163,7 @@ struct LibraryView: View {
                                     renameID = item.id
                                     renameText = item.name
                                 }
-                                Button(item.isRetained ? "Remove Bookmark" : "Keep for Recovery") {
+                                Button(item.isRetained ? "Remove Bookmark" : "Bookmark") {
                                     client.retain(item)
                                 }
                                 if !item.isArchived {
@@ -191,9 +189,18 @@ struct LibraryView: View {
                                 Button("Cancel") { renameID = nil }
                             }
                         }
+                        if item.isTrial { Text("Trial update") }
+                        if item.preferred == true { Text("Preferred revision") }
+                        if item.recovered == true { Text("Recovered separately. Earlier revision links are unknown.") }
                         Text("Revision \(item.number) · Added \(item.imported.formatted())")
                         Text("Last start · \(item.lastStarted?.formatted() ?? "No record")")
-                        Text("Last reply · \(item.lastReply?.formatted() ?? "No record")")
+                        Text(item.replyDescription)
+                        if let tcp = item.lastTCPReply {
+                            DetailRow("TCP reply", value: tcp.formatted())
+                        }
+                        if let udp = item.lastUDPDelivery {
+                            DetailRow("UDP sent locally", value: udp.formatted())
+                        }
                     }.font(.callout).padding(8)
                 }.disabled(!client.canManage)
             }
@@ -204,7 +211,7 @@ struct LibraryView: View {
 struct LibraryNotice: View {
     @Bindable var client: ClientModel
     var body: some View {
-        if client.libraryWarning != nil || !client.recovery.isEmpty {
+        if client.libraryWarning != nil || client.replySaveFailed || !client.recovery.isEmpty {
             HStack(alignment: .firstTextBaseline) {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout).frame(minWidth: 195, alignment: .leading)
@@ -218,6 +225,9 @@ struct LibraryNotice: View {
     }
     private var message: String {
         if !client.libraryReady { return "The profile index is missing or unreadable. Imports are paused." }
+        if client.replySaveFailed {
+            return "A reply was observed but its time couldn’t be saved. Check disk space and folder access."
+        }
         if client.libraryWarning == .save {
             return "Recent history could not be saved. Check disk space and folder access."
         }

@@ -19,9 +19,34 @@ struct Profile: Codable, Identifiable, Sendable, Equatable {
     var revision: Int?
     var lastStarted: Date?
     var lastReply: Date?
+    var lastTCPReply: Date?
+    var lastUDPDelivery: Date?
     var archived: Bool?
     var retained: Bool?
     var lastPorts: Ports?
+    var trial: Bool?
+    var preferred: Bool?
+    var recovered: Bool?
+
+    var isTrial: Bool { trial == true }
+
+    var lastLocalReply: Date? { [lastTCPReply, lastUDPDelivery].compactMap { $0 }.max() }
+    var replyDescription: String {
+        if let reply = lastLocalReply { return "Local reply · \(reply.formatted())" }
+        if let lastReply { return "Earlier record · \(lastReply.formatted()) · Delivery unknown" }
+        return "No local reply recorded"
+    }
+
+    var sidebarLabel: String {
+        if isTrial { return "Trying revision \(number)" }
+        if recovered == true { return "Recovered copy" }
+        if isRetained { return "Bookmarked" }
+        return number > 1 ? "Revision \(number)" : source.label
+    }
+
+    var selectionWarning: String {
+        "Confirm “\(name)” is still authorized. Never use revoked or exposed credentials. The proxy stays stopped."
+    }
 
     var group: UUID { family ?? id }
     var number: Int { revision ?? 1 }
@@ -37,14 +62,51 @@ struct Catalog: Codable, Sendable, Equatable {
     var selected: Profile? { profiles.first { $0.id == selectedID } }
     var previous: Profile? { profiles.first { $0.id == previousID } }
     var lastSuccessful: Profile? {
-        profiles.filter { $0.lastReply != nil }.max {
-            ($0.lastReply ?? .distantPast) < ($1.lastReply ?? .distantPast)
+        profiles.filter { $0.lastLocalReply != nil }.max {
+            ($0.lastLocalReply ?? .distantPast) < ($1.lastLocalReply ?? .distantPast)
         }
     }
     var active: [Profile] { profiles.filter { !$0.isArchived } }
 
+    // A trial is visible while selected. Leaving it returns this row to
+    // the preferred revision, without changing the selection or starting it.
+    var sidebar: [Profile] {
+        let visible = active
+        let families = Dictionary(grouping: visible, by: \.group)
+        var seen = Set<UUID>()
+        return visible.compactMap { item in
+            guard seen.insert(item.group).inserted, let family = families[item.group] else { return nil }
+            return family.first(where: { $0.id == selectedID })
+                ?? family.first(where: { $0.preferred == true })
+                ?? family.filter { !$0.isTrial }.max(by: { $0.number < $1.number })
+                ?? family.max(by: { $0.number < $1.number })
+        }
+    }
+
+    func needsReview(_ profile: Profile) -> Bool {
+        profile.recovered == true || profile.isTrial
+            || profiles.contains { $0.group == profile.group && $0.number > profile.number }
+    }
+
+    mutating func prefer(_ profile: Profile) throws {
+        guard selectedID == profile.id, let selected, !selected.isArchived,
+            selected.lastLocalReply != nil
+        else { throw LocalIssue.confirmation }
+        for index in profiles.indices where profiles[index].group == selected.group {
+            let current = profiles[index].id == selected.id
+            profiles[index].preferred = current ? true : nil
+            if current { profiles[index].trial = nil }
+        }
+    }
+
     func revisions(of item: Profile) -> [Profile] {
         profiles.filter { $0.group == item.group }.sorted { $0.number > $1.number }
+    }
+
+    func recentPorts(for item: Profile) -> Ports? {
+        profiles.filter { $0.group == item.group && $0.lastPorts != nil }.max {
+            ($0.lastStarted ?? .distantPast) < ($1.lastStarted ?? .distantPast)
+        }?.lastPorts
     }
 
     func nextName(for item: Profile) -> String {
@@ -116,6 +178,16 @@ struct Ports: Codable, Sendable, Equatable {
         self.init(
             socks: read(addresses.socks) ?? 0, http: addresses.http.flatMap(read),
             dns: addresses.dns.flatMap(read))
+    }
+
+    func changes(from previous: Ports) -> [String] {
+        func label(_ port: UInt16?) -> String { port == 0 ? "Automatic" : (port.map(String.init) ?? "Off") }
+        return [
+            ("SOCKS5", Optional(previous.socks), Optional(socks)),
+            ("HTTP", previous.http, http), ("DNS", previous.dns, dns),
+        ].compactMap { name, old, new in
+            old == new ? nil : "\(name)  \(label(old)) → \(label(new))"
+        }
     }
 
     var automatic: Bool { socks == 0 || http == 0 || dns == 0 }

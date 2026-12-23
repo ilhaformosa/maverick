@@ -773,6 +773,12 @@ change only enabled listeners in a new independent copy. Zero requests
 an OS-assigned port. A free port at the next start is never guaranteed.
 
 For a private review add `--json --private-preview --compare-with OLD_CLIENT`.
+Add `--show-certificate-pins` only for a private comparison with the
+operator. It requires `--private-preview`, `--json` and a config. The
+two configured leaf pins, when present, stay in the private part of
+that response. Neither is evidence of a live handshake. Do not share
+this response as a diagnostic report.
+
 The old file's directory is its CA base. The added fields include local
 listener settings and the categories that changed. Credentials are
 compared in memory without exporting values, identifiers or derived hashes.
@@ -855,6 +861,14 @@ observations within a single millisecond. Compare `tcp_admitted` and
 recent first delivery on any TCP flow. A concurrent flow may have supplied
 it. `tcp.active_relays` counts relays running at sampling, including idle
 ones, and excludes opens in progress. UDP first replies may be empty.
+
+For SOCKS UDP, `udp_first_reply` records the first response from a target
+in each association. The additional `udp_first_delivery` records the first
+successful local socket send in each association. Encoding, size limits or
+a local send failure can separate these events. Never combine the most
+recent target event with the cumulative delivery count to infer a delivery
+time. Treat a missing field in earlier reports as unknown.
+
 The three H3 selection events count attempts or decisions. They cannot
 identify the carrier of an unrelated successful request.
 

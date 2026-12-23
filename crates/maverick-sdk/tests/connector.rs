@@ -475,7 +475,9 @@ async fn udp_session_matrix(protected: bool, carrier: u8, policy: UdpPolicy) -> 
             .unwrap();
         ensure!(first_reply.sequence > admission.sequence);
         ensure!(session.recv().await?.as_ref() == b"second");
-        ensure!(connector.connection_snapshot().activity.udp_first_reply == Some(first_reply));
+        let activity = connector.connection_snapshot().activity;
+        ensure!(activity.udp_first_reply == Some(first_reply));
+        ensure!(activity.udp_first_delivery.is_none());
         // Target silence neither causes replay nor destroys the admitted path.
         ensure!(
             timeout(Duration::from_millis(80), target.recv_from(&mut buffer))

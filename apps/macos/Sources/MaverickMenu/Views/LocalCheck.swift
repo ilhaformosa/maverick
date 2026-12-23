@@ -12,7 +12,7 @@ struct LocalCheck: View {
                 if client.busy { ProgressView().controlSize(.small) }
             }
             Text(
-                "Uses temporary services on this Mac. Your profile and server stay out of this check."
+                "Uses a temporary server on this Mac. It checks server credentials. Your own server and profile are untouched. Local apps need no proxy login."
             )
             .fixedSize(horizontal: false, vertical: true)
             ScrollView {
@@ -62,7 +62,11 @@ struct LocalCheck: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                Button("Check Again") { client.practice() }.disabled(client.busy)
+                if client.busy {
+                    Button("Cancel Check") { client.cancelPractice() }.keyboardShortcut(.cancelAction)
+                } else {
+                    Button("Check Again") { client.practice() }
+                }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).disabled(client.busy)
             }

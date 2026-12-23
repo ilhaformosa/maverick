@@ -30,11 +30,21 @@ struct ProfileDetail: View {
                 }
             }
             Text("Revision history").font(.headline)
-            ForEach(client.catalog.revisions(of: item)) { other in
+            let revisions = client.catalog.revisions(of: item)
+            if let last = revisions.filter({ $0.lastLocalReply != nil }).max(by: {
+                ($0.lastLocalReply ?? .distantPast) < ($1.lastLocalReply ?? .distantPast)
+            }) {
+                DetailRow("Last local reply in this profile", value: last.name)
+            }
+            Text("A bookmark keeps a reminder. It creates no backup and does not extend access.")
+                .font(.callout).foregroundStyle(.secondary)
+            ForEach(revisions) { other in
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(other.number) · \(other.name)").fontWeight(.medium)
-                        Text("Added \(other.imported.formatted()) · \(reply(other))")
+                        if other.isTrial { Text("Trial update").foregroundStyle(.secondary) }
+                        if other.preferred == true { Text("Preferred").foregroundStyle(.secondary) }
+                        Text("Added \(other.imported.formatted()) · \(other.replyDescription)")
                             .font(.caption).foregroundStyle(.secondary)
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -43,7 +53,7 @@ struct ProfileDetail: View {
                     } else if other.id == item.id {
                         Text("Selected").foregroundStyle(.secondary)
                     } else {
-                        Button("Restore…") { restoring = other }.disabled(!client.canManage)
+                        Button(other.isTrial ? "Try…" : "Restore…") { restoring = other }.disabled(!client.canManage)
                     }
                 }
             }
@@ -52,14 +62,14 @@ struct ProfileDetail: View {
             )
             .font(.callout).foregroundStyle(.secondary)
             .confirmationDialog(
-                "Restore this revision?",
+                "Use this revision?",
                 isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
                 titleVisibility: .visible, presenting: restoring
             ) { previous in
-                Button("Recheck and Select") { client.select(previous) }
+                Button("Recheck and Select") { client.select(previous, confirmed: true) }
                 Button("Cancel", role: .cancel) {}
             } message: { previous in
-                Text("Confirm “\(previous.name)” is still authorized. This leaves the proxy stopped.")
+                Text(previous.selectionWarning)
             }
         } else {
             Text("Choose a profile to review its settings and revision history.")
@@ -68,9 +78,6 @@ struct ProfileDetail: View {
     }
 
     private func port(_ value: UInt16) -> String { value == 0 ? "Automatic" : String(value) }
-    private func reply(_ item: Profile) -> String {
-        item.lastReply.map { "Last reply \($0.formatted())" } ?? "No reply recorded"
-    }
 }
 
 struct PortFields: View {

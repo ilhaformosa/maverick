@@ -14,7 +14,7 @@ pkg="$root/apps/macos"
 build="$root/target/macos"
 mkdir -p "$build"
 expected="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
-version=1.1.0
+version=1.2.0
 identifier=io.github.ilhaformosa.Maverick
 config=debug
 if [[ "$MODE" == --package ]]; then
@@ -61,8 +61,8 @@ fi
   echo "The core version does not match the checkout" >&2
   exit 1
 }
-"$core" doctor --help | grep -F -- '--compare-with' >/dev/null || {
-  echo "The archive lacks revision review. Build from this checkout instead." >&2
+"$core" doctor --help | grep -F -- '--show-certificate-pins' >/dev/null || {
+  echo "The archive lacks private certificate pin review. Build from this checkout instead." >&2
   exit 1
 }
 "$core" config-uri import --help | grep -F -- '--json' >/dev/null || {
@@ -100,7 +100,7 @@ cat >"$dest/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Maverick.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>MaverickCoreVersion</key><string>$expected</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>

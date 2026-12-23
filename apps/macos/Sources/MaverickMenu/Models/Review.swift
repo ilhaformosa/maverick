@@ -74,7 +74,7 @@ struct PathResult: Decodable, Equatable, Sendable {
 
         var title: String {
             switch self {
-            case .login: "Wrong login refused"
+            case .login: "Server rejected wrong credentials"
             case .tcp: "SOCKS5 TCP reply"
             case .session: "Independent UDP replies"
             case .udp: "SOCKS5 UDP reply"
@@ -96,5 +96,43 @@ struct PathResult: Decodable, Equatable, Sendable {
             return steps.map { Self(route: route, path: $0, ok: true) }
         }
         return results == expected
+    }
+}
+
+extension Preview {
+    var exchange: String { identity.keyExchange == "require_hybrid" ? "Hybrid required" : "Hybrid preferred" }
+    var binding: String {
+        if identity.bindingEnabled == false { return "Disabled" }
+        return identity.bindingRequired ? "Required" : "Optional"
+    }
+    var transportDescription: String { "\(policy.tcpPreference.title) · \(policy.udpAllowed.title)" }
+
+    func protectionWarning(from prior: Preview) -> String? {
+        var warnings: [String] = []
+        if prior.trust.outerPin && !trust.outerPin {
+            warnings.append("The server will no longer have to present the pinned certificate.")
+        }
+        if prior.policy.intermediary == .protected && policy.intermediary != .protected {
+            warnings.append("The separate inner connection to the origin was removed.")
+        }
+        if prior.policy.intermediary != .terminating && policy.intermediary == .terminating {
+            warnings.append("The intermediary can read tunnel contents.")
+        }
+        if prior.trust.roots == .only && trust.roots != .only {
+            warnings.append("Trust is no longer limited to the supplied CA.")
+        }
+        if prior.identity.bindingEnabled == true && identity.bindingEnabled == false {
+            warnings.append("Channel binding was disabled.")
+        } else if prior.identity.bindingRequired && !identity.bindingRequired {
+            warnings.append("Channel binding is no longer required.")
+        }
+        if prior.identity.keyExchange == "require_hybrid" && identity.keyExchange != "require_hybrid" {
+            warnings.append("Hybrid key exchange is now optional.")
+        }
+        if prior.policy.udpAllowed == .native && [.automatic, .reliable, .legacy].contains(policy.udpAllowed) {
+            warnings.append("UDP can now travel over a reliable stream.")
+        }
+        guard !warnings.isEmpty else { return nil }
+        return warnings.joined(separator: " ") + " Confirm with your operator before continuing."
     }
 }

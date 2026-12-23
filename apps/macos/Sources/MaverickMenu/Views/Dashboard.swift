@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Dashboard: View {
     @Bindable var client: ClientModel
+    @State private var reviewing: Profile?
     @State private var section: Section = .overview
     @State private var columns: NavigationSplitViewVisibility = .automatic
     enum Section: String, CaseIterable {
@@ -24,6 +25,22 @@ struct Dashboard: View {
         .frame(minWidth: 750, minHeight: 550)
         .onChange(of: client.catalog.selectedID) { _, _ in section = .overview }
         .onChange(of: client.phase) { _, state in if state == .starting { section = .overview } }
+        .onChange(of: client.showVersions) { _, show in
+            if show {
+                section = .profile
+                client.showVersions = false
+            }
+        }
+        .confirmationDialog(
+            "Use this revision?",
+            isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }),
+            titleVisibility: .visible, presenting: reviewing
+        ) { item in
+            Button("Recheck and Select") { client.select(item, confirmed: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(item.selectionWarning)
+        }
         .onChange(of: client.showActivity, initial: true) { _, show in
             if show {
                 section = .activity
@@ -89,20 +106,19 @@ struct Dashboard: View {
                         guard let id, let profile = client.catalog.profiles.first(where: { $0.id == id }) else {
                             return
                         }
-                        client.select(profile)
+                        if client.catalog.needsReview(profile) {
+                            reviewing = profile
+                        } else {
+                            client.select(profile)
+                        }
                     })
             ) {
                 SwiftUI.Section("Profiles") {
-                    ForEach(client.catalog.active) { profile in
+                    ForEach(client.catalog.sidebar) { profile in
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(profile.name).lineLimit(1)
-                                Text(
-                                    profile.isRetained
-                                        ? "Kept for recovery"
-                                        : (profile.number > 1
-                                            ? "Revision \(profile.number)" : profile.source.label)
-                                ).font(.caption).foregroundStyle(.secondary)
+                                Text(profile.sidebarLabel).font(.caption).foregroundStyle(.secondary)
                             }
                         } icon: {
                             Image(systemName: profile.source == .yaml ? "doc.text" : "link")
@@ -114,7 +130,7 @@ struct Dashboard: View {
             }
             .listStyle(.sidebar)
             .overlay {
-                if client.catalog.active.isEmpty {
+                if client.catalog.sidebar.isEmpty {
                     Text("Manage archived profiles below.").foregroundStyle(.secondary).padding()
                 }
             }

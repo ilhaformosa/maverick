@@ -98,6 +98,7 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
         "udp_admitted":event(activity.udp_admitted),
         "udp_failed":event(activity.udp_failed),
         "udp_first_reply":event(activity.udp_first_reply),
+        "udp_first_delivery":event(activity.udp_first_delivery),
         "h3_unavailable":event(activity.h3_unavailable),
         "h3_cooldown_skip":event(activity.h3_cooldown_skip),
         "h3_udp_unsupported":event(activity.h3_udp_unsupported),

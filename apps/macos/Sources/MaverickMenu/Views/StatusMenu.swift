@@ -10,14 +10,18 @@ struct StatusMenu: View {
         if let name = client.menuProfileName { Text(name) }
         if !client.libraryReady { Text("Check profile library") }
         if let listeners = client.listeners {
-            if let message = client.portNotice { Text(message) }
+            if client.temporary { Text("Temporary ports in use") }
+            if client.changedPorts { Text("Update the app’s ports") }
             Text("SOCKS5 · \(listeners.socks)")
-            if let report = client.report, let sample = client.sample {
-                Text(event("TCP", report.activity.tcpFirstReply, sample))
-                Text(event("UDP", report.activity.udpFirstReply, sample))
-                if let problem = HistoryItem.recent(report).first(where: \.warning) {
-                    Text(String(problem.title.prefix(29)))
-                    Text("Failed · \(time(problem.event, sample))")
+            if let summary = client.summary(at: .now) {
+                if summary.stale {
+                    Text("Status unavailable")
+                } else {
+                    Text(String(("TCP · " + summary.tcp.text).prefix(30)))
+                    Text(String(("UDP · " + summary.udp.text).prefix(30)))
+                    if let label = summary.failureLabel, let failure = summary.recentFailure {
+                        Text("\(label) · \(summary.age(failure))")
+                    }
                 }
             }
         } else if let issue = client.issue {
@@ -55,15 +59,6 @@ struct StatusMenu: View {
     private func show() {
         openWindow(id: "dashboard")
         NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func time(_ event: Event, _ sample: Date) -> String {
-        event.date(at: sample).formatted(.dateTime.month(.twoDigits).day().hour().minute().second())
-    }
-
-    private func event(_ label: String, _ item: Event?, _ sample: Date) -> String {
-        guard let item else { return "\(label) · No reply recorded" }
-        return "\(label) reply · \(time(item, sample))"
     }
 }
 

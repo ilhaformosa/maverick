@@ -1,22 +1,6 @@
 import AppKit
 import UniformTypeIdentifiers
 
-@MainActor
-enum Files {
-    static func choose(_ message: String) async -> URL? {
-        let panel = NSOpenPanel()
-        panel.message = message
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        // Keep the import window attached while the file picker closes.
-        guard let window = NSApp.keyWindow,
-            await panel.beginSheetModal(for: window) == .OK
-        else { return nil }
-        return panel.url
-    }
-}
-
 enum AddressPart: String, CaseIterable {
     case host = "Host"
     case port = "Port"

@@ -33,7 +33,7 @@ struct StatusMenu: View {
                 Button("Copy HTTP Address") { client.copyAddress(http) }
             }
         }
-        if client.report != nil {
+        if client.hasReport {
             Button("View Activity") {
                 show()
                 client.showActivity = true

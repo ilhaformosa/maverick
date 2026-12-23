@@ -148,11 +148,10 @@ pack_payload() {
 
 # These expectations stay independent of the production classifier. A
 # missing version, a changed order or a premature manifest must fail.
-fixture_manifests=(1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0)
+fixture_manifests=(1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0 1.11.0)
 fixture_stable=(
   1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1
   "${fixture_manifests[@]}"
-  1.11.0
 )
 fixture_full=(1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.4.0-beta.1 "${fixture_stable[@]}")
 unsupported_releases=(

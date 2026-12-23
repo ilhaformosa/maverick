@@ -64,7 +64,7 @@ struct Dashboard: View {
                         Label("Export Summary", systemImage: "square.and.arrow.up")
                     }
                     .help("Save a private summary without names or addresses")
-                    .disabled(client.report == nil)
+                    .disabled(!client.hasReport)
                 }
             }
             ToolbarItem {

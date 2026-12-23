@@ -16,7 +16,13 @@ final class ClientModel {
     private(set) var preview: Preview?
     private(set) var candidate: Candidate?
     private(set) var listeners: Listeners?
-    private(set) var report: Report?
+    private(set) var report: Report? {
+        didSet {
+            // Commands and toolbars only need to update when a report appears or clears.
+            if hasReport != (report != nil) { hasReport = report != nil }
+        }
+    }
+    private(set) var hasReport = false
     private(set) var sample: Date?
     private(set) var menuLines: [String] = []
     private(set) var statusOverdue = false
@@ -51,12 +57,20 @@ final class ClientModel {
     var showLibrary = false
     var showActivity = false
     var showVersions = false
-    var issue: LocalIssue?
+    var issue: LocalIssue? {
+        didSet {
+            // A new failure supersedes older confirmations, never the reverse.
+            if issue != nil { notice = nil }
+        }
+    }
     var notice: String?
     private var onceFailure: LocalIssue?
     var message: String? {
-        if issue == .onceFailed, let onceFailure { return LocalIssue.onceFailed.help + " " + onceFailure.help }
-        return issue?.help ?? notice
+        guard let issue else { return notice }
+        var reason = issue.help
+        if issue == .onceFailed, let onceFailure { reason += " " + onceFailure.help }
+        if let notice { reason += "\n" + notice }
+        return reason
     }
     var importing = false
     @ObservationIgnored private var issueBeforeImport: LocalIssue?
@@ -380,6 +394,7 @@ final class ClientModel {
         guard let report = latest?.report else { throw LocalIssue.report }
         let data = try report.summary(version: library.core.version, final: finalSample)
         do { try writePrivate(data, to: file) } catch { throw LocalIssue.report }
+        if issue == .report { issue = nil }
         notice = "Saved a summary without names, addresses or credentials."
     }
 

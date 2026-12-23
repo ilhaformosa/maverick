@@ -34,6 +34,11 @@ screenshots, issues, commits, or chat.
 `SecretString` redacts ordinary formatting and serialization, but it cannot
 protect against a compromised process, crash dump, swap, or copied plaintext.
 
+[Maverick Menu 1.2.0](apps/macos/README.md#private-files-and-diagnostics)
+keeps checked credentials in memory for **Use Once**. Explicitly saved
+profiles contain plaintext credentials in owner-only files. Keychain
+storage is disabled. Protect the original handoff and any backups.
+
 ## TLS
 
 The supported default client build uses the BoringSSL-backed browser-like H2
@@ -102,7 +107,11 @@ squash commit respectively.
 
 Check the current remote reference and the newest Rust, Swift and Actions
 analysis for that exact commit. An older commit's results can arrive later.
-A new failure for the requested commit still blocks qualification. Review
+A new failure for the requested commit still blocks qualification.
+The product gate uses `--wait` for up to twelve 10-second intervals when
+an analysis has not arrived. It checks the live reference again on every
+poll. A reported failure, moved reference or unavailable API stops the
+check immediately. Manual and publication checks do not wait. Review
 the [open alert inventory](https://docs.github.com/en/rest/code-scanning/code-scanning#list-code-scanning-alerts-for-a-repository)
 for its ref. Review every open ID. CI performs this check for same-repository
 code changes and for stable publication. For forks, use the trusted script
@@ -141,7 +150,10 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-uses unsigned [1.10.0](docs/releases/v1.10.0.manifest),
+uses the unsigned [1.11.0 manifest](docs/releases/v1.11.0.manifest).
+See the [acceptance record](docs/ACCEPTANCE_1_11.md) for release evidence.
+
+Earlier unsigned [1.10.0](docs/releases/v1.10.0.manifest),
 [1.9.0](docs/releases/v1.9.0.manifest),
 [1.8.0](docs/releases/v1.8.0.manifest),
 [1.7.0](docs/releases/v1.7.0.manifest),
@@ -151,8 +163,8 @@ uses unsigned [1.10.0](docs/releases/v1.10.0.manifest),
 [1.5.0](docs/releases/v1.5.0.manifest),
 [1.4.0](docs/releases/v1.4.0.manifest),
 [1.3.3](docs/releases/v1.3.3.manifest) and [1.3.2](docs/releases/v1.3.2.manifest)
-records in the same format as the
-signature trial. Each set was generated from retained release downloads
+records use the same format as the signature trial.
+Each set was generated from retained release downloads
 after comparing all six files byte-for-byte with the retained qualified
 builds. Both platform archives passed static inspection. The inventories
 matched the locked runtime dependencies at their respective Git tags.

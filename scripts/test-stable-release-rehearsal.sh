@@ -78,11 +78,29 @@ fixture_revision="$(git -C "$fixture" rev-parse HEAD)"
 
 record_time "source preparation"
 export MAVERICK_PILOT_BUILD_DIR="${MAVERICK_PILOT_BUILD_DIR:-$repo_root/target/pilot-artifact}"
-(
-  cd "$fixture"
-  MAVERICK_PILOT_COMPANION_SOURCE="$repo_root" ./scripts/build-pilot.sh
-)
-record_time "build and package"
+# The regression suite reads the same commit but builds its own inventories
+# in private directories. Join both jobs before running any native test.
+build_and_check() {
+  local sbom_pid build_status=0 sbom_status=0
+  (
+    "$fixture/scripts/test-cyclonedx-sbom.sh" || exit $?
+    record_time "SBOM regression tests"
+  ) &
+  sbom_pid=$!
+  (
+    cd "$fixture" || exit 1
+    MAVERICK_PILOT_COMPANION_SOURCE="$repo_root" ./scripts/build-pilot.sh
+  ) || build_status=$?
+  record_time "build and package"
+  wait "$sbom_pid" || sbom_status=$?
+  if (( build_status || sbom_status )); then
+    echo "Rehearsal failed (build=$build_status, SBOM=$sbom_status)" >&2
+    if (( build_status )); then return "$build_status"; fi
+    return "$sbom_status"
+  fi
+  phase_start=$SECONDS
+}
+build_and_check
 archive="$fixture/dist/maverick-1.2.0-pilot-${target}.tar.gz"
 sbom="$fixture/dist/maverick-1.2.0-pilot-${target}.cdx.json"
 "$repo_root/scripts/verify-pilot-artifact.sh" --archive "$archive" \
@@ -95,8 +113,6 @@ record_time "native archive verification"
   --expected-version 1.2.0 --expected-revision "$fixture_revision" \
   --expected-target "$target" --verification-level full --source-root "$fixture"
 record_time "SBOM generation and verification"
-"$fixture/scripts/test-cyclonedx-sbom.sh"
-record_time "SBOM regression tests"
 "$repo_root/scripts/test-n-minus-one-release-drill.sh" --target "$target" \
   --previous-archive "$previous_dir/maverick-1.2.0-beta.4-pilot-${target}.tar.gz" \
   --previous-checksum "$previous_dir/maverick-1.2.0-beta.4-pilot-${target}.tar.gz.sha256" \

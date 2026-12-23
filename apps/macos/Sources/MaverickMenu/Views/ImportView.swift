@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ImportView: View {
     @Bindable var client: ClientModel
@@ -217,14 +218,7 @@ struct ImportView: View {
                     Label("Clear \(label)", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                 }.buttonStyle(.plain)
             }
-            Button("Choose…") {
-                Task {
-                    if let selected = await Files.choose("Choose \(label.lowercased())") {
-                        file.wrappedValue = selected
-                        client.issue = nil
-                    }
-                }
-            }.accessibilityLabel("Choose \(label)")
+            ImportFileButton(label: label, file: file, client: client)
         }
     }
 
@@ -271,5 +265,28 @@ struct ImportView: View {
         } else if let data = checkedLink, let credential {
             client.prepare(.link(data, credential: credential, issuer: issuer, origin: origin))
         }
+    }
+}
+
+// Present from the field's sheet even when the app has no key window.
+private struct ImportFileButton: View {
+    let label: String
+    @Binding var file: URL?
+    let client: ClientModel
+    @State private var choosing = false
+
+    var body: some View {
+        Button("Choose…") { choosing = true }
+            .accessibilityLabel("Choose \(label)")
+            .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+                switch result {
+                case .success(let selected):
+                    file = selected
+                    client.issue = nil
+                case .failure:
+                    client.issue = .input
+                }
+            }
+            .fileDialogMessage("Choose \(label.lowercased())")
     }
 }

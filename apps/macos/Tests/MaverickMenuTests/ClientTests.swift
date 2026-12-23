@@ -349,8 +349,28 @@ final class ClientTests: XCTestCase {
             XCTAssertEqual(report.tcp.activeRelays, 0)
             XCTAssertFalse(report.h3Datagrams?.finishedTraffic ?? true)
             let url = fixture.folder.appending(path: "report-\(cycle).json")
+            model.issue = cycle == 0 ? .timeout : .report
             try model.export(to: url)
+            let saved = try XCTUnwrap(model.notice)
+            if cycle == 0 {
+                XCTAssertEqual(model.issue, .timeout)
+                XCTAssertEqual(model.message, LocalIssue.timeout.help + "\n" + saved)
+                // The combined notice sits above the scrollable detail pane.
+                let bar = NSHostingController(
+                    rootView: MessageBar(client: model).dynamicTypeSize(.accessibility1))
+                let fit = bar.sizeThatFits(in: CGSize(width: 430, height: 160))
+                XCTAssertGreaterThan(fit.height, 20)
+                XCTAssertLessThanOrEqual(fit.width, 430)
+                XCTAssertLessThanOrEqual(fit.height, 160)
+            } else {
+                XCTAssertNil(model.issue)
+                XCTAssertEqual(model.message, saved)
+            }
             XCTAssertThrowsError(try model.export(to: url))
+            model.issue = .report
+            XCTAssertNil(model.notice)
+            XCTAssertEqual(model.message, LocalIssue.report.help)
+            model.issue = nil
             let summary = try String(contentsOf: url, encoding: .utf8)
             let values = try XCTUnwrap(
                 try JSONSerialization.jsonObject(with: Data(summary.utf8)) as? [String: Any])
@@ -864,6 +884,7 @@ extension ClientTests {
             XCTAssertNil(model.candidate)
             try await until { model.phase == .running || model.issue != nil }
             XCTAssertNil(model.issue)
+            XCTAssertTrue(model.hasReport)
             XCTAssertEqual(model.menuProfileName, "One-Time Session")
             XCTAssertTrue(try f.library.discover(in: model.catalog).isEmpty)
             XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: candidate.checked.path).isEmpty)
@@ -872,6 +893,7 @@ extension ClientTests {
             XCTAssertNil(model.issue)
             XCTAssertNil(model.preview)
             XCTAssertNil(model.report)
+            XCTAssertFalse(model.hasReport)
             XCTAssertNil(model.latest)
             XCTAssertNil(model.catalog.selectedID)
             XCTAssertFalse(model.usingOnce)

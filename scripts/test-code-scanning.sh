@@ -8,24 +8,32 @@ export CASE REF
 gh() {
   if [[ "$*" == "api repos/$GITHUB_REPOSITORY/git/ref/${REF#refs/}" ]]; then
     if [[ "$CASE" == unreadable ]]; then return 1; fi
-    jq -cn --arg ref "$REF" --arg sha "$SHA" --arg mode "$CASE" '
+    local ref_mode="$CASE"
+    if [[ "$CASE" == moved_during_wait && -s "${TICKS:-}" ]]; then ref_mode=advanced; fi
+    jq -cn --arg ref "$REF" --arg sha "$SHA" --arg mode "$ref_mode" '
       {ref:$ref, object:{type:"commit", sha:(if $mode=="advanced" then "other" else $sha end)}}'
     return
   fi
   [[ "$*" == *"ref=$REF"* ]] || return 1
   case "$*" in
     *'/code-scanning/analyses'*)
-      local revision="$SHA"
+      local revision="$SHA" mode="$CASE"
+      case "$mode" in
+        delayed | delayed_pr | moved_during_wait) if [[ ! -s "$TICKS" ]]; then mode=no_swift; fi ;;
+        never) mode=no_swift ;;
+        denied_analysis) return 1 ;;
+      esac
       if [[ "$CASE" == stale ]]; then revision=old; fi
-      jq -cn --arg ref "$REF" --arg sha "$revision" --arg mode "$CASE" '
+      jq -cn --arg ref "$REF" --arg sha "$revision" --arg mode "$mode" '
         ["rust", "actions", "swift"] |
         map(select((. != "actions" or $mode != "missing") and
-                   (. != "swift" or $mode != "no_swift") and
+                   (. != "swift" or ($mode != "no_swift" and $mode != "failed_while_pending")) and
                    (. != "rust" or $mode != "no_rust"))
         | {ref:(if $mode == "wrong_ref" then "other" else $ref end), commit_sha:$sha,
            category:("/language:" + .), tool:{name:"CodeQL"},
            error:(if $mode == "failed" then "unavailable" else "" end)}) |
         if $mode == "late_upload" then [(.[1] | .commit_sha = "old")] + .
+        elif $mode == "failed_while_pending" then .[0].error = "failed"
         elif $mode == "new_failure" then [(.[2] | .error = "failed")] + .
         else . end'
       ;;
@@ -61,6 +69,36 @@ for CASE in empty low medium high critical unknown stale missing failed denied m
     empty | low | medium | late_upload) test "$code" = 0 || fail_case ;;
     high | critical) [[ "$code" != 0 && "$result" == *'high_or_critical":[17]'* ]] || fail_case ;;
     *) test "$code" != 0 || fail_case ;;
+  esac
+done
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export TICKS="$work/ticks"
+# Advance the mocked API without adding real time to the suite.
+sleep() {
+  [[ "$1" == 10 ]] || return 1
+  echo tick >>"$TICKS"
+}
+export -f sleep
+
+for CASE in delayed delayed_pr never moved_during_wait failed_while_pending denied_analysis; do
+  : >"$TICKS"
+  REF=refs/heads/main
+  args=(--wait "$SHA")
+  if [[ "$CASE" == delayed_pr ]]; then
+    REF=refs/pull/7/head
+    args+=(7)
+  fi
+  code=0
+  result="$(bash scripts/check-code-scanning.sh "${args[@]}" 2>&1)" || code=$?
+  ticks="$(wc -l <"$TICKS")"
+  case "$CASE" in
+    delayed | delayed_pr)
+      [[ "$code" == 0 && "$ticks" -eq 1 && "$result" == *'CodeQL (swift,'* && "$result" == *'"open":[]'* ]] || fail_case ;;
+    never) [[ "$code" != 0 && "$ticks" -eq 12 ]] || fail_case ;;
+    moved_during_wait) [[ "$code" != 0 && "$ticks" -eq 1 && "$result" == *'reference moved'* ]] || fail_case ;;
+    failed_while_pending | denied_analysis) [[ "$code" != 0 && "$ticks" -eq 0 ]] || fail_case ;;
   esac
 done
 echo "Code scanning reference and severity checks passed"

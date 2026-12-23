@@ -171,6 +171,7 @@ active_docs=(
   docs/OPERATOR.md
   docs/DEVELOPMENT.md
   docs/ACCEPTANCE_1_10.md
+  docs/ACCEPTANCE_1_11.md
   docs/NATIVE_UDP_AND_SELECTION.md
   docs/TEST_SERVER_PREPARATION.md
   docs/YOUTUBE_PLAYBACK_DIAGNOSIS.md

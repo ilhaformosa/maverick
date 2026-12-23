@@ -15,99 +15,78 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.10.0
+## Maverick 1.11.0
 
-[Maverick 1.10.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.10.0) is Stable and Latest.
-The [main run](https://github.com/ilhaformosa/maverick/actions/runs/50884063266) qualified
-[`a68e509`](https://github.com/ilhaformosa/maverick/commit/a68e509288d6057a68e869c5dbb3573e6ce70048) with
-630 interoperability, upgrade and recovery cases on each native
-platform against 21 previous releases. The [publication run](https://github.com/ilhaformosa/maverick/actions/runs/50888311061)
+[Maverick 1.11.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0) is Stable and Latest.
+The [main run](https://github.com/ilhaformosa/maverick/actions/runs/51453382798) qualified
+[77a4b30](https://github.com/ilhaformosa/maverick/commit/77a4b306fad7c65bb88a8a768bd6537353a4ee75) against
+22 earlier Stable versions on Apple Silicon macOS and x86_64 Linux.
+Each platform ran 660 installation, upgrade and recovery cases.
+The [publication run](https://github.com/ilhaformosa/maverick/actions/runs/51456467935)
 used those artifacts. All six downloads matched the qualified files
 and the verified GitHub statement. The one-commit approval was retired.
 
-Check the [release notes](docs/releases/v1.10.0.md), [unsigned manifest](docs/releases/v1.10.0.manifest)
-and [acceptance record](docs/ACCEPTANCE_1_10.md). The current recovery
-matrix includes 1.10.0 as the 22nd release, with 660 cases per platform.
-Keep the 1.9.0 executables, original configuration and matching trust
-materials for recovery. Keep the Mac app and its private library together.
-
-## Qualifying 1.11.0
-
-The [candidate notes](docs/releases/v1.11.0.md) describe the intended
-packages. Check [GitHub Releases](https://github.com/ilhaformosa/maverick/releases)
-for the published channel and files.
-
-The current source records UDP target replies and first successful local
-sends independently. [Menu 1.2.0 development builds](apps/macos/README.md#first-use)
-offer an optional local activity check, trial revisions, private certificate
-pin review and address comparisons across revisions. The menu and
-dashboard show overdue status even during a stalled read. A local send does
-not identify the app or confirm a read. Review and one-time use avoid a
-new on-disk credential copy. Explicitly saving creates a separate private
-plaintext profile. A [rebuilt test app](docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
-could not read the original build’s synthetic Keychain items. Native
-storage stays disabled.
-
-The [operator tools](docs/OPERATOR.md) report credential windows and
-certificate lifetime at the selected instant. They can prepare replacement
-files without retaining an exposed key. Preparation leaves running access
-unchanged. The [consumer check](docs/INTEGRATION.md#verify-from-a-separate-application)
-can build earlier application source with the current SDK. These changes
-are outside the published 1.10.0 packages.
-
-## Independent SDK checks
-
-The [detached source check](docs/INTEGRATION.md#verify-from-a-separate-application)
-tests the independent consumer and its lock outside the source tree.
-The [workflow evidence](docs/LOCAL_VALIDATION.md#sdk-and-workflow-checks)
-includes cancellation, explicit closure, failed writes and agreement on
-local refusals. Public connector calls remain available.
-
-## Shared connection checks
-
-[Native pressure evidence](docs/LOCAL_VALIDATION.md#shared-h3-delivery-and-recovery)
-now distinguishes delivery boundaries, planned and actual delay,
-short-request progress, host observations and post-load replies. The
-[post-release checks](docs/ACCEPTANCE_1_10.md#after-publication) show
-two more localized gaps. The underlying cause remains open.
-There is no change to UDP delivery semantics or automatic selection.
-
-## Server and operator
-
-[Offline operator commands](docs/OPERATOR.md) prepare a pinned direct
-handoff, check the server and optional client, and write separate
-overlap and retirement copies. The server can save aggregate counters
-on shutdown. [Local checks](docs/LOCAL_VALIDATION.md#operator-checks-in-development)
-used generated data. No server was deployed.
+Read the [release notes](docs/releases/v1.11.0.md), [unsigned manifest](docs/releases/v1.11.0.manifest)
+and [acceptance record](docs/ACCEPTANCE_1_11.md). With 1.11.0 the
+recovery matrix now covers 23 releases, or 690 cases per platform.
 
 ## Desktop client
 
-[Maverick Menu 1.1.0](apps/macos/README.md) adds application setup,
-per-route local practice, separate read and reply times, a shared daily
-menu and explicit recovery. A new revision can change local ports without
-modifying its predecessor. A past reply is distinct from selection.
-[Recovery and credential trials](docs/LOCAL_VALIDATION.md#desktop-recovery-and-credential-experiment)
-cover interrupted saves and practice with generated data. Installed
-credentials remain in private plaintext files. This is a local build
-without a public desktop release.
+[Maverick Menu 1.2.0](apps/macos/README.md#first-use) is a local build.
+Review the handoff, choose **Use Once**, then start and confirm a reply
+in the application you configured. The optional 45-second check observes
+new events. It sends no probe. The menu and window mark overdue status
+reads. A target reply and a successful local UDP socket send have separate
+records. Neither identifies the receiving app or proves it read the data.
+
+A one-time session keeps credentials in memory. Explicitly saving creates
+an owner-only plaintext file. A [rebuilt test app](docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
+could not access synthetic Keychain items from the first build. Native
+storage stays disabled. Compare trust and local addresses on updates.
+A trial keeps prior revisions available. Review an authorized copy before
+restoring it. Keep each application together with a compatible copy of
+its library.
+
+## Server and operator
+
+[Offline tools](docs/OPERATOR.md) check credential windows and certificate
+lifetime, prepare private handoffs and support replacement without
+overlap. New files do not change live access. After exposure, close
+sessions and retire the old key. The [mixed-version exercise](docs/ACCEPTANCE_1_11.md#operator-and-sdk)
+changed certificates and credentials together on loopback. No server
+was deployed.
+
+## Independent SDK checks
+
+Use the [SDK with a matching source revision](docs/INTEGRATION.md#verify-from-a-separate-application).
+The independent application builds outside the checkout. A second check
+uses 1.10.0 application code with the current SDK. Direct SDK sessions
+report target replies without a SOCKS5 delivery event.
+
+## Shared connection checks
+
+[Matched tests](docs/ACCEPTANCE_1_11.md#h3-delivery-and-transfer-costs)
+localized missing UDP messages at more than one delivery step. Long
+delays and early losses remain possible. Preserving one sending peer
+during concurrent connections reduced some loss indicators on macOS
+but slowed the least-served client. The existing transport, limits and
+automatic selection remain in place.
 
 ## Local and profile checks
 
-The [1.10.0 CLI](CONFIG.md#check-local-paths-and-compare-revisions)
-checks real local proxy entrances, reports local refusals and compares a
-new profile with an earlier private copy. New ports apply to a separate
-revision. A portable link can list required CA files before pairing.
+The [CLI](CONFIG.md#check-local-paths-and-compare-revisions) checks local
+proxy paths, reports local refusals and compares private copies. A
+portable link can list required CA files before pairing.
 The [trust tests](docs/LOCAL_VALIDATION.md#local-trust-and-listener-checks)
 distinguish additive browser H2 trust from the file-only behavior of
-rustls H2 and H3. Existing trust, authentication and automatic selection
-remain unchanged.
+rustls H2 and H3.
 
 ## Previous release
 
-[1.9.0](docs/releases/v1.9.0.md) remains available with its
-[manifest](docs/releases/v1.9.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.9.0.txt)
-and [qualification evidence](docs/LOCAL_VALIDATION.md#published-190-packages).
-Preserve the original private files and never reuse revoked credentials.
+[1.10.0](docs/releases/v1.10.0.md) remains available with its
+[manifest](docs/releases/v1.10.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt)
+and [qualification evidence](docs/ACCEPTANCE_1_10.md).
+Keep the original private files. Never restore a revoked credential.
 
 ## Supported surface
 

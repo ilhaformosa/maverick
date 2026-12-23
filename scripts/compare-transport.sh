@@ -7,7 +7,7 @@ SECONDS=0
 umask 077
 export LC_ALL=C
 if [[ $# -ne 5 ]]; then
-  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|short|overlap|paced|requests blocks" >&2
+  echo "usage: $0 baseline candidate h2|h2-rustls|h3|auto bulk|single|file|short|h3-size|overlap|paced|requests blocks" >&2
   exit 2
 fi
 absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$PWD" "$(basename "$1")"); }
@@ -22,6 +22,11 @@ case "$workload" in
   single) test_name=bulk::efficiency::single_streams ;;
   file) test_name=bulk::efficiency::file_transfer ;;
   short) test_name=bulk::efficiency::short::short_transfers ;;
+  h3-size)
+    [[ -z ${TOKIO_WORKER_THREADS+x} ]] || { echo "Use default runtime workers" >&2; exit 2; }
+    [[ "$route" == h3 && "$blocks" =~ ^(4|8|12)$ ]] || { echo "Use h3 and 4, 8 or 12 blocks" >&2; exit 2; }
+    test_name=bulk::efficiency::short::h3_sizes
+    ;;
   overlap) test_name=bulk::efficiency::short::overlapping_files ;;
   requests) test_name=bulk::efficiency::scheduled_requests ;;
   paced)
@@ -126,6 +131,23 @@ reference() {
   grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"
   jq -Rcr 'capture("reference (?<data>[{].*[}])$").data | fromjson' "$log" >>"$out/controls.jsonl"
 }
+# Give both repetitions of each executable distinct opaque aliases.
+# Retain the key privately even if an invocation fails. Display only the
+# alias during measurement. Each alias visits each position in four blocks.
+unset MAVERICK_H3_SIZE_BLOCK
+size_key=
+if [[ "$workload" == h3-size ]]; then
+  export MAVERICK_H3_SIZE_BLOCK=0
+  labels=(0 1 2 3)
+  for i in 3 2 1; do
+    j=$((RANDOM % (i+1)))
+    tmp=${labels[i]}
+    labels[i]=${labels[j]}
+    labels[j]=$tmp
+  done
+  printf -v size_key '%s' "${labels[@]}"
+  echo "$size_key" >"$out/size-key"
+fi
 reference 0
 # Balance the two possible orders in pairs. Save each actual order.
 flip=0
@@ -136,8 +158,15 @@ for ((block=0; block<blocks; block++)); do
   if (( flip )); then order=(B A A B); fi
   for pos in 0 1 2 3; do
     side=${order[pos]}
-    prefix="$out/$block-$pos-$side"
-    echo "${SECONDS}s $block $pos $side"
+    code=$side
+    if [[ "$workload" == h3-size ]]; then
+      export MAVERICK_H3_SIZE_BLOCK=$block
+      offset=0
+      if [[ "$side" == B ]]; then offset=2; fi
+      code=${labels[offset + (block/2 + pos/2) % 2]}
+    fi
+    prefix="$out/$block-$pos-$code"
+    echo "${SECONDS}s $block $pos $code"
     context >"$prefix.host"
     if [[ "$side" == A ]]; then export MAVERICK_CANDIDATE_CLI="$a"; else export MAVERICK_CANDIDATE_CLI="$b"; fi
     remaining=$((budget-SECONDS))
@@ -180,6 +209,6 @@ if [[ "$OSTYPE" == darwin* ]] && awk '
   echo "Network allocation denials changed. Inspect system pressure before comparing." >&2
 fi
 bounded jq -nR --arg route "$route" --arg workload "$workload" --argjson blocks "$blocks" \
-  --argjson identical "$same" --slurpfile controls "$out/controls.jsonl" \
+  --argjson identical "$same" --arg size_key "$size_key" --slurpfile controls "$out/controls.jsonl" \
   -f scripts/compare-transport.jq "$out"/*.log | tee "$out/summary.json"
 echo "Completed in ${SECONDS}s. Review host samples and correctness independently."

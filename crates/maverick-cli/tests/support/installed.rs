@@ -10,6 +10,9 @@ use tokio::net::UdpSocket;
 // imply that the server has to give up parallelism between users.
 type Workers = [Option<usize>; 2];
 
+#[path = "controls.rs"]
+pub(super) mod controls;
+use controls::Plan;
 #[path = "delivery.rs"]
 mod delivery;
 #[path = "window.rs"]
@@ -294,6 +297,11 @@ async fn compare_packages() -> Result<()> {
                 }
             }
         }
+        if cfg!(target_os = "linux") {
+            // Distinguish drops at a busy QUIC socket from missing application
+            // messages under the same four-client load as the default runtime.
+            pressure(&new, true, [Some(1); 2], 4, Pressure::Timed).await?;
+        }
         if cfg!(target_os = "linux") && host > 1 {
             pressure(&new, true, [Some(1); 2], 4, Pressure::FixedBytes).await?;
             pressure(&new, true, [Some(1), Some(host)], 4, Pressure::FixedBytes).await?;
@@ -317,6 +325,10 @@ impl SocketDrops {
     fn merge(&mut self, other: Self) {
         self.connected += other.connected;
         self.unconnected += other.unconnected;
+    }
+
+    fn by_client(self) -> serde_json::Value {
+        json!({"quic":self.connected,"socks":self.unconnected})
     }
 
     fn total(self) -> u64 {
@@ -414,6 +426,7 @@ enum Pressure {
     Timed,
     CatchUp,
     Shared(u64),
+    Control(Plan),
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -432,8 +445,8 @@ async fn compare_shared_uploads() -> Result<()> {
     .await?
 }
 
-// Short requests share the first pool. Compare the original 512 MiB load
-// and a fixed-duration transfer with UDP on every independent client.
+// The installed gates always run the original short requests on the
+// first pool. Only manual controls can omit them or change their position.
 async fn pressure(
     exe: &OsStr,
     candidate: bool,
@@ -446,7 +459,17 @@ async fn pressure(
     );
     let started = Instant::now();
     let sustained = mode != Pressure::FixedBytes;
-    let shared = matches!(mode, Pressure::Shared(_));
+    let plan = match mode {
+        Pressure::Shared(ms) => Plan {
+            shared: true,
+            pause_ms: ms,
+            ..Plan::STANDARD
+        },
+        Pressure::Control(plan) => plan,
+        _ => Plan::STANDARD,
+    };
+    let shared = plan.shared;
+    let clients = if shared { 1 } else { count };
     let fixture = Fixture::for_transport(true, 64)?;
     let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
@@ -472,18 +495,29 @@ async fn pressure(
         extra.push(client);
     }
     let tls = identity()?;
-    let small = || short_requests("h3", p.socks, &tls);
+    let endpoints: Vec<_> = proxies.iter().take(clients).map(|p| p.0).collect();
+    let small = |addr| short_requests("h3", addr, &tls);
     for &(addr, _) in &proxies {
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
     }
-    let idle = small().await.context("idle short requests")?;
+    let idle = small(endpoints[plan.idle])
+        .await
+        .context("idle short requests")?;
     let mut controls = Vec::new();
     let setup_ms = started.elapsed().as_millis();
-    let pause = match mode {
-        Pressure::Shared(ms) if ms > 0 => Some((&p.server, ms)),
-        _ => None,
+    let pause = (plan.pause_ms > 0).then_some(&p.server);
+    let host = sustained.then(delivery::Host::sample);
+    // Include setup of the measured flows and their tails, never recovery.
+    // Keep driver work separate from the client and server processes.
+    let mut ids = vec![std::process::id(), p.server.child.id(), p.client.child.id()];
+    ids.extend(extra.iter().map(|c| c.child.id()));
+    let clocks = || {
+        ids.iter()
+            .map(|&id| Ok(soak::process_clocks([id])?[0]))
+            .collect::<Result<Vec<_>>>()
     };
-    let host = shared.then(delivery::Host::sample);
+    let before = sustained.then(clocks).transpose()?;
+    let measured = Instant::now();
     let result = if sustained {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         tokio::try_join!(
@@ -491,22 +525,28 @@ async fn pressure(
                 &proxies,
                 &mut controls,
                 mode == Pressure::CatchUp,
+                plan,
                 pause,
                 started_tx
             ),
             async {
                 let start = started_rx.await.context("pressure window did not start")?;
+                let Some(index) = plan.short else {
+                    return Ok(None);
+                };
                 tokio::time::sleep_until((start + Duration::from_millis(150)).into()).await;
-                small()
+                small(endpoints[index])
                     .await
                     .context("short requests during the pressure window")
+                    .map(Some)
             }
         )
     } else {
         tokio::try_join!(fixed_bytes(proxies, p.socks), async {
-            small()
+            small(p.socks)
                 .await
                 .context("short requests during fixed transfer")
+                .map(Some)
         })
     };
     let ((mut sample, others, start, end), loaded) = match result {
@@ -535,25 +575,48 @@ async fn pressure(
             return Err(error);
         }
     };
+    if let Some(before) = before {
+        let elapsed_us = measured.elapsed().as_micros();
+        let times: Vec<_> = clocks()?
+            .into_iter()
+            .zip(before)
+            .map(|(end, begin)| end.elapsed_ms(begin))
+            .collect();
+        sample["work_cpu_ms"] = json!({"driver":times[0],"server":times[1],
+            "clients":times[2..],"elapsed_us":elapsed_us});
+    }
     let state = soak::metrics(p.metrics).await?;
     if let Some(before) = host {
+        sample["workload"] = plan.describe(count);
         sample["host_delta"] = before.delta(delivery::Host::sample());
-        sample["short_progress"] = delivery::progress(&loaded.times, start, end);
+        sample["short_progress"] = loaded.as_ref().map_or(serde_json::Value::Null, |series| {
+            delivery::progress(&series.times, start, end)
+        });
     }
     let os = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?).map(|(mut clients,server)| {
+        if sustained && !shared {
+            sample["samples"][0]["socket_drops"] = clients.by_client();
+        }
         clients.merge(others);
         sample["socket_drops_by_role"]=json!({"client_quic": clients.connected, "client_socks":clients.unconnected,
             "server_quic":server.unconnected, "server_target":server.connected});
         [clients.total(), server.total()]
     });
-    if shared {
-        sample["recovery"] = match delivery::verify_recovery(p.socks, &tls).await {
-            Ok(result) => result,
-            Err(error) => {
-                eprintln!("shared recovery failed. Measured window {sample}");
-                return Err(error);
+    if sustained {
+        for (i, addr) in endpoints.into_iter().enumerate() {
+            let recovery = match delivery::verify_recovery(addr, &tls).await {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("recovery failed for client {i}. Measured window {sample}");
+                    return Err(error);
+                }
+            };
+            if shared {
+                sample["recovery"] = recovery;
+            } else {
+                sample["samples"][i]["recovery"] = recovery;
             }
-        };
+        }
     }
     drop(controls);
     for client in &mut extra {
@@ -564,59 +627,30 @@ async fn pressure(
     let ended = soak::metrics(p.metrics).await?;
     let stats: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
-    let expected = if shared { count + 1 } else { 1 };
-    ensure!(stats["udp"]["h3_native_admitted"] == expected && stats["tcp"]["open_failures"] == 0);
-    ensure!(state["tcp_flows"] == count * 2 + 64);
-    if shared {
-        let pool = &stats["h3_pool"];
-        // Two new streams after the measured window verify that the same
-        // outer connection still carries fresh TCP and UDP replies.
-        ensure!(pool["connections_created"] == 1 && pool["streams_reused"] == 3 * count + 63 + 2);
-        ensure!(ended["tcp_flows"] == count * 2 + 65);
-        sample["delivery"] = delivery::account(&sample, &stats, &ended)?;
-        let local = &stats["local"];
-        sample["local_errors"] = json!({"udp_invalid":local["udp_invalid"],
-            "udp_receive_errors":local["udp_receive_errors"],"udp_send_errors":local["udp_send_errors"]});
-        // Each sample owns its application counts. Report the common
-        // transport once so summing drops cannot multiply them by count.
-        sample["pool"] = pool.clone();
-        ensure!(sample["samples"]
-            .as_array()
-            .is_some_and(|s| s.len() == count));
-    } else if sustained {
-        // Only the timed comparison sends UDP from every client. Read the
-        // per-client reports after the measured interval and driver shutdown.
-        let samples = sample["samples"]
-            .as_array_mut()
-            .context("missing client samples")?;
-        ensure!(samples.len() == count);
-        for (i, entry) in samples.iter_mut().enumerate() {
-            let peer: serde_json::Value;
-            let report = if i == 0 {
-                &stats
-            } else {
-                let path = fixture.directory.path().join(format!("peer-{i}.json"));
-                peer = serde_json::from_slice(&std::fs::read(path)?)?;
-                &peer
-            };
-            let udp = &report["udp"];
-            ensure!(
-                udp["h3_native_admitted"] == 1 && report["tcp"]["open_failures"] == 0,
-                "missing native UDP admission or failed TCP setup for client {i}"
-            );
-            entry["client"] = json!({
-                "received": udp["received"],
-                "queued": udp["queued"],
-                "queue_full": udp["queue_full"],
-                "delivered": udp["delivered_to_socket"],
-                "quic": report["h3_datagrams"]
-            });
+    let tcp = count * 2 + 32 + if plan.short.is_some() { 32 } else { 0 };
+    ensure!(state["tcp_flows"] == tcp);
+    let mut reports = vec![stats];
+    if sustained {
+        ensure!(ended["tcp_flows"] == tcp + clients);
+        for i in 1..clients {
+            let path = fixture.directory.path().join(format!("peer-{i}.json"));
+            reports.push(serde_json::from_slice(&std::fs::read(path)?)?);
         }
+        delivery::annotate(&mut sample, &reports, &ended, plan, count)?;
+    } else {
+        ensure!(
+            reports[0]["udp"]["h3_native_admitted"] == 1 && reports[0]["tcp"]["open_failures"] == 0
+        );
     }
-    let clients = if shared { 1 } else { count };
+    let stats = &reports[0];
+    let queue_drops = if sustained {
+        &sample["delivery"]["transport"]["client_queue_full"]
+    } else {
+        &stats["udp"]["queue_full"]
+    };
     let extras = json!({"candidate":candidate,"clients":clients,"workers":workers,
-        "idle_p95_ms":idle.p95_ms,"loaded_p95_ms":loaded.p95_ms,
-        "short_in_window":loaded.within(start, end),"client_queue_drops":stats["udp"]["queue_full"],
+        "idle_p95_ms":idle.p95_ms,"loaded_p95_ms":loaded.as_ref().map(|s|s.p95_ms),
+        "short_in_window":loaded.as_ref().map(|s|s.within(start,end)),"client_queue_drops":queue_drops,
         "primary_udp":stats["udp"],"primary_datagrams":stats["h3_datagrams"],
         "clients_server_socket_drops":os,"queue_drops":state["h3_packet_queue_drops"],
         "quic":transport_metrics(&ended)});
@@ -629,6 +663,7 @@ async fn pressure(
         Pressure::Timed => "native_window",
         Pressure::CatchUp => "native_catchup",
         Pressure::Shared(_) => "native_shared",
+        Pressure::Control(_) => "native_control",
     };
     println!("{label} {sample}");
     p.server.stop("-INT").await?;

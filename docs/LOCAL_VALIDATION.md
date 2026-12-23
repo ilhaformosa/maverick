@@ -121,6 +121,49 @@ trials completed all 32 short TCP requests within the load window.
 The minimum during intentional pauses was 22. Some host memory counters
 were unavailable. These older samples precede the new recovery exchange.
 
+### Matched H3 delivery controls
+
+Retain the installed synchronized bursts and all 22 shared windows.
+Each independent client now also has to finish a fresh TCP and UDP
+exchange on its original pool. At the top level `delivery.counts` covers
+14 handoffs. Each independent `samples[].delivery.counts` covers the ten
+that can be attributed to that client. The four server counters are
+aggregate. Raw CLI counters include one successful recovery exchange per
+pool. The delivery counts subtract it once per handoff and never subtract
+loss. The transport counters record DATAGRAM frames marked lost by the
+sender. A later reply can still arrive. Use verified application payloads
+to count actual missing replies. See [RFC 9221 §5.2](https://www.rfc-editor.org/rfc/rfc9221.html#section-5.2).
+Keep the extra Linux single-worker trial separate from default runs.
+
+For a local diagnostic, set `MAVERICK_BASELINE_CLI` and
+`MAVERICK_CANDIDATE_CLI` to absolute paths of verified executables. Use
+the same binary twice first. Run alone, with default workers and enough
+time left in the [overall budget](../STATUS.md).
+
+```sh
+cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product bulk::delivery_controls -- --exact --ignored --nocapture --test-threads=1
+```
+
+Each of 24 conditions visits both positions in both program orders.
+The four-client controls vary the idle and loaded short request owner,
+including a case without short requests during load. Compare four
+independent connections with four targets on one connection. The shared
+16-target controls vary pause duration and phase. Each source keeps
+1,000 messages per second in bursts of 1, 5 or 10. Compare actual peak
+sends in rolling 1 and 10 ms intervals. Timer coalescing can turn a
+staggered plan into another burst. Directional TCP controls still send
+one verified block in reverse. Compare byte totals alongside CPU.
+
+Intervals use inclusive, zero-based sequences per target. Each incident
+class records its first eight ranges and the longest range, with both
+endpoints timed in microseconds from a common origin. The five positions
+are plan, actual send, target receipt, target reply and application receipt.
+Unknown times stay null. These boundaries include task scheduling time.
+CPU covers pressure setup and the tail, ending before recovery. Keep
+process, driver, socket and host counts separate. Results without a
+reproducible cause warrant investigation, never a change to delivery policy.
+
 ### Reading the new measurements
 
 Each shared run spans 16 independent targets on one outer connection.
@@ -605,6 +648,27 @@ windows show both started and received volume. The generator cost
 excludes its child processes. File times include sync but exclude
 readback. The proxy CPU sample brackets the copy and its verification,
 so the two clocks have slightly different boundaries.
+
+### Comparing H3 by size and connection age
+
+Use `scripts/compare-transport.sh BASELINE CANDIDATE h3 h3-size 4` with
+verified CLI paths, default workers and `MAVERICK_COMPARE_SECONDS` set to
+the remaining budget after preparation and a cleanup allowance. Four
+blocks rotate two aliases per binary through all four positions. Eight
+or twelve blocks are alternatives if the same overall budget permits them.
+Finish the run before using the private `size-key` to interpret the logs.
+
+Each pass uses a new pair per direction and size. Compare the first
+stream with the next on that same connection for 8, 32, 64, 128 and
+256 MiB. A separate pair preserves the 64 KiB warm-up and three rounds
+of download, upload and duplex at 64 MiB. Inspect `profile_upload_64_gbps`
+first. Each complete block supplies one paired observation. Report setup,
+verified transfer, proxy CPU and generator CPU separately. Time below
+clock resolution disqualifies that CPU metric. Direct transfers and host
+samples bracket the blocks. They help detect drift, without correcting
+the measured results. Keep all samples. Repeated-binary differences above
+5% for rate or 10% for CPU rule out small improvement claims. Review even
+2–5% rate and 5–10% CPU variation before making a comparison.
 
 ### Comparing transfers after an idle period
 

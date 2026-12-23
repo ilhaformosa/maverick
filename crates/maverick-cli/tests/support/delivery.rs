@@ -82,58 +82,135 @@ impl Host {
     }
 }
 
-/// All successful handoff counters include exactly one verified post-load
-/// exchange. The raw snapshots retain it. No loss counter is subtracted.
-pub(super) fn account(sample: &Value, stats: &Value, quic: &Value) -> Result<Value> {
-    let rows = sample["samples"]
-        .as_array()
-        .context("missing pressure samples")?;
-    let sum = |key: &str| -> Result<u64> {
-        rows.iter()
-            .map(|row| {
-                row["udp"][key]
-                    .as_u64()
-                    .with_context(|| format!("missing UDP field {key}"))
-            })
-            .sum()
-    };
-    let pressure = |values: &Value, key: &str| {
-        values[key]
+/// Each report includes exactly one verified UDP recovery exchange. Subtract
+/// those only from successful handoffs. Server counters span every connection
+/// and cannot be assigned to individual clients.
+fn account(rows: &[Value], reports: &[Value], quic: Option<&Value>) -> Result<Value> {
+    ensure!(!rows.is_empty() && !reports.is_empty());
+    let required = |object: &Value, key: &str| {
+        object[key]
             .as_u64()
-            .and_then(|v| v.checked_sub(1))
+            .with_context(|| format!("missing UDP field {key}"))
+    };
+    let sum =
+        |key: &str| -> Result<u64> { rows.iter().map(|row| required(&row["udp"], key)).sum() };
+    let pressure = |v: u64, recovery: u64, key: &str| {
+        v.checked_sub(recovery)
             .with_context(|| format!("missing post-load handoff {key}"))
     };
-    let udp = &stats["udp"];
-    let client = &stats["h3_datagrams"];
-    let steps = [
+    let clients = |group: &str, key: &str, recovery: u64| -> Result<u64> {
+        reports
+            .iter()
+            .map(|report| pressure(required(&report[group], key)?, recovery, key))
+            .sum()
+    };
+    let mut steps = vec![
         ("sent", sum("sent_in_window")?),
-        ("local_received", pressure(udp, "received")?),
-        ("local_queued", pressure(udp, "queued")?),
-        ("client_sent", pressure(client, "datagrams_sent")?),
-        (
-            "server_received",
-            pressure(quic, "h3_finished_datagrams_received")?,
-        ),
-        ("server_to_target", pressure(quic, "h3_to_target")?),
-        ("at_target", sum("at_target")?),
-        ("target_sent", sum("target_sent")?),
-        ("server_from_target", pressure(quic, "h3_from_target")?),
-        ("server_sent", pressure(quic, "h3_finished_datagrams_sent")?),
-        ("client_received", pressure(client, "datagrams_received")?),
-        ("client_replies", pressure(udp, "target_replies")?),
-        ("local_delivered", pressure(udp, "delivered_to_socket")?),
-        ("at_app", sum("replies")?),
+        ("local_received", clients("udp", "received", 1)?),
+        ("local_queued", clients("udp", "queued", 1)?),
+        ("client_sent", clients("h3_datagrams", "datagrams_sent", 1)?),
     ];
+    let server =
+        |data: &Value, key: &str| pressure(required(data, key)?, reports.len() as u64, key);
+    if let Some(q) = quic {
+        steps.push((
+            "server_received",
+            server(q, "h3_finished_datagrams_received")?,
+        ));
+        steps.push(("server_to_target", server(q, "h3_to_target")?));
+    }
+    steps.push(("at_target", sum("at_target")?));
+    steps.push(("target_sent", sum("target_sent")?));
+    if let Some(q) = quic {
+        steps.push(("server_from_target", server(q, "h3_from_target")?));
+        steps.push(("server_sent", server(q, "h3_finished_datagrams_sent")?));
+    }
+    steps.extend([
+        (
+            "client_received",
+            clients("h3_datagrams", "datagrams_received", 1)?,
+        ),
+        ("client_replies", clients("udp", "target_replies", 1)?),
+        ("local_delivered", clients("udp", "delivered_to_socket", 1)?),
+        ("at_app", sum("replies")?),
+    ]);
     let mut out = boundaries(&steps);
+    out["recovery_replies"] = json!(reports.len());
     out["late"] = json!({
         "from_send":sum("over_100ms")?,"from_plan":sum("scheduled_over_100ms")?,
         "plan_only":sum("plan_only")?, "sender_over_100ms":sum("sender_over_100ms")?,
         "upload":sum("late_upload")?, "echo":sum("late_echo")?,
         "download":sum("late_download")?, "combined":sum("late_combined")?,
     });
-    out["transport"] = json!({"client_loss":client["datagrams_lost"],"server_loss":quic["h3_finished_datagrams_lost"],
-        "client_queue_full":udp["queue_full"],"server_queue_full":quic["h3_packet_queue_drops"]});
+    out["transport"] = json!({"client_loss":clients("h3_datagrams","datagrams_lost",0)?,
+        "client_queue_full":clients("udp","queue_full",0)?});
+    if let Some(q) = quic {
+        out["transport"]["server_loss"] = json!(required(q, "h3_finished_datagrams_lost")?);
+        out["transport"]["server_queue_full"] = json!(required(q, "h3_packet_queue_drops")?);
+    }
     Ok(out)
+}
+
+// Warm-up and pressure streams use every target. The idle and loaded
+// short series can use different pools in the manual comparison.
+pub(super) fn annotate(
+    sample: &mut Value,
+    reports: &[Value],
+    ended: &Value,
+    plan: Plan,
+    count: usize,
+) -> Result<()> {
+    let rows = sample["samples"]
+        .as_array()
+        .context("missing pressure samples")?;
+    ensure!(rows.len() == count && reports.len() == if plan.shared { 1 } else { count });
+    let all = account(rows, reports, Some(ended))?;
+    sample["delivery"] = all;
+
+    for (i, report) in reports.iter().enumerate() {
+        let targets = if plan.shared { count } else { 1 };
+        let idle = if i == plan.idle { 32 } else { 0 };
+        let loaded = if plan.short == Some(i) { 32 } else { 0 };
+        let tcp = 2 * targets + idle + loaded + 1;
+        let udp = targets + 1;
+        let pool = &report["h3_pool"];
+        ensure!(
+            report["h3_datagrams"]["finished_traffic"] == true
+                && report["udp"]["h3_native_admitted"] == udp
+                && report["tcp"]["h3_admitted"] == tcp
+                && report["tcp"]["open_failures"] == 0,
+            "incomplete transport evidence or failed setup for client {i}, expected {tcp} TCP and {udp} UDP admissions"
+        );
+        // Require one original connection, including the fresh TCP and
+        // UDP replies. A successful reconnect would not establish reuse.
+        ensure!(
+            pool["connections_created"] == 1 && pool["streams_reused"] == tcp + udp - 1,
+            "unexpected H3 reuse for client {i}, expected {} reuses",
+            tcp + udp - 1
+        );
+        let entry = if plan.shared {
+            &mut *sample
+        } else {
+            let row = &mut sample["samples"][i];
+            let measured = account(
+                std::slice::from_ref(row),
+                std::slice::from_ref(report),
+                None,
+            )?;
+            row["delivery"] = measured;
+            let raw = &report["udp"];
+            row["client"] = json!({"index":i, "received":raw["received"], "queued":raw["queued"],
+                "queue_full":raw["queue_full"],"ingress_queue_full":raw["ingress_queue_full"],
+                "session_queue_full":raw["session_queue_full"],"target_replies":raw["target_replies"],
+                "delivered":raw["delivered_to_socket"], "quic":report["h3_datagrams"]});
+            row
+        };
+        let local = &report["local"];
+        entry["local_errors"] = json!({"udp_invalid":local["udp_invalid"],
+            "udp_receive_errors":local["udp_receive_errors"],"udp_send_errors":local["udp_send_errors"]});
+        entry["pool"] = pool.clone();
+    }
+    Ok(())
 }
 
 fn boundaries(steps: &[(&str, u64)]) -> Value {
@@ -157,8 +234,14 @@ pub(super) fn progress(times: &[(Instant, Instant)], start: Instant, end: Instan
     let due = start + Duration::from_millis(150);
     let mut previous = due;
     let mut longest = Duration::ZERO;
+    let mut interval = None;
     for &(_, done) in times {
-        longest = longest.max(done.saturating_duration_since(previous));
+        let gap = done.saturating_duration_since(previous);
+        if gap > longest {
+            longest = gap;
+            interval =
+                Some([previous, done].map(|t| t.saturating_duration_since(start).as_micros()));
+        }
         previous = done;
         if (start..end).contains(&done) {
             let index = (done.duration_since(start).as_millis() / 100) as usize;
@@ -169,7 +252,7 @@ pub(super) fn progress(times: &[(Instant, Instant)], start: Instant, end: Instan
     }
     json!({"completed_per_100ms":completions,"completed":times.len(),
         "first_start_lag_us":times.first().map(|(a,_)|a.saturating_duration_since(due).as_micros()),
-        "longest_completion_gap_us":longest.as_micros(),
+        "longest_completion_gap_us":longest.as_micros(),"longest_gap_interval_us":interval,
         "tail_after_load_us":previous.saturating_duration_since(end).as_micros()})
 }
 
@@ -223,18 +306,81 @@ fn pressure_counters_require_evidence() {
 
 // Replay the observed handoff counts, including the extra successful
 // recovery request in raw counters. Keep the two failure locations separate.
-fn replay(local: u64, target: u64, replies: u64, queued: u64) -> Result<Value> {
-    let events = json!({"samples":[{"udp":{"sent_in_window":16000,"at_target":target,
+fn counters(
+    sent: u64,
+    local: u64,
+    target: u64,
+    replies: u64,
+    queued: u64,
+) -> (Value, Value, Value) {
+    let events = json!({"udp":{"sent_in_window":sent,"at_target":target,
         "target_sent":target,"replies":replies,"over_100ms":0,"scheduled_over_100ms":0,
         "plan_only":0,"sender_over_100ms":0,"late_upload":0,"late_echo":0,
-        "late_download":0,"late_combined":0}}]});
+        "late_download":0,"late_combined":0}});
     let client = json!({"udp":{"received":local+1,"queued":queued+1,
         "target_replies":replies+1,"delivered_to_socket":replies+1,"queue_full":local-queued},
         "h3_datagrams":{"datagrams_sent":queued+1,"datagrams_received":replies+1,"datagrams_lost":queued-target}});
     let server = json!({"h3_finished_datagrams_received":target+1,"h3_to_target":target+1,
         "h3_from_target":target+1,"h3_finished_datagrams_sent":target+1,
         "h3_finished_datagrams_lost":target-replies,"h3_packet_queue_drops":0});
-    account(&events, &client, &server)
+    (events, client, server)
+}
+
+fn replay(local: u64, target: u64, replies: u64, queued: u64) -> Result<Value> {
+    let (events, client, server) = counters(16000, local, target, replies, queued);
+    account(&[events], &[client], Some(&server))
+}
+
+#[test]
+fn independent_recovery_is_subtracted_once_per_connection() -> Result<()> {
+    let (normal, complete, _) = counters(1000, 1000, 1000, 1000, 1000);
+    let (loss, incomplete, _) = counters(1000, 999, 979, 979, 999);
+    let peer = account(
+        std::slice::from_ref(&loss),
+        std::slice::from_ref(&incomplete),
+        None,
+    )?;
+    ensure!(
+        peer["differences"] == json!({"sent_to_local_received":1, "client_sent_to_at_target":20})
+    );
+    ensure!(peer["counts"].get("server_received").is_none());
+    let rows = [normal.clone(), loss, normal.clone(), normal];
+    let mut reports = [complete.clone(), incomplete, complete.clone(), complete];
+    let mut server = json!({"h3_finished_datagrams_received":3983,"h3_to_target":3983,
+        "h3_from_target":3983,"h3_finished_datagrams_sent":3983,
+        "h3_finished_datagrams_lost":0,"h3_packet_queue_drops":4});
+    let all = account(&rows, &reports, Some(&server))?;
+    ensure!(all["counts"]["at_app"] == 3979 && all["counts"]["sent"] == 4000);
+    ensure!(
+        all["differences"]
+            == json!({"sent_to_local_received":1, "client_sent_to_server_received":20})
+    );
+    ensure!(all["transport"]["client_loss"] == 20 && all["transport"]["server_queue_full"] == 4);
+    let plan = Plan {
+        short: Some(2),
+        ..Plan::STANDARD
+    };
+    for (i, report) in reports.iter_mut().enumerate() {
+        let tcp = if i == 0 || i == 2 { 35 } else { 3 };
+        report["tcp"] = json!({"h3_admitted":tcp,"open_failures":0});
+        report["udp"]["h3_native_admitted"] = json!(2);
+        report["h3_datagrams"]["finished_traffic"] = json!(true);
+        report["h3_pool"] = json!({"connections_created":1,"streams_reused":tcp+1});
+    }
+    let mut sample = json!({"samples":rows});
+    annotate(&mut sample, &reports, &server, plan, 4)?;
+    ensure!(sample["delivery"] == all);
+    ensure!(sample["samples"][1]["delivery"] == peer);
+    reports[2]["h3_pool"]["connections_created"] = json!(2);
+    ensure!(annotate(&mut sample, &reports, &server, plan, 4).is_err());
+    reports[2]["h3_pool"]["connections_created"] = json!(1);
+    // A missing post-load handoff cannot be compensated by another client.
+    reports[0]["udp"]["received"] = json!(0);
+    ensure!(account(&rows, &reports, Some(&server)).is_err());
+    reports[0]["udp"]["received"] = json!(1001);
+    server["h3_to_target"] = json!(3);
+    ensure!(account(&rows, &reports, Some(&server)).is_err());
+    Ok(())
 }
 
 #[test]

@@ -539,6 +539,11 @@ extension ClientTests {
             model.endImport()
             XCTAssertEqual(model.catalog.selected?.number, number)
             XCTAssertEqual(model.catalog.selected?.group, original.id)
+            XCTAssertEqual(model.catalog.sidebar.count, 1)
+            XCTAssertTrue(model.catalog.selected?.isTrial == true)
+            model.keepUpdate()
+            XCTAssertEqual(model.issue, .confirmation)
+            XCTAssertTrue(model.catalog.selected?.isTrial == true)
             let latest = try XCTUnwrap(model.catalog.selected)
             let file = f.library.client(for: latest)
             let available = try Data(contentsOf: file)
@@ -564,6 +569,9 @@ extension ClientTests {
         restored.move(original, by: 1)
         XCTAssertEqual(restored.catalog.active[1].name, "Renamed")
         restored.select(restored.catalog.lastSuccessful)
+        XCTAssertEqual(restored.issue, .confirmation)
+        XCTAssertNotEqual(restored.catalog.selectedID, original.id)
+        restored.select(restored.catalog.lastSuccessful, confirmed: true)
         try await until { !restored.busy }
         XCTAssertEqual(restored.catalog.selectedID, original.id)
         XCTAssertTrue(try Data(contentsOf: source) == bytes)
@@ -638,5 +646,130 @@ extension ClientTests {
         let previousIndex = try JSONDecoder().decode(PreviousIndex.self, from: Data(contentsOf: index))
         XCTAssertEqual(previousIndex.selectedID, original.id)
         XCTAssertEqual(previousIndex.profiles.first?.name, "Renamed")
+    }
+}
+
+extension ClientTests {
+    func testLocalDeliveryAndActivityChecksStayIndependent() async throws {
+        let fixture = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Practice"))
+        model.start()
+        try await until { model.phase == .running || model.issue != nil }
+        let initial = try XCTUnwrap(model.report)
+        await stop(model)
+
+        // Change only the synthetic observations, keeping the real schema.
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let raw = try encoder.encode(initial)
+        func reading(_ events: [String: Int], delivered: Int = 0, targets: Int = 0, active: Int = 0) throws
+            -> Report
+        {
+            var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            fields["activity"] = events.mapValues { ["sequence": $0, "age_ms": 100] }
+            var udp = try XCTUnwrap(fields["udp"] as? [String: Any])
+            udp["delivered_to_socket"] = delivered
+            udp["target_replies"] = targets
+            fields["udp"] = udp
+            var tcp = try XCTUnwrap(fields["tcp"] as? [String: Any])
+            tcp["active_relays"] = active
+            fields["tcp"] = tcp
+            return try JSONDecoder.maverick.decode(Report.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let now = Date.now
+        func summary(_ report: Report, age: TimeInterval = 0) -> SessionSummary {
+            SessionSummary(report: report, sample: now.addingTimeInterval(-age), read: now, now: now)
+        }
+
+        XCTAssertEqual(ActivityCheck.compare(initial, initial), .waiting)
+        XCTAssertEqual(try ActivityCheck.compare(initial, reading(["local_accepted": 1])), .contact)
+        XCTAssertEqual(try ActivityCheck.compare(initial, reading(["tcp_requested": 1])), .requested)
+        XCTAssertEqual(try ActivityCheck.compare(initial, reading(["udp_admitted": 1])), .admitted)
+        let earlier = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 1, targets: 1)
+        let later = try reading(["udp_first_delivery": 2, "udp_first_reply": 3], delivered: 1, targets: 2)
+        XCTAssertEqual(ActivityCheck.compare(initial, earlier), .udp)
+        XCTAssertEqual(ActivityCheck.compare(earlier, later), .target)
+        XCTAssertEqual(later.latestReply?.sequence, 2)
+        XCTAssertTrue(summary(later).udp.text.hasPrefix("Reply at proxy"))
+        XCTAssertEqual(ActivityCheck.compare(later, initial), .unavailable)
+        // Older reports cannot attach a time to a cumulative socket count.
+        let old = try reading(["udp_first_reply": 3], delivered: 1, targets: 2)
+        XCTAssertNil(old.latestReply)
+        let revived = try reading(["tcp_failed": 4, "tcp_first_reply": 5], active: 1)
+        XCTAssertEqual(ActivityCheck.compare(initial, revived), .mixed)
+        XCTAssertEqual(summary(revived).failureLabel, "Earlier failure")
+        XCTAssertFalse(summary(revived).tcp.warning)
+        XCTAssertNil(summary(revived, age: 100).failureLabel)
+        XCTAssertEqual(summary(revived, age: 100).tcp.text, "1 active connection")
+        XCTAssertTrue(SessionSummary(report: revived, sample: now, read: now, now: now.addingTimeInterval(-5)).stale)
+        let both = try reading(["udp_first_delivery": 2, "tcp_first_reply": 5], delivered: 1)
+        XCTAssertEqual(ActivityCheck.compare(initial, both), .both)
+        XCTAssertEqual(ActivityCheck.compare(earlier, both), .tcp)
+
+        // Simulate an unavailable index using only the generated library.
+        let index = fixture.library.root.appending(path: "profiles.json")
+        let original = try Data(contentsOf: index)
+        try Data().write(to: index)
+        model.rememberReply(both, final: false)
+        XCTAssertTrue(model.replySaveFailed)
+        XCTAssertNil(model.catalog.selected?.lastReply)
+        try original.write(to: index)
+        model.rememberReply(both, final: false)
+        XCTAssertNil(model.catalog.selected?.lastReply, "No continuous disk retries")
+        model.rememberReply(both, final: true)
+        XCTAssertFalse(model.replySaveFailed)
+        let saved = try XCTUnwrap(fixture.library.load().selected)
+        XCTAssertNotNil(saved.lastTCPReply)
+        XCTAssertNotNil(saved.lastUDPDelivery)
+        XCTAssertEqual(saved.lastReply, saved.lastTCPReply)
+    }
+
+    func testBoundedCommandTimeoutAndCancellation() async throws {
+        let helper = CoreProgram(executable: URL(fileURLWithPath: "/bin/sleep"), version: "test")
+        let folder = FileManager.default.temporaryDirectory
+        do {
+            _ = try await helper.command(["8"], directory: folder, limit: .milliseconds(200))
+            XCTFail("The blocked child completed")
+        } catch {
+            XCTAssertEqual(error as? LocalIssue, .timeout)
+        }
+        let run = Task { try await helper.command(["8"], directory: folder) }
+        try await Task.sleep(for: .milliseconds(200))
+        run.cancel()
+        do {
+            _ = try await run.value
+            XCTFail("Cancellation was ignored")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+}
+
+extension ClientTests {
+    func testPrivatePinReviewAndRemovalWarning() async throws {
+        let f = try LocalFixture()
+        let input = try String(contentsOf: f.yaml, encoding: .utf8)
+        let pin = "sha256/" + String(repeating: "A", count: 43)  // Synthetic public pin.
+        let pinned = input.replacingOccurrences(of: "cert_pin: null", with: "cert_pin: \(pin)")
+        XCTAssertTrue(input != pinned)
+        try pinned.write(to: f.yaml, atomically: false, encoding: .utf8)
+        let ordinary = try await f.core.preview(f.yaml)
+        XCTAssertTrue(ordinary.trust.outerPin)
+        XCTAssertNil(ordinary.identity.serverPin)
+        let old = try await f.library.prepare(.yaml(f.yaml))
+        let library = try f.library.save(old, name: "One", in: Catalog())
+        let profile = try XCTUnwrap(library.selected)
+        try input.write(to: f.yaml, atomically: false, encoding: .utf8)
+        let replacement = try await f.library.prepare(.yaml(f.yaml), updating: profile)
+        defer { f.library.discard(replacement) }
+        let before = try XCTUnwrap(replacement.previous)
+        XCTAssertEqual(before.identity.serverPin, pin)
+        XCTAssertTrue(replacement.preview.identity.changes?.contains(.outerPin) == true)
+        XCTAssertTrue(replacement.preview.protectionWarning(from: before)?.contains("pinned certificate") == true)
+        XCTAssertNil(before.protectionWarning(from: before))
+        XCTAssertNil(replacement.preview.identity.serverPin)
     }
 }

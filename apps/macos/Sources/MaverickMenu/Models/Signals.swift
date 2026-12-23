@@ -71,7 +71,7 @@ struct Event: Codable, Sendable {
 struct Activity: Codable, Sendable {
     let localAccepted, localFailed, dnsReply: Event?
     let tcpRequested, tcpAdmitted, tcpFailed, tcpFirstReply, tcpIdleTimeout: Event?
-    let udpAdmitted, udpFailed, udpFirstReply: Event?
+    let udpAdmitted, udpFailed, udpFirstReply, udpFirstDelivery: Event?
     let h3Unavailable, h3CooldownSkip, h3UdpUnsupported: Event?
 
     // Event sequence is monotonic within one client session. Ages also
@@ -80,7 +80,8 @@ struct Activity: Codable, Sendable {
         [
             localAccepted, localFailed, dnsReply,
             tcpRequested, tcpAdmitted, tcpFailed, tcpFirstReply, tcpIdleTimeout,
-            udpAdmitted, udpFailed, udpFirstReply, h3Unavailable, h3CooldownSkip, h3UdpUnsupported,
+            udpAdmitted, udpFailed, udpFirstReply, udpFirstDelivery,
+            h3Unavailable, h3CooldownSkip, h3UdpUnsupported,
         ]
         .compactMap { $0?.sequence }.max()
     }
@@ -137,8 +138,9 @@ struct Report: Codable, Sendable {
     let automaticSelection: Choices
 
     var latestReply: Event? {
-        let udpReply = udp.deliveredToSocket > 0 ? activity.udpFirstReply : nil
-        return [activity.tcpFirstReply, udpReply].compactMap { $0 }.max { $0.sequence < $1.sequence }
+        // A target reply and a nonzero delivery total can belong to different
+        // associations. Older reports lack evidence of the local send time.
+        [activity.tcpFirstReply, activity.udpFirstDelivery].compactMap { $0 }.max { $0.sequence < $1.sequence }
     }
 
     func sameActivity(as previous: Self) -> Bool {

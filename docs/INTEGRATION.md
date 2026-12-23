@@ -416,6 +416,12 @@ and a first reply per session, including empty replies. A reply can be
 from a different flow than the latest open. SDK packets never advance
 the SOCKS-specific counters.
 
+The current source can also report the first successful local UDP send per
+association through the optional activity field `udp_first_delivery`.
+This differs from `udp_first_reply`, which records target responses.
+An SDK-only session has no local SOCKS send and leaves delivery unset.
+A local write cannot prove that the receiving application read the data.
+
 Both the connector and the listener now include H3 packet observations.
 `h3_finished_traffic` indicates that a finished driver has contributed
 incoming packet statistics. When false, zero datagram totals cannot

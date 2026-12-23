@@ -135,6 +135,14 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             ensure!(events["tcp_failed"].is_null() && events["udp_failed"].is_null());
             ensure!(events["tcp_first_reply"]["age_ms"].is_number());
             ensure!(events["udp_first_reply"]["age_ms"].is_number());
+            let delivery = &events["udp_first_delivery"];
+            ensure!(delivery["age_ms"].is_number());
+            ensure!(
+                delivery["sequence"].as_u64().context("delivery sequence")?
+                    > events["udp_first_reply"]["sequence"]
+                        .as_u64()
+                        .context("target sequence")?
+            );
             ensure!(events["h3_unavailable"].is_null() == h3);
             ensure!(events["h3_cooldown_skip"].is_null() == h3);
             let datagrams = &report["h3_datagrams"];

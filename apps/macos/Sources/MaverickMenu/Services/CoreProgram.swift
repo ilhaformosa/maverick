@@ -23,42 +23,57 @@ struct CoreProgram: Sendable {
         return process
     }
 
-    // Keep blocking pipe reads and process waits off the main actor. These
-    // short commands have bounded input and a single small response.
-    private func command(_ arguments: [String], directory: URL, input: Data? = nil) async throws -> (Bool, Data)
-    {
+    // Offline helpers produce one response. Bound the whole exchange,
+    // including input and waiting for exit, without blocking the main actor.
+    func command(
+        _ arguments: [String], directory: URL, input: Data? = nil, limit: Duration = .seconds(12)
+    ) async throws -> (Bool, Data) {
         let child = try process(arguments, directory: directory)
-        return try await withTaskCancellationHandler {
-            let result = try await Task.detached(priority: .userInitiated) {
-                let output = Pipe()
-                let source = Pipe()
-                child.standardOutput = output
-                child.standardInput = source
-                let writer = source.fileHandleForWriting
-                try writer.prepareForChild()
-                try child.run()
-                do {
-                    if let input { try writer.write(contentsOf: input) }
-                    try writer.close()
-                    let data = try output.fileHandleForReading.readToEnd() ?? Data()
-                    child.waitUntilExit()
-                    return (child.terminationStatus == 0, data)
-                } catch {
-                    try? writer.close()
+        return try await withThrowingTaskGroup(of: (Bool, Data).self) { tasks in
+            tasks.addTask {
+                try await Task.sleep(for: limit)
+                throw LocalIssue.timeout
+            }
+            tasks.addTask(priority: .userInitiated) {
+                try await withTaskCancellationHandler {
+                    let output = Pipe()
+                    let source = Pipe()
+                    child.standardOutput = output
+                    child.standardInput = source
+                    let writer = source.fileHandleForWriting
+                    try writer.prepareForChild()
+                    try Task.checkCancellation()
+                    try child.run()
+                    do {
+                        try Task.checkCancellation()
+                        if let input { try writer.write(contentsOf: input) }
+                        try writer.close()
+                        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+                        child.waitUntilExit()
+                        try Task.checkCancellation()
+                        return (child.terminationStatus == 0, data)
+                    } catch {
+                        try? writer.close()
+                        if child.isRunning { child.terminate() }
+                        child.waitUntilExit()
+                        try Task.checkCancellation()
+                        throw LocalIssue.unavailable
+                    }
+                } onCancel: {
                     if child.isRunning { child.terminate() }
-                    child.waitUntilExit()
-                    throw LocalIssue.unavailable
                 }
-            }.value
+            }
+            defer { tasks.cancelAll() }
+            guard let result = try await tasks.next() else { throw LocalIssue.unavailable }
             try Task.checkCancellation()
             return result
-        } onCancel: {
-            if child.isRunning { child.terminate() }
         }
     }
 
     private func doctor(_ args: [String], in directory: URL) async throws -> CheckResult {
-        let (success, data) = try await command(["doctor", "--json"] + args, directory: directory)
+        // The full loopback doctor has its own 90-second deadline.
+        let (success, data) = try await command(
+            ["doctor", "--json"] + args, directory: directory, limit: .seconds(args.isEmpty ? 100 : 12))
         guard let record = try? JSONDecoder.maverick.decode(CheckResult.self, from: data),
             record.ok == success
         else { throw LocalIssue.incompatible }
@@ -78,10 +93,12 @@ struct CoreProgram: Sendable {
         guard let checks = record.paths, PathResult.complete(checks) else { throw LocalIssue.incompatible }
     }
 
-    func preview(_ file: URL, stage: URL? = nil, previous: URL? = nil, ports: Ports? = nil) async throws
-        -> Preview
-    {
+    func preview(
+        _ file: URL, stage: URL? = nil, previous: URL? = nil, ports: Ports? = nil,
+        showPins: Bool = false
+    ) async throws -> Preview {
         var options = ["--private-preview", "-c", "./" + file.lastPathComponent]
+        if showPins { options.append("--show-certificate-pins") }
         if let stage { options += ["--stage", stage.path] }
         if let previous { options += ["--compare-with", previous.path] }
         if let ports {

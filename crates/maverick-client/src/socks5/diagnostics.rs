@@ -13,6 +13,7 @@ pub(super) struct UdpObservation {
     allowed: &'static str,
     carrier: &'static str,
     saw_reply: bool,
+    delivered: bool,
     started: Instant,
     end_stage: &'static str,
 }
@@ -31,6 +32,7 @@ impl UdpObservation {
             allowed,
             carrier: "unknown",
             saw_reply: false,
+            delivered: false,
             started: Instant::now(),
             end_stage: "ended",
         };
@@ -59,6 +61,17 @@ impl UdpObservation {
         if !self.saw_reply {
             self.saw_reply = true;
             self.report("first_reply");
+        }
+    }
+
+    // Use the existing delivery counter lock. A rejected first reply must
+    // not suppress a subsequent first successful send on this association.
+    pub(super) fn delivered(&mut self, observations: &crate::diagnostics::Observations) {
+        let mut stats = observations.counters();
+        stats.socks_udp.delivered_to_socket += 1;
+        if !self.delivered {
+            self.delivered = true;
+            stats.activity.udp_first_delivery = Some(stats.activity.stamp());
         }
     }
 

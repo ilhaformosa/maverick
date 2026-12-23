@@ -14,6 +14,7 @@ struct Candidate: Sendable {
     let preview: Preview
     let duplicateName: String?
     let updating: Profile?
+    let previous: Preview?
 }
 
 struct RecoveryCopy: Identifiable, Sendable, Equatable {
@@ -121,7 +122,8 @@ struct ProfileLibrary: Sendable {
         var updated = catalog
         guard !catalog.profiles.contains(where: { $0.id == copy.id }) else { throw LocalIssue.library }
         let profile = Profile(
-            id: copy.id, name: try catalog.checkedName(name), source: .yaml, imported: copy.date ?? .now)
+            id: copy.id, name: try catalog.checkedName(name), source: .yaml, imported: copy.date ?? .now,
+            recovered: true)
         updated.profiles.append(profile)
         if copy.unfinished {
             try files.moveItem(at: copy.file.deletingLastPathComponent(), to: directory(for: profile))
@@ -165,9 +167,15 @@ struct ProfileLibrary: Sendable {
                     data, credential: credential, issuer: issuer, origin: origin, to: file)
                 source = .portable
             }
+            var previous: Preview?
+            if let updating {
+                do { previous = try await core.preview(client(for: updating), showPins: true) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw LocalIssue.comparison }
+            }
             let preview = try await core.preview(
                 file, stage: workspace.appending(path: "checked"),
-                previous: updating.map(client(for:)), ports: ports)
+                previous: updating.map(client(for:)), ports: ports, showPins: true)
             try Task.checkCancellation()
             // A port-only revision inherits its source label. Only a
             // fresh link creates a disposable file inside this preview.
@@ -188,7 +196,7 @@ struct ProfileLibrary: Sendable {
             }
             return Candidate(
                 root: workspace, id: id, source: source, preview: preview,
-                duplicateName: match?.name, updating: updating)
+                duplicateName: match?.name, updating: updating, previous: previous)
         } catch {
             try? files.removeItem(at: workspace)
             throw error
@@ -206,6 +214,7 @@ struct ProfileLibrary: Sendable {
             id: candidate.id, name: try catalog.checkedName(name),
             source: candidate.source, imported: .now)
         if let parent = candidate.updating {
+            profile.trial = true
             profile.family = parent.group
             profile.revision = (catalog.revisions(of: parent).first?.number ?? 0) + 1
         }

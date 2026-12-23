@@ -184,7 +184,11 @@ pub struct ConnectionActivity {
     pub tcp_idle_timeout: Option<ObservationTime>,
     pub udp_admitted: Option<ObservationTime>,
     pub udp_failed: Option<ObservationTime>,
+    /// First target reply per association, which can precede local encoding or delivery.
     pub udp_first_reply: Option<ObservationTime>,
+    /// First successful SOCKS UDP socket send per association. This cannot
+    /// establish that an application read the reply. SDK-only sessions omit it.
+    pub udp_first_delivery: Option<ObservationTime>,
     pub h3_unavailable: Option<ObservationTime>,
     pub h3_cooldown_skip: Option<ObservationTime>,
     pub h3_udp_unsupported: Option<ObservationTime>,

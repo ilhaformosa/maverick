@@ -12,9 +12,9 @@ struct AppGuide: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     if let endpoints = client.listeners {
-                        Text("1. Find that app’s proxy settings").font(.headline)
+                        Text("1. Set up one app").font(.headline)
                         Text(
-                            "Save the app’s current settings. Choose manual SOCKS5 or HTTP CONNECT if supported. Leave system settings alone."
+                            "Keep a copy of the app’s current settings. Choose a manual proxy inside that app. Leave system settings alone."
                         )
                         if let address = endpoints.http {
                             Picker("Proxy type", selection: $http) {
@@ -28,7 +28,21 @@ struct AppGuide: View {
                         }
                         if let message = client.portNotice {
                             Label(message, systemImage: "clock")
+                            ForEach(client.portChanges, id: \.self) { change in
+                                Text(change).font(.callout).monospacedDigit()
+                            }
                         }
+                        Text("2. Check the result in your app").font(.headline)
+                        if http {
+                            Text(
+                                "Use HTTP CONNECT for a tunnel. Plain HTTP forwarding is unavailable."
+                            )
+                        } else {
+                            Text(
+                                "Use SOCKS5 without a local login. Choose proxy DNS if available. Local lookups can bypass the proxy."
+                            )
+                        }
+                        AppTrafficCheck(client: client).id(http)
                         DisclosureGroup("Examples for Firefox and curl") {
                             VStack(alignment: .leading, spacing: 8) {
                                 if !http {
@@ -54,19 +68,6 @@ struct AppGuide: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                         }
-                        Text("2. Send a request").font(.headline)
-                        if http {
-                            Text(
-                                "Choose an app with HTTP CONNECT support. Plain HTTP forwarding is unavailable."
-                            )
-                        } else {
-                            Text(
-                                "No local login is needed. Choose proxy DNS if available. Local lookups can bypass SOCKS5."
-                            )
-                        }
-                        Text(
-                            "Look for a reply in the app and compare Activity here. Maverick cannot identify apps or verify their DNS choices."
-                        )
                         Text("3. Restore your settings").font(.headline)
                         Text(
                             "Restore the app’s settings before stopping Maverick to avoid losing access. Apps without their own proxy option cannot use this setup."
@@ -83,7 +84,7 @@ struct AppGuide: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-        }.padding(24).frame(width: 550, height: 565)
+        }.padding(22).frame(minWidth: 470, idealWidth: 550, minHeight: 480, idealHeight: 580)
     }
 
     private func fields(_ address: String) -> some View {

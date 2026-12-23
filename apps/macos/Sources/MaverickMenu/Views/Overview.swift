@@ -4,11 +4,15 @@ struct Overview: View {
     let client: ClientModel
 
     var body: some View {
+        if let item = client.catalog.selected,
+            item.isTrial || (item.preferred != true && client.catalog.revisions(of: item).count > 1)
+        {
+            RevisionChoice(client: client, item: item)
+        }
         if let ports = client.listeners {
-            TimelineView(.periodic(from: .now, by: 8)) { _ in
-                if let report = client.report, let sample = client.sample, let read = client.latest?.time {
-                    SessionEvidence(
-                        summary: SessionSummary(report: report, sample: sample, read: read, now: .now))
+            TimelineView(.periodic(from: .now, by: 4)) { _ in
+                if let summary = client.summary(at: .now) {
+                    SessionEvidence(summary: summary)
                 }
             }
             GroupBox {
@@ -25,6 +29,9 @@ struct Overview: View {
                     if let message = client.portNotice {
                         Label(message, systemImage: "clock")
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        ForEach(client.portChanges, id: \.self) { change in
+                            Text(change).font(.callout).monospacedDigit()
+                        }
                     }
                 }.padding(8)
             }
@@ -38,7 +45,7 @@ struct Overview: View {
                 Button("View Activity") { client.showActivity = true }
             }
             Text(
-                "Only configured apps use these listeners. Counts combine apps. A reply confirms one exchange. Application DNS remains unverified."
+                "These ports are local to this Mac. Any app with access can use them. Restore your app’s settings before stopping."
             )
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else if let preview = client.preview {
@@ -66,7 +73,25 @@ struct Overview: View {
                     .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            ProfileSummary(preview: preview)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    DetailRow("Server", value: preview.identity.name)
+                    DetailRow("Connection", value: preview.policy.intermediary.title)
+                    if preview.policy.intermediary == .terminating {
+                        Label("The intermediary can read tunnel contents.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                    DisclosureGroup("Trust and connection details") {
+                        ProfileSummary(preview: preview)
+                    }
+                }.padding(8)
+            }
+        } else if client.catalog.selected != nil && !client.busy {
+            Text("Review the selected files or choose another authorized revision.")
+            HStack {
+                Button("Recheck Profile") { client.reviewCurrent() }
+                Button("Manage Profiles…") { client.showLibrary = true }
+            }.disabled(!client.canManage)
         } else if !client.busy {
             ContentUnavailableView(
                 "Choose a profile", systemImage: "doc.text",
@@ -80,11 +105,47 @@ struct Overview: View {
             Text(name).fontWeight(.medium)
             Spacer()
             Text(address).monospaced().textSelection(.enabled)
+            Button("Copy Port") { client.copyAddress(address, part: .port) }
+                .controlSize(.small).accessibilityLabel("Copy \(name) port")
             Button {
                 client.copyAddress(address)
             } label: {
                 Label("Copy \(name) address", systemImage: "doc.on.doc").labelStyle(.iconOnly)
             }.buttonStyle(.borderless).help("Copy \(name) address")
+        }
+    }
+}
+
+private struct RevisionChoice: View {
+    let client: ClientModel
+    let item: Profile
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Label(item.isTrial ? "Trial revision \(item.number)" : "Selected revision \(item.number)",
+                    systemImage: "clock.badge.questionmark")
+                    .font(.headline)
+                Spacer()
+                Button("All Revisions") { client.showVersions = true }
+                Button("Make Preferred…") { confirming = true }
+                    .disabled(item.lastLocalReply == nil || client.busy || client.phase == .stopping)
+            }
+            Text(item.lastLocalReply == nil
+                ? (client.phase == .running
+                    ? "Send a request in your app. Look for a new reply before keeping this revision."
+                    : "Start this revision and look for a reply in your app before keeping it.")
+                : "Local reply recorded. Check your app before making this revision the usual choice.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .confirmationDialog(
+            "Use this revision as your preferred copy?", isPresented: $confirming, titleVisibility: .visible
+        ) {
+            Button("I Checked My App · Make Preferred") { client.keepUpdate() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Confirm your app worked with this revision. Earlier copies stay in history.")
         }
     }
 }
@@ -126,15 +187,17 @@ struct ProfileSummary: View {
                 DetailRow(
                     "Server trust", value: preview.trust.roots.label + (preview.trust.outerPin ? " + pin" : "")
                 )
+                if preview.identity.serverPin != nil || preview.identity.originPin != nil {
+                    DisclosureGroup("Compare certificate pins") {
+                        PinDetails(identity: preview.identity)
+                    }
+                }
                 Divider()
                 DetailRow("Route", value: preview.policy.intermediary.title)
                 DetailRow("TCP preference", value: preview.policy.tcpPreference.title)
                 DetailRow("Allowed UDP", value: preview.policy.udpAllowed.title)
-                DetailRow(
-                    "Key exchange",
-                    value: preview.identity.keyExchange == "require_hybrid"
-                        ? "Hybrid required" : "Hybrid preferred")
-                DetailRow("Channel binding", value: preview.identity.bindingRequired ? "Required" : "Optional")
+                DetailRow("Key exchange", value: preview.exchange)
+                DetailRow("Channel binding", value: preview.binding)
                 DetailRow("Local DNS relay", value: preview.policy.localDnsRelay ? "Enabled" : "Off")
                 if preview.policy.intermediary == .terminating {
                     Label(
@@ -171,6 +234,12 @@ struct SessionEvidence: View {
             }
             flow("TCP", summary.tcp)
             flow("UDP", summary.udp)
+            if let label = summary.failureLabel, let failure = summary.recentFailure,
+                !summary.tcp.warning, !summary.udp.warning, summary.currentLocalIssue == nil
+            {
+                Text("\(label) · \(summary.age(failure)). See Activity for details.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Text("Last status read · \(summary.read.formatted(date: .omitted, time: .standard))")
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
@@ -195,8 +264,8 @@ struct PrivacyInfo: View {
     let policy: Policy?
     var body: some View {
         paragraph(
-            "scope", "Only apps you configure",
-            "Use the local SOCKS5 address in each app you choose. Other traffic and system routing stay as they are."
+            "scope", "Local access",
+            "Choose a proxy inside each app. Local ports do not check app identity or require a login. Use them on a trusted Mac. System routing stays unchanged."
         )
         paragraph(
             "globe", "Name lookups",

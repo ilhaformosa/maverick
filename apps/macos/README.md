@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.1.0 is a local, experimental client for Apple Silicon
+Maverick Menu 1.2.0 (in development) is a local, experimental client for Apple Silicon
 and macOS 14 or later. Start a proxy for applications you choose. The
 app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -13,8 +13,9 @@ notarized desktop app. Leave system security protections on.
 
 1. Choose **Run Local Check** (Command-K). The temporary services on
    this Mac use fresh credentials. Expand the window or scroll to see
-   the results. A full check covers 19 steps, including a refused login,
-   TCP and UDP replies, HTTP CONNECT and port release. The local DNS
+   the results. A full check covers 19 steps, including the temporary
+   server refusing an incorrect credential. It also covers TCP and UDP
+   replies, HTTP CONNECT and port release. The local DNS
    relay is available with H2 only. This exercise leaves your own
    profile untouched.
 2. Choose **Import Profile** (Command-I). Use one of these handoffs
@@ -28,6 +29,9 @@ notarized desktop app. Leave system security protections on.
      use the [CLI](../../CONFIG.md#portable-client-handoff).
 3. Choose **Review**. Confirm the endpoint, certificate name, trusted
    issuers, pin requirements and any intermediary with the operator.
+   Use **Compare certificate pins** on a pinned profile to verify each
+   configured value through a trusted channel. A configured pin does
+   not establish the identity of a live server.
    [Trust sources differ by route](../../CONFIG.md#which-issuers-are-trusted).
    A custom CA on browser H2 adds trust. On H3 and rustls H2 it supplies
    the only roots. A pin is an additional requirement. Cancel if unsure.
@@ -38,9 +42,13 @@ notarized desktop app. Leave system security protections on.
    or copy the whole address. Select SOCKS5 without a local login,
    or HTTP CONNECT when offered. An app with no independent proxy
    setting cannot be configured this way.
-6. Send a request in that app. Check for a response there and compare
-   **Overview** and **Activity** here. Restore the other app's settings
-   before stopping the proxy with Command-Return.
+6. Choose **Start 45s Check**. When the guide says it is waiting,
+   open a fresh connection in your app. Confirm the result there too.
+   This optional check watches local counters and sends no traffic.
+   Other apps can contribute replies and failures. An existing TCP
+   transfer can continue without a new first reply.
+7. Restore the other app's settings before stopping the proxy with
+   Command-Return.
 
 A browser with manual proxy settings can usually take a separate SOCKS5
 host and port. Ask it to forward names through SOCKS5 where supported.
@@ -78,7 +86,14 @@ Activity separates the latest status read, first reply and failure.
 TCP and UDP are independent. First replies from simultaneous flows cannot
 be paired with particular requests. A local UDP send means that a socket
 accepted bytes. Some H3 counters only include finished connections.
-The app combines traffic across all applications.
+The app combines traffic across all applications. Other local processes
+with access to a listening port can use it without an app-specific login.
+The menu distinguishes recent failures from failures followed by another
+reply. Only Activity retains older failures for the session.
+History uses the first successful local TCP write or UDP socket send per
+flow. A target reply alone cannot establish a local delivery. Earlier
+unclassified records remain visible without a delivery claim. A failed
+history write gets one more opportunity when the final sample arrives.
 
 Use the menu bar or the **Proxy** menu for daily controls. Check the
 port reminder in the window, menu or **Use in an App** after a restart.
@@ -90,16 +105,21 @@ child too. Reopening after quit restores the selection and starts stopped.
 ## Update or recover a profile
 
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
-  A session reminder stays visible. To keep a new port, stop and choose
+  A session reminder stays visible. Compare the previous and new ports
+  across revisions and use **Copy Port** for the number alone. To keep a new port, stop and choose
   **Profile → Change Ports**. Use 0 for automatic assignment. Save a new
   revision. Update your other app after an address change.
 * **New handoff.** Stop and choose **Profile → Import Update**. Compare
   the earlier and proposed settings. Verify any change to trust, pins,
   credentials or intermediary protection independently before confirming.
-  A separate revision keeps the old files. The **Profile** tab lists
-  earlier revisions.
+  A trial revision keeps the old files. Start the trial and check a
+  fresh reply in your own app. **Make Preferred** requires both a local
+  reply record and your confirmation. Nothing switches automatically.
+  The sidebar shows one revision per profile. While a trial is selected
+  you see that trial. The **Profile** tab lists earlier revisions.
+  Select a trial again from **Manage Profiles** after switching away.
 * **Failed update.** In **Manage Profiles** (Command-L), look for the
-  most recent actual reply, including across failed starts. **Previously
+  most recent local reply, including across failed starts. **Previously
   selected** shows your last choice even if it failed. A selection or
   listener alone never qualifies as a reply. Confirm the older revision remains
   authorized. Recheck and select it, start it and look for a new reply.
@@ -108,12 +128,14 @@ child too. Reopening after quit restores the selection and starts stopped.
   archive an entry. Archiving removes it from the sidebar and deselects
   it if necessary. Unarchiving leaves the current selection alone.
   None of these operations deletes credentials or revokes server access.
+  Bookmarking a copy creates no separate backup.
 * **Missing or damaged index.** Keep a private copy of the whole folder.
   Choose **Review Library**. Restore an available index backup or start an
   empty list. Repair retains the damaged index and starts with no selection.
   Review each unlisted installation or interrupted preview offline before
   registering it. If a preview is incomplete, import the original handoff.
-  Check folder access and disk space before retrying failed saves.
+  Registration cannot reconstruct earlier links or authorizations from
+  the files alone. Check access and disk space before retrying saves.
 
 ## Private files and diagnostics
 
@@ -154,15 +176,15 @@ Swift 6 and the macOS SDK. From the repository root on Apple Silicon run
 
 Development uses a separate profile folder under `target/macos`. Use
 `--build` to skip launch or `--verify` to confirm launch. Packaging creates
-`dist/Maverick-Mac-1.1.0/Maverick.app` and its zip. For another build use a
+`dist/Maverick-Mac-1.2.0/Maverick.app` and its zip. For another build use a
 fresh absolute `MAVERICK_MAC_OUTPUT` directory. The signature is ad hoc.
 No developer identity, remote service, enrollment or upload is required.
 
 Set `MAVERICK_MAC_ARCHIVE` to a verified full Mac CLI archive from the matching
 source tag to bundle a published core. Keep the corresponding checksum
 and SBOM beside it. [Verify the download](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
-Use the 1.10.0 archive for Menu 1.1.0. The original 1.9.0 archive
-predates private revision review. A source build
+Use source builds for the development version. The earlier 1.10.0 archive
+requires the Menu 1.1.0 checkout. A source build
 uses the CLI in that checkout. The app and core versions are independent.
 
 ## Integration and limits

@@ -11,6 +11,58 @@ final class ContractTests: XCTestCase {
         XCTAssertThrowsError(try catalog.checkedName("  Profile 2 "))
         XCTAssertThrowsError(try catalog.checkedName("New\nLine"))
     }
+    func testPortReviewUsesTheMostRecentStartInThisFamily() throws {
+        let now = Date.now
+        let original = Profile(
+            id: UUID(), name: "Original", source: .yaml, imported: now,
+            lastStarted: now, lastReply: now, lastPorts: Ports(socks: 1, http: 2, dns: nil))
+        let update = Profile(
+            id: UUID(), name: "Update", source: .yaml, imported: now,
+            family: original.id, revision: 2)
+        let other = Profile(
+            id: UUID(), name: "Other", source: .yaml, imported: now,
+            lastStarted: now.addingTimeInterval(5), lastPorts: Ports(socks: 8, http: nil, dns: nil))
+        let catalog = Catalog(profiles: [original, update, other])
+        XCTAssertNil(catalog.lastSuccessful, "Earlier unclassified history cannot prove local delivery")
+        XCTAssertNotNil(original.lastReply)
+        XCTAssertEqual(catalog.recentPorts(for: update), original.lastPorts)
+        let current = Ports(socks: 3, http: nil, dns: 4)
+        XCTAssertEqual(try current.changes(from: XCTUnwrap(original.lastPorts)), [
+            "SOCKS5  1 → 3", "HTTP  2 → Off", "DNS  Off → 4",
+        ])
+        XCTAssertTrue(current.changes(from: current).isEmpty)
+    }
+
+    func testTrialSelectionIsSeparateFromThePreferredRevision() throws {
+        let current = Profile(id: UUID(), name: "One", source: .yaml, imported: .now)
+        let trial = Profile(
+            id: UUID(), name: "Two", source: .portable, imported: .now, family: current.id, revision: 2,
+            trial: true)
+        let other = Profile(id: UUID(), name: "Other", source: .yaml, imported: .now)
+        var library = Catalog(profiles: [current, other, trial])
+        try library.select(trial.id)
+        XCTAssertEqual(library.sidebar, [trial, other])
+        XCTAssertTrue(library.needsReview(current))
+        XCTAssertTrue(library.needsReview(trial))
+        XCTAssertThrowsError(try library.prefer(trial))
+        try library.select(other.id)
+        XCTAssertEqual(library.sidebar, [current, other])
+        try library.select(trial.id)
+        try library.change(trial.id) { $0.lastUDPDelivery = .now }
+        try library.prefer(trial)
+        XCTAssertFalse(library.needsReview(try XCTUnwrap(library.selected)))
+        try library.select(other.id)
+        XCTAssertEqual(library.sidebar.first?.id, trial.id)
+        try library.select(current.id)
+        XCTAssertEqual(library.sidebar.first?.id, current.id)
+        XCTAssertEqual(library.profiles.first { $0.preferred == true }?.id, trial.id)
+        try library.select(other.id)
+        try library.change(trial.id) { $0.archived = true }
+        XCTAssertEqual(library.sidebar.first?.id, current.id)
+        XCTAssertTrue(library.needsReview(current))
+        XCTAssertEqual(library.selectedID, other.id)
+    }
+
     func testMissingEvidenceAndUnknownVersionsStayUnavailable() throws {
         for invalid in [
             #"{"interface":1,"state":"listening","listeners":{"socks":"127.0.0.1:4"}}"#,

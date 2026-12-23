@@ -49,33 +49,8 @@ struct ImportView: View {
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
                         }
                         DetailRow("Source", value: candidate.source.label)
-                        if let changes = candidate.preview.identity.changes {
-                            let labels = changes.map(\.label).joined(separator: ", ")
-                            Label(
-                                changes.isEmpty ? "No changes detected" : "Changed: \(labels)",
-                                systemImage: changes.isEmpty ? "equal.circle" : "arrow.triangle.2.circlepath"
-                            )
-                            .fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-                            if let old = client.preview {
-                                DetailRow("Previous server", value: old.identity.address)
-                                DetailRow("Previous name", value: old.identity.name)
-                                DetailRow(
-                                    "Previous trust",
-                                    value: old.trust.roots.label + (old.trust.outerPin ? " + pin" : ""))
-                                DetailRow("Previous route", value: old.policy.intermediary.title)
-                            }
-                            if changes.contains(.listeners) {
-                                let sockets = candidate.preview.identity.listeners
-                                DetailRow("New SOCKS5", value: sockets.socks)
-                                if let http = sockets.http { DetailRow("New HTTP", value: http) }
-                                if let dns = sockets.dns { DetailRow("New DNS", value: dns) }
-                                Text(
-                                    "Port 0 uses a new port on startup. Update your app when addresses change.")
-                            }
-                            if changes.contains(.credential) {
-                                Text(
-                                    "A credential changed. Keep the original only while it remains authorized.")
-                            }
+                        if let previous = candidate.previous, let changes = candidate.preview.identity.changes {
+                            RevisionReview(previous: previous, proposed: candidate.preview, changes: changes)
                         }
                         ProfileSummary(preview: candidate.preview)
                         Text(
@@ -194,7 +169,7 @@ struct ImportView: View {
                 )
             }
             Label(
-                "Only apps you configure use this proxy. System networking stays unchanged.",
+                "Set up each app separately. Local ports have no app-specific login. System networking stays unchanged.",
                 systemImage: "info.circle"
             )
             .foregroundStyle(.secondary)

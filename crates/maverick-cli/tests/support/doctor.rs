@@ -254,6 +254,48 @@ async fn temporary_ports_apply_to_one_private_child_only() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_requested_private_review_displays_configured_certificate_pins() -> Result<()> {
+    let work = TempDir::new()?;
+    let dir = work.path();
+    let file = dir.join("test-client.yaml");
+    let mut original = client_yaml(&SecretString::generate());
+    // Distinct synthetic public pins for two certificate roles.
+    let outer = format!("sha256/{}", "A".repeat(43));
+    let origin = format!("sha256/{}A", "B".repeat(42));
+    original.push_str(&format!(
+        "  cert_pin: {outer}\nadvanced:\n  end_to_end:\n    server_name: origin.invalid\n    cert_pin: {origin}\n"
+    ));
+    private_file(&file, &original)?;
+    let mut args = vec!["-c", "test-client.yaml"];
+    for private in [false, true] {
+        if private {
+            args.push("--private-preview");
+        }
+        let output = doctor(dir, &args, None).await?.to_string();
+        ensure!(!output.contains(&outer) && !output.contains(&origin));
+    }
+    args.push("--show-certificate-pins");
+    let preview = doctor(dir, &args, None).await?;
+    ensure!(preview["private"]["server_pin"] == outer);
+    ensure!(preview["private"]["origin_pin"] == origin);
+    ensure!(preview["trust"]["outer_pin"] == true && preview["trust"]["origin_pin"] == true);
+    let denied = cli(
+        dir,
+        &[
+            "doctor",
+            "--json",
+            "-c",
+            "test-client.yaml",
+            "--show-certificate-pins",
+        ],
+        None,
+    )
+    .await?;
+    ensure!(!denied.status.success() && denied.stdout.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn compare_private_copies_and_override_only_local_ports() -> Result<()> {
     let temp = TempDir::new()?;
     let dir = temp.path();

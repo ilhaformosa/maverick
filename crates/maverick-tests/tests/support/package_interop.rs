@@ -353,7 +353,7 @@ async fn package_origin_reserves_udp_before_dns() -> Result<()> {
     Ok(())
 }
 
-async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()> {
+async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usize> {
     let files = tempfile::tempdir()?;
     let root = files.path();
     let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
@@ -450,6 +450,7 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
         "auto-dual" | "auto-native" => "Maverick H2/H3 server listening",
         _ => "Maverick server listening",
     };
+    let mut passed = 0;
     for (phase, c, s) in [
         ("baseline", false, false),
         ("new-client", true, false),
@@ -494,7 +495,7 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
         let observations = proxy.stop(Signal::INT).await;
         let stopped = running.stop(Signal::TERM).await;
         println!(
-            "package elapsed_ms: offline={} startup={} exchange={} shutdown={}",
+            "package elapsed_ms: route={name} phase={phase} offline={} startup={} exchange={} shutdown={}",
             verified.as_millis(),
             ready.as_millis(),
             sent.as_millis(),
@@ -525,8 +526,9 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<()>
             );
         }
         println!("{name} {phase}: TCP and UDP passed");
+        passed += 1;
     }
-    Ok(())
+    Ok(passed)
 }
 
 #[tokio::test]
@@ -553,19 +555,31 @@ async fn stable_patch_package_interop() -> Result<()> {
             "packaged CLI version"
         );
     }
-    for (name, flags) in [
-        ("direct-h2", &["--h2"][..]),
-        ("direct-h3", &["--quiche-h3"]),
-        ("auto-dual", &[]),
-        ("auto-native", &["--udp-policy", "native_required"]),
-        ("auto-h2-only", &[]),
-        ("protected-h2", &[]),
-    ] {
+    let check = async |name: &str, flags: &[&str]| {
         timeout(Duration::from_secs(90), route(&old, &new, name, flags))
             .await
             .with_context(|| format!("{name} timed out"))?
-            .with_context(|| format!("package route {name}"))?;
-    }
-    println!("Stable patch package matrix: 30/30 passed");
+            .with_context(|| format!("package route {name}"))
+    };
+    // Let the intentionally silent UDP endpoint wait for the original
+    // fallback deadlines while the other installations run in sequence.
+    // Each route owns its directory, processes, listeners and five states.
+    // Join both paths even on failure, before the next archive or load test.
+    let (fallback, others) = tokio::join!(check("auto-h2-only", &[]), async {
+        let mut passed = 0;
+        for (name, flags) in [
+            ("direct-h2", &["--h2"][..]),
+            ("direct-h3", &["--quiche-h3"]),
+            ("auto-dual", &[]),
+            ("auto-native", &["--udp-policy", "native_required"]),
+            ("protected-h2", &[]),
+        ] {
+            passed += check(name, flags).await?;
+        }
+        Ok::<_, anyhow::Error>(passed)
+    });
+    let passed = fallback? + others?;
+    ensure!(passed == 30, "incomplete package matrix: {passed}/30");
+    println!("Stable patch package matrix: {passed}/30 passed");
     Ok(())
 }

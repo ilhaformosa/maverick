@@ -4,6 +4,40 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
+# Local runs always include the delivery fixtures. CI runs this same group
+# on the independent Linux build host, outside native package measurements.
+delivery_checks() {
+  echo "==> isolated test-server preparation checks"
+  ./scripts/test-prepare-test-server.sh
+
+  echo "==> hosted Linux tool installation checks"
+  ./scripts/test-install-linux-tools.sh
+
+  echo "==> security-tool installer checks"
+  ./scripts/test-install-security-tools.sh
+
+  echo "==> security inventory failure handling"
+  ./scripts/test-security-dependency-inventory.sh
+
+  echo "==> code scanning checks (offline fixtures)"
+  ./scripts/test-code-scanning.sh
+
+  echo "==> project-cache inventory checks"
+  ./scripts/test-inspect-project-cache.sh
+
+  echo "==> release publication gate checks"
+  ./scripts/test-release-gates.sh
+
+  echo "==> immutable release proof checks"
+  ./scripts/test-release-proof.sh
+}
+
+case "$#:${1-}" in
+  0:|1:--ci-product) ;;
+  1:--ci-delivery) delivery_checks; exit 0 ;;
+  *) echo "usage: $0 [--ci-product|--ci-delivery]" >&2; exit 2 ;;
+esac
+
 cargo_bin="${CARGO_BIN:-}"
 if [[ -z "$cargo_bin" ]]; then
   if command -v cargo >/dev/null 2>&1; then
@@ -74,29 +108,9 @@ trap 'rm -rf "$config_tmp"' EXIT
 echo "==> local product smoke"
 CARGO_BIN="$cargo_bin" ./scripts/user-smoke.sh
 
-echo "==> isolated test-server preparation checks"
-./scripts/test-prepare-test-server.sh
-
-echo "==> hosted Linux tool installation checks"
-./scripts/test-install-linux-tools.sh
-
-echo "==> security-tool installer checks"
-./scripts/test-install-security-tools.sh
-
-echo "==> security inventory failure handling"
-./scripts/test-security-dependency-inventory.sh
-
-echo "==> code scanning checks (offline fixtures)"
-./scripts/test-code-scanning.sh
-
-echo "==> project-cache inventory checks"
-./scripts/test-inspect-project-cache.sh
-
-echo "==> release publication gate checks"
-./scripts/test-release-gates.sh
-
-echo "==> immutable release proof checks"
-./scripts/test-release-proof.sh
+if [[ $# -eq 0 ]]; then
+  delivery_checks
+fi
 
 echo "==> active-surface checks"
 active_python="$(

@@ -136,8 +136,11 @@ group already runs `./scripts/local-harness.sh` and the local smoke test.
 These scripts require existing Rust, C/C++ build and shell tools,
 including `jq`, `rg` and `shellcheck`. They do not install tools.
 
-The same entry runs in CI, which also retains native release archive, SBOM,
-upgrade/rollback and CodeQL checks. Linux and macOS run in parallel. Long
+The ordinary local command runs the whole harness. In CI the Linux native
+job runs the product portion (`--ci-product`) and the separate Linux
+variants host runs the eight offline delivery fixtures (`--ci-delivery`).
+Both must pass. The native release archives, SBOM, upgrade/rollback and
+CodeQL checks remain required. Linux and macOS run in parallel. Long
 performance runs are opt-in and are repeated for relevant runtime changes or
 unresolved failures, not every PR.
 
@@ -153,6 +156,18 @@ loss/delay, slow-reader isolation and same-client server-restart recovery;
 filter with `shaping::` for configured Auto/Stable padding behavior. Separate
 authenticated client tests verify frame ordering and batching with a paused
 clock. These checks have no performance thresholds and change no host networking.
+
+### Reviewing elapsed time and failures
+
+Use one start time before verification. Include local setup, retries,
+review, both revisions and cleanup in the [total limit](../STATUS.md).
+Before a push, merge or retry, reserve time for the remaining checks and
+cleanup using recent comparable runs. Stop early if they will not fit.
+A step timeout only bounds that step. Keep the first failure, exact
+revision, last started step and elapsed time. Separate startup or tool
+failures, product exchanges, incomplete observations and cancellations.
+Report unknown causes as unknown. Compare first attempts separately
+from final results and use wall time instead of adding parallel jobs.
 
 ### Diagnosing a stalled H3 check
 

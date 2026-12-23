@@ -6,24 +6,14 @@ struct StatusMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Text("Maverick · \(client.phase.rawValue)")
+        Text("Maverick · \(client.statusTitle)")
         if let name = client.menuProfileName { Text(name) }
         if !client.libraryReady { Text("Check profile library") }
         if let listeners = client.listeners {
             if client.temporary { Text("Temporary ports in use") }
             if client.changedPorts { Text("Update the app’s ports") }
             Text("SOCKS5 · \(listeners.socks)")
-            if let summary = client.summary(at: .now) {
-                if summary.stale {
-                    Text("Status unavailable")
-                } else {
-                    Text(String(("TCP · " + summary.tcp.text).prefix(30)))
-                    Text(String(("UDP · " + summary.udp.text).prefix(30)))
-                    if let label = summary.failureLabel, let failure = summary.recentFailure {
-                        Text("\(label) · \(summary.age(failure))")
-                    }
-                }
-            }
+            ForEach(client.menuLines, id: \.self) { line in Text(line) }
         } else if let issue = client.issue {
             Text(issue == .addressInUse ? "Local port in use" : "Check details in Maverick")
         }
@@ -73,7 +63,7 @@ extension ClientModel {
     var menuIcon: String {
         switch phase {
         case .stopped: issue == nil && libraryReady ? "arrow.left.arrow.right.circle" : "exclamationmark.circle"
-        case .running: "arrow.left.arrow.right.circle.fill"
+        case .running: statusOverdue ? "exclamationmark.circle" : "arrow.left.arrow.right.circle.fill"
         case .starting, .stopping: "ellipsis.circle"
         }
     }

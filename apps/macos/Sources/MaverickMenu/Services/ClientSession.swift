@@ -23,7 +23,8 @@ final class ClientSession {
     func start(
         in directory: URL, ephemeralPorts: Bool = false, document: SessionDocument? = nil,
         onStatus: @escaping @MainActor (ClientStatus) -> Void,
-        onEnd: @escaping @MainActor (LocalIssue?) -> Void
+        onEnd: @escaping @MainActor (LocalIssue?) -> Void,
+        onPendingRead: (@MainActor () -> Void)? = nil
     ) throws {
         guard process == nil, !stopping else { throw LocalIssue.manageWhileRunning }
         var arguments = ["client", "--control-stdio"]
@@ -89,6 +90,7 @@ final class ClientSession {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, !stopping else { return }
                 if let elapsed = waiting {
+                    onPendingRead?()
                     if elapsed >= 10 {
                         failure = .timeout
                         requestStop()

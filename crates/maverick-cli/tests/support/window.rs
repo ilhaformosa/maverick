@@ -313,6 +313,69 @@ fn rolling_send_peak_uses_half_open_intervals() {
     assert_eq!(peak_sends(&times, Duration::from_millis(10)), 6);
 }
 
+// The fixture owns both sockets for one target and one window. Match
+// their live IDs only, even when other exchanges run in this process.
+#[cfg(any(target_os = "linux", test))]
+fn endpoint_counts(table: impl std::io::BufRead, ids: [&str; 2]) -> Option<[u64; 2]> {
+    let mut counts = [None; 2];
+    for row in table.lines().skip(1) {
+        let row = row.ok()?;
+        let mut fields = row.split_whitespace();
+        // Same IPv4 UDP columns as live_udp_drops. Never emit a row or ID.
+        let Some(id) = fields.nth(9) else { continue };
+        if let Some(i) = ids.iter().position(|&own| own == id) {
+            counts[i] = Some(fields.next_back()?.parse::<u64>().ok()?);
+            if let [Some(target), Some(app)] = counts {
+                return Some([target, app]);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn endpoint_counts_exclude_other_windows_and_require_both_sockets() {
+    let table = b"header\n\
+        0: x x x x x x x x 300 1 x 99\n\
+        1: x x x x x x x x 200 1 x 0\n\
+        2: x x x x x x x x 100 1 x 17\n";
+    assert_eq!(endpoint_counts(&table[..], ["100", "200"]), Some([17, 0]));
+    assert_eq!(endpoint_counts(&table[..], ["100", "400"]), None);
+}
+
+#[cfg(target_os = "linux")]
+fn endpoint_drops(target: &UdpSocket, app: &UdpSocket) -> Option<serde_json::Value> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+
+    let inode = |socket: &UdpSocket| {
+        let path = format!("/proc/self/fd/{}", socket.as_raw_fd());
+        std::fs::metadata(path)
+            .ok()
+            .map(|stat| stat.ino().to_string())
+    };
+    let ids = [inode(target)?, inode(app)?];
+    let table = std::io::BufReader::new(std::fs::File::open("/proc/self/net/udp").ok()?);
+    let [target, app] = endpoint_counts(table, [&ids[0], &ids[1]])?;
+    Some(json!({"target":target,"app":app}))
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn fresh_pressure_endpoints_have_separate_live_counters() -> Result<()> {
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+    let app = UdpSocket::bind("127.0.0.1:0").await?;
+    assert_eq!(
+        endpoint_drops(&target, &app),
+        Some(json!({"target":0,"app":0}))
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn endpoint_drops(_: &UdpSocket, _: &UdpSocket) -> Option<serde_json::Value> {
+    None
+}
+
 async fn numbered(
     app: UdpSocket,
     target: UdpSocket,
@@ -457,12 +520,20 @@ async fn numbered(
         .map(|p| (p[1] - p[0]).as_micros())
         .max()
         .unwrap_or(0);
+    // Inspect only incomplete exchanges after the reply deadline, while
+    // both endpoints are still open. A missing reading is not a zero.
+    let drops = if rtt.len() < MESSAGES {
+        endpoint_drops(&target, &app)
+    } else {
+        None
+    };
     // If the sender misses the window entirely there may be no RTT samples.
     // Report both counts before rejecting either kind of incomplete trial.
     ensure!(
         overlapped == MESSAGES && !rtt.is_empty(),
         "incomplete pressure window for source {source}: {overlapped}/{MESSAGES} sent in time, \
-         {at_target} at target, {} replies, first send {} us after start, max gap {max_gap_us} us, elapsed {} ms",
+         {at_target} at target, {} replies, first send {} us after start, max gap {max_gap_us} us, \
+         elapsed {} ms, endpoint drops {drops:?}",
         rtt.len(),
         sent[0].duration_since(start).as_micros(),
         start.elapsed().as_millis(),
@@ -483,6 +554,7 @@ async fn numbered(
         "target_sent":at_target,"sender_over_100ms":lateness.iter().filter(|v|**v>LATE_US).count(),
         "plan_only":late.plan_only,"late_upload":late.upload,"late_echo":late.echo,
         "late_download":late.download,"late_combined":late.combined,
+        "endpoint_socket_drops":drops,
         "longest_missing_run":longest_missing,"max_inter_reply_us":reply_gap,"intervals":intervals}),
         sent,
     ))

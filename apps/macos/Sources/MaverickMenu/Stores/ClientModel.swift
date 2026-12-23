@@ -18,6 +18,11 @@ final class ClientModel {
     private(set) var listeners: Listeners?
     private(set) var report: Report?
     private(set) var sample: Date?
+    private(set) var menuLines: [String] = []
+    private(set) var statusOverdue = false
+    var statusTitle: String {
+        phase == .running && statusOverdue ? "Status unavailable" : phase.rawValue
+    }
     // Keep the latest observation for manual export. Publish to SwiftUI
     // only when a counter, event or the session state changes.
     @ObservationIgnored private(set) var latest: (report: Report, time: Date)?
@@ -273,6 +278,7 @@ final class ClientModel {
         try child.start(in: directory, ephemeralPorts: ephemeralPorts, document: document) {
             [weak self] event in
             guard let self else { return }
+            defer { updateMenu(at: .now) }
             switch event {
             case .listening(let addresses, let observation):
                 latest = (observation, .now)
@@ -311,13 +317,26 @@ final class ClientModel {
             listeners = nil
             phase = .stopped
             session = nil
+            updateMenu(at: .now)
             if usingOnce {
                 finishOnce(problem)
             } else if let problem {
                 issue = problem
             }
+        } onPendingRead: { [weak self] in
+            self?.updateMenu(at: .now)
         }
         self.session = child
+    }
+
+    // Use the existing status poll, including ticks while a read is pending.
+    // An unchanged read clears an overdue warning without aging the report.
+    func updateMenu(at now: Date) {
+        let current = phase == .running ? summary(at: now) : nil
+        let overdue = current?.stale ?? false
+        let lines = current?.menuLines ?? []
+        if statusOverdue != overdue { statusOverdue = overdue }
+        if menuLines != lines { menuLines = lines }
     }
 
     func summary(at now: Date) -> SessionSummary? {

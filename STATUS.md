@@ -36,7 +36,8 @@ materials for recovery. Keep the Mac app and its private library together.
 The current source records UDP target replies and first successful local
 sends independently. [Menu 1.2.0 development builds](apps/macos/README.md#first-use)
 offer an optional local activity check, trial revisions, private certificate
-pin review and address comparisons across revisions. A local send does
+pin review and address comparisons across revisions. The menu and
+dashboard show overdue status even during a stalled read. A local send does
 not identify the app or confirm a read. Review and one-time use avoid a
 new on-disk credential copy. Explicitly saving creates a separate private
 plaintext profile. A [rebuilt test app](docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)

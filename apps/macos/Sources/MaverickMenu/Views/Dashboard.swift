@@ -165,18 +165,19 @@ struct Dashboard: View {
     }
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let listening = client.phase == .running && !client.statusOverdue
+        return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 ZStack {
-                    Circle().fill((client.phase == .running ? Color.teal : Color.secondary).opacity(0.11))
+                    Circle().fill((listening ? Color.teal : Color.secondary).opacity(0.11))
                     Image(systemName: client.menuIcon).font(.system(size: 25, weight: .medium))
-                        .foregroundStyle(client.phase == .running ? Color.teal : Color.secondary)
+                        .foregroundStyle(listening ? Color.teal : Color.secondary)
                 }.frame(width: 52, height: 52).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(client.usingOnce ? "One-Time Session" : client.catalog.selected?.name ?? "Select a profile")
                         .font(.title2.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
-                    Text(client.phase == .running ? "Listening on this Mac" : client.phase.rawValue)
+                    Text(listening ? "Listening on this Mac" : client.statusTitle)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()

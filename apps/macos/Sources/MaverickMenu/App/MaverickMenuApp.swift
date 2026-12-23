@@ -41,7 +41,7 @@ struct MaverickMenuApp: App {
         MenuBarExtra {
             StatusMenu(client: client)
         } label: {
-            Label("Maverick · \(client.phase.rawValue)", systemImage: client.menuIcon)
+            Label("Maverick · \(client.statusTitle)", systemImage: client.menuIcon)
         }
         .menuBarExtraStyle(.menu)
     }

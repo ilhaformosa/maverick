@@ -332,8 +332,17 @@ final class ClientTests: XCTestCase {
                 XCTAssertThrowsError(try freePort(port))
             }
             let first = try XCTUnwrap(model.sample)
-            try await until { (model.latest?.time ?? first) > first }
+            let lines = model.menuLines
+            XCTAssertEqual(lines, ["TCP · Waiting for an app", "UDP · No datagrams yet"])
+            let read = try XCTUnwrap(model.latest?.time)
+            model.updateMenu(at: read.addingTimeInterval(7))
+            XCTAssertTrue(model.menuLines.isEmpty)
+            XCTAssertEqual(model.statusTitle, "Status unavailable")
+            XCTAssertEqual(model.menuIcon, "exclamationmark.circle")
+            try await until { (model.latest?.time ?? first) > read && !model.statusOverdue }
             XCTAssertEqual(model.sample, first, "an idle poll must not redraw the session")
+            XCTAssertEqual(model.statusTitle, "Listening")
+            XCTAssertEqual(model.menuLines, lines)
             let report = try XCTUnwrap(model.report)
             XCTAssertNil(report.activity.tcpAdmitted)
             XCTAssertNil(report.activity.udpFirstReply)
@@ -547,6 +556,9 @@ extension ClientTests {
                 report: observation, sample: sample, read: now.addingTimeInterval(-delay), now: now)
         }
         XCTAssertEqual(state(reply, age: 12).tcp.text, "Reply observed 13s ago")
+        XCTAssertEqual(state(reply, age: 12).menuLines.first, "TCP · Reply observed 13s ago")
+        XCTAssertEqual(state(reply, age: 90).menuLines.first, "TCP · No recent events")
+        XCTAssertTrue(state(reply, age: 20, delay: 8).menuLines.isEmpty)
         XCTAssertEqual(state(reply, age: 90).tcp.text, "No recent events")
         XCTAssertEqual(state(reply, age: 20, delay: 8).tcp.text, "Status unavailable")
         XCTAssertFalse(state(reply, age: 90).stale, "Idle data with fresh reads is not a core failure")

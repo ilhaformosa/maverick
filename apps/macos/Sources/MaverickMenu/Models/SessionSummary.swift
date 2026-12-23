@@ -23,6 +23,17 @@ struct SessionSummary {
         return event.date(at: sample).formatted()
     }
 
+    // SwiftUI commands can keep their last rendered strings across opens.
+    // Only publish content changes, including the expiry of earlier events.
+    var menuLines: [String] {
+        guard !stale else { return [] }
+        var lines = ["TCP · \(tcp.text)", "UDP · \(udp.text)"]
+        if let label = failureLabel, let event = recentFailure {
+            lines.append("\(label) · \(age(event))")
+        }
+        return lines
+    }
+
     var latestFailure: Event? {
         let a = report.activity
         return [a.localFailed, a.tcpFailed, a.udpFailed].compactMap { $0 }.max { $0.sequence < $1.sequence }

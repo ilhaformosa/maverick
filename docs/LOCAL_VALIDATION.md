@@ -135,6 +135,15 @@ sender. A later reply can still arrive. Use verified application payloads
 to count actual missing replies. See [RFC 9221 §5.2](https://www.rfc-editor.org/rfc/rfc9221.html#section-5.2).
 Keep the extra Linux single-worker trial separate from default runs.
 
+After a missing reply, the Linux test can report `endpoint_socket_drops`
+for the matching target and application sockets. Both counters cover
+the lifetime of those test sockets. A null field means the exchange
+completed, the platform has no such reading or either lookup failed.
+The count does not identify individual messages. Compare it with the
+last observed handoff. A host-wide receive overflow alone cannot
+identify the affected socket. Reading counters after a missed deadline
+can add work to the driver tail.
+
 For a local diagnostic, set `MAVERICK_BASELINE_CLI` and
 `MAVERICK_CANDIDATE_CLI` to absolute paths of verified executables. Use
 the same binary twice first. Run alone, with default workers and enough

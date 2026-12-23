@@ -10,19 +10,27 @@ trap 'rm -rf "$work"' EXIT
 log="$work/consumer.log"
 default_output="$root/target"
 if [[ $# -gt 0 ]]; then
-  [[ $# -eq 2 && "$1" == --snapshot ]] || {
-    echo "usage: $0 [--snapshot TAG_OR_COMMIT]" >&2
+  [[ $# -eq 2 && ( "$1" == --snapshot || "$1" == --upgrade-from ) ]] || {
+    echo "usage: $0 [--snapshot TAG_OR_COMMIT | --upgrade-from TAG_OR_COMMIT]" >&2
     exit 1
   }
   # Keep snapshot-specific binaries out of the product dependency cache.
   default_output="$work/build"
   revision="$(git rev-parse --verify --end-of-options "$2^{commit}")"
-  echo "Testing SDK source snapshot $revision"
-  # Move the consumer outside the source. Keep the independent lock
-  # and change only the path to the SDK. Use no parent Cargo workspace.
-  mkdir "$work/source"
-  git archive "$revision" | tar -xf - -C "$work/source"
-  mv "$work/source/$app" "$work/application"
+  # Both checks run outside the source, with an independent lock and
+  # the same SDK path relative to the temporary application.
+  if [[ "$1" == --upgrade-from ]]; then
+    echo "Testing consumer source $revision with the current SDK, manifest and lock"
+    mkdir -p "$work/application/src"
+    git archive "$revision:$app/src" | tar -xf - -C "$work/application/src"
+    cp "$app/Cargo.toml" "$app/Cargo.lock" "$work/application/"
+    ln -s "$root" "$work/source"
+  else
+    echo "Testing SDK source snapshot $revision"
+    mkdir "$work/source"
+    git archive "$revision" | tar -xf - -C "$work/source"
+    mv "$work/source/$app" "$work/application"
+  fi
   app="$work/application"
   sed 's|path = "../../crates/maverick-sdk"|path = "../source/crates/maverick-sdk"|' \
     "$app/Cargo.toml" >"$work/app.toml"

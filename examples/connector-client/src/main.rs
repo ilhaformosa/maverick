@@ -50,9 +50,13 @@ async fn udp(connector: &ProxyConnector) -> Result<()> {
         .open_udp(loopback(), target.local_addr()?.port())
         .await?;
     let carrier = session.carrier().as_str();
+    let admitted = connector.connection_snapshot().activity;
+    let open = admitted.udp_admitted.context("missing UDP admission")?;
+    ensure!(admitted.udp_first_reply.is_none() && admitted.udp_first_delivery.is_none());
     let cap = session.max_payload();
     ensure!(cap > 0 && !session.send(Bytes::from(vec![0; cap + 1]))?);
     // A true return means queued. Observe arrival independently at the target.
+    let mut first = None;
     for length in [0, cap] {
         let expected = Bytes::from(vec![0x21; length]);
         ensure!(session.send(expected.clone())?);
@@ -61,6 +65,12 @@ async fn udp(connector: &ProxyConnector) -> Result<()> {
         ensure!(buf[..size] == expected[..]);
         target.send_to(&buf[..size], peer).await?;
         ensure!(session.recv().await? == expected);
+        // The session returns the target payload directly. Only a SOCKS
+        // listener can record a separate local socket delivery event.
+        let events = connector.connection_snapshot().activity;
+        let reply = events.udp_first_reply.context("missing UDP reply")?;
+        ensure!(reply.sequence > open.sequence && reply.at >= open.at);
+        ensure!(*first.get_or_insert(reply) == reply && events.udp_first_delivery.is_none());
     }
     session.close().await?;
     println!("UDP {carrier} empty and maximum payload OK");
@@ -142,6 +152,12 @@ async fn run(stage: &mut &'static str) -> Result<()> {
     let stats = connector.connection_snapshot();
     ensure!(stats.tcp_with_reply == 1 && stats.last_udp_carrier.is_some());
     ensure!(stats.active_tcp_relays == 0);
+    // These opens were sequential on one connector. Overlapping flows
+    // cannot be paired by comparing their latest event timestamps.
+    let activity = stats.activity;
+    let open = activity.tcp_admitted.context("missing TCP admission")?;
+    let reply = activity.tcp_first_reply.context("missing TCP reply")?;
+    ensure!(reply.sequence > open.sequence && reply.at >= open.at);
     shutdown(&connector).await?;
     println!("Cancellation, flow reuse, observations and shutdown OK");
     Ok(())

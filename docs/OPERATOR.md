@@ -1,7 +1,9 @@
 # Prepare a server and hand off access
 
-Use this procedure with the 1.10.0 CLI. The published 1.9.0 tools
-support the [manual workflow](DEPLOYMENT.md#prepare-private-configuration).
+The 1.10.0 CLI supports preparation, checks and scheduled rotation.
+The additional status details and [replacement without overlap](#5-replace-exposed-access)
+require a build that lists `--no-overlap` under `rotate-credential --help`.
+For older tools see the [manual workflow](DEPLOYMENT.md#prepare-private-configuration).
 Work in a private directory as the future service account. Keep the
 working server, matching client, TLS identity and public roots together
 in a protected backup. Retain the previous executable and service unit.
@@ -59,11 +61,18 @@ additional CA does not remove browser H2 default trust paths.
 maverick server-check -c initial/server.yaml --client initial/client/client.yaml
 ```
 
-Start in the original **server working directory**. Relative server paths
-keep their service semantics. Client CA paths in this command resolve
-relative to the **client file**. The CLI client itself uses the current
-working directory, so launch it from the delivered client folder. The Mac
-app takes `client.yaml` directly with the PEM files beside it.
+Run the check from the actual **service working directory**. Moving
+a YAML file alone does not move the resources it references.
+
+| Operation | Base for relative file references |
+|---|---|
+| `server`, `server-check` or `rotate-credential` reading a server | Current working directory of the command, including TLS files and the static site |
+| `server-check --client`, `rotate-credential --client`, Mac import or `doctor --relative-to-config` | Directory containing the client YAML, for both public CA files |
+| CLI `client` or ordinary `doctor -c` | Current working directory of the command. Start in the delivered client directory |
+
+Absolute references still require the named files on the machine doing
+the check. A prepared handoff keeps public certificates beside the YAML
+and leaves the service key with the operator.
 
 The full CLI can also run without `--client`. It checks file access, TCP
 listener conflicts, compiled transports, TLS key matching, dates of all
@@ -104,6 +113,20 @@ maverick server-check -c update/retired.yaml \
   --client update/client/client.yaml --at 2030-04-01T02:00:00Z
 ```
 
+Read the result at the chosen UTC instant. A client may select its next
+credential automatically on a new login. A scheduled or due `next` entry
+on the **server** is only a reminder. Activate the matching credential
+before relying on the switch.
+
+| Installed server files | Original handoff | Replacement handoff |
+|---|---|---|
+| Original | Accepted while enabled | Refused |
+| `overlap.yaml` | Accepted from the start second through the second before the end | Active immediately |
+| `retired.yaml` | Refused | Active immediately |
+
+The table describes new logins with matching TLS materials. Existing
+connections can outlive the window.
+
 The matching active client identifies one enabled user. The tool refuses
 conflicting schedules for that user, unsupported document versions, a
 mismatched pair or a certificate that will fail verification at either
@@ -124,7 +147,63 @@ schedule inspection. Keep its output private.
    its original TLS material, then recheck. Never restore revoked or
    exposed material. A compromised key requires fresh access.
 
-## 4. Diagnose a failed connection
+## 4. Renew a certificate during a credential change
+
+Watch the shortest lifetime in the offered chain. Replacing a pinned
+leaf requires a new pin even when its hostname and issuer remain the
+same. A credential overlap never grants trust in a new certificate.
+
+1. **Operator.** When possible, finish a routine credential change while
+   the current certificate is valid. For a combined change, stage a new
+   copy of the replacement server and client. Point the server copy at
+   the verified new chain and matching private key. Keep the key private.
+2. **Issuer of the handoff.** Verify the new leaf independently. Compute
+   `maverick pin-cert --cert replacement-chain.pem` on the public chain,
+   leaf first. Update the direct client’s `server.cert_pin` and replace
+   its public roots only if required. For a protected origin follow the
+   [separate origin procedure](DEPLOYMENT.md#rotate-the-origin-certificate-for-a-protected-h2-intermediary).
+3. **Operator and recipient.** Check the staged pair at the planned
+   change time with `server-check --client`. Coordinate service restart
+   and client selection. Deliver the complete client directory privately.
+   Confirm a fresh TCP response and any required UDP replies in the
+   application. A local listener alone provides no such evidence.
+4. **Recovery.** If a routine change fails, restore only a still-valid,
+   authorized identity and matching client. A stale pin requires a new
+   verified handoff. A rejected credential still needs replacement even
+   with the correct pin. Never remove pin checks to make a test pass.
+
+## 5. Replace exposed access
+
+**Stop affected services and close existing sessions.** Keep them stopped
+until exposed access is excluded. An offline preparation command cannot
+revoke running access. Avoid a routine overlap in this situation.
+
+If one active user is affected and the original pair still checks out,
+prepare a replacement without a time window in a fresh private directory.
+
+```sh
+maverick rotate-credential --server initial/server.yaml \
+  --client initial/client/client.yaml --prepare emergency --no-overlap
+maverick server-check -c emergency/retired.yaml \
+  --client emergency/client/client.yaml
+```
+
+Preparation creates `retired.yaml`, the new client directory and private
+recovery notes. Originals remain intact and no overlap file is created. The check
+with the **old** client must now fail against `emergency/retired.yaml`.
+Other users and their limits are preserved. If another account still
+contains the exposed secret, even in a previous entry, preparation stops
+before creating the directory. Replace every affected copy separately and
+keep the service stopped. A conflicting rotation, an expired identity or
+a compromised service key needs separate remediation. Keep the service
+stopped if the replacement cannot be verified.
+
+Install only a checked configuration that excludes the exposed credential.
+Recheck the recipient’s identity before private delivery. If reverting
+to an older executable, keep the safe replacement files and repeat the
+checks. Never restore a backup that would reauthorize exposed access.
+
+## 6. Diagnose a failed connection
 
 When running a server interactively, `maverick server -c server.yaml
 --report summary.json` writes a new owner-only JSON file on successful

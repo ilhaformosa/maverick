@@ -304,6 +304,7 @@ mkdir -m 0700 "$candidate_target"
 candidate_runtime_tmp="$candidate_private_root/runtime-tmp"
 mkdir -m 0700 "$candidate_runtime_tmp"
 
+echo "Checking the isolated QUIC candidate. Keep this checkout, index and build directory unchanged."
 candidate_head="$(git rev-parse HEAD)"
 candidate_status="$(
   git status --porcelain=v1 --untracked-files=all
@@ -561,9 +562,15 @@ candidate_runtime_leftover="$(find "$candidate_runtime_tmp" \
   -mindepth 1 -print -quit)" || exit 1
 [[ -z "$candidate_runtime_leftover" ]] || exit 1
 
-[[ "$(git rev-parse HEAD)" == "$candidate_head" ]] || exit 1
+[[ "$(git rev-parse HEAD)" == "$candidate_head" ]] || {
+  echo "The source revision changed during the isolated QUIC check" >&2
+  exit 1
+}
 [[ "$(git status --porcelain=v1 --untracked-files=all)" == \
-  "$candidate_status" ]] || exit 1
+  "$candidate_status" ]] || {
+  echo "Git status changed during the isolated QUIC check. Check for edits or staging." >&2
+  exit 1
+}
 [[ "$(shasum -a 256 Cargo.toml | awk '{print $1}')" == \
   "$candidate_root_manifest_hash" ]] || exit 1
 [[ "$(shasum -a 256 Cargo.lock | awk '{print $1}')" == \
@@ -571,7 +578,10 @@ candidate_runtime_leftover="$(find "$candidate_runtime_tmp" \
 candidate_root_target_after="$(
   candidate_metadata_fingerprint "$candidate_root_target"
 )" || exit 1
-[[ "$candidate_root_target_after" == "$candidate_root_target_before" ]] || exit 1
+[[ "$candidate_root_target_after" == "$candidate_root_target_before" ]] || {
+  echo "The main build directory changed during the isolated QUIC check" >&2
+  exit 1
+}
 candidate_quiche_source_after="$(
   candidate_metadata_fingerprint "$quiche_source"
 )" || exit 1

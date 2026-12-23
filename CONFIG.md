@@ -1069,7 +1069,7 @@ server-side ECH work and does not fork rustls or vendor an unmerged ECH patch.
 ## Metrics
 
 The 1.10.0 CLI can save these aggregate counters at clean shutdown
-with [server --report](docs/OPERATOR.md#4-diagnose-a-failed-connection).
+with [server --report](docs/OPERATOR.md#6-diagnose-a-failed-connection).
 This includes rejected client hellos that reached authentication. It
 requires no metrics listener and never overwrites an existing file.
 

@@ -146,12 +146,43 @@ pack_payload() {
   write_outer_checksum "$archive"
 }
 
-# Keep fixture expectations independent of the production classifier.
+# These expectations stay independent of the production classifier. A
+# missing version, a changed order or a premature manifest must fail.
+fixture_manifests=(1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0)
+fixture_stable=(
+  1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1
+  "${fixture_manifests[@]}"
+)
+fixture_full=(1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.4.0-beta.1 "${fixture_stable[@]}")
+unsupported_releases=(
+  'stable-metadata|1.2.0+build'
+  'alpha|1.2.0-alpha.1'
+  'major|2.2.0-beta.1'
+  'minor|1.3.0-beta.1'
+  'unapproved-beta|1.4.0-beta.2'
+  'unapproved-stable|1.4.1'
+  'patch|1.2.1-beta.1'
+  'beta-zero|1.2.0-beta.0'
+  'beta-leading-zero|1.2.0-beta.01'
+  'rc-zero|1.2.0-rc.0'
+  'rc-leading-zero|1.2.0-rc.01'
+)
 fixture_has_full_profile() {
-  case "$1" in
-    1.2.0-rc.[3-7] | 1.2.[012345678] | 1.3.[0123] | 1.4.0-beta.1 | 1.4.0 | 1.5.0 | 1.6.[012] | 1.7.0 | 1.8.0 | 1.9.0 | 1.10.0) return 0 ;;
-    *) return 1 ;;
-  esac
+  local expected
+  for expected in "${fixture_full[@]}"; do
+    if [[ "$1" == "$expected" ]]; then return 0; fi
+  done
+  return 1
+}
+
+expect_version_list() {
+  local group="$1" actual
+  shift
+  actual="$("$repo_root/scripts/release-channel.sh" --list "$group")" || fail_test
+  [[ "$actual" == "$(printf '%s\n' "$@")" ]] || {
+    echo "Unexpected $group version list" >&2
+    fail_test
+  }
 }
 
 compile_fixture_binary() {
@@ -250,40 +281,21 @@ make_payload() {
     "source_state: clean" \
     "version: $version" \
     "target: $target" >"$root/SOURCE.txt"
+  local features="$FEATURES_LINE" guide
   if fixture_has_full_profile "$version"; then
-  sed -n "/^cat >.*START_HERE\\.txt.*<<'GUIDE'$/,/^GUIDE$/p" \
-    "$repo_root/scripts/build-pilot.sh" |
-    sed '1d;$d' >"$root/START_HERE.txt"
+    features+=",udp-sessions,udp-policy,quiche-h3"
+    # Exercise the packager's actual guide choice. The verifier compares
+    # each resulting file with an independently pinned SHA-256 digest.
+    guide="$("$repo_root/scripts/release-channel.sh" --guide "$version")" || fail_test
+    if [[ -n "$guide" ]]; then
+      cp "$repo_root/$guide" "$root/START_HERE.txt"
+    else
+      sed -n "/^cat >.*START_HERE\\.txt.*<<'GUIDE'$/,/^GUIDE$/p" \
+        "$repo_root/scripts/build-pilot.sh" | sed '1d;$d' >"$root/START_HERE.txt"
+    fi
   else
     cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.legacy.txt" "$root/START_HERE.txt"
   fi
-  if [[ "$version" == "1.2.0" ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.2.0.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.2.[12] ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.2.1.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.2.3 ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.2.3.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.2.4 ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.2.4.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.2.[5678] ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.2.5.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.3.0 ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.0.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.3.1 ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.1.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.3.2 ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.2.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.3.3 ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.1.3.3.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[012] || "$version" == 1.7.0 || "$version" == 1.8.0 || "$version" == 1.9.0 ]]; then
-    cp "$repo_root/crates/maverick-tests/fixtures/release/START_HERE.$version.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.10.0 ]]; then
-    cp "$repo_root/docs/STABLE_START_HERE.txt" "$root/START_HERE.txt"
-  elif [[ "$version" == 1.4.0-beta.1 ]]; then
-    cp "$repo_root/docs/releases/v1.4.0-beta.1-START_HERE.txt" "$root/START_HERE.txt"
-  fi
-  local features="$FEATURES_LINE"
-  if fixture_has_full_profile "$version"; then features+=",udp-sessions,udp-policy,quiche-h3"; fi
   printf '%s\n' \
     "maverick $version" \
     "protocol_version: 1" \
@@ -1013,86 +1025,25 @@ publication_case() {
   fi
 }
 trace_test publication-channel-and-exact-approval
+expect_version_list stable "${fixture_stable[@]}"
+expect_version_list manifests "${fixture_manifests[@]}"
 publication_case "$TEST_VERSION" '' prerelease
 publication_case "$TEST_RC_VERSION" '' prerelease
-publication_case 1.2.0 '' denied
-publication_case 1.2.0 2222222222222222222222222222222222222222 denied
-publication_case 1.2.0 "$TEST_REVISION" stable
-publication_case 1.2.1 '' denied
-publication_case 1.2.1 2222222222222222222222222222222222222222 denied
-publication_case 1.2.1 "$TEST_REVISION" stable
-publication_case 1.2.2 '' denied
-publication_case 1.2.2 2222222222222222222222222222222222222222 denied
-publication_case 1.2.2 "$TEST_REVISION" stable
-publication_case 1.2.3 '' denied
-publication_case 1.2.3 2222222222222222222222222222222222222222 denied
-publication_case 1.2.3 "$TEST_REVISION" stable
-publication_case 1.2.4 '' denied
-publication_case 1.2.4 2222222222222222222222222222222222222222 denied
-publication_case 1.2.4 "$TEST_REVISION" stable
-publication_case 1.2.5 '' denied
-publication_case 1.2.5 2222222222222222222222222222222222222222 denied
-publication_case 1.2.5 "$TEST_REVISION" stable
-publication_case 1.2.6 '' denied
-publication_case 1.2.6 2222222222222222222222222222222222222222 denied
-publication_case 1.2.6 "$TEST_REVISION" stable
-publication_case 1.2.7 '' denied
-publication_case 1.2.7 2222222222222222222222222222222222222222 denied
-publication_case 1.2.7 "$TEST_REVISION" stable
-publication_case 1.2.8 '' denied
-publication_case 1.2.8 2222222222222222222222222222222222222222 denied
-publication_case 1.2.8 "$TEST_REVISION" stable
-publication_case 1.3.0 '' denied
-publication_case 1.3.0 2222222222222222222222222222222222222222 denied
-publication_case 1.3.0 "$TEST_REVISION" stable
-publication_case 1.3.1 '' denied
-publication_case 1.3.1 2222222222222222222222222222222222222222 denied
-publication_case 1.3.1 "$TEST_REVISION" stable
-publication_case 1.3.2 '' denied
-publication_case 1.3.2 2222222222222222222222222222222222222222 denied
-publication_case 1.3.2 "$TEST_REVISION" stable
-publication_case 1.3.3 '' denied
-publication_case 1.3.3 2222222222222222222222222222222222222222 denied
-publication_case 1.3.3 "$TEST_REVISION" stable
-publication_case 1.3.4 "$TEST_REVISION" denied
 publication_case 1.4.0-beta.1 '' prerelease
 publication_case 1.4.0-beta.1 "$TEST_REVISION" prerelease
 publication_case 1.4.0-beta.2 "$TEST_REVISION" denied
-publication_case 1.4.0 '' denied
-publication_case 1.4.0 2222222222222222222222222222222222222222 denied
-publication_case 1.4.0 "$TEST_REVISION" stable
-publication_case 1.5.0 '' denied
-publication_case 1.5.0 2222222222222222222222222222222222222222 denied
-publication_case 1.5.0 "$TEST_REVISION" stable
-publication_case 1.5.1 "$TEST_REVISION" denied
-publication_case 1.6.0 '' denied
-publication_case 1.6.0 2222222222222222222222222222222222222222 denied
-publication_case 1.6.0 "$TEST_REVISION" stable
-publication_case 1.6.1 '' denied
-publication_case 1.6.1 2222222222222222222222222222222222222222 denied
-publication_case 1.6.1 "$TEST_REVISION" stable
-publication_case 1.6.2 '' denied
-publication_case 1.6.2 2222222222222222222222222222222222222222 denied
-publication_case 1.6.2 "$TEST_REVISION" stable
-publication_case 1.6.3 "$TEST_REVISION" denied
-publication_case 1.7.0 '' denied
-publication_case 1.7.0 2222222222222222222222222222222222222222 denied
-publication_case 1.7.0 "$TEST_REVISION" stable
-publication_case 1.7.1 "$TEST_REVISION" denied
-publication_case 1.8.0 '' denied
-publication_case 1.8.0 2222222222222222222222222222222222222222 denied
-publication_case 1.8.0 "$TEST_REVISION" stable
-publication_case 1.8.1 "$TEST_REVISION" denied
-publication_case 1.9.0 '' denied
-publication_case 1.9.0 2222222222222222222222222222222222222222 denied
-publication_case 1.9.0 "$TEST_REVISION" stable
-publication_case 1.9.1 "$TEST_REVISION" denied
-publication_case 1.10.0 '' denied
-publication_case 1.10.0 2222222222222222222222222222222222222222 denied
-publication_case 1.10.0 "$TEST_REVISION" stable
-publication_case 1.10.1 "$TEST_REVISION" denied
-publication_case 1.4.1 "$TEST_REVISION" denied
-publication_case 1.2.9 "$TEST_REVISION" denied
+for stable in "${fixture_stable[@]}"; do
+  publication_case "$stable" '' denied
+  publication_case "$stable" 2222222222222222222222222222222222222222 denied
+  publication_case "$stable" "$TEST_REVISION" stable
+  # Every series must reject its next unlisted patch even with an approval.
+  next_patch="${stable%.*}.$((${stable##*.} + 1))"
+  if ! fixture_has_full_profile "$next_patch"; then
+    publication_case "$next_patch" "$TEST_REVISION" denied
+  fi
+done
+publication_case --list "$TEST_REVISION" denied
+publication_case --guide "$TEST_REVISION" denied
 publication_case 1.2.0+build "$TEST_REVISION" denied
 
 trace_test qualification-index-lag-and-publication
@@ -1308,7 +1259,7 @@ check_supported_release() {
 fixture_start=$SECONDS
 for supported_version in \
   "$TEST_BETA_ONE_VERSION" "$TEST_BETA_MULTIDIGIT_VERSION" \
-  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0-rc.3" "1.2.0-rc.4" "1.2.0-rc.5" "1.2.0-rc.6" "1.2.0-rc.7" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0" "1.10.0"; do
+  "$TEST_RC_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "${fixture_full[@]}"; do
   check_supported_release "$supported_version" &
   fixture_pids+=("$!")
   fixture_labels+=("$supported_version")
@@ -1320,7 +1271,7 @@ printf 'Supported artifact checks completed in %ss\n' "$((SECONDS - fixture_star
 # Negative smoke cases are independent by mode and version.
 check_negative_smoke_profiles() {
   local full_candidate_mode=$1 full_candidate_version full_candidate_label full_candidate_binary
-  for full_candidate_version in 1.2.0-rc.3 1.2.0-rc.4 1.2.0-rc.5 1.2.0-rc.6 1.2.0-rc.7 1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1 1.3.2 1.3.3 1.4.0-beta.1 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0; do
+  for full_candidate_version in "${fixture_full[@]}"; do
     full_candidate_label="full-candidate-$full_candidate_version-$full_candidate_mode"
     full_candidate_binary="$test_root/$full_candidate_label"
     compile_fixture_binary "$full_candidate_binary" "$full_candidate_mode" "" "$full_candidate_version"
@@ -1337,26 +1288,15 @@ done
 finish_fixture_batch
 printf 'Negative smoke checks completed in %ss\n' "$((SECONDS - fixture_start))"
 
-while IFS='|' read -r unsupported_label unsupported_version; do
+for unsupported in "${unsupported_releases[@]}"; do
+  IFS='|' read -r unsupported_label unsupported_version <<<"$unsupported"
   unsupported_binary="$test_root/unsupported-$unsupported_label-binary"
   compile_fixture_binary "$unsupported_binary" 0 "" "$unsupported_version"
   new_artifact_case "unsupported-$unsupported_label" "$unsupported_binary" \
     "$native_target" "$unsupported_version"
   expect_artifact_fail "unsupported-$unsupported_label" "$current_archive" \
     "$current_target" static "" "$unsupported_version"
-done <<'UNSUPPORTED_ARTIFACT_VERSIONS'
-stable-metadata|1.2.0+build
-alpha|1.2.0-alpha.1
-major|2.2.0-beta.1
-minor|1.3.0-beta.1
-unapproved-beta|1.4.0-beta.2
-unapproved-stable|1.4.1
-patch|1.2.1-beta.1
-beta-zero|1.2.0-beta.0
-beta-leading-zero|1.2.0-beta.01
-rc-zero|1.2.0-rc.0
-rc-leading-zero|1.2.0-rc.01
-UNSUPPORTED_ARTIFACT_VERSIONS
+done
 
 new_artifact_case gnu-zero-device-fields
 raw_tar="$current_case/archive.tar"
@@ -1890,31 +1830,20 @@ expect_tag_pass annotated-rc-main "$tag_repo" "v$TEST_RC_VERSION" \
   "$second_commit" "$TEST_RC_VERSION" main
 
 for release_version in \
-  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" "1.2.0" "1.2.1" "1.2.2" "1.2.3" "1.2.4" "1.2.5" "1.2.6" "1.2.7" "1.2.8" "1.3.0" "1.3.1" "1.3.2" "1.3.3" "1.4.0-beta.1" "1.4.0" "1.5.0" "1.6.0" "1.6.1" "1.6.2" "1.7.0" "1.8.0" "1.9.0" "1.10.0"; do
+  "$TEST_BETA_MULTIDIGIT_VERSION" "$TEST_RC_MULTIDIGIT_VERSION" 1.4.0-beta.1 "${fixture_stable[@]}"; do
   git -C "$tag_repo" tag -a "v$release_version" \
     -m "annotated multi-digit fixture" "$second_commit"
   expect_tag_pass "annotated-$release_version" "$tag_repo" \
     "v$release_version" "$second_commit" "$release_version" main
 done
 
-while IFS='|' read -r unsupported_label unsupported_version; do
+for unsupported in "${unsupported_releases[@]}"; do
+  IFS='|' read -r unsupported_label unsupported_version <<<"$unsupported"
   git -C "$tag_repo" tag -a "v$unsupported_version" \
     -m "unsupported release fixture" "$second_commit"
   expect_tag_fail "unsupported-$unsupported_label" "$tag_repo" \
     "v$unsupported_version" "$second_commit" "$unsupported_version" main
-done <<'UNSUPPORTED_RELEASE_VERSIONS'
-stable-metadata|1.2.0+build
-alpha|1.2.0-alpha.1
-major|2.2.0-beta.1
-minor|1.3.0-beta.1
-unapproved-beta|1.4.0-beta.2
-unapproved-stable|1.4.1
-patch|1.2.1-beta.1
-beta-zero|1.2.0-beta.0
-beta-leading-zero|1.2.0-beta.01
-rc-zero|1.2.0-rc.0
-rc-leading-zero|1.2.0-rc.01
-UNSUPPORTED_RELEASE_VERSIONS
+done
 
 git -C "$tag_repo" checkout -q --detach "$first_commit"
 git -C "$tag_repo" tag -d "v$TEST_VERSION" >/dev/null

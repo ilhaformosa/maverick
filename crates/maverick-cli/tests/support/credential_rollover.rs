@@ -11,10 +11,40 @@ async fn check_client(
     client_slot: &str,
     server_slot: &str,
 ) -> Result<()> {
-    let admitted = server_slot != "none";
+    check_with_program(
+        &tested_cli(),
+        dir,
+        client_file,
+        metrics,
+        client_slot,
+        server_slot,
+        None,
+    )
+    .await
+}
+
+struct Cutover<'a> {
+    pin_matches: bool,
+    report: &'a str,
+}
+
+async fn check_with_program(
+    program: &std::ffi::OsStr,
+    dir: &Path,
+    client_file: &str,
+    metrics: SocketAddr,
+    client_slot: &str,
+    server_slot: &str,
+    cutover: Option<Cutover<'_>>,
+) -> Result<()> {
+    // check-pair compares policy and credentials. A stale pin can still
+    // block the real connection before authentication begins.
+    let matches = server_slot != "none";
+    let pin_matches = cutover.as_ref().is_none_or(|case| case.pin_matches);
+    let admitted = matches && pin_matches;
     let at =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
-    let output = tokio::process::Command::new(tested_cli())
+    let output = tokio::process::Command::new(program)
         .kill_on_drop(true)
         .current_dir(dir)
         .args([
@@ -29,11 +59,11 @@ async fn check_client(
         .output()
         .await?;
     ensure!(
-        output.status.code() == Some(if admitted { 0 } else { 1 }),
+        output.status.code() == Some(if matches { 0 } else { 1 }),
         "offline rollover verdict"
     );
     let report = std::str::from_utf8(&output.stdout)?;
-    let verdict = if admitted {
+    let verdict = if matches {
         "match"
     } else {
         "no enabled credential in its acceptance window"
@@ -50,29 +80,77 @@ async fn check_client(
 
     let (tx, mut events) = mpsc::unbounded_channel();
     let path = dir.join(client_file);
-    let mut client = Cli::spawn(
+    let mut flags = vec!["--diagnose-udp"];
+    let report = cutover
+        .as_ref()
+        .filter(|_| !admitted)
+        .map(|case| case.report);
+    if let Some(file) = report {
+        flags.extend(["--report", file]);
+    }
+    let mut client = Cli::spawn_binary(
+        program,
         path.parent().context("client directory")?,
         "client",
         path.file_name()
             .and_then(|name| name.to_str())
             .context("client file")?,
-        &["--diagnose-udp"],
+        &flags,
         Some(tx),
     )?;
     let socks = client.ready(SOCKS_READY).await?;
     client.ready(HTTP_READY).await?;
-    let rejections = async || -> Result<u64> {
-        soak::metrics(metrics).await?["unauthenticated_rejections"]
+    let rejections = async || -> Result<(u64, u64)> {
+        let counters = soak::metrics(metrics).await?;
+        let rejected = counters["unauthenticated_rejections"]
             .as_u64()
-            .context("missing auth rejection counter")
+            .context("missing auth rejection counter")?;
+        let hellos = if cutover.is_some() {
+            counters["rejected_client_hellos"]
+                .as_u64()
+                .context("missing hello rejection counter")?
+        } else {
+            0
+        };
+        Ok((rejected, hellos))
+    };
+    // These probes run one at a time against an isolated service. A TLS
+    // refusal cannot account for a rejected Maverick authentication frame.
+    let expected = |a: (u64, u64), b: (u64, u64)| {
+        if pin_matches {
+            b.0 > a.0 && b.1 > a.1
+        } else {
+            a == b
+        }
     };
     let before = rejections().await?;
+    let mut after_tcp = before;
     if admitted {
         let tcp = TcpListener::bind("127.0.0.1:0").await?;
         tokio::try_join!(
             async { echo(tcp.accept().await?.0).await },
             exchange(socks, tcp.local_addr()?, false, b"rollover")
         )?;
+    } else if cutover.is_some() {
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let (_, code) = timeout(
+            Duration::from_secs(6),
+            socks_connect(socks, target.local_addr()?),
+        )
+        .await
+        .context("missing SOCKS response")??;
+        ensure!(code != 0, "invalid cutover profile admitted");
+        ensure!(
+            timeout(Duration::from_millis(100), target.accept())
+                .await
+                .is_err(),
+            "refused cutover connection reached the target"
+        );
+        after_tcp = rejections().await?;
+        ensure!(
+            expected(before, after_tcp),
+            "unexpected TCP rejection stage"
+        );
     } else {
         rejected_before_target(socks).await?;
     }
@@ -100,13 +178,51 @@ async fn check_client(
         ensure!(
             matches!(target.try_recv(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
         );
-        ensure!(
-            rejections().await? >= before + 2,
-            "both fresh opens must reach server authentication"
-        );
+        if cutover.is_some() {
+            ensure!(
+                timeout(Duration::from_millis(100), target.recv_from(&mut buf))
+                    .await
+                    .is_err(),
+                "refused cutover datagram reached the target"
+            );
+        }
+        let after_udp = rejections().await?;
+        if cutover.is_some() {
+            ensure!(
+                expected(after_tcp, after_udp),
+                "unexpected UDP rejection stage"
+            );
+        } else {
+            ensure!(
+                after_udp.0 >= before.0 + 2,
+                "both fresh opens must reach server authentication"
+            );
+        }
     }
     drop(control);
-    client.stop("-INT").await
+    client.stop("-INT").await?;
+    if let Some(file) = report {
+        let summary: serde_json::Value = serde_json::from_slice(&fs::read(dir.join(file))?)?;
+        ensure!(
+            summary["local"]["last_failure"].is_null(),
+            "local proxy error during cutover"
+        );
+        for protocol in ["tcp", "udp"] {
+            ensure!(
+                summary[protocol]["open_failures"] == 1,
+                "missing {protocol} failure"
+            );
+            if !pin_matches {
+                // The live category is TLS. Only the separate offline
+                // comparison with a valid credential isolates the stale pin.
+                ensure!(
+                    summary[protocol]["last_failure"] == "tls",
+                    "expected {protocol} TLS rejection"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -297,7 +413,11 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
             check_client(dir, new, metrics, "active", new_slot)
                 .await
                 .context("replacement handoff")?;
-            server.stop("-TERM").await?;
+            if stage == "restored" {
+                prepare_without_overlap(dir, &mut server).await?;
+            } else {
+                server.stop("-TERM").await?;
+            }
             let path = dir.join(&name);
             ensure!(path.metadata()?.permissions().mode() & 0o077 == 0);
             let data = fs::read(&path)?;
@@ -325,9 +445,125 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
                 packaged_command(dir, &["server", "-c", "server.yaml", "--report", &name]).await?;
             ensure!(!existing.status.success() && fs::read(path)? == data);
         }
+        joint_cutover(dir).await?;
         ensure!(fs::read(server_file)? == original && fs::read(dir.join(old))? == before);
         Ok::<_, anyhow::Error>(())
     })
     .await
     .context("prepared credential rotation timed out")?
+}
+
+// Preparing files cannot revoke running access. Keep one connection open
+// across the offline operation, then stop this test service and verify EOF.
+#[cfg(unix)]
+async fn prepare_without_overlap(dir: &Path, server: &mut Cli) -> Result<()> {
+    let mut client = Cli::start(&dir.join("first/client"), "client", "client.yaml")?;
+    let socks = client.ready(SOCKS_READY).await?;
+    client.ready(HTTP_READY).await?;
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let (mut local, status) = socks_connect(socks, target.local_addr()?).await?;
+    ensure!(status == 0);
+    let (mut peer, _) = target.accept().await?;
+    local.write_u8(1).await?;
+    ensure!(peer.read_u8().await? == 1);
+    let result = packaged_command(
+        dir,
+        &[
+            "rotate-credential",
+            "--server",
+            "server.yaml",
+            "--client",
+            "first/client/client.yaml",
+            "--prepare",
+            "emergency",
+            "--no-overlap",
+        ],
+    )
+    .await?;
+    ensure!(result.status.success() && !dir.join("emergency/overlap.yaml").exists());
+    peer.write_u8(2).await?;
+    ensure!(local.read_u8().await? == 2);
+    server.stop("-TERM").await?;
+    for endpoint in [&mut local, &mut peer] {
+        ensure!(timeout(Duration::from_secs(3), endpoint.read(&mut [0])).await?? == 0);
+    }
+    client.stop("-INT").await
+}
+
+// Rotate the leaf and key under the same DNS name. All clients receive
+// the new public root so issuer errors cannot mask a pin mismatch. Test
+// binary rollback exclusively with the replacement service configuration.
+#[cfg(unix)]
+async fn joint_cutover(original: &Path) -> Result<()> {
+    use serde_json::{json, Value};
+    let fresh = Fixture::for_transport(false, 16)?;
+    let dir = fresh.directory.path();
+    let load = |file: &str| -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(original.join(file))?)?)
+    };
+    let mut server = load("emergency/retired.yaml")?;
+    server["tls"]["cert_path"] = json!("cert.pem");
+    server["tls"]["key_path"] = json!("key.pem");
+    server["listen"] = json!("127.0.0.1:0");
+    private_file(dir, "server.yaml", serde_json::to_vec(&server)?)?;
+    let old = load("first/client/client.yaml")?;
+    let replacement = load("emergency/client/client.yaml")?;
+    ensure!(
+        old["server"]["cert_pin"] == replacement["server"]["cert_pin"],
+        "unexpected early pin change"
+    );
+    ensure!(
+        old["server"]["secret"] != replacement["server"]["secret"],
+        "replacement reused the original"
+    );
+    let programs = [
+        Some(tested_cli()),
+        std::env::var_os("MAVERICK_BASELINE_CLI"),
+    ];
+    for (index, executable) in programs.iter().flatten().enumerate() {
+        let mut service = Cli::spawn_binary(executable, dir, "server", "server.yaml", &[], None)?;
+        let address = service.ready(H2_SERVER_READY).await?;
+        let metrics = service.ready(METRICS_READY).await?;
+        for (case, credential, pin_matches, slot) in [
+            ("old", &old, false, "none"),
+            ("stale-pin", &replacement, false, "active"),
+            ("revoked", &old, true, "none"),
+            ("renewed", &replacement, true, "active"),
+        ] {
+            let mut client = credential.clone();
+            client["server"]["address"] = json!(address);
+            client["server"]["ca_cert"] = json!("ca.pem");
+            if pin_matches {
+                client["server"]["cert_pin"] = json!(fresh.pin);
+            }
+            let file = format!("{index}-{case}.yaml");
+            private_file(dir, &file, serde_json::to_vec(&client)?)?;
+            let checked = packaged_command(
+                dir,
+                &["server-check", "-c", "server.yaml", "--client", &file],
+            )
+            .await?;
+            ensure!(
+                checked.status.success() == (case == "renewed"),
+                "unexpected preflight verdict for {case}"
+            );
+            if case == "stale-pin" {
+                ensure!(String::from_utf8_lossy(&checked.stderr).contains("leaf pin mismatch"));
+            }
+            for (client_index, program) in programs.iter().flatten().enumerate() {
+                let report = format!("{index}-{client_index}-{case}.json");
+                let evidence = Cutover {
+                    pin_matches,
+                    report: &report,
+                };
+                check_with_program(program, dir, &file, metrics, "active", slot, Some(evidence))
+                    .await
+                    .with_context(|| {
+                        format!("joint cutover {case}, server {index}, client {client_index}")
+                    })?;
+            }
+        }
+        service.stop("-TERM").await?;
+    }
+    Ok(())
 }

@@ -41,7 +41,14 @@ not identify the app or confirm a read. Review and one-time use avoid a
 new on-disk credential copy. Explicitly saving creates a separate private
 plaintext profile. A [rebuilt test app](docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
 could not read the original build’s synthetic Keychain items. Native
-storage stays disabled. These changes are outside the published 1.10.0 packages.
+storage stays disabled.
+
+The [operator tools](docs/OPERATOR.md) report credential windows and
+certificate lifetime at the selected instant. They can prepare replacement
+files without retaining an exposed key. Preparation leaves running access
+unchanged. The [consumer check](docs/INTEGRATION.md#verify-from-a-separate-application)
+can build earlier application source with the current SDK. These changes
+are outside the published 1.10.0 packages.
 
 ## Independent SDK checks
 

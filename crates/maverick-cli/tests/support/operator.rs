@@ -109,14 +109,22 @@ async fn prepared_handoff_uses_only_public_roots_and_never_binds() -> Result<()>
             true,
         )
         .await?;
+        ensure!(recheck.contains("service working directory"));
+        ensure!(recheck.contains("handoff directory") && recheck.contains("reissuing this pin"));
         if cfg!(feature = "browser-tls") {
-            ensure!(recheck.contains("within 30 days"));
+            ensure!(
+                recheck.contains("within 30 days")
+                    && recheck.contains("21 whole days and 23 hours")
+            );
         }
         ensure!(
             recheck.contains("unverified") && !recheck.contains(c.server.secret.expose_secret())
         );
         run(dir, &options, false).await?;
-        ensure!(fs::read(&server)? == original);
+        ensure!(
+            fs::read(&server)? == original,
+            "handoff overwrote the original server"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -201,6 +209,30 @@ async fn preflight_catches_access_policy_and_pair_failures() -> Result<()> {
         );
         ensure!(!result.contains(changed["users"][0]["secret"].as_str().unwrap()));
     }
+    // Paths inside the server document follow the service directory.
+    // The handoff still resolves its CA beside the nested client file.
+    let mut relative = baseline.clone();
+    relative["tls"] = json!({"cert_path":"cert.pem","key_path":"private-test-key.pem"});
+    relative["fallback"]["static_dir"] = "site".into();
+    let relative_path = "h2/relative.yaml";
+    private_file(&dir.join(relative_path), &serde_json::to_string(&relative)?)?;
+    let mut nested = preflight;
+    nested[2] = relative_path;
+    run(dir, &nested, true).await?;
+    ensure!(run(
+        &dir.join("h2"),
+        &[
+            "server-check",
+            "-c",
+            "relative.yaml",
+            "--client",
+            "client/client.yaml"
+        ],
+        false,
+    )
+    .await?
+    .contains("TLS files"));
+
     let mut changed = baseline.clone();
     changed["metrics"] = json!({"enabled":true,"listen":address});
     fs::write(&file, serde_json::to_vec(&changed)?)?;
@@ -215,6 +247,7 @@ async fn preflight_catches_access_policy_and_pair_failures() -> Result<()> {
     ensure!(info.contains("No upstream connection") && info.contains("private=true"));
     busy.set_nonblocking(true)?;
     ensure!(matches!(busy.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    check_scheduled_switch(dir, changed).await?;
     let mut expired = preflight.to_vec();
     expired.extend(["--at", "2100-01-01T00:00:01Z"]);
     ensure!(run(dir, &expired, false).await?.contains("expired"));
@@ -227,6 +260,81 @@ async fn preflight_catches_access_policy_and_pair_failures() -> Result<()> {
             fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
         }
     }
+    Ok(())
+}
+
+async fn check_scheduled_switch(dir: &Path, mut changed: Value) -> Result<()> {
+    // A staged next identifier never grants access on its own. The
+    // corresponding client can switch at that instant and still be denied.
+    let cutover = "2070-01-02T00:00:00Z";
+    let mut scheduled: Value =
+        serde_json::from_slice(&fs::read(dir.join("h2/client/client.yaml"))?)?;
+    let secret = SecretString::generate();
+    scheduled["auth"]["rotation"] = json!({
+        "auto_switch":true, "next":{"id":"synthetic-user","secret":secret.expose_secret(),"not_before":cutover}
+    });
+    private_file(
+        &dir.join("h2/client/scheduled.yaml"),
+        &serde_json::to_string(&scheduled)?,
+    )?;
+    changed["users"][0]["rotation"] = json!({"next":{"id":"synthetic-user","not_before":cutover}});
+    private_file(&dir.join("pending.yaml"), &serde_json::to_string(&changed)?)?;
+    for (at, allowed, counts, selection) in [
+        (
+            "2070-01-01T23:59:59Z",
+            true,
+            "scheduled=1 due=0",
+            "scheduled",
+        ),
+        (
+            cutover,
+            false,
+            "scheduled=0 due=1",
+            "selected for new logins",
+        ),
+    ] {
+        let text = run(
+            dir,
+            &[
+                "server-check",
+                "-c",
+                "pending.yaml",
+                "--client",
+                "h2/client/scheduled.yaml",
+                "--at",
+                at,
+            ],
+            allowed,
+        )
+        .await?;
+        ensure!(
+            text.contains(counts)
+                && text.contains(&format!("Client next credential: {selection}."))
+        );
+        ensure!(!text.contains(secret.expose_secret()));
+    }
+    scheduled["auth"]["rotation"]["auto_switch"] = false.into();
+    fs::write(
+        dir.join("h2/client/scheduled.yaml"),
+        serde_json::to_vec(&scheduled)?,
+    )?;
+    let manual = run(
+        dir,
+        &[
+            "server-check",
+            "-c",
+            "pending.yaml",
+            "--client",
+            "h2/client/scheduled.yaml",
+            "--at",
+            cutover,
+        ],
+        true,
+    )
+    .await?;
+    ensure!(
+        manual.contains("automatic switch disabled") && !manual.contains(secret.expose_secret())
+    );
     Ok(())
 }
 
@@ -263,22 +371,60 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
     args[10] = &start;
     run(dir, &args, false).await?;
     ensure!(!dir.join("update").exists());
+    args[10] = "2100-01-01T00:00:01Z";
+    ensure!(run(dir, &args, false).await?.contains("expired"));
+    ensure!(!dir.join("update").exists());
+    #[cfg(feature = "browser-tls")]
+    {
+        // The trusted leaf lasts until 2100. A second offered certificate
+        // expires inside the window and may be ignored during path building.
+        let mut extra = CertificateParams::new(Vec::new())?;
+        extra.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        extra
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Additional test issuer");
+        extra.not_after = rcgen::date_time_ymd(2090, 1, 1);
+        let chain = fs::read_to_string(dir.join("cert.pem"))?
+            + "\n"
+            + &extra.self_signed(&KeyPair::generate()?)?.pem();
+        private_file(&dir.join("offered.pem"), &chain)?;
+        let mut staged = base.clone();
+        staged["tls"]["cert_path"] = "offered.pem".into();
+        private_file(&dir.join("offered.yaml"), &serde_json::to_string(&staged)?)?;
+        let mut offer = args;
+        offer[2] = "offered.yaml";
+        offer[8] = "2089-12-31T23:59:59Z";
+        offer[10] = "2090-01-01T00:00:01Z";
+        let result = run(dir, &offer, false).await?;
+        ensure!(
+            result.contains("Checking the replacement at the exclusive end")
+                && result.contains("check certificate dates")
+        );
+        ensure!(!dir.join("update").exists());
+    }
     args[10] = &end;
     let output = run(dir, &args, true).await?;
     let update = dir.join("update");
     let transition: Value = serde_json::from_slice(&fs::read(update.join("overlap.yaml"))?)?;
     let retirement: Value = serde_json::from_slice(&fs::read(update.join("retired.yaml"))?)?;
     for file in [&base, &transition, &retirement] {
-        ensure!(file["users"][1] == other);
+        ensure!(file["users"][1] == other, "rotation changed another user");
         for user in file["users"].as_array().unwrap() {
             ensure!(!output.contains(user["secret"].as_str().unwrap()));
             ensure!(!output.contains(user["id"].as_str().unwrap()));
         }
     }
-    ensure!(base["users"][0]["secret"] != retirement["users"][0]["secret"]);
-    ensure!(transition["users"][0]["secret"] == retirement["users"][0]["secret"]);
     ensure!(
-        transition["users"][0]["rotation"]["previous"][0]["secret"] == base["users"][0]["secret"]
+        base["users"][0]["secret"] != retirement["users"][0]["secret"],
+        "replacement reused the original"
+    );
+    ensure!(
+        transition["users"][0]["secret"] == retirement["users"][0]["secret"],
+        "replacement changed at retirement"
+    );
+    ensure!(
+        transition["users"][0]["rotation"]["previous"][0]["secret"] == base["users"][0]["secret"],
+        "overlap did not retain the previous key"
     );
     ensure!(retirement["users"][0].get("rotation").is_none());
     ensure!(
@@ -318,10 +464,70 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
         .await?;
     }
     run(dir, &args, false).await?;
+    let mut immediate = args[..7].to_vec();
+    immediate[6] = "emergency";
+    run(dir, &immediate, false).await?;
+    immediate.push("--no-overlap");
+    let mut conflicting = immediate.clone();
+    conflicting.extend(["--not-before", &start, "--not-after", &end]);
+    run(dir, &conflicting, false).await?;
+    let emergency = dir.join("emergency");
+    ensure!(!emergency.exists());
+    // Distinct user IDs may share one secret. Replacing just one ID
+    // would leave the exposed value in the proposed service file.
+    for previous in [false, true] {
+        let mut duplicate = base.clone();
+        let shared = &base["users"][0]["secret"];
+        if previous {
+            duplicate["users"][1]["rotation"] = json!({"previous":[{
+                "id":"synthetic-previous", "secret":shared,
+                "not_before":start, "not_after":end
+            }]});
+        } else {
+            duplicate["users"][1]["secret"] = shared.clone();
+        }
+        let name = if previous {
+            "shared-old.yaml"
+        } else {
+            "shared.yaml"
+        };
+        private_file(&dir.join(name), &serde_json::to_string(&duplicate)?)?;
+        let mut request = immediate.clone();
+        request[2] = name;
+        let refusal = run(dir, &request, false).await?;
+        ensure!(
+            refusal.contains("also used by another account")
+                && !refusal.contains(shared.as_str().unwrap())
+                && !emergency.exists(),
+            "incomplete emergency retirement"
+        );
+    }
+    let text = run(dir, &immediate, true).await?;
+    ensure!(text.contains("Nothing deployed or revoked"));
+    ensure!(!emergency.join("overlap.yaml").exists());
+    let retired: Value = serde_json::from_slice(&fs::read(emergency.join("retired.yaml"))?)?;
+    ensure!(retired["users"][1] == other && retired["users"][0].get("rotation").is_none());
+    let old_secret = base["users"][0]["secret"].as_str().unwrap();
+    let new_secret = retired["users"][0]["secret"].as_str().unwrap();
+    ensure!(old_secret != new_secret && !text.contains(old_secret) && !text.contains(new_secret));
+    let instructions = fs::read_to_string(emergency.join("RECOVERY.txt"))?;
+    ensure!(instructions.contains("Never restore") && !instructions.contains(new_secret));
+    for name in ["retired.yaml", "client/client.yaml", "RECOVERY.txt"] {
+        ensure!(!fs::read_to_string(emergency.join(name))?.contains(old_secret));
+    }
+    ensure!(
+        fs::read_to_string(&old)? == original
+            && fs::read(dir.join("h2/client/client.yaml"))? == client
+    );
     args[2] = "update/overlap.yaml";
     args[4] = "update/client/client.yaml";
     args[6] = "other";
     ensure!(run(dir, &args, false).await?.contains("existing rotation"));
+    let mut conflict = args[..7].to_vec();
+    conflict.push("--no-overlap");
+    ensure!(run(dir, &conflict, false)
+        .await?
+        .contains("existing rotation"));
     ensure!(!dir.join("other").exists());
     Ok(())
 }

@@ -17,8 +17,11 @@ pub(crate) struct Rotate {
     #[arg(long, conflicts_with = "prepare")]
     dry_run: bool,
     /// Write private replacements to a new directory, leaving all originals intact.
-    #[arg(long,requires_all=["client","not_before","not_after"],value_name="NEW_DIRECTORY")]
+    #[arg(long, requires = "client", value_name = "NEW_DIRECTORY")]
     prepare: Option<PathBuf>,
+    /// Write a replacement handoff and a server excluding the old key. No running access is revoked.
+    #[arg(long, requires = "prepare", conflicts_with_all = ["not_before", "not_after"])]
+    no_overlap: bool,
     /// Active matching client. The credential selects the server user.
     #[arg(long, requires = "prepare")]
     client: Option<PathBuf>,
@@ -37,18 +40,25 @@ impl Rotate {
         }
         let output = self
             .prepare
-            .context("choose --dry-run or --prepare with a client and overlap window")?;
-        let start = self.not_before.context("supply --not-before")?;
-        let end = self.not_after.context("supply --not-after")?;
-        let from = crate::parse_rotation_timestamp(&start)?;
-        let until = crate::parse_rotation_timestamp(&end)?;
-        ensure!(
-            from.nanosecond() == 0
-                && until.nanosecond() == 0
-                && from < until
-                && until > OffsetDateTime::now_utc(),
-            "use an ordered whole-second overlap with a future end"
-        );
+            .context("choose --dry-run or --prepare with a client")?;
+        let (from, window) = if self.no_overlap {
+            (OffsetDateTime::now_utc(), None)
+        } else {
+            let start = self
+                .not_before
+                .context("supply --not-before and --not-after or use --no-overlap")?;
+            let end = self.not_after.context("supply --not-after")?;
+            let from = crate::parse_rotation_timestamp(&start)?;
+            let until = crate::parse_rotation_timestamp(&end)?;
+            ensure!(
+                from.nanosecond() == 0
+                    && until.nanosecond() == 0
+                    && from < until
+                    && until > OffsetDateTime::now_utc(),
+                "use an ordered whole-second overlap with a future end"
+            );
+            (from, Some((start, end, until)))
+        };
         let (server_yaml, server) = read_server(&self.server)?;
         let (client_yaml, client) = read_client(&self.client.context("supply --client")?)?;
         ensure!(
@@ -90,6 +100,54 @@ impl Rotate {
         s["users"][index]["id"] = json!(id);
         s["users"][index]["secret"] = json!(secret.expose_secret());
         let retired = render_server(&s, &retirement)?;
+        ensure!(
+            UserStore::new(&retirement.users)
+                .map_err(|_| anyhow!("invalid retirement"))?
+                .get(&old.id)
+                .is_none(),
+            "retired user is still active"
+        );
+        ensure!(
+            UserStore::new(&server.users)
+                .map_err(|_| anyhow!("invalid original"))?
+                .lookup_secret(&id, from.unix_timestamp())
+                .is_none(),
+            "replacement already accepted by the original"
+        );
+        let write_replacement = || -> Result<()> {
+            create_output(&output)?;
+            handoff(&output, &serde_json::to_string_pretty(&c)?, &replacement)?;
+            write(&output, "retired.yaml", &retired)
+        };
+        let Some((start, end, until)) = window else {
+            // A unique ID does not guarantee a unique secret. A candidate
+            // for emergency use must exclude the exposed value entirely.
+            ensure!(
+                retirement.users.iter().all(|user| {
+                    user.secret != old.secret
+                        && user.rotation.as_ref().is_none_or(|schedule| {
+                            schedule.previous.iter().all(|key| key.secret != old.secret)
+                        })
+                }),
+                "the exposed credential is also used by another account. Keep the service stopped and replace every copy"
+            );
+            pair(&retirement, &replacement, from)?;
+            write_replacement()?;
+            write(
+                &output,
+                "RECOVERY.txt",
+                "No overlap. These files alone change no running access.
+Stop affected services and close existing sessions. Keep them stopped until safe to restart.
+Check retired.yaml with the new client from the original service working directory.
+Only install this replacement or another checked configuration excluding exposed access.
+Never restore an exposed credential. An older executable still needs the safe configuration.
+Verify the recipient independently and deliver only the private client directory.
+Check a fresh connection and reply. If verification fails, stop and issue fresh access.
+",
+            )?;
+            println!("Prepared a replacement without overlap. Nothing deployed or revoked. Stop affected services, close sessions and read RECOVERY.txt privately.");
+            return Ok(());
+        };
         let mut overlap = retirement.clone();
         let previous = PreviousCredentialConfig {
             id: old.id.clone(),
@@ -110,7 +168,6 @@ impl Rotate {
         // and the replacement after retirement. Keep credentials out of output.
         check_config::compare(&client, &overlap, Some(from), false)?;
         check_config::compare(&replacement, &overlap, Some(from), false)?;
-        check_config::compare(&replacement, &retirement, Some(until), false)?;
         let users = UserStore::new(&overlap.users).map_err(|_| anyhow!("invalid overlap"))?;
         ensure!(
             users
@@ -121,26 +178,16 @@ impl Rotate {
                     .is_some()
                 && users
                     .lookup_secret(&old.id, until.unix_timestamp())
-                    .is_none()
-                && UserStore::new(&retirement.users)
-                    .map_err(|_| anyhow!("invalid retirement"))?
-                    .get(&old.id)
                     .is_none(),
             "unexpected previous-credential window"
         );
-        ensure!(
-            UserStore::new(&server.users)
-                .map_err(|_| anyhow!("invalid original"))?
-                .lookup_secret(&id, from.unix_timestamp())
-                .is_none(),
-            "replacement already accepted by the original"
-        );
+        println!("Checking the replacement at the exclusive end of the previous key window.");
+        // A terminating intermediary can leave the offered server chain
+        // outside the identity check. Inspect all offered dates again.
+        preflight(&retirement, until)?;
         pair(&retirement, &replacement, until)?;
-
-        create_output(&output)?;
-        handoff(&output, &serde_json::to_string_pretty(&c)?, &replacement)?;
+        write_replacement()?;
         write(&output, "overlap.yaml", &transition)?;
-        write(&output, "retired.yaml", &retired)?;
         write(&output,"RECOVERY.txt",&format!("Keep the original working server, client, TLS files and any CAs together in a protected backup.
 Use the original server working directory for both candidates. Recheck each pair there.
 Install overlap.yaml only during [{start}, {end}). The replacement is active immediately on installation.

@@ -155,6 +155,13 @@ you explicitly select a `CARGO_TARGET_DIR`. Keep it separate from the
 product cache. Native package jobs retain their in-checkout builds.
 Run the detached check for release qualification and again for the tag.
 
+To check an older application's source against the current SDK, run
+`./scripts/test-sdk-consumer.sh --upgrade-from v1.10.0` with a trusted
+local revision. Only the example source comes from that revision. The
+invoking checkout supplies its application manifest, independent lock
+and SDK. A verified `MAVERICK_BASELINE_CLI` repeats each case with the
+previous server. Neither source check proves binary compatibility.
+
 Use `ClientConfig::from_yaml_private` in 1.10.0
 when a UI needs fixed failure classes. Keep the existing
 `client_config_from_yaml` result private if you need parser detail.

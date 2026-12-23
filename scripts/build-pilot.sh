@@ -81,6 +81,7 @@ if ! source_revision="$(git rev-parse HEAD 2>/dev/null)"; then
   exit 1
 fi
 require_clean_checkout
+guide="$(./scripts/release-channel.sh --guide "$version")"
 
 # Use the same pair of path mappings in the native candidate and synthetic
 # rehearsal. Cargo keys dependency builds on these flags, including CFLAGS.
@@ -210,30 +211,8 @@ This artifact is experimental prerelease software, provided without warranty. It
 not production-ready, anonymous, censorship-resistant, or browser-identical.
 GUIDE
 
-if [[ "$version" == "1.2.0" ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.2.0.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.2.[12] ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.2.1.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.2.3 ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.2.3.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.2.4 ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.2.4.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.2.[5678] ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.2.5.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.3.0 ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.0.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.3.1 ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.1.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.3.2 ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.2.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.3.3 ]]; then
-  install -m 0644 crates/maverick-tests/fixtures/release/START_HERE.1.3.3.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.4.0 || "$version" == 1.5.0 || "$version" == 1.6.[012] || "$version" == 1.7.0 || "$version" == 1.8.0 || "$version" == 1.9.0 ]]; then
-  install -m 0644 "crates/maverick-tests/fixtures/release/START_HERE.$version.txt" "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.10.0 ]]; then
-  install -m 0644 docs/STABLE_START_HERE.txt "$output_dir/START_HERE.txt"
-elif [[ "$version" == 1.4.0-beta.1 ]]; then
-  install -m 0644 docs/releases/v1.4.0-beta.1-START_HERE.txt "$output_dir/START_HERE.txt"
+if [[ -n "$guide" ]]; then
+  install -m 0644 "$guide" "$output_dir/START_HERE.txt"
 fi
 
 require_unchanged_source

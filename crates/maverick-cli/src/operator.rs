@@ -60,6 +60,7 @@ fn read_server(path: &Path) -> Result<(String, ServerConfig)> {
         path.is_file(),
         "server configuration must be a regular file"
     );
+    println!("Run from the service working directory. Relative server paths start here.");
     let yaml = check_config::read_private_yaml(path, true)?;
     let server = ServerConfig::from_yaml_str(&yaml)
         .map_err(|_| anyhow!("server configuration rejected. Check version, users and policy"))?;
@@ -69,6 +70,7 @@ fn read_server(path: &Path) -> Result<(String, ServerConfig)> {
 fn read_client(path: &Path) -> Result<(String, ClientConfig)> {
     let (yaml, mut client) =
         doctor::read(path).map_err(|reason| anyhow!("client check failed ({reason})"))?;
+    println!("Relative client CA paths use the handoff directory. Start the CLI client there.");
     let base = path.parent().context("missing client directory")?;
     if let Some(path) = &mut client.server.ca_cert {
         *path = base.join(&*path);
@@ -94,7 +96,9 @@ fn preflight(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
     use maverick_server::fallback::FallbackHandler;
     let (route, udp) = check_config::server_policy(server)?;
     check_config::check_server_listeners(server)?;
-    println!("Configured route: {route}. UDP: {udp}");
+    let checked = OffsetDateTime::from_unix_timestamp(at.unix_timestamp())?
+        .format(&time::format_description::well_known::Rfc3339)?;
+    println!("Server preflight at {checked}. Configured route: {route}. UDP: {udp}");
     println!("No configured TCP overlap. Port availability is unverified.");
     let tls = &server.tls;
     ensure!(
@@ -114,13 +118,15 @@ fn preflight(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
     {
         let remaining = maverick_client::h2_transport::staged_certificate_lifetime(&tls.cert_path,instant)
             .map_err(|_|anyhow!("check certificate dates. A certificate is expired, not yet valid or unreadable at the checked instant"))?;
+        println!(
+            "Earliest expiry in the offered chain: {} whole days and {} hours remaining.",
+            remaining / 86400,
+            remaining % 86400 / 3600
+        );
         if remaining <= 30 * 86400 {
             println!(
-                "Warning: an offered certificate expires within 30 days ({} whole days remaining).",
-                remaining / 86400
+                "Warning: an offered certificate expires within 30 days. Prepare its renewal."
             );
-        } else {
-            println!("All offered certificate dates valid for more than 30 days.");
         }
     }
     #[cfg(not(feature = "browser-tls"))]
@@ -157,18 +163,29 @@ fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
     let mut active = 0;
     let mut future = 0;
     let mut expired = 0;
-    let mut next = 0;
+    let mut scheduled = 0;
+    let mut due = 0;
     for user in server.users.iter().filter(|user| user.enabled) {
         enabled += 1;
         if let Some(rotation) = &user.rotation {
-            next += usize::from(rotation.next.is_some());
+            if let Some(next) = &rotation.next {
+                if crate::parse_rotation_timestamp(&next.not_before)?.unix_timestamp()
+                    <= at.unix_timestamp()
+                {
+                    due += 1;
+                } else {
+                    scheduled += 1;
+                }
+            }
             for previous in &rotation.previous {
                 if users
                     .lookup_secret(&previous.id, at.unix_timestamp())
                     .is_some()
                 {
                     active += 1;
-                } else if crate::parse_rotation_timestamp(&previous.not_before)? > at {
+                } else if crate::parse_rotation_timestamp(&previous.not_before)?.unix_timestamp()
+                    > at.unix_timestamp()
+                {
                     future += 1;
                 } else {
                     expired += 1;
@@ -184,7 +201,13 @@ fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
         "Enabled active users: {enabled}. Disabled: {}.",
         server.users.len() - enabled
     );
-    println!("Previous credentials of enabled users: accepted={active} future={future} expired={expired}. Staged next (not accepted): {next}.");
+    println!("Previous credentials of enabled users: accepted={active} future={future} expired={expired}.");
+    println!(
+        "Staged next credentials: scheduled={scheduled} due={due}. Neither state grants access."
+    );
+    if active + future + expired > 0 {
+        println!("Previous keys apply to new logins from the start second up to the exclusive end. Close existing sessions separately.");
+    }
     if expired > 0 {
         println!("Review expired entries and keep a protected recovery copy before retirement.");
     }
@@ -214,6 +237,18 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
     ] {
         material::certificates(path)
             .map_err(|_| anyhow!("check client CA file access and certificate-only contents"))?;
+    }
+    if let Some(next) = &client.auth.rotation.next {
+        let state = if !client.auth.rotation.auto_switch {
+            "automatic switch disabled"
+        } else if crate::parse_rotation_timestamp(&next.not_before)?.unix_timestamp()
+            > at.unix_timestamp()
+        {
+            "scheduled"
+        } else {
+            "selected for new logins"
+        };
+        println!("Client next credential: {state}.");
     }
     check_config::compare(client, server, Some(at), true)?;
     if client.advanced.auto_h3 && !server.advanced.dual_h2_h3 {
@@ -255,6 +290,9 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
         println!("Direct identity check uses the supplied CA or built-in WebPKI roots. Configured leaf pin: {}.",s.cert_pin.is_some());
         &direct
     };
+    if client.advanced.end_to_end.is_some() || s.cert_pin.is_some() {
+        println!("A different leaf requires reissuing this pin even if the certificate name stays the same. Verify the replacement independently.");
+    }
     maverick_client::h2_transport::check_staged_origin_chain(identity, chain, Some(unix(at)?))?;
     println!("Staged certificate chain and name accepted at the checked instant. Runtime trust sources can differ.");
     Ok(())

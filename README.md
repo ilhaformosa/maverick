@@ -22,7 +22,7 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 
 [Maverick 1.10.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.10.0) is Stable and Latest.
 See the [changes](docs/releases/v1.10.0.md), [download manifest](docs/releases/v1.10.0.manifest),
-[installation guide](docs/STABLE_START_HERE.txt) and [acceptance record](docs/ACCEPTANCE_1_10.md).
+[installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt) and [acceptance record](docs/ACCEPTANCE_1_10.md).
 Check `./maverick version` before following any instructions.
 
 For 1.9.0 use the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.9.0.txt)

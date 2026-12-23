@@ -3,7 +3,7 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.10.0.
+interoperability on real networks remains unverified for 1.11.0.
 
 ## Use the Rust SDK
 
@@ -16,7 +16,7 @@ before accepting real access material.
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.10.0.
+The following is the supported Rust source surface for 1.11.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
@@ -103,10 +103,10 @@ anyhow = "1"
 ```
 
 Alternatively, pin the Git dependency to the tag for your package. For a
-1.10.0 stable binary, use this dependency.
+1.11.0 stable binary, use this dependency.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.10.0", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.11.0", features = ["experimental-h3"] }
 ```
 
 The CLI's Apple
@@ -144,8 +144,8 @@ also tests cancellation, closure, typed failures, TCP half-close and
 the negotiated UDP payload boundary. Native package jobs repeat the
 cases against the previous trusted server.
 
-For a clean source check, the 1.10.0 runner also accepts
-`./scripts/test-sdk-consumer.sh --snapshot v1.10.0`. Supply a reviewed
+Snapshot mode was introduced in 1.10.0. For the current release, run
+`./scripts/test-sdk-consumer.sh --snapshot v1.11.0`. Supply a reviewed
 local tag or full commit. The script exports that tree, moves the consumer
 outside it and changes only the path to the SDK. Cargo checks the separate
 application workspace, direct dependencies and original lock. The current
@@ -162,9 +162,9 @@ invoking checkout supplies its application manifest, independent lock
 and SDK. A verified `MAVERICK_BASELINE_CLI` repeats each case with the
 previous server. Neither source check proves binary compatibility.
 
-Use `ClientConfig::from_yaml_private` in 1.10.0
-when a UI needs fixed failure classes. Keep the existing
-`client_config_from_yaml` result private if you need parser detail.
+Use `ClientConfig::from_yaml_private` when a UI needs fixed failure
+classes. If you need parser detail, keep the `client_config_from_yaml`
+result private.
 A profile rejected by an older or smaller build may still be valid for
 the build that produced it. Review the [credential storage contract](../CONFIG.md#stored-client-profile-json)
 before updating a stored profile.
@@ -202,8 +202,9 @@ Deselecting, archiving, removing local material and revoking server
 access have four different effects. Do not reactivate a revoked key.
 
 The [failure and recovery test](../crates/maverick-sdk/tests/profile_update.rs)
-uses a memory store. The Mac application keeps its existing owner-only
-files. Stable native credential access across upgrades remains unverified.
+uses a memory store. The [local Mac app](../apps/macos/README.md#private-files-and-diagnostics)
+keeps reviewed credentials in memory for **Use Once**. Explicitly saved
+profiles use owner-only plaintext files. Keychain storage is disabled.
 Keep host errors and recovery lists private.
 
 ### Rust source compatibility with the 1.3.0 CLI
@@ -391,6 +392,12 @@ Local capacity denials and cancelled futures are outside the completed
 remote open counts. The low-level configuration debug helper describes
 preference only.
 
+In 1.11.0, `activity.udp_first_delivery` records the first successful local
+socket send per SOCKS5 UDP association. The most recent `udp_first_reply`
+can come from a different association. An SDK-only session receives the
+target payload directly and leaves the SOCKS delivery field unset.
+A local send cannot establish whether an app read the reply.
+
 Use `OpenFailure::classify(&error)` to classify an open failure without
 parsing or sharing error strings. The enum is non-exhaustive.
 
@@ -422,12 +429,6 @@ count, including on cancellation. UDP records admission, failed opens
 and a first reply per session, including empty replies. A reply can be
 from a different flow than the latest open. SDK packets never advance
 the SOCKS-specific counters.
-
-The current source can also report the first successful local UDP send per
-association through the optional activity field `udp_first_delivery`.
-This differs from `udp_first_reply`, which records target responses.
-An SDK-only session has no local SOCKS send and leaves delivery unset.
-A local write cannot prove that the receiving application read the data.
 
 Both the connector and the listener now include H3 packet observations.
 `h3_finished_traffic` indicates that a finished driver has contributed

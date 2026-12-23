@@ -1,8 +1,9 @@
 # Prepare a server and hand off access
 
-The 1.10.0 CLI supports preparation, checks and scheduled rotation.
-The additional status details and [replacement without overlap](#5-replace-exposed-access)
-require a build that lists `--no-overlap` under `rotate-credential --help`.
+Use 1.11.0 for credential windows, certificate lifetime and
+[replacement without overlap](#5-replace-exposed-access). Preparation,
+preflight and routine rotation are also available in 1.10.0.
+For emergency replacement, check for `--no-overlap` under `rotate-credential --help`.
 For older tools see the [manual workflow](DEPLOYMENT.md#prepare-private-configuration).
 Work in a private directory as the future service account. Keep the
 working server, matching client, TLS identity and public roots together

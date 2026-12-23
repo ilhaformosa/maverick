@@ -83,7 +83,8 @@ The server can see destinations and plaintext. Use HTTPS.
 | Local limit reached | Close unused sessions before retrying. |
 | Accepted with no newer reply | Verify the result in the app. UDP silence has several possible causes. |
 | Some requests failed | Look at the last failure category in Activity. One destination can fail while others still work. |
-| No recent events | No new matching event for 90 seconds. A long transfer can continue after its first response. |
+| No recent events | No recent TCP event or active relay. Check Activity before restarting. |
+| Replies sent locally this run | The UDP count covers the whole run. An increase means the local socket accepted more replies. Confirm them in your app. |
 | Status unavailable | Refresh (Command-R). A stalled or lost core closes the client. Check the profile before restarting. |
 
 Activity separates the latest status read, first reply and failure.

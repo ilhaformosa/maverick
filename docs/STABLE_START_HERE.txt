@@ -1,6 +1,7 @@
-Maverick 1.10.0
+Maverick 1.11.0
 
-This stable release supports Apple Silicon macOS and Linux x86_64.
+This Stable release provides the command-line program (CLI) for Apple
+Silicon macOS and Linux x86_64. The archives contain no desktop app.
 Maverick remains experimental. Qualification used local loopback. Real
 networks and separate devices were unavailable. Keep your existing program
 and private files. There is no production-readiness or anonymity guarantee.
@@ -9,10 +10,10 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.10.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.11.0 Git tag from a trusted checkout.
 Checksums detect changes. Use the trusted checkout and matching manifest
 for download verification. For optional GitHub release verification,
-see docs/DEPLOYMENT.md. The Mac menu app has a separate local build.
+see docs/DEPLOYMENT.md.
 
 Open a terminal in the extracted maverick-pilot folder and run the block.
 
@@ -32,7 +33,16 @@ login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
 The local DNS relay runs on H2. No system network setting changes.
 The check cannot tell you whether an external server will accept requests.
 
-Already have a private client file from a trusted operator? Skip to step 4.
+Maverick Menu 1.2.0 is a separate local Mac build. If you have that app,
+choose "Import Profile" and review the server and trust settings with your
+operator. Choose "Use Once", then "Start Once". The app keeps the checked
+credentials in memory for that session and leaves your originals untouched.
+Saving a profile with "Save on This Mac" creates an owner-only file with
+plaintext credentials. Open "Use in an App" for the local address. The
+optional 45-second check observes activity without sending traffic.
+Confirm the reply in your app. See apps/macos/README.md in the source.
+
+Using the CLI with a private file from a trusted operator? Skip to step 4.
 For a portable link or QR with a separate credential, see docs/CLIENT_SETUP.md
 in the trusted source. Keep any public CA files with the profile.
 
@@ -43,6 +53,9 @@ the matching tag. Use prepare-pair for a pinned direct pair, server-check
 for offline preflight and rotate-credential --prepare for a planned update.
 Keep the original pair private for recovery. Deliver only the client folder
 through an authenticated private channel. The server key stays at the service.
+If a credential is exposed, stop affected services and close existing
+sessions. Preparing a replacement offline cannot revoke running access.
+Follow the emergency procedure in docs/OPERATOR.md before restarting.
 
 Use a new directory. The practice files contain a matching client and
 server credential. Never upload them, paste their contents into a bug
@@ -97,22 +110,30 @@ an intermediary or on a mode name.
 4. Observe an authorized connection
 
 Use only a verified, private configuration for a destination you control.
-The following example assumes that client.yaml already exists. Choose a
-fresh report filename for every run.
+Start in the directory that contains client.yaml and its public CA files.
+If the CLI is elsewhere, replace ./maverick with its absolute path.
+Choose a fresh report filename for every run.
 
 ./maverick doctor -c client.yaml &&
 ./maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
 
 Choose SOCKS5 in one app and enter the printed host and port. Ask that
 app to forward names through the proxy. Try a request and look for its
-reply. Stop the client with Control-C to write the report.
+reply. Restore the app's settings before stopping the proxy. Stop the
+client with Control-C to write the report.
 
 A listening socket, admission through the proxy and a reply from the
 target are separate events. The activity section orders observations per
 session. Check the local section for protocol mismatch, capacity and
-handshake failures before blaming the server. A past reply cannot confirm
-access after a later failure. Restoring the original app settings before
-stopping the proxy prevents failures from a stale local proxy address.
+handshake failures. A past reply cannot confirm access after a later
+failure.
+
+For SOCKS5 UDP, activity.udp_first_reply records a first reply from a
+target. The separate activity.udp_first_delivery records a first successful
+send to the local socket. These events can come from different associations.
+Compare udp.target_replies and udp.delivered_to_socket. Only the receiving
+app can confirm it read the reply.
+
 Compare h3_datagrams with the SOCKS UDP totals. On the client, check
 inbound_datagram_drops for undelivered replies. Check h3_pool for
 outer connections and reused streams. A dropped connection interrupts all
@@ -137,12 +158,15 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Save both 1.9.0 executables and their original private YAML before upgrading.
-Stop the processes before switching binaries. On macOS stage a fresh file
-and rename it into place. Restore both programs and their saved YAML together
-for rollback. Restart and check a fresh TCP response and UDP reply.
-Use the 1.9.0 guide with that CLI. The newer desktop app needs its own
-matching core. Restore the old app and its library backup together. Keep
-client files, public certificates and matching credentials together.
-Never restore a revoked or exposed credential.
+Before upgrading, save the 1.10.0 client and server executables, their
+original private YAML and the matching TLS materials. Stop both programs
+before switching binaries. On macOS stage a fresh file and rename it
+into place. Use the 1.10.0 guide with that CLI.
+
+Restore a matching set only if it is still authorized and valid. Never
+restore revoked or exposed access. After emergency replacement, keep the
+safe replacement files even if you return to an earlier executable.
+Recheck the pair before restart, then confirm a fresh TCP response and
+UDP reply. For the separate Mac app, restore the matching app and private
+library backup together only while their credentials remain authorized.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

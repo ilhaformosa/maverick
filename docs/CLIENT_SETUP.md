@@ -1,11 +1,15 @@
 # Use a client someone prepared for you
 
-Use these steps with the 1.10.0 CLI. For 1.9.0, use its
-[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.9.0.txt).
+Use these steps with the 1.11.0 CLI. For 1.10.0, use its
+[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt).
 Maverick is experimental.
 
-Have a local Mac app build? Use the [window and menu](../apps/macos/README.md#first-use)
-for practice, import, startup and recovery. Below are the terminal steps.
+Using the separate [Maverick Menu 1.2.0 local build](../apps/macos/README.md#first-use)?
+After reviewing the handoff, choose **Use Once** and **Start Once** to
+try it without saving a profile. Keep the original files. For repeat use,
+**Save on This Mac** and **Save Profile** create an owner-only copy with
+plaintext credentials. The app does not use Keychain. The remaining steps
+use the CLI.
 
 ## Try the program first
 
@@ -27,7 +31,8 @@ No real account is needed. A pass confirms local operation only.
 ## Choose one delivery method
 
 Keep the executable path in this terminal with `cli="$PWD/maverick"`.
-Work in a private directory containing only files from a trusted operator.
+Change to the private directory containing the handoff. The CLI resolves
+relative CA paths from the working directory for the commands below.
 Confirm the source and the expected server name independently before import.
 
 * **Private YAML.** Keep the original file, its matching public CA
@@ -116,8 +121,8 @@ Run `(cd next && "$cli" client -c client.yaml)` and verify a reply.
 If it fails, stop the replacement, return to the previous directory and
 start the old program with its matching client. The server must still
 accept the old credential and trust chain. Ask the operator about
-overlap before a planned rotation. Never restore a revoked credential
-or bypass a certificate warning.
+overlap before a planned rotation. Never restore a revoked or exposed
+credential or bypass a certificate warning.
 
 Operators can use [deployment and handoff](DEPLOYMENT.md).
 Applications embedding Rust can use the [SDK guide](INTEGRATION.md).

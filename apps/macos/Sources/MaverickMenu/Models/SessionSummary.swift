@@ -73,14 +73,18 @@ struct SessionSummary {
         return flow(
             requested: nil, opened: a.udpAdmitted, failed: a.udpFailed,
             reply: a.udpFirstDelivery, target: a.udpFirstReply, issue: report.udp.lastFailure,
-            received: report.udp.received > 0, empty: "No datagrams yet")
+            udpTotal: report.udp.deliveredToSocket, received: report.udp.received > 0, empty: "No datagrams yet")
     }
 
     private func flow(
         requested: Event?, opened: Event?, failed: Event?, reply: Event?,
-        target: Event? = nil, issue: OpenIssue?, active: UInt64 = 0, received: Bool, empty: String
+        target: Event? = nil, issue: OpenIssue?, active: UInt64 = 0,
+        udpTotal: UInt64? = nil, received: Bool, empty: String
     ) -> Flow {
         func plain(_ text: String) -> Flow { Flow(text: text, warning: false, detail: nil) }
+        func sends(_ total: UInt64) -> Flow {
+            plain("\(total) \(total == 1 ? "reply" : "replies") sent locally this run")
+        }
         guard !stale else { return plain("Status unavailable") }
         let ongoing = active == 1 ? "1 active connection" : "\(active) active connections"
         let events = [requested, opened, failed, reply, target].compactMap { $0 }
@@ -89,6 +93,8 @@ struct SessionSummary {
             return plain(received ? "Local contact only" : empty)
         }
         guard now.timeIntervalSince(last.date(at: sample)) < 90 else {
+            // A long-lived UDP association timestamps only its first local send.
+            if let udpTotal { return sends(udpTotal) }
             return plain(active > 0 ? ongoing : "No recent events")
         }
         if let target, target.sequence == last.sequence {
@@ -106,6 +112,7 @@ struct SessionSummary {
             return plain("Request received · \(age(requested))")
         }
         if let reply, reply.sequence == last.sequence {
+            if let udpTotal, udpTotal > 1 { return sends(udpTotal) }
             return Flow(
                 text: "Reply observed \(age(reply))", warning: false,
                 detail: active > 0 ? ongoing : nil)

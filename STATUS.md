@@ -31,7 +31,11 @@ matrix includes 1.10.0 as the 22nd release, with 660 cases per platform.
 Keep the 1.9.0 executables, original configuration and matching trust
 materials for recovery. Keep the Mac app and its private library together.
 
-## In development
+## Qualifying 1.11.0
+
+The [candidate notes](docs/releases/v1.11.0.md) describe the intended
+packages. Check [GitHub Releases](https://github.com/ilhaformosa/maverick/releases)
+for the published channel and files.
 
 The current source records UDP target replies and first successful local
 sends independently. [Menu 1.2.0 development builds](apps/macos/README.md#first-use)

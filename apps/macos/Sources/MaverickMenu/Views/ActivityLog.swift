@@ -34,7 +34,7 @@ struct HistoryItem: Identifiable {
             a.udpFailed, "UDP open failed", report.udp.lastFailure?.help ?? "No additional detail.",
             warning: true)
         add(a.udpFirstReply, "UDP target replied", "A response reached the proxy.")
-        add(a.udpFirstDelivery, "UDP sent locally", "The local socket accepted a session’s first reply.")
+        add(a.udpFirstDelivery, "UDP sent locally", "First successful local send for a session. An earlier reply may have stopped at the proxy.")
         add(a.h3Unavailable, "H3 unavailable", "No initial response. An eligible request can try H2.")
         add(a.h3CooldownSkip, "H3 cooldown", "A new request skipped H3 during the cooldown.")
         add(
@@ -80,7 +80,7 @@ struct ActivityLog: View {
                         systemImage: "exclamationmark.triangle")
                 }
                 Text(
-                    "Latest event of each kind, newest first. Times mark first replies per flow. The app may not have read them. Replies and failures can belong to different requests."
+                    "Latest event of each kind, newest first. Reply times mark the first success at each step of a flow. The app may not have read them. Replies and failures can belong to different requests."
                 )
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

@@ -1,6 +1,6 @@
 # Server deployment preparation
 
-This runbook covers the Maverick 1.10.0 Linux server. Linux builds and
+This runbook covers the Maverick 1.11.0 Linux server. Linux builds and
 qualification use the latest Ubuntu LTS (currently 26.04) on x86_64.
 Release checks are local to each platform. Separate devices and real
 networks remain unverified. Deployment requires an independently authorized
@@ -9,7 +9,7 @@ environment.
 ## Select and verify the build
 
 Download the archive, checksum and matching `.cdx.json` software bill of
-materials from the entry tagged `v1.10.0` on [GitHub Releases](https://github.com/ilhaformosa/maverick/releases).
+materials from [the 1.11.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0).
 Select `aarch64-apple-darwin` for Apple Silicon macOS or
 `x86_64-unknown-linux-gnu` for Linux x86_64. The `pilot` segment in the
 filename is retained for compatibility.
@@ -20,15 +20,17 @@ Use a development checkout you obtained and verified separately. It needs
 the corresponding local Git tag, the versioned manifest in `docs/releases/`
 and the tagged commit. Place the three unmodified downloads for one platform
 in a separate directory. From the checkout, pass the archive path to the
-offline verifier. This example uses a sibling downloads directory.
+offline verifier. These examples use a sibling `downloads` directory and
+the Apple Silicon archive. On Linux x86_64 use
+`maverick-1.11.0-pilot-x86_64-unknown-linux-gnu.tar.gz`.
 
 ```sh
-./scripts/verify-download.sh ../downloads/maverick-1.10.0-pilot-aarch64-apple-darwin.tar.gz
+./scripts/verify-download.sh ../downloads/maverick-1.11.0-pilot-aarch64-apple-darwin.tar.gz
 ```
 
-Use a trusted checkout containing the manifest for the exact version,
-such as the [1.10.0 manifest](releases/v1.10.0.manifest). These files
-are added after publication and are absent at the release tag itself.
+Use a trusted checkout containing the manifest for the exact version.
+Look for `docs/releases/v1.11.0.manifest` in a checkout updated after
+publication. The manifest is absent at the release tag itself.
 The verifier supports Apple Silicon macOS and Linux x86_64. It requires Bash, Git, jq, tar, gzip, file, strings and a SHA-256
 tool. Linux packages also require GNU `readelf` or `greadelf`. The command
 compares the archive, checksum file and SBOM against the checkout, checks
@@ -45,13 +47,13 @@ tagged commit and all six manifest digests. It still checks all three local
 files for the selected platform. Repeat for the second platform if needed.
 
 ```sh
-./scripts/verify-download.sh --github ../downloads/maverick-1.10.0-pilot-aarch64-apple-darwin.tar.gz
+./scripts/verify-download.sh --github ../downloads/maverick-1.11.0-pilot-aarch64-apple-darwin.tar.gz
 ```
 
-Without a source checkout, use `gh release verify v1.10.0 --repo ilhaformosa/maverick`
+Without a source checkout, use `gh release verify v1.11.0 --repo ilhaformosa/maverick`
 and run [verify-asset](https://cli.github.com/manual/gh_release_verify-asset)
 for each downloaded file, for example
-`gh release verify-asset v1.10.0 ARCHIVE.tar.gz --repo ilhaformosa/maverick`.
+`gh release verify-asset v1.11.0 ARCHIVE.tar.gz --repo ilhaformosa/maverick`.
 Use the actual filename. This checks release membership only. Keep local
 package and inventory checks as a separate step. A missing or failed proof
 is inconclusive. Stop and investigate rather than assuming a match.
@@ -92,7 +94,7 @@ Stop on any error. For the dependency graph check, use `full` in place of
 `structural` with a local Cargo cache. Extract a checked archive into an
 empty directory. Follow its [START_HERE.txt](releases/v1.4.0-beta.1-START_HERE.txt)
 for the two local smoke tests, configuration exercise and rollback.
-The remaining deployment examples use 1.10.0.
+The remaining deployment examples use 1.11.0.
 
 ### Extract the checked archive
 
@@ -100,16 +102,16 @@ For example, on Linux run the following in the download directory. Extract
 into an empty directory after the first check succeeds.
 
 ```sh
-sha256sum -c maverick-1.10.0-pilot-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
-mkdir maverick-1.10.0 &&
-tar -xzf maverick-1.10.0-pilot-x86_64-unknown-linux-gnu.tar.gz -C maverick-1.10.0 &&
-cd maverick-1.10.0/maverick-pilot &&
+sha256sum -c maverick-1.11.0-pilot-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
+mkdir maverick-1.11.0 &&
+tar -xzf maverick-1.11.0-pilot-x86_64-unknown-linux-gnu.tar.gz -C maverick-1.11.0 &&
+cd maverick-1.11.0/maverick-pilot &&
 sha256sum -c SHA256SUMS
 ```
 
 On macOS use the Apple Silicon filename and `shasum -a 256 -c` for both checks.
-In `SOURCE.txt`, check the target and version (`1.10.0`). Compare the full
-`git_revision` to the output of `git rev-parse 'v1.10.0^{commit}'` in a source
+In `SOURCE.txt`, check the target and version (`1.11.0`). Compare the full
+`git_revision` to the output of `git rev-parse 'v1.11.0^{commit}'` in a source
 checkout containing the release tag. Use that commit for SDK clients.
 
 For a local source-build check on Linux x86_64, run:
@@ -130,7 +132,9 @@ keep their older H2-only verification profile. Do not overwrite those releases.
 
 ## Prepare private configuration
 
-The 1.10.0 CLI adds [offline pair preparation, preflight and private handoff](OPERATOR.md).
+The 1.10.0 CLI introduced [offline pair preparation, preflight and private handoff](OPERATOR.md).
+Run `server-check` from the service working directory. With `--client`,
+the check resolves client CA files relative to the handoff itself.
 The service template runs the existing permission, overlap and TLS material
 checks in the service working directory. Retain the matching unit for
 any rollback to binaries that predate these options.
@@ -231,7 +235,9 @@ There is no live configuration/certificate reload. For an upgrade, first
 validate the new binary/config and preserve the previous binary and private
 configuration as a matched pair. Stop the service, point the root-owned
 `current` link at the reviewed new build, then start and verify it. Roll back
-the matched binary/config pair if startup or later authorized use fails.
+the matching pair only while the original credentials and trust remain
+valid. After emergency replacement, keep the safe configuration even if
+you return to an older executable.
 For a manual CLI upgrade or rollback on macOS, stop the process and copy the
 verified executable to a fresh file in the installation directory. Then
 rename it over the live path (for example, `mv -f maverick.incoming maverick`).
@@ -243,8 +249,15 @@ the configuration to make an old binary appear compatible.
 
 ### Rotate and restore a user credential
 
-For 1.10.0, start with [offline rotation preparation](OPERATOR.md#3-prepare-a-routine-credential-rotation).
-The manual steps below also work with earlier releases.
+For routine changes, start with [offline rotation preparation](OPERATOR.md#3-prepare-a-routine-credential-rotation),
+available since 1.10.0. For a simultaneous certificate change, follow
+the [joint renewal steps](OPERATOR.md#4-renew-a-certificate-during-a-credential-change).
+
+**If a credential was exposed**, stop affected services and close existing
+sessions. Follow the [emergency replacement steps](OPERATOR.md#5-replace-exposed-access).
+In 1.11.0, `rotate-credential --prepare` accepts `--no-overlap` for a
+replacement without a grace period. Preparing the files cannot revoke live
+access. The manual steps below apply only to routine changes.
 
 For a routine rotation, save the working private client and server YAML before
 editing either file. Generate a fresh secret and assign a distinct new

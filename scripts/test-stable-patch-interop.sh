@@ -27,17 +27,22 @@ baselines=(
   "1.3.1 72caf06e70b64067d711a393892d5822c31bf3f4 886f5429c87f9f2a79b516a0c5a4e413b6e879bc590e0b042266f547fd832783 db23543dddad9117d51eb7e5d815becbf3b1c3db4f54ece5ef6a18c87535f609"
 )
 # Use the same pins as the offline download check for recent releases.
-for release in 1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0; do
+manifest_versions="$("$script_dir/release-channel.sh" --list manifests)"
+while IFS= read -r release; do
   manifest="$script_dir/../docs/releases/v$release.manifest"
-  revision="$(awk '$1 == "commit" {print $2}' "$manifest")"
-  mac_sha="$(awk -v version="$release" '$2 == "maverick-" version "-pilot-aarch64-apple-darwin.tar.gz" {print $1}' "$manifest")"
-  linux_sha="$(awk -v version="$release" '$2 == "maverick-" version "-pilot-x86_64-unknown-linux-gnu.tar.gz" {print $1}' "$manifest")"
+  pins="$(awk -v prefix="maverick-$release-pilot-" '
+    $1 == "commit" { commit=$2; commit_count++ }
+    $2 == (prefix "aarch64-apple-darwin.tar.gz") { mac=$1; mac_count++ }
+    $2 == (prefix "x86_64-unknown-linux-gnu.tar.gz") { linux_sha=$1; linux_count++ }
+    END { if (commit_count == 1 && mac_count == 1 && linux_count == 1) print commit, mac, linux_sha }
+  ' "$manifest")"
+  read -r revision mac_sha linux_sha <<<"$pins"
   [[ "$revision" =~ ^[0-9a-f]{40}$ && "$mac_sha" =~ ^[0-9a-f]{64}$ && "$linux_sha" =~ ^[0-9a-f]{64}$ ]] || {
     echo "Invalid published identity for $release" >&2
     exit 1
   }
   baselines+=("$release $revision $mac_sha $linux_sha")
-done
+done <<<"$manifest_versions"
 latest="${baselines[${#baselines[@]}-1]%% *}"
 selection="$1"
 if [[ "$selection" != --all-published ]]; then
@@ -49,6 +54,14 @@ hash_file() {
 }
 revision="$(git rev-parse HEAD)"
 version="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
+# All Stable versions must have a pinned baseline in the declared order.
+# The only possible exception is the workspace candidate at the very end.
+accepted="$("$script_dir/release-channel.sh" --list stable)"
+published="$(printf '%s\n' "${baselines[@]%% *}")"
+if [[ "$accepted" != "$published" && "$accepted" != "$published"$'\n'"$version" ]]; then
+  echo "Stable versions and published package identities disagree" >&2
+  exit 1
+fi
 scratch="$(mktemp -d)"
 # Never include command lines, file paths, YAML or process output in these markers.
 phase=initialization
@@ -128,12 +141,10 @@ test_baseline() {
       --test config_handoff "$migration" -- --exact --ignored | tee "$scratch/migration"
     grep -Fxq "test $migration ... ok" "$scratch/migration"
   fi
-  # Reuse the last single-stream peer and earlier multiplexed releases
-  # for bidirectional H3. The latest peer also runs the native profiles.
-  if [[ "$baseline_version" == 1.3.3 || "$baseline_version" == 1.4.0 ||
-        "$baseline_version" == 1.5.0 || "$baseline_version" == 1.6.[012] ||
-        "$baseline_version" == 1.7.0 || "$baseline_version" == 1.8.0 ||
-        "$baseline_version" == 1.9.0 ]]; then
+  # From 1.3.3 onward, include both H3 directions. The latest peer
+  # already runs this test in the full installed group below.
+  if [[ "$baseline_version" != "$latest" && "$baseline_version" != 1.2.* &&
+        "$baseline_version" != 1.3.[012] ]]; then
     stage h3-bidirectional "$baseline_version"
     local legacy=bulk::installed::h3_in_both_directions
     "$h3_driver" "$legacy" --exact --ignored | tee "$scratch/legacy"

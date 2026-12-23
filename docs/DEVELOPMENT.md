@@ -5,6 +5,23 @@ before choosing a check. Use the [Mac guide](../apps/macos/README.md) for
 the native application. Use the [operator guide](OPERATOR.md) for a
 prepared handoff with supplied TLS files.
 
+## Where to record a change
+
+| If you change | Update |
+|---|---|
+| The published version or first steps | [README](../README.md) and the relevant setup guide |
+| Current capabilities, authorization or limits | [Status](../STATUS.md) |
+| Outstanding work or execution order | [Roadmap](../ROADMAP.md) |
+| Configuration, server operation or the public API | [Configuration](../CONFIG.md), [operator guide](OPERATOR.md) or [SDK guide](INTEGRATION.md) |
+| Development checks or publication steps | This guide or [Stable tooling](STABLE_RELEASE_TOOLING.md#versions-and-guides) |
+| A release | Its [release notes and manifest](releases/), plus a version-specific [acceptance record](ACCEPTANCE_1_10.md) |
+| A measurement or experiment | The relevant study, with the tested revision, workload, controls and limitations |
+
+Link to the primary record from other guides. Keep release evidence tied
+to its original revision. The [supported surface](../STATUS.md#supported-surface)
+describes product behavior. Default-off experiments and [historical
+research](archive/README.md) have their own verification scope.
+
 ## Build and Configure
 
 Source builds and ordinary CI use Rust stable 1.100.0, pinned in
@@ -135,6 +152,13 @@ Use the complete entry for changes spanning those paths. The product
 group already runs `./scripts/local-harness.sh` and the local smoke test.
 These scripts require existing Rust, C/C++ build and shell tools,
 including `jq`, `rg` and `shellcheck`. They do not install tools.
+
+The historical QUIC check compares the revision, Git status and main
+build directory before and after its isolated run. Finish any staging
+first. Wait for this group to exit before switching branches, staging
+more files or building in the same target directory. Use the build tree
+for disposable source copies. A full copy in a results folder can bring
+archived tools into the active source check.
 
 The ordinary local command runs the whole harness. In CI the Linux native
 job runs the product portion (`--ci-product`) and the separate Linux

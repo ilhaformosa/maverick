@@ -61,8 +61,8 @@ fi
   echo "The core version does not match the checkout" >&2
   exit 1
 }
-"$core" doctor --help | grep -F -- '--show-certificate-pins' >/dev/null || {
-  echo "The archive lacks private certificate pin review. Build from this checkout instead." >&2
+"$core" doctor --help | grep -F -- '--session-preview' >/dev/null || {
+  echo "The archive lacks private session review. Build from this checkout instead." >&2
   exit 1
 }
 "$core" config-uri import --help | grep -F -- '--json' >/dev/null || {

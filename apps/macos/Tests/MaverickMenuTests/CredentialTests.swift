@@ -4,61 +4,85 @@ import XCTest
 
 @testable import MaverickMenu
 
-/// A test-only stand-in for a credential service. No Keychain calls,
-/// signing identity or user profiles participate.
-private struct MemoryVault {
-    enum Failure: Error { case denied, missing, save }
-    struct Reference: Codable {
-        let revision: UUID
+private final class MemoryVault: RevisionStore {
+    enum Failure: Error { case denied, locked, missing, duplicate }
+    var failRead: Failure?
+    var denyNextWrite = false
+    var entries: [RevisionVault.Key: Data] = [:]
+
+    func insert(_ value: Data, at key: RevisionVault.Key) throws {
+        if key.slot == .next && denyNextWrite { throw Failure.denied }
+        guard entries[key] == nil else { throw Failure.duplicate }
+        entries[key] = value
     }
 
-    var denyRead = false
-    var denyWrite = false
-    private(set) var entries: [UUID: Data] = [:]
-
-    mutating func stage(_ bytes: Data) throws -> Reference {
-        if denyWrite { throw Failure.denied }
-        let reference = Reference(revision: UUID())
-        entries[reference.revision] = bytes
-        guard try read(reference) == bytes else { throw Failure.save }
-        return reference
+    func read(_ key: RevisionVault.Key) throws -> Data {
+        if let failRead { throw failRead }
+        guard let data = entries[key] else { throw Failure.missing }
+        return data
     }
 
-    func read(_ reference: Reference) throws -> Data {
-        if denyRead { throw Failure.denied }
-        guard let bytes = entries[reference.revision] else { throw Failure.missing }
-        return bytes
-    }
-
-    mutating func remove(_ reference: Reference) { entries[reference.revision] = nil }
+    func remove(_ key: RevisionVault.Key) { entries[key] = nil }
 }
 
 final class CredentialTests: XCTestCase {
     func testIsolatedRevisionLifecycle() throws {
-        var vault = MemoryVault()
-        let first = Data(UUID().uuidString.utf8)
-        let second = Data(UUID().uuidString.utf8)
-        let old = try vault.stage(first)
-        let index = try JSONEncoder().encode(old)
-        XCTAssertNil(index.range(of: first))
-        vault.denyWrite = true
-        XCTAssertThrowsError(try vault.stage(second))
-        vault.denyWrite = false
-        let candidate = try vault.stage(second)
-        // Simulate a failed metadata update and a fresh installation
-        // reading the last committed reference.
-        let reopened = try JSONDecoder().decode(MemoryVault.Reference.self, from: index)
-        XCTAssertTrue(try vault.read(reopened) == first)
-        XCTAssertNotEqual(reopened.revision, candidate.revision)
-        vault.denyRead = true
-        XCTAssertThrowsError(try vault.read(candidate))
-        XCTAssertThrowsError(try vault.read(reopened))
-        vault.denyRead = false
-        XCTAssertTrue(try vault.read(candidate) == second)
-        vault.remove(candidate)
-        XCTAssertThrowsError(try vault.read(candidate))
-        XCTAssertTrue(try vault.read(old) == first)
-        XCTAssertEqual(vault.entries.count, 1)
+        let store = MemoryVault()
+        let vault = RevisionVault(store: store)
+        let first = UUID()
+        let second = UUID()
+        let old = RevisionVault.Pair(active: Data(UUID().uuidString.utf8), next: nil)
+        let replacement = RevisionVault.Pair(
+            active: Data(UUID().uuidString.utf8), next: Data(UUID().uuidString.utf8))
+        let oldIndex = try vault.stage(old, for: first)
+        let committed = try JSONEncoder().encode(oldIndex)
+        XCTAssertNil(committed.range(of: old.active))
+        XCTAssertNil(committed.range(of: old.active.base64EncodedData()))
+        XCTAssertThrowsError(try vault.stage(replacement, for: first))
+        store.denyNextWrite = true
+        XCTAssertThrowsError(try vault.stage(replacement, for: second))
+        XCTAssertEqual(store.entries.count, 1)
+        store.denyNextWrite = false
+        store.failRead = .locked
+        XCTAssertThrowsError(try vault.stage(replacement, for: second))
+        XCTAssertEqual(store.entries.count, 1)
+        store.failRead = nil
+        let candidate = try vault.stage(replacement, for: second)
+        let next = try XCTUnwrap(candidate.next)
+        let references = try JSONEncoder().encode(candidate)
+        for value in [replacement.active, try XCTUnwrap(replacement.next)] {
+            XCTAssertNil(references.range(of: value))
+            XCTAssertNil(references.range(of: value.base64EncodedData()))
+        }
+        // Simulate an interrupted index update and an older build reopening
+        // the last committed revision. A staged update cannot replace it.
+        let prior = try JSONDecoder().decode(RevisionVault.Index.self, from: committed)
+        let reopened = RevisionVault(store: store)
+        XCTAssertTrue(try reopened.resolve(prior, for: first, scheduled: false) == old)
+        for failure in [MemoryVault.Failure.locked, .denied] {
+            store.failRead = failure
+            XCTAssertThrowsError(try reopened.resolve(candidate, for: second, scheduled: true))
+            XCTAssertThrowsError(try reopened.resolve(prior, for: first, scheduled: false))
+        }
+        store.failRead = nil
+        XCTAssertThrowsError(try reopened.resolve(candidate, for: first, scheduled: true))
+        XCTAssertThrowsError(try reopened.resolve(candidate, for: second, scheduled: false))
+        XCTAssertThrowsError(try reopened.resolve(prior, for: first, scheduled: true))
+        let mixed = RevisionVault.Index(active: prior.active, next: next)
+        XCTAssertThrowsError(try reopened.resolve(mixed, for: second, scheduled: true))
+        let intact = store.entries[next]
+        let badValues: [Data?] = [store.entries[candidate.active], store.entries[prior.active], Data(), nil]
+        for invalid in badValues {
+            store.entries[next] = invalid
+            XCTAssertThrowsError(try reopened.resolve(candidate, for: second, scheduled: true))
+        }
+        store.entries[next] = intact
+        XCTAssertTrue(try reopened.resolve(candidate, for: second, scheduled: true) == replacement)
+        store.remove(candidate.active)
+        XCTAssertThrowsError(try reopened.resolve(candidate, for: second, scheduled: true))
+        store.remove(next)
+        XCTAssertTrue(try reopened.resolve(prior, for: first, scheduled: false) == old)
+        XCTAssertEqual(store.entries.count, 1)
     }
 
     // Demonstrate a one-shot transfer to the existing CLI without putting
@@ -66,9 +90,10 @@ final class CredentialTests: XCTestCase {
     // The control lease remains a separate pipe. This is not the app's store.
     @MainActor func testOneShotProfilePipeKeepsTheControlLease() async throws {
         let fixture = try LocalFixture()
-        var vault = MemoryVault()
+        let vault = RevisionVault(store: MemoryVault())
         let input = try Data(contentsOf: fixture.yaml)
-        let ref = try vault.stage(input)
+        let revision = UUID()
+        let ref = try vault.stage(.init(active: input, next: nil), for: revision)
         let directory = fixture.folder.appending(path: "handoff")
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -102,7 +127,7 @@ final class CredentialTests: XCTestCase {
             }
             let writer = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try writer.prepareForChild()
-            try writer.write(contentsOf: vault.read(ref))
+            try writer.write(contentsOf: vault.resolve(ref, for: revision, scheduled: false).active)
             try writer.close()
             while !listening && !ended {
                 guard ContinuousClock.now < deadline else { throw LocalIssue.timeout }

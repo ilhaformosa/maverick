@@ -64,6 +64,7 @@ struct StatusMenu: View {
 
 extension ClientModel {
     var menuProfileName: String? {
+        if usingOnce { return "One-Time Session" }
         guard let name = catalog.selected?.name else { return nil }
         // Preserve revision suffixes when space in the menu is limited.
         return name.count > 30 ? String(name.prefix(20)) + "…" + name.suffix(9) : name

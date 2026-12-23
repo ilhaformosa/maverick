@@ -21,11 +21,13 @@ final class ClientSession {
     init(core: CoreProgram) { self.core = core }
 
     func start(
-        in directory: URL, ephemeralPorts: Bool = false, onStatus: @escaping @MainActor (ClientStatus) -> Void,
+        in directory: URL, ephemeralPorts: Bool = false, document: SessionDocument? = nil,
+        onStatus: @escaping @MainActor (ClientStatus) -> Void,
         onEnd: @escaping @MainActor (LocalIssue?) -> Void
     ) throws {
         guard process == nil, !stopping else { throw LocalIssue.manageWhileRunning }
-        var arguments = ["client", "-c", "client.yaml", "--control-stdio"]
+        var arguments = ["client", "--control-stdio"]
+        arguments += document == nil ? ["-c", "client.yaml"] : ["--session-config"]
         if ephemeralPorts { arguments.append("--ephemeral-ports") }
         let child = try core.process(arguments, directory: directory)
         let source = Pipe()
@@ -34,16 +36,27 @@ final class ClientSession {
         child.standardInput = source
         child.standardOutput = output
         try child.run()
-        input = source.fileHandleForWriting
+        let writer = source.fileHandleForWriting
+        if document == nil { input = writer }
         process = child
         waiting = 0
         let termination = Task.detached { () -> Bool in
             child.waitUntilExit()
             return child.terminationReason == .exit && child.terminationStatus == 0
         }
+        // The startup frame may exceed pipe capacity. Keep the main actor
+        // and the shutdown deadline responsive even if a child stops reading.
+        let startup = document.map { document in
+            Task.detached { try document.send(to: writer) }
+        }
         reader = Task { [self] in
             var cleanStop = false
             do {
+                if let startup {
+                    try await startup.value
+                    // Do not close the writer in the middle of a frame.
+                    if stopping { try writer.close() } else { input = writer }
+                }
                 for try await line in output.fileHandleForReading.bytes.lines {
                     guard !cleanStop else { throw LocalIssue.incompatible }
                     let event = try ClientStatus.read(Data(line.utf8), version: core.version)
@@ -58,6 +71,7 @@ final class ClientSession {
                 }
             } catch {
                 failure = error as? LocalIssue ?? .incompatible
+                try? writer.close()
                 requestStop()
             }
             if !cleanStop && !stopping { requestStop() }
@@ -107,7 +121,10 @@ final class ClientSession {
         input = nil
         grace = Task {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            if child.isRunning { child.terminate() }
+            guard child.isRunning else { return }
+            child.terminate()
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            child.stopUnresponsiveHelper()
         }
     }
 

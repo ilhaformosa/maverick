@@ -5,7 +5,11 @@ struct ProfileDetail: View {
     @State private var restoring: Profile?
 
     var body: some View {
-        if let item = client.catalog.selected {
+        if client.usingOnce {
+            Label("One-time session", systemImage: "clock")
+            Text("No profile or history will be saved. Review your original files again to keep a copy.")
+            if let preview = client.preview { ProfileSummary(preview: preview) }
+        } else if let item = client.catalog.selected {
             HStack {
                 Button("Import Update…") { client.beginImport(updating: item) }
                     .disabled(!client.canManage)
@@ -16,18 +20,8 @@ struct ProfileDetail: View {
             }
             if let preview = client.preview {
                 ProfileSummary(preview: preview)
-                let ports = Ports(preview.identity.listeners)
-                GroupBox {
-                    VStack(spacing: 8) {
-                        DetailRow("SOCKS5 port", value: port(ports.socks))
-                        if let http = ports.http { DetailRow("HTTP CONNECT port", value: port(http)) }
-                        if let dns = ports.dns { DetailRow("DNS port", value: port(dns)) }
-                        Text(
-                            "Saved settings. Updates create an independent private copy. Keep the old files until a new request succeeds."
-                        )
-                        .font(.callout).foregroundStyle(.secondary)
-                    }.padding(10)
-                }
+                Text("Saved with plaintext credentials. Use Once tries changes without saving another copy.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             Text("Revision history").font(.headline)
             let revisions = client.catalog.revisions(of: item)
@@ -77,7 +71,6 @@ struct ProfileDetail: View {
         Button("Manage Profiles…") { client.showLibrary = true }.disabled(!client.canManage)
     }
 
-    private func port(_ value: UInt16) -> String { value == 0 ? "Automatic" : String(value) }
 }
 
 struct PortFields: View {

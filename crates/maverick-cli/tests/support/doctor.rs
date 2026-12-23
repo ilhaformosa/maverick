@@ -189,6 +189,102 @@ async fn copy_preserves_rotation_keeps_trust_and_never_overwrites() -> Result<()
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn private_session_uses_only_the_inherited_channel() -> Result<()> {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    use tokio::io::AsyncReadExt;
+    let tmp = TempDir::new()?;
+    let dir = tmp.path();
+    let file = dir.join("test-client.yaml");
+    let input = client_yaml(&SecretString::generate());
+    private_file(&file, &input)?;
+    let args = [
+        "-c",
+        "test-client.yaml",
+        "--private-preview",
+        "--session-preview",
+        "--stage",
+        "unavailable",
+    ];
+    doctor(dir, &args, Some("session")).await?;
+    ensure!(!dir.join("unavailable/client.yaml").exists());
+
+    let (parent, child) = UnixStream::pair()?;
+    parent.set_nonblocking(true)?;
+    parent.shutdown(std::net::Shutdown::Write)?;
+    let mut socket = tokio::net::UnixStream::from_std(parent)?;
+    let mut frame = Vec::new();
+    let mut command = Command::new(
+        std::env::var_os("MAVERICK_CANDIDATE_CLI")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into()),
+    );
+    let pending = command
+        .current_dir(dir)
+        .kill_on_drop(true)
+        .args(["doctor", "--json"])
+        .args(&args[..5])
+        .arg("checked")
+        .stdin(Stdio::from(OwnedFd::from(child)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    drop(command);
+    let (result, _) = timeout(Duration::from_secs(10), async {
+        tokio::try_join!(pending.wait_with_output(), socket.read_to_end(&mut frame))
+    })
+    .await??;
+    ensure!(result.status.success() && result.stderr.is_empty());
+    ensure!(serde_json::from_slice::<Value>(&result.stdout)?["session_frame"] == 1);
+    ensure!(!String::from_utf8(result.stdout)?.contains(SecretString::PREFIX));
+    ensure!(fs::read_dir(dir.join("checked"))?.next().is_none());
+    ensure!(frame.len() == input.len() + 8 && frame[8..] == *input.as_bytes());
+
+    // There must be no fallback to a file when a parent's startup data
+    // is incomplete. Follow a complete document by a normal status request.
+    let start = ["client", "--control-stdio", "--session-config"];
+    let rejected = cli(dir, &start, Some(&frame[..frame.len() - 1])).await?;
+    ensure!(!rejected.status.success());
+    ensure!(serde_json::from_slice::<Value>(&rejected.stdout)?["state"] == "error");
+    frame.push(b'\n');
+    let out = cli(&dir.join("checked"), &start, Some(&frame)).await?;
+    ensure!(out.status.success() && out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout)?;
+    ensure!(!text.contains(SecretString::PREFIX) && !text.contains("private-test-user"));
+    let events = text
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(
+        events.len() == 3
+            && events[0]["state"] == "listening"
+            && events[1]["state"] == "listening"
+            && events[2]["state"] == "stopped"
+    );
+    for invalid in [
+        &["client", "--session-config"][..],
+        &[
+            "client",
+            "--session-config",
+            "--control-stdio",
+            "-c",
+            "test-client.yaml",
+        ],
+        &[
+            "doctor",
+            "-c",
+            "test-client.yaml",
+            "--stage",
+            "bad",
+            "--session-preview",
+        ],
+    ] {
+        ensure!(cli(dir, invalid, None).await?.status.code() == Some(2));
+    }
+    ensure!(fs::read_to_string(file)? == input);
+    Ok(())
+}
+
 #[tokio::test]
 async fn temporary_ports_apply_to_one_private_child_only() -> Result<()> {
     use std::net::{SocketAddr, TcpListener, UdpSocket};

@@ -7,6 +7,7 @@ mod doctor;
 mod gen_config;
 mod local;
 mod operator;
+mod private_session;
 mod profile;
 
 use profile::{run_config_uri_command, ConfigUriCommand};
@@ -51,8 +52,11 @@ enum Commands {
     Doctor(doctor::Options),
     /// Start the configured local proxy listeners. System routing and DNS stay unchanged.
     Client {
-        #[arg(short, long)]
-        config: PathBuf,
+        #[arg(short, long, required_unless_present = "session_config")]
+        config: Option<PathBuf>,
+        /// Read one framed private client from the parent before accepting control messages.
+        #[arg(long, requires = "control_stdio", conflicts_with = "config")]
+        session_config: bool,
         #[arg(long)]
         allow_loose_permissions: bool,
         /// Report allowed and admitted SOCKS UDP carriers and the first observed target reply.
@@ -277,10 +281,12 @@ fn main() -> Result<()> {
             report,
             control_stdio,
             ephemeral_ports,
+            session_config: _,
         } => {
             if control_stdio {
-                return client_stdio::run(&config, ephemeral_ports);
+                return client_stdio::run(config.as_deref(), ephemeral_ports);
             }
+            let config = config.context("client configuration required")?;
             let cfg = read_client_config_for_start(&config, allow_loose_permissions)?;
             check_config::require_cli_support(&cfg)?;
             init_tracing(&cfg.log.level, diagnose_udp, diagnose_tls, diagnose_tcp);

@@ -46,9 +46,9 @@ struct RevisionReview: View {
                 forGroup("Identity and access", [.address, .name, .origin, .tunnel, .credential])
                 forGroup("Connection and settings", [.transport, .settings])
                 if changes.contains(.listeners) {
-                    Text("Local ports").font(.headline)
-                    let old = Ports(previous.identity.listeners)
-                    let new = Ports(proposed.identity.listeners)
+                    Text("Local addresses").font(.headline)
+                    let old = previous.identity.listeners
+                    let new = proposed.identity.listeners
                     ForEach(new.changes(from: old), id: \.self) { change in
                         Text(change).monospacedDigit()
                     }

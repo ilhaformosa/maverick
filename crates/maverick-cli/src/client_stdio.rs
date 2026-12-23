@@ -17,7 +17,7 @@ fn send(record: Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(path: &Path, ephemeral_ports: bool) -> Result<()> {
+pub(super) fn run(path: Option<&Path>, ephemeral_ports: bool) -> Result<()> {
     // Ordinary configuration and tracing errors may include private paths.
     // Only the fixed label is suitable for this channel.
     if let Err(error) = start(path, ephemeral_ports) {
@@ -28,15 +28,20 @@ pub(super) fn run(path: &Path, ephemeral_ports: bool) -> Result<()> {
     Ok(())
 }
 
-fn start(path: &Path, ephemeral_ports: bool) -> Result<()> {
-    if super::config_permission_warning(path)?.is_some() {
-        return Err(StartFailure::Permission.into());
-    }
-    let mut config =
-        ClientConfig::from_yaml_private(&std::fs::read_to_string(path)?).map_err(|e| match e {
-            maverick_core::config::ClientConfigIssue::Unsupported => StartFailure::Unsupported,
-            _ => StartFailure::Config,
-        })?;
+fn start(path: Option<&Path>, ephemeral_ports: bool) -> Result<()> {
+    let yaml = if let Some(path) = path {
+        if super::config_permission_warning(path)?.is_some() {
+            return Err(StartFailure::Permission.into());
+        }
+        std::fs::read_to_string(path)?
+    } else {
+        super::private_session::read(io::stdin().lock()).map_err(|_| StartFailure::Config)?
+    };
+    let mut config = ClientConfig::from_yaml_private(&yaml).map_err(|e| match e {
+        maverick_core::config::ClientConfigIssue::Unsupported => StartFailure::Unsupported,
+        _ => StartFailure::Config,
+    })?;
+    drop(yaml);
     if config.advanced.allow_non_loopback_listeners || config.advanced.experimental_tun {
         return Err(StartFailure::Unsupported.into());
     }

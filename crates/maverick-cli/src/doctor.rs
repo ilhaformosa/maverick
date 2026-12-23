@@ -14,6 +14,7 @@ pub(super) mod material;
 mod review;
 
 #[derive(Debug, clap::Args)]
+#[command(group(clap::ArgGroup::new("review_source").args(["config", "credential_file"])))]
 pub(super) struct Options {
     /// Check this private client instead of running the local practice.
     #[arg(short, long)]
@@ -22,14 +23,20 @@ pub(super) struct Options {
     #[arg(long)]
     json: bool,
     /// Include private server names and address for local review only.
-    #[arg(long, requires_all = ["config", "json"])]
+    #[arg(long, requires_all = ["review_source", "json"])]
     private_preview: bool,
     /// Show configured public certificate pins in the private review only.
     #[arg(long, requires = "private_preview")]
     show_certificate_pins: bool,
     /// Save a checked, independent client and its public certificates in a new directory.
-    #[arg(long, requires = "config", value_name = "NEW_DIRECTORY")]
+    #[arg(long, requires = "review_source", value_name = "NEW_DIRECTORY")]
     stage: Option<PathBuf>,
+    /// Stage only public certificates. Return the checked client on a private Unix socket pair.
+    /// With --credential-file, read a portable v2 link on the same private channel.
+    #[arg(long, requires_all = ["private_preview", "stage"])]
+    session_preview: bool,
+    #[command(flatten)]
+    files: crate::profile::portable::Files,
     /// Check CA paths relative to the input file, as in the Mac importer.
     #[arg(long, requires = "config")]
     relative_to_config: bool,
@@ -44,14 +51,20 @@ type Check<T> = std::result::Result<T, &'static str>;
 
 pub(super) fn run(options: Options) -> Result<()> {
     let compiled_h3 = cfg!(feature = "experimental-h3");
-    let offline = options.config.is_some();
+    let offline = options.config.is_some() || options.files.credential_file.is_some();
     let mut out = json!({
         "interface":1, "version":env!("CARGO_PKG_VERSION"), "compiled_h3":compiled_h3,
         "check":if offline {"configuration"} else {"loopback"},
         "remote":"unverified", "system_routing_changed":false,
     });
-    let result = match &options.config {
-        Some(path) => inspect(path, &options, &mut out),
+    let result = match options.config.as_deref() {
+        Some(path) => read(path).and_then(|input| inspect(input, &options, &mut out)),
+        None if offline && options.session_preview => {
+            crate::profile::portable::for_review(&options.files)
+                .and_then(parse)
+                .and_then(|input| inspect(input, &options, &mut out))
+        }
+        None if offline => Err("session"),
         None => {
             let mut paths = Vec::new();
             let result = practice(&mut paths);
@@ -163,7 +176,10 @@ pub(super) fn read(path: &Path) -> Check<(String, ClientConfig)> {
     {
         return Err("permission");
     }
-    let yaml = std::fs::read_to_string(path).map_err(|_| "local_io")?;
+    parse(std::fs::read_to_string(path).map_err(|_| "local_io")?)
+}
+
+fn parse(yaml: String) -> Check<(String, ClientConfig)> {
     use maverick_core::config::ClientConfigIssue;
     let config = ClientConfig::from_yaml_private(&yaml).map_err(|e| match e {
         ClientConfigIssue::Credential => "credential",
@@ -174,8 +190,11 @@ pub(super) fn read(path: &Path) -> Check<(String, ClientConfig)> {
     Ok((yaml, config))
 }
 
-fn inspect(path: &Path, options: &Options, out: &mut Value) -> Check<()> {
-    let (yaml, mut config) = read(path)?;
+fn inspect(
+    (yaml, mut config): (String, ClientConfig),
+    options: &Options,
+    out: &mut Value,
+) -> Check<()> {
     let changed_ports = options.ports.apply(&mut config)?;
     if check_config::client_listener_conflict(&config) {
         return Err("listener_overlap");
@@ -193,7 +212,11 @@ fn inspect(path: &Path, options: &Options, out: &mut Value) -> Check<()> {
     }
     let settings = client_report::settings(&config).map_err(|_| "unsupported")?;
     let base = if options.relative_to_config {
-        path.parent().ok_or("local_io")?
+        options
+            .config
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or("local_io")?
     } else {
         Path::new("")
     };
@@ -210,8 +233,13 @@ fn inspect(path: &Path, options: &Options, out: &mut Value) -> Check<()> {
         })
         .transpose()?;
     if let Some(dir) = &options.stage {
+        let destination = if options.session_preview {
+            material::Stage::Session(dir)
+        } else {
+            material::Stage::File(dir)
+        };
         material::stage(
-            dir,
+            destination,
             &yaml,
             &config,
             outer.as_deref(),
@@ -220,6 +248,9 @@ fn inspect(path: &Path, options: &Options, out: &mut Value) -> Check<()> {
         )?;
     }
     out["staged"] = json!(options.stage.is_some());
+    if options.session_preview {
+        out["session_frame"] = json!(1);
+    }
     out["trust"] = json!({
         "roots":review::roots(&config),
         "outer_ca":outer.is_some(), "outer_pin":server.cert_pin.is_some(),
@@ -246,6 +277,7 @@ fn inspect(path: &Path, options: &Options, out: &mut Value) -> Check<()> {
 
 fn advice(reason: &str) -> &'static str {
     match reason {
+        "session" => "Use the matching app and its private review channel.",
         "local_io" => "Choose a readable private client file.",
         "permission" => "Use an owner-only client file (chmod 600 on Unix).",
         "credential" => "Ask the operator for a matching client credential.",

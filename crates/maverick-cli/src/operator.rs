@@ -321,7 +321,7 @@ fn handoff(output: &Path, yaml: &str, client: &ClientConfig) -> Result<()> {
     // Request a complete round trip even without a CA. The renderer
     // checks the active and scheduled secrets separately from settings.
     material::stage(
-        &output.join("client"),
+        material::Stage::File(&output.join("client")),
         yaml,
         client,
         ca.as_deref(),

@@ -30,6 +30,7 @@ struct CheckResult: Decodable, Sendable {
     let paths: [PathResult]?
     let configured: Policy?
     let staged: Bool?
+    let sessionFrame: Int?
     let `private`: Identity?
 
     func validate(_ version: String, kind: String) throws {
@@ -64,6 +65,20 @@ struct Listeners: Decodable, Sendable, Equatable {
     let socks: String
     let http: String?
     let dns: String?
+
+    static func setting(_ value: String?) -> String {
+        guard let value else { return "Off" }
+        return value.hasSuffix(":0") ? String(value.dropLast(2)) + " (automatic port)" : value
+    }
+
+    func changes(from previous: Listeners) -> [String] {
+        [
+            ("SOCKS5", Optional(previous.socks), Optional(socks)),
+            ("HTTP", previous.http, http), ("DNS", previous.dns, dns),
+        ].compactMap { name, old, new in
+            old == new ? nil : "\(name)  \(Self.setting(old)) → \(Self.setting(new))"
+        }
+    }
 
     func validate() throws {
         for value in [socks, http, dns].compactMap({ $0 }) {

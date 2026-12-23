@@ -16,13 +16,14 @@ struct Dashboard: View {
         NavigationSplitView(columnVisibility: $columns) {
             sidebar.navigationSplitViewColumnWidth(min: 170, ideal: 205, max: 255)
         } detail: {
-            if client.catalog.profiles.isEmpty {
+            if client.catalog.profiles.isEmpty && !client.usingOnce {
                 Welcome(client: client)
             } else {
                 detail
             }
         }
         .frame(minWidth: 750, minHeight: 550)
+        .onChange(of: client.usingOnce) { _, _ in section = .overview }
         .onChange(of: client.catalog.selectedID) { _, _ in section = .overview }
         .onChange(of: client.phase) { _, state in if state == .starting { section = .overview } }
         .onChange(of: client.showVersions) { _, show in
@@ -48,7 +49,7 @@ struct Dashboard: View {
             }
         }
         .toolbar {
-            if !client.catalog.profiles.isEmpty {
+            if !client.catalog.profiles.isEmpty || client.usingOnce {
                 ToolbarItemGroup {
                     Button {
                         client.practice()
@@ -101,7 +102,7 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: 0) {
             List(
                 selection: Binding(
-                    get: { client.catalog.selectedID },
+                    get: { client.usingOnce ? nil : client.catalog.selectedID },
                     set: { id in
                         guard let id, let profile = client.catalog.profiles.first(where: { $0.id == id }) else {
                             return
@@ -130,7 +131,7 @@ struct Dashboard: View {
             }
             .listStyle(.sidebar)
             .overlay {
-                if client.catalog.sidebar.isEmpty {
+                if client.catalog.sidebar.isEmpty && !client.usingOnce {
                     Text("Manage archived profiles below.").foregroundStyle(.secondary).padding()
                 }
             }
@@ -172,7 +173,8 @@ struct Dashboard: View {
                         .foregroundStyle(client.phase == .running ? Color.teal : Color.secondary)
                 }.frame(width: 52, height: 52).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(client.catalog.selected?.name ?? "Select a profile").font(.title2.weight(.semibold))
+                    Text(client.usingOnce ? "One-Time Session" : client.catalog.selected?.name ?? "Select a profile")
+                        .font(.title2.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
                     Text(client.phase == .running ? "Listening on this Mac" : client.phase.rawValue)
                         .foregroundStyle(.secondary)
@@ -233,7 +235,7 @@ struct Dashboard: View {
 struct MessageBar: View {
     @Bindable var client: ClientModel
     var body: some View {
-        if let text = client.issue?.help ?? client.notice {
+        if let text = client.message {
             HStack(spacing: 10) {
                 Image(systemName: client.issue == nil ? "info.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(client.issue == nil ? Color.accentColor : Color.orange)

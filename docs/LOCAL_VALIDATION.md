@@ -271,8 +271,40 @@ index. Denial or a missing item must stop startup without silently
 selecting another identity. Preserve the old library and reconcile
 uncommitted entries explicitly. Test the chosen app identity across
 builds, upgrades, denial, restore and removal with dedicated test items
-before any real migration. The current trial used no Keychain items or
-developer identity.
+before any real migration. The original FIFO trial used no Keychain
+items or developer identity.
+
+### One-time sessions and credential storage
+
+The Mac app now receives the reviewed document on an inherited socket
+pair. The reviewed client stays in memory until the user starts once,
+saves a copy or cancels. A fresh child reads a bounded, versioned frame
+before the normal control lease. Tests exercise invalid and partial
+frames, a document larger than a pipe buffer, port conflicts, cancellation,
+quit, temporary port changes, retrying a save and recovery of an interrupted
+private copy. An older on-disk copy still needs protection. A one-time
+session does not alter existing profiles or revoke access.
+
+The test-only revision store has separate active and scheduled slots.
+Its memory implementation covers denial, a locked store, missing or
+inconsistent entries, failed writes and rollback. The optional native
+probe lives outside the application, Swift package and routine checks.
+Only run `./script/test_keychain.sh --isolated-local-items` with explicit
+permission for two new synthetic items and their cleanup. It uses the
+local user file keychain, non-synchronizing requests and no interaction.
+It reports only stages and outcomes. If cleanup is unconfirmed, retain the
+specific original probe and its receipts. Resolve access with the owner
+before considering its scoped `--cleanup` operation.
+
+In a local ad hoc signing trial the creator, a relaunch and an identical
+copy read both items. A distinct build with the same identifier was
+denied. The probe stopped before rollback. The creator removed its two
+items and verified their absence. No actual keychain lock, existing
+credential, migration or developer identity was involved. The application
+still offers one-time use and explicit owner-only plaintext saves. Do not
+enable persistent Keychain storage without a stable identity and verified
+upgrade, denial, recovery and rollback. See [Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+and [TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/).
 
 ## Local trust and listener checks
 

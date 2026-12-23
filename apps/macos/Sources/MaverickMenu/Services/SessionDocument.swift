@@ -1,0 +1,68 @@
+import Darwin
+import Foundation
+
+/// The private document lives only between review and the user's decision.
+/// The command's JSON, the catalog and exported summaries never contain it.
+struct SessionDocument: Sendable {
+    private static let version: [UInt8] = [0x4D, 0x56, 0x53, 1]
+    private static let maximum = 1024 * 1024
+    private let bytes: Data
+
+    init(frame: Data) throws {
+        guard frame.count >= 8, frame.starts(with: Self.version) else { throw LocalIssue.session }
+        let size = frame.dropFirst(4).prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+        guard (1...Self.maximum).contains(size), frame.count == size + 8 else { throw LocalIssue.session }
+        bytes = frame.dropFirst(8)
+    }
+
+    func matches(_ file: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+            attributes[.type] as? FileAttributeType == .typeRegular,
+            attributes[.size] as? Int == bytes.count,
+            let existing = try? Data(contentsOf: file)
+        else { return false }
+        return bytes == existing
+    }
+
+    func save(to file: URL) throws { try writePrivate(bytes, to: file) }
+
+    func send(to input: FileHandle) throws {
+        var header = Data(Self.version)
+        var length = UInt32(bytes.count).bigEndian
+        withUnsafeBytes(of: &length) { header.append(contentsOf: $0) }
+        try input.write(contentsOf: header)
+        try input.write(contentsOf: bytes)
+    }
+
+    static func receive(from socket: FileHandle) throws -> Self? {
+        var frame = Data()
+        while let part = try socket.read(upToCount: 32 * 1024), !part.isEmpty {
+            guard frame.count + part.count <= maximum + 8 else { throw LocalIssue.session }
+            frame.append(part)
+        }
+        // Validation failures return only the ordinary redacted result.
+        return frame.isEmpty ? nil : try Self(frame: frame)
+    }
+}
+
+/// stdin carries a link, if any, followed by a half-close. The checked
+/// document travels back on the same anonymous socket. No listening port.
+struct ReviewChannel {
+    let child, parent: FileHandle
+
+    init() throws {
+        var descriptors = [Int32](repeating: -1, count: 2)
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else { throw LocalIssue.session }
+        child = FileHandle(fileDescriptor: descriptors[0], closeOnDealloc: true)
+        parent = FileHandle(fileDescriptor: descriptors[1], closeOnDealloc: true)
+        try parent.prepareForChild()
+    }
+
+    func exchange(_ link: Data?) throws -> SessionDocument? {
+        try child.close()
+        defer { try? parent.close() }
+        if let link { try parent.write(contentsOf: link) }
+        guard shutdown(parent.fileDescriptor, SHUT_WR) == 0 else { throw LocalIssue.session }
+        return try SessionDocument.receive(from: parent)
+    }
+}

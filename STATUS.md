@@ -36,8 +36,12 @@ materials for recovery. Keep the Mac app and its private library together.
 The current source records UDP target replies and first successful local
 sends independently. [Menu 1.2.0 development builds](apps/macos/README.md#first-use)
 offer an optional local activity check, trial revisions, private certificate
-pin review and port comparisons across revisions. These changes are outside the published 1.10.0 packages.
-A local send does not identify the app or confirm a read.
+pin review and address comparisons across revisions. A local send does
+not identify the app or confirm a read. Review and one-time use avoid a
+new on-disk credential copy. Explicitly saving creates a separate private
+plaintext profile. A [rebuilt test app](docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
+could not read the original build’s synthetic Keychain items. Native
+storage stays disabled. These changes are outside the published 1.10.0 packages.
 
 ## Independent SDK checks
 

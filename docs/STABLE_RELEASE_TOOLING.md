@@ -4,6 +4,10 @@
 
 The public gate requires the native Linux and macOS jobs, the Linux
 rustls and experimental builds, and the isolated macOS research job.
+The Linux variants job also runs the isolated delivery and publication
+fixtures. The public gate checks the step outcome. Tag qualification checks
+the same named step on that first-attempt main run alongside the product
+harness and both platforms' installed program checks.
 The alternate Linux builds share the checkout, compiler and restore
 definitions with the native job. They run on a different machine and
 have no cache save or artifact publication step. Each required job
@@ -60,6 +64,10 @@ Cargo selects the installed-comparison and matrix test programs once
 for their original locked feature sets. Keep the workspace, compiler
 and dependency checks unchanged. Each baseline gets separate processes,
 independent fixtures, all route checks and both rollback directions.
+Within one version the silent UDP fallback runs alongside the five other
+routes. Its server still binds first and the original fallback deadlines
+remain in effect. Each timing line names the route and installation state.
+Both groups finish before the next baseline or performance trial.
 The default-off candidate still checks dependency isolation and the
 peer-push behavior of a separate library experiment. Its registry and
 workspace checks require a quiet build tree. Keep that gate separate

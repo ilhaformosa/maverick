@@ -212,7 +212,7 @@ jobs:
         timeout-minutes: 12
         run: ./scripts/check.sh h3 upstream
       - name: Run the local product harness
-        run: ./scripts/check.sh product
+        run: ./scripts/local-harness.sh --ci-product
       - name: Build the exact-head GNU/Linux pilot archive
         id: pilot
         run: |
@@ -373,6 +373,8 @@ jobs:
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      delivery: ${{ steps.delivery.outcome }}
     env:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -386,6 +388,10 @@ jobs:
       - *linux-restore
       - *linux-inventory
       - *linux-tools
+      - name: Check delivery and publication fixtures
+        id: delivery
+        timeout-minutes: 12
+        run: ./scripts/local-harness.sh --ci-delivery
       - name: Check the supported rustls build and relay matrix
         run: ./scripts/check.sh rustls
       - name: Evaluate the default-off quiche candidate
@@ -652,6 +658,7 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          DELIVERY_RESULT: ${{ needs.linux-variants.outputs.delivery }}
           VARIANTS_RESULT: ${{ needs.linux-variants.result }}
           LINUX_RESULT: ${{ needs.linux-gate.result }}
           RESEARCH_RESULT: ${{ needs.macos-quiche-candidate.result }}
@@ -664,6 +671,7 @@ jobs:
               [[ "$LINUX_RESULT" == skipped && "$VARIANTS_RESULT" == skipped && "$MACOS_RESULT" == skipped && "$RESEARCH_RESULT" == skipped ]] || exit 1
               ;;
             false)
+              [[ "$DELIVERY_RESULT" == success ]] || exit 1
               [[ "$LINUX_RESULT" == success && "$VARIANTS_RESULT" == success && "$MACOS_RESULT" == success && "$RESEARCH_RESULT" == success ]] || exit 1
               ;;
             *) exit 1 ;;

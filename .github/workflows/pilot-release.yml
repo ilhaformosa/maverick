@@ -133,15 +133,19 @@ jobs:
             def passed: .status == "completed" and .conclusion == "success";
             def passed_step($name):
               [.steps[] | select(.name == $name)] | length == 1 and all(.[]; passed);
-            [.jobs[] | select(.name == "linux-gate" or .name == "macos-sbom-gate")] as $native |
+            [.jobs[] | select(.name == "linux-gate" or .name == "macos-sbom-gate" or .name == "linux-variants")] as $required |
             .total_count == (.jobs | length) and
-            ($native | map(.name) | sort) == ["linux-gate", "macos-sbom-gate"] and
-            all($native[];
+            ($required | map(.name) | sort) == ["linux-gate", "linux-variants", "macos-sbom-gate"] and
+            all($required[];
               .run_id == $run and .run_attempt == 1 and .head_sha == $sha and passed and
-              passed_step("Verify published Stable baselines, credential rollover, upgrade and restore") and
-              (.name != "linux-gate" or passed_step("Run the local product harness")))
+              if .name == "linux-variants" then
+                passed_step("Check delivery and publication fixtures")
+              else
+                passed_step("Verify published Stable baselines, credential rollover, upgrade and restore") and
+                (.name != "linux-gate" or passed_step("Run the local product harness"))
+              end)
           ' "$jobs_file" >/dev/null || {
-            echo "missing successful native qualification or product tests for the tagged commit" >&2
+            echo "missing successful native qualification, product or delivery tests for the tagged commit" >&2
             exit 1
           }
           gh api --method GET \

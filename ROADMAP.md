@@ -1,30 +1,25 @@
 # Maverick Roadmap
 
-Date: 2026-12-21
+Date: 2026-12-23
 
 Use [status](STATUS.md) for current capabilities, [the development guide](docs/DEVELOPMENT.md)
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## Next decisions
+## Next delivery
 
-Review the [1.10.0 evidence](docs/ACCEPTANCE_1_10.md) before choosing
-the next milestone. The following items are open questions.
+Use the [1.10.0 evidence](docs/ACCEPTANCE_1_10.md) as the baseline.
 
-1. Check whether people can complete a private handoff, identify the
-   application that needs proxy settings and recover from a failed update.
-   Local scripted success leaves independent usability open.
-2. Separate missing UDP handoffs from slow replies using the existing
-   counters and matched controls. Preserve outcome, timing and scheduling
-   data for all cases. If the [64 MiB H3 uploads](docs/ACCEPTANCE_1_10.md#checking-h3-upload-results)
-   remain slower, isolate startup time and CPU per transfer on the same
-   machine. Change transport behavior only for a repeatable cause.
-3. Revisit native credential storage only with separate approval for an
-   isolated store, a stable application identity and recovery trials.
-   Preserve the existing private files.
-4. For the next product change, compare native setup and recovery times
-   with the current records. Keep the coverage and improve the slowest
-   measured step. Publish a core release for a useful milestone.
+1. Measure [CI delivery checks](docs/DEVELOPMENT.md#reviewing-elapsed-time-and-failures)
+   and native recovery after separating offline fixtures.
+2. Distinguish target replies from local delivery. Help a Mac user confirm
+   new traffic, compare trust changes and recover one profile at a time.
+3. Support temporary use without keeping additional credentials. Evaluate
+   isolated storage, denial, identity changes and recovery before migration.
+4. Compare shared and independent H3 traffic with balanced controls.
+   Investigate the 64 MiB upload observation before changing the runtime.
+5. Verify rotation and recovery with the independent SDK consumer and
+   installed programs. Qualify the next release on both native platforms.
 
 There is no scheduled runtime migration, deployment, broader performance
 study or public desktop distribution.

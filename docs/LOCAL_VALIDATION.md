@@ -97,7 +97,8 @@ exchange with intentionally silent UDP. Keep that behavior. The
 [following Mac job](https://github.com/ilhaformosa/maverick/actions/runs/50848222031/job/156938179827)
 restored dependencies in 60 s after the earlier 182 s migration run.
 Different machines and cache contents limit direct comparison. The
-installed trials remain serial. Only the isolated synthetic release
+[package checks](STABLE_RELEASE_TOOLING.md#reviewing-package-jobs) now overlap
+the silent wait with other functional routes. The isolated synthetic release
 fixtures run in bounded batches. A forced failure verifies propagation
 and that the last peer has finished before cleanup.
 

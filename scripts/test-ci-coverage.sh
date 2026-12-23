@@ -13,16 +13,17 @@ awk '/name: Require all applicable checks/ { gate=1 }
 grep -Fq 'VARIANTS_RESULT' "$work/gate"
 grep -Fq 'RESEARCH_RESULT' "$work/gate"
 gate() {
-  SCOPE_RESULT=success DOCS_ONLY="$1" LINUX_RESULT="$2" MACOS_RESULT="$3" RESEARCH_RESULT="$4" VARIANTS_RESULT="$5" \
+  SCOPE_RESULT=success DOCS_ONLY="$1" LINUX_RESULT="$2" MACOS_RESULT="$3" RESEARCH_RESULT="$4" VARIANTS_RESULT="$5" DELIVERY_RESULT="${6-success}" \
     bash "$work/gate"
 }
-gate true skipped skipped skipped skipped
+gate true skipped skipped skipped skipped ""
 gate false success success success success
-for failure in failure skipped cancelled; do
+for failure in failure skipped cancelled ""; do
   if gate false "$failure" success success success ||
     gate false success "$failure" success success ||
     gate false success success "$failure" success ||
-    gate false success success success "$failure"; then
+    gate false success success success "$failure" ||
+    gate false success success success success "$failure"; then
     echo "CI accepted incomplete native checks" >&2
     exit 1
   fi

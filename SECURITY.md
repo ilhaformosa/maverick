@@ -34,7 +34,7 @@ screenshots, issues, commits, or chat.
 `SecretString` redacts ordinary formatting and serialization, but it cannot
 protect against a compromised process, crash dump, swap, or copied plaintext.
 
-[Maverick Menu 1.3.0](apps/macos/README.md#private-files-and-diagnostics)
+[Maverick Menu 1.3.1](apps/macos/README.md#private-files-and-diagnostics)
 keeps checked credentials in memory for **Use Once**. Explicitly saved
 profiles contain plaintext credentials in owner-only files. Changing a
 revision's local ports with **Ports Only** leaves that file untouched.

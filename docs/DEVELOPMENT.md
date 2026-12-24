@@ -311,6 +311,23 @@ stopping it. Check for a key-view search during a button state update.
 Verify the full action again. Keep real credentials, raw traces and
 machine details out of shared reports.
 
+### Checking the live dashboard
+
+Use the same isolated setup with both listeners active. Narrow the
+window, widen the sidebar and try larger text. Check that the entire
+port stays together and each listener still has one action to copy
+the port and one to copy the address. Scroll to the last action, open
+Activity and return to Overview. Each section should start at the top.
+Check that the address actions disappear when status goes stale and
+return after a fresh reading.
+
+When comparing UI cost, match the actual window and sidebar widths.
+A restored size can override the requested launch size. Reverse the
+order on fresh copies of the same library. Measure Menu and its client
+separately with the window open and closed. Keep the status interval
+and traffic plan the same. Verify the data and leave compilers and
+profilers out of timed runs.
+
 ### Diagnosing a stalled H3 check
 
 Each platform runs four H3 groups in its native job. The independent

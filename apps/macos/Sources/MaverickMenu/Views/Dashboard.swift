@@ -204,18 +204,22 @@ struct Dashboard: View {
                 sectionPicker.pickerStyle(.segmented).labelsHidden().fixedSize()
                 sectionPicker.pickerStyle(.menu)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    LibraryNotice(client: client)
-                    if !client.importing { MessageBar(client: client) }
-                    switch section {
-                    case .overview: Overview(client: client)
-                    case .activity: ActivityLog(client: client)
-                    case .profile: ProfileDetail(client: client)
-                    case .privacy: PrivacyInfo(policy: client.preview?.policy)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
-                    .accessibilityElement(children: .contain)
+            // Have the surrounding controls determine the room left for scrolling.
+            // A changing timestamp should not resize the adaptive picker above it.
+            Color.clear.overlay(alignment: .topLeading) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        LibraryNotice(client: client)
+                        if !client.importing { MessageBar(client: client) }
+                        switch section {
+                        case .overview: Overview(client: client)
+                        case .activity: ActivityLog(client: client)
+                        case .profile: ProfileDetail(client: client)
+                        case .privacy: PrivacyInfo(policy: client.preview?.policy)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+                        .accessibilityElement(children: .contain)
+                }.id(section)
             }
             Divider()
             HStack {

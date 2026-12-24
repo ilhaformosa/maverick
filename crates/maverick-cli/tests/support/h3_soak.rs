@@ -70,9 +70,24 @@ pub(super) async fn start_programs(
     client: Command,
     server: Command,
 ) -> Result<ObservedPair> {
+    start_routes(
+        fixture, [route; 2], report, reliable, pool_size, client, server,
+    )
+    .await
+}
+
+pub(super) async fn start_routes(
+    fixture: &Fixture,
+    [route, listener]: [LoadRoute; 2],
+    report: bool,
+    reliable: bool,
+    pool_size: Option<u8>,
+    client: Command,
+    server: Command,
+) -> Result<ObservedPair> {
     let dir = fixture.directory.path();
     fixture.server_config_with_metrics(true)?;
-    if route == LoadRoute::Auto {
+    if listener == LoadRoute::Auto {
         let path = dir.join("server.yaml");
         let yaml = std::fs::read_to_string(&path)?;
         std::fs::write(
@@ -82,7 +97,7 @@ pub(super) async fn start_programs(
     }
     let mut server = Cli::spawn_command(server, dir, "server", "server.yaml", &[], None)?;
     let address = server
-        .ready(match route {
+        .ready(match listener {
             LoadRoute::H2 | LoadRoute::H2Rustls => H2_SERVER_READY,
             LoadRoute::H3 => SERVER_READY,
             LoadRoute::Auto => DUAL_SERVER_READY,

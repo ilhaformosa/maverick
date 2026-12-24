@@ -3,10 +3,10 @@
 use super::*;
 use tokio::time::{sleep_until, Instant as Deadline};
 
-const MESSAGES: usize = 1_000;
-const SIZES: [usize; 4] = [4, 256, 1024, 1100];
-const WARM: Duration = Duration::from_millis(100);
-const LOAD: Duration = Duration::from_millis(1400);
+pub(super) const MESSAGES: usize = 1_000;
+pub(super) const SIZES: [usize; 4] = [4, 256, 1024, 1100];
+pub(super) const WARM: Duration = Duration::from_millis(100);
+pub(super) const LOAD: Duration = Duration::from_millis(1400);
 
 pub(in crate::bulk) async fn transfer(
     stream: TcpStream,
@@ -105,14 +105,14 @@ pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_js
 // Stagger only the first deadline. A burst of N messages still recurs
 // every N milliseconds, including when the producer is late.
 #[derive(Clone, Copy)]
-struct Pace {
+pub(super) struct Pace {
     burst: usize,
     offset: Duration,
     catch_up: bool,
 }
 
 impl Pace {
-    fn new(plan: Plan, peer: usize, targets: usize, catch_up: bool) -> Self {
+    pub(super) fn new(plan: Plan, peer: usize, targets: usize, catch_up: bool) -> Self {
         let micros = if plan.stagger {
             peer * plan.burst * 1000 / targets
         } else {
@@ -125,7 +125,7 @@ impl Pace {
         }
     }
 
-    fn due(self, start: Instant, index: usize) -> Instant {
+    pub(super) fn due(self, start: Instant, index: usize) -> Instant {
         start + WARM + self.offset + Duration::from_millis((index / self.burst * self.burst) as u64)
     }
 }
@@ -177,9 +177,9 @@ fn all_burst_sizes_hold_message_count_and_rate() {
     }
 }
 
-const LATE_US: u64 = 100_000;
+pub(super) const LATE_US: u64 = 100_000;
 
-fn us(a: Instant, b: Instant) -> u64 {
+pub(super) fn us(a: Instant, b: Instant) -> u64 {
     a.saturating_duration_since(b).as_micros() as u64
 }
 
@@ -190,14 +190,30 @@ struct Late {
     echo: u64,
     download: u64,
     combined: u64,
+    unordered: u64,
+}
+
+fn legs_in_order(sent: Instant, at: Instant, back: Instant, reply: Option<Instant>) -> bool {
+    sent <= at && at <= back && reply.is_none_or(|t| back <= t)
 }
 
 impl Late {
     // Classify each late response once. Include sender-only lateness
     // separately. A round trip can be late with no single leg over 100 ms.
     fn observe(&mut self, due: Instant, sent: Instant, at: Instant, back: Instant, reply: Instant) {
+        // Tasks can record a receive before the sender returns. Keep a
+        // valid end-to-end delay, but never assign its longest leg when
+        // the clocks are out of order. Maintain the four-way CI sum.
+        if reply < sent {
+            return;
+        }
         if us(reply, sent) <= LATE_US {
             self.plan_only += u64::from(us(reply, due) > LATE_US);
+            return;
+        }
+        if !legs_in_order(sent, at, back, Some(reply)) {
+            self.unordered += 1;
+            self.combined += 1;
             return;
         }
         let legs = [us(at, sent), us(back, at), us(reply, back)];
@@ -212,6 +228,23 @@ impl Late {
             self.download += 1;
         }
     }
+}
+
+#[test]
+fn reversed_legs_keep_only_ordered_end_to_end_times() {
+    let mut late = Late::default();
+    let start = Instant::now();
+    let t = |millis| start + Duration::from_millis(millis);
+    for (sent, at, back, reply) in [(5, 1, 2, 130), (1, 125, 131, 130), (1, 130, 129, 131)] {
+        assert!(!legs_in_order(t(sent), t(at), t(back), Some(t(reply))));
+        late.observe(start, t(sent), t(at), t(back), t(reply));
+    }
+    assert_eq!((late.upload, late.echo, late.download), (0, 0, 0));
+    assert_eq!((late.combined, late.unordered), (3, 3));
+    late.observe(start, t(150), t(120), t(130), t(135));
+    assert_eq!(late.plan_only, 0);
+    assert!(legs_in_order(t(3), t(3), t(4), None));
+    assert!(!legs_in_order(t(4), t(3), t(4), None));
 }
 
 #[test]
@@ -293,7 +326,7 @@ fn intervals_keep_local_sequence_numbers_and_late_incidents() {
 
 // A staggered plan can still produce a burst when the runtime wakes
 // multiple senders together. Count actual sends over rolling intervals.
-fn peak_sends(sorted: &[Instant], width: Duration) -> usize {
+pub(super) fn peak_sends(sorted: &[Instant], width: Duration) -> usize {
     let mut first = 0;
     let mut peak = 0;
     for (i, &now) in sorted.iter().enumerate() {
@@ -344,7 +377,7 @@ fn endpoint_counts_exclude_other_windows_and_require_both_sockets() {
 }
 
 #[cfg(target_os = "linux")]
-fn endpoint_drops(target: &UdpSocket, app: &UdpSocket) -> Option<serde_json::Value> {
+pub(super) fn endpoint_drops(target: &UdpSocket, app: &UdpSocket) -> Option<serde_json::Value> {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
     let inode = |socket: &UdpSocket| {
@@ -372,7 +405,7 @@ async fn fresh_pressure_endpoints_have_separate_live_counters() -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn endpoint_drops(_: &UdpSocket, _: &UdpSocket) -> Option<serde_json::Value> {
+pub(super) fn endpoint_drops(_: &UdpSocket, _: &UdpSocket) -> Option<serde_json::Value> {
     None
 }
 
@@ -449,6 +482,40 @@ async fn numbered(
         Ok::<_, anyhow::Error>(stamps)
     };
     let (sent, received, replies) = tokio::try_join!(send, echo, receive)?;
+    summarize(
+        start,
+        source,
+        pace,
+        || endpoint_drops(&target, &app),
+        Trace {
+            sent,
+            received,
+            replies,
+        },
+    )
+}
+
+pub(super) struct Trace {
+    pub sent: Vec<Instant>,
+    pub received: Vec<Option<(Instant, Instant)>>,
+    pub replies: Vec<Option<Instant>>,
+}
+
+// Both control drivers use the same clock, payload counts and lateness
+// classification. All probes are removed before this comparison.
+pub(super) fn summarize(
+    start: Instant,
+    source: u32,
+    pace: Pace,
+    lookup_drops: impl FnOnce() -> Option<serde_json::Value>,
+    trace: Trace,
+) -> Result<(serde_json::Value, Vec<Instant>)> {
+    let Trace {
+        sent,
+        received,
+        replies,
+    } = trace;
+    ensure!(sent.len() == MESSAGES && received.len() == MESSAGES && replies.len() == MESSAGES);
     let mut rtt = Vec::new();
     let mut lateness = Vec::new();
     let mut scheduled = Vec::new();
@@ -459,6 +526,7 @@ async fn numbered(
     let mut unanswered = Runs::default();
     let mut upstream = Runs::default();
     let mut delayed = Runs::default();
+    let mut inverted = Runs::default();
     let mut sender_late = Runs::default();
     let mut missing = [0usize; 4];
     let mut missed_upload = [0usize; 4];
@@ -470,18 +538,26 @@ async fn numbered(
             sender_late.push(n);
         }
         if let Some((at, back)) = received[n] {
-            upload.push(us(at, sent[n]));
-            echo.push(us(back, at));
+            if legs_in_order(sent[n], at, back, *v) {
+                upload.push(us(at, sent[n]));
+                echo.push(us(back, at));
+                if let Some(t) = v {
+                    download.push(us(*t, back));
+                }
+            } else {
+                inverted.push(n);
+            }
         }
         if let Some(t) = v {
             let (at, back) = received[n].context("reply without target receipt")?;
             late.observe(planned, sent[n], at, back, *t);
-            let elapsed = us(*t, sent[n]);
-            rtt.push(elapsed);
             scheduled.push(us(*t, planned));
-            download.push(us(*t, back));
-            if elapsed > LATE_US {
-                delayed.push(n);
+            if let Some(delta) = t.checked_duration_since(sent[n]) {
+                let elapsed = delta.as_micros() as u64;
+                rtt.push(elapsed);
+                if elapsed > LATE_US {
+                    delayed.push(n);
+                }
             }
         } else {
             unanswered.push(n);
@@ -492,7 +568,12 @@ async fn numbered(
             }
         }
     }
-    let at_target = upload.len();
+    // Clock order affects attribution only, never payload accounting.
+    let at_target = received.iter().flatten().count();
+    let delivered = replies.iter().flatten().count();
+    let timing_samples = json!({"upload":upload.len(),"echo":echo.len(),"download":download.len(),
+        "rtt":rtt.len(),"scheduled":scheduled.len(),"inverted":at_target-upload.len(),
+        "inverted_rtt":delivered-rtt.len(),"unattributed_late":late.unordered});
     let longest_missing = unanswered
         .longest()
         .map_or(0, |[first, last]| last + 1 - first);
@@ -510,7 +591,8 @@ async fn numbered(
     };
     let intervals = json!({"first_us":stamp(0),"last_us":stamp(MESSAGES-1),
         "unanswered":unanswered.describe(stamp),"missing_up":upstream.describe(stamp),
-        "late":delayed.describe(stamp),"sender_late":sender_late.describe(stamp)});
+        "late":delayed.describe(stamp),"sender_late":sender_late.describe(stamp),
+        "inverted":inverted.describe(stamp)});
     let mut arrivals: Vec<_> = replies.into_iter().flatten().collect();
     arrivals.sort_unstable();
     let reply_gap = arrivals.windows(2).map(|p| us(p[1], p[0])).max();
@@ -522,8 +604,8 @@ async fn numbered(
         .unwrap_or(0);
     // Inspect only incomplete exchanges after the reply deadline, while
     // both endpoints are still open. A missing reading is not a zero.
-    let drops = if rtt.len() < MESSAGES {
-        endpoint_drops(&target, &app)
+    let drops = if delivered < MESSAGES {
+        lookup_drops()
     } else {
         None
     };
@@ -534,7 +616,7 @@ async fn numbered(
         "incomplete pressure window for source {source}: {overlapped}/{MESSAGES} sent in time, \
          {at_target} at target, {} replies, first send {} us after start, max gap {max_gap_us} us, \
          elapsed {} ms, endpoint drops {drops:?}",
-        rtt.len(),
+        delivered,
         sent[0].duration_since(start).as_micros(),
         start.elapsed().as_millis(),
     );
@@ -544,7 +626,8 @@ async fn numbered(
         ensure!(lateness[400] >= 150_000, "sender delay was omitted");
     }
     Ok((
-        json!({"sizes":SIZES,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":rtt.len(),
+        json!({"sizes":SIZES,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":delivered,
+        "timing_samples":timing_samples,
         "unanswered_by_size":missing,"missing_up_by_size":missed_upload,"p95_us":rtt[(rtt.len()*95).div_ceil(100)-1],
         "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>LATE_US).count(),
         "send_late_p95_us":p95_us(&mut lateness),"upload_p95_us":p95_us(&mut upload),
@@ -720,4 +803,47 @@ pub(super) async fn run(
         start,
         start + LOAD,
     ))
+}
+
+#[test]
+fn reversed_samples_do_not_change_handoffs_or_enter_leg_percentiles() -> Result<()> {
+    let start = Instant::now();
+    let pace = Pace::new(Plan::STANDARD, 0, 1, false);
+    let ms = Duration::from_millis;
+    let sent: Vec<_> = (0..MESSAGES).map(|i| pace.due(start, i) + ms(10)).collect();
+    let mut received: Vec<_> = sent
+        .iter()
+        .map(|&at| Some((at + ms(1), at + ms(2))))
+        .collect();
+    let mut replies: Vec<_> = sent.iter().map(|&at| Some(at + ms(3))).collect();
+    let at = sent[0];
+    received[0] = Some((at - ms(9), at - ms(8)));
+    replies[0] = Some(at + ms(125));
+    received[1] = Some((at + ms(110), at + ms(135)));
+    replies[1] = Some(at + ms(120));
+    received[2] = Some((at - ms(4), at - ms(3)));
+    replies[2] = Some(at - ms(2));
+    let (row, _) = summarize(
+        start,
+        0,
+        pace,
+        || None,
+        Trace {
+            sent,
+            received,
+            replies,
+        },
+    )?;
+    ensure!(row["at_target"] == MESSAGES && row["replies"] == MESSAGES);
+    ensure!(row["over_100ms"] == 2 && row["late_combined"] == 2);
+    ensure!(row["late_upload"] == 0 && row["late_download"] == 0);
+    let counts = &row["timing_samples"];
+    ensure!(counts["rtt"] == MESSAGES - 1 && counts["scheduled"] == MESSAGES);
+    ensure!(
+        counts["inverted"] == 3 && counts["inverted_rtt"] == 1 && counts["unattributed_late"] == 2
+    );
+    for leg in ["upload", "echo", "download"] {
+        ensure!(counts[leg] == MESSAGES - 3);
+    }
+    Ok(())
 }

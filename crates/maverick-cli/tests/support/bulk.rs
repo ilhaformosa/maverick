@@ -16,6 +16,14 @@ async fn delivery_controls() -> Result<()> {
     installed::controls::compare().await
 }
 
+// Keep this separate from both historical workloads. In particular, the
+// installer selects ignored tests by the bulk::installed:: prefix.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual target admission, concurrent probes and recovery"]
+async fn startup_controls() -> Result<()> {
+    installed::startup::compare().await
+}
+
 const MIB: usize = 1024 * 1024;
 const BLOCK: usize = 64 * 1024;
 
@@ -149,10 +157,10 @@ async fn endpoint(
     started: Instant,
     sender: u8,
 ) -> Result<()> {
-    let side = if sender == 0xa5 {
-        "application"
-    } else {
-        "target"
+    let side = match sender {
+        0xa5 => "application",
+        0x5a => "target",
+        _ => "TCP endpoint",
     };
     let (mut reader, mut writer) = stream.into_split();
     let tx = async {

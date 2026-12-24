@@ -1,0 +1,738 @@
+//! Manual matched controls for first UDP use on an existing H3 connection.
+//! Use the same checked executable in both positions before comparing builds.
+use super::*;
+use serde_json::Value;
+use tokio::time::sleep_until;
+use window::{us, LOAD, WARM};
+
+#[path = "startup_udp.rs"]
+mod udp;
+
+const TARGETS: usize = 16;
+const SHORT: usize = 32;
+const PROBE_BYTES: usize = 4 * MIB;
+const TIME_LIMIT: Duration = Duration::from_secs(240);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    Cold,
+    Warm,
+    Together,
+    Staged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bulk {
+    Duplex,
+    Paced,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Short {
+    Serial,
+    Scheduled,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Case {
+    opening: Opening,
+    one_association: bool,
+    automatic: bool,
+    dual: bool,
+    single_worker: bool,
+    pause: bool,
+    bulk: Bulk,
+    short: Short,
+}
+
+const COLD: Case = Case {
+    opening: Opening::Cold,
+    one_association: false,
+    automatic: false,
+    dual: false,
+    single_worker: false,
+    pause: false,
+    bulk: Bulk::Duplex,
+    short: Short::Serial,
+};
+const ONE: Case = Case {
+    one_association: true,
+    ..COLD
+};
+const AUTO: Case = Case {
+    automatic: true,
+    dual: true,
+    ..COLD
+};
+const PAUSE: Case = Case {
+    pause: true,
+    ..COLD
+};
+impl Case {
+    const fn prime(self, opening: Opening) -> Self {
+        Self { opening, ..self }
+    }
+    const fn requests(self, short: Short) -> Self {
+        Self { short, ..self }
+    }
+    const fn traffic(self, bulk: Bulk) -> Self {
+        Self { bulk, ..self }
+    }
+}
+const CASES: &[(&str, Case)] = &[
+    ("cold", COLD),
+    ("warm", COLD.prime(Opening::Warm)),
+    ("together", COLD.prime(Opening::Together)),
+    ("staged", COLD.prime(Opening::Staged)),
+    ("one", ONE),
+    ("one-warm", ONE.prime(Opening::Warm)),
+    ("one-together", ONE.prime(Opening::Together)),
+    ("one-staged", ONE.prime(Opening::Staged)),
+    ("scheduled", COLD.requests(Short::Scheduled)),
+    (
+        "scheduled-warm",
+        COLD.prime(Opening::Warm).requests(Short::Scheduled),
+    ),
+    ("no-short", COLD.requests(Short::None)),
+    ("no-bulk", COLD.traffic(Bulk::None)),
+    ("paced", COLD.traffic(Bulk::Paced)),
+    ("auto", AUTO),
+    ("fixed-dual", Case { dual: true, ..COLD }),
+    (
+        "auto-fixed",
+        Case {
+            dual: false,
+            ..AUTO
+        },
+    ),
+    (
+        "fixed-single",
+        Case {
+            single_worker: true,
+            ..COLD
+        },
+    ),
+    (
+        "auto-single",
+        Case {
+            single_worker: true,
+            ..AUTO
+        },
+    ),
+    ("auto-warm", AUTO.prime(Opening::Warm)),
+    (
+        "auto-one",
+        Case {
+            one_association: true,
+            ..AUTO
+        },
+    ),
+    ("pause", PAUSE),
+    ("pause-warm", PAUSE.prime(Opening::Warm)),
+    ("pause-together", PAUSE.prime(Opening::Together)),
+    ("pause-staged", PAUSE.prime(Opening::Staged)),
+];
+
+#[derive(Clone, Copy)]
+struct Trial {
+    name: &'static str,
+    case: Case,
+    block: usize,
+    slot: usize,
+    candidate: bool,
+}
+
+fn schedule(names: &str, repeats: usize) -> Result<Vec<Trial>> {
+    let selected = match names {
+        "all" => CASES.to_vec(),
+        _ => {
+            let names = if names == "compact" {
+                "cold,warm,together,staged,one,scheduled,auto"
+            } else {
+                names
+            };
+            let mut selected = Vec::new();
+            for name in names.split(',') {
+                let choice = CASES
+                    .iter()
+                    .find(|(label, _)| *label == name)
+                    .context("unknown startup case")?;
+                ensure!(!selected.contains(choice), "duplicate startup case");
+                selected.push(*choice);
+            }
+            selected
+        }
+    };
+    let count = selected.len();
+    ensure!(
+        count > 0 && (1..=24 / count).contains(&repeats),
+        "expected 1 to 24 startup case blocks"
+    );
+    let mut trials = Vec::new();
+    // Reverse both case order and program order in the second half. Rotate
+    // the first case and swap the outside program on subsequent blocks.
+    for block in 0..repeats {
+        for pass in 0..2 {
+            for i in 0..count {
+                let index = (block + if pass == 0 { i } else { count - 1 - i }) % count;
+                let (name, case) = selected[index];
+                for j in 0..2 {
+                    trials.push(Trial {
+                        name,
+                        case,
+                        block,
+                        slot: 2 * pass + j,
+                        candidate: !(block + index + pass + j).is_multiple_of(2),
+                    });
+                }
+            }
+        }
+    }
+    Ok(trials)
+}
+
+impl Trial {
+    fn emit(self, label: &str, order: usize, sample: &Value) {
+        println!(
+            "{label} {}",
+            json!({"order":order,"case":self.name,"block":self.block,
+                "slot":self.slot,"candidate":self.candidate,"sample":sample})
+        );
+    }
+}
+
+pub(in crate::bulk) async fn compare() -> Result<()> {
+    let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
+    let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
+    ensure!(
+        std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
+        "use default workers"
+    );
+    let names = std::env::var("MAVERICK_STARTUP_CASES").unwrap_or_else(|_| "compact".into());
+    let blocks = std::env::var("MAVERICK_STARTUP_BLOCKS")
+        .unwrap_or_else(|_| "1".into())
+        .parse()?;
+    let trials = schedule(&names, blocks)?;
+    let count = trials.len();
+    ensure!(
+        Path::new(&old).is_absolute() && Path::new(&new).is_absolute(),
+        "use absolute CLI paths"
+    );
+    let hashes = || -> Result<[String; 2]> {
+        Ok([
+            controls::executable_hash(&old)?,
+            controls::executable_hash(&new)?,
+        ])
+    };
+    let initial = hashes()?;
+    let comparison = if initial[0] == initial[1] {
+        "same"
+    } else {
+        "different"
+    };
+    if let Some(expected) = std::env::var_os("MAVERICK_STARTUP_PAIR") {
+        ensure!(
+            expected == OsStr::new(comparison),
+            "unexpected executable comparison"
+        );
+    }
+    println!(
+        "startup_begin {}",
+        json!({"baseline":initial[0],"candidate":initial[1],
+        "comparison":comparison,"debug_assertions":cfg!(debug_assertions),
+        "windows":count,"blocks":blocks,"cases":names,"workers":4})
+    );
+    let result = timeout(TIME_LIMIT, async {
+        let mut comparable = 0;
+        for (order, plan) in trials.into_iter().enumerate() {
+            if order.is_multiple_of(2) {
+                println!("startup_before {}", host_context::sample()?);
+            }
+            let exe = if plan.candidate { &new } else { &old };
+            let sample = timeout(Duration::from_secs(20), measure(exe, plan, order))
+                .await
+                .context("startup window exceeded 20 seconds")
+                .and_then(|result| result)
+                .inspect_err(|_| plan.emit("startup_aborted", order, &Value::Null))
+                .with_context(|| {
+                    format!("startup window {order}, {} slot {}", plan.name, plan.slot)
+                })?;
+            comparable += usize::from(sample["comparable"] == true);
+            plan.emit("startup_window", order, &sample);
+            if !order.is_multiple_of(2) {
+                println!("startup_after {}", host_context::sample()?);
+            }
+        }
+        Ok::<_, anyhow::Error>(comparable)
+    })
+    .await;
+    ensure!(
+        hashes()? == initial,
+        "program changed during startup controls"
+    );
+    let comparable = result.context("H3 startup controls exceeded four minutes")??;
+    println!(
+        "startup_complete {}",
+        json!({"windows":count,"comparable":comparable})
+    );
+    Ok(())
+}
+
+fn check_admissions(report: &Value, end: &Value, tcp: usize) -> Result<()> {
+    let udp = TARGETS + 1;
+    let pool = &report["h3_pool"];
+    ensure!(
+        end["tcp_flows"] == tcp
+            && report["tcp"]["h3_admitted"] == tcp
+            && report["tcp"]["h2_admitted"] == 0
+            && report["tcp"]["open_failures"] == 0
+            && report["udp"]["h3_native_admitted"] == udp
+            && report["udp"]["h2_reliable_admitted"] == 0
+            && report["udp"]["open_failures"] == 0
+            && report["h3_datagrams"]["finished_traffic"] == true,
+        "missing H3 evidence, fallback or unexpected admission"
+    );
+    ensure!(
+        pool["connections_created"] == 1
+            && pool["streams_reused"] == tcp + udp - 1
+            && pool["idle_replacements"] == 0,
+        "pressure or recovery did not use the original H3 connection"
+    );
+    Ok(())
+}
+
+async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
+    let case = plan.case;
+    let fixture = Fixture::for_transport(true, 64)?;
+    let route = if case.automatic {
+        LoadRoute::Auto
+    } else {
+        LoadRoute::H3
+    };
+    let listener = if case.dual {
+        LoadRoute::Auto
+    } else {
+        LoadRoute::H3
+    };
+    let threads = case.single_worker.then_some(1);
+    let mut p = soak::start_routes(
+        &fixture,
+        [route, listener],
+        true,
+        true,
+        None,
+        program(exe, threads),
+        program(exe, threads),
+    )
+    .await?;
+    let tls = identity()?;
+    let socks = p.socks;
+    // Match the existing warm outer connection and idle reference.
+    let mut setup_ms = Vec::with_capacity(TARGETS);
+    for _ in 0..TARGETS {
+        let (ms, _) = trial("h3", Some(socks), &tls, BLOCK, BLOCK, 0).await?;
+        setup_ms.push(ms);
+    }
+    let idle = short_requests("h3", socks, &tls).await?;
+    let reference = trial("h3", Some(socks), &tls, PROBE_BYTES, PROBE_BYTES, 0).await?;
+    let mut retained = socks_pair(socks).await?;
+    marker(&mut retained, 1).await?;
+    let mut pairs = Vec::new();
+    if case.bulk != Bulk::None {
+        for _ in 0..TARGETS {
+            pairs.push(pressure_pair(socks, TARGETS).await?);
+        }
+    }
+    // Warm-up, idle series, reference transfer, retained stream, pressure and fresh recovery.
+    let loaded = if case.short == Short::None { 0 } else { SHORT };
+    let tcp = TARGETS + SHORT + 2 + pairs.len() + loaded + 1;
+    let endpoints = udp::Endpoints::prepare(socks, case).await?;
+    let host = delivery::Host::sample();
+    let ids = [std::process::id(), p.server.child.id(), p.client.child.id()];
+    let before = soak::process_clocks(ids)?;
+    let measured = Instant::now();
+    let start = measured + Duration::from_millis(20);
+    let end = start + LOAD;
+    let fresh = async {
+        sleep_until(end.into()).await;
+        let began = Instant::now();
+        let result = delivery::verify_recovery(socks, &tls).await?;
+        Ok::<_, anyhow::Error>(
+            json!({"start_us":us(began,start),"end_us":us(Instant::now(),start),"result":result}),
+        )
+    };
+    // A missing probe must leave the numbered evidence intact. Wait for
+    // the other probes even if one fails, including the final resume.
+    let udp = async {
+        let records = endpoints.measure(start).await?;
+        let (valid, coverage) = endpoints.audit(&records, start)?;
+        if !valid {
+            plan.emit("startup_failure", order, &json!({"targets":coverage}));
+        }
+        Ok::<_, anyhow::Error>((valid, coverage, records))
+    };
+    let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
+        udp,
+        transfers(start, pairs, case.bulk),
+        short_series(socks, start, case.short),
+        check_stream(retained, start),
+        fresh,
+        interrupt(start, case.pause, &p.server),
+        timer_lag(start)
+    );
+    let after = soak::process_clocks(ids)?;
+    let elapsed_us = measured.elapsed().as_micros();
+    let cpu = std::array::from_fn::<_, 3, _>(|i| after[i].elapsed_ms(before[i]));
+    let (valid, coverage, records) = observed?;
+    let complete = valid
+        && files.is_ok()
+        && requests.is_ok()
+        && old_tcp.is_ok()
+        && new_paths.is_ok()
+        && pauses.is_ok()
+        && lag.is_ok();
+    let sockets = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?);
+    let delta = host.delta(delivery::Host::sample());
+    let resumption = pauses
+        .as_ref()
+        .ok()
+        .map(|stops| udp::resumption(&records, stops));
+    let mut sample = if complete {
+        endpoints.summarize(records, start)?
+    } else {
+        json!({})
+    };
+    sample["coverage"] = json!(coverage);
+    sample["host_delta"] = delta;
+    sample["clients_server_socket_drops"] = json!(sockets.map(|(c, s)| [c.total(), s.total()]));
+    sample["socket_drops_by_role"] = json!(sockets.map(|(client, server)| json!({
+        "client_quic":client.connected,"client_socks":client.unconnected,
+        "server_quic":server.unconnected,"server_target":server.connected})));
+    sample["cpu_including_recovery_ms"] =
+        json!({"driver":cpu[0],"server":cpu[1],"client":cpu[2],"elapsed_us":elapsed_us});
+    let probes = complete.then(|| endpoints.verified_probe_count());
+    drop(endpoints);
+    // Keep the transfer out of the pressure and first-reply measurements.
+    // The preceding tail may be longer than usual when a packet is missing.
+    let recovery_start = us(Instant::now(), end);
+    let recovery = if complete {
+        Some(trial("h3", Some(socks), &tls, PROBE_BYTES, PROBE_BYTES, 0).await)
+    } else {
+        None
+    };
+    p.client.stop("-INT").await?;
+    soak::wait_for_drained(p.metrics, true).await?;
+    let ended = soak::metrics(p.metrics).await?;
+    p.server.stop("-INT").await?;
+    let stats: Value =
+        serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
+    let local = &stats["local"];
+    sample["local_errors"] = json!({"udp_invalid":local["udp_invalid"],
+        "udp_receive_errors":local["udp_receive_errors"],"udp_send_errors":local["udp_send_errors"]});
+    sample["quic"] = transport_metrics(&ended);
+    sample["pool"] = stats["h3_pool"].clone();
+    sample["udp"] = stats["udp"].clone();
+    sample["client_datagrams"] = stats["h3_datagrams"].clone();
+    sample["route"] = json!(route.label());
+    sample["listener"] = json!(if case.dual { "dual" } else { "h3" });
+    sample["requested_workers_per_process"] = json!(threads);
+    sample["comparable"] = json!(false);
+    // If an earlier check failed, a skipped transfer is not a failed admission.
+    let transfer_ok = recovery.as_ref().map(Result::is_ok);
+    let expected = tcp + usize::from(transfer_ok.is_some());
+    let admission = check_admissions(&stats, &ended, expected);
+    if transfer_ok != Some(true) || admission.is_err() {
+        sample["complete"] = json!({"markers":valid,"bulk":files.is_ok(),"short":requests.is_ok(),"transfer":transfer_ok,
+            "retained_tcp":old_tcp.is_ok(),"fresh":new_paths.is_ok(),"pauses":pauses.is_ok(),"admission":admission.is_ok()});
+        plan.emit("startup_failure_end", order, &sample);
+    }
+    ensure!(valid, "invalid target startup or recovery evidence");
+    sample["initial_tcp_setup_ms"] = json!(setup_ms);
+    sample["udp_after_resume"] = json!(resumption);
+    sample["server_pauses"] = json!(pauses?
+        .into_iter()
+        .map(|r| r.map(|t| us(t, start)))
+        .collect::<Vec<_>>());
+    sample["timer_lag_us"] = json!(lag?);
+    sample["idle_duplex_p95_ms"] = json!(idle.p95_ms);
+    sample["bulk"] = files?;
+    sample["short"] = requests?;
+    let (stamps, progress) = old_tcp?;
+    sample["retained_tcp"] = stamps;
+    sample["retained_progress"] = progress;
+    sample["fresh"] = new_paths?;
+    let recovered = recovery.context("incomplete startup measurement")??;
+    admission?;
+    sample["duplex_probe"] = json!({"bytes_each_way":PROBE_BYTES,"after_load_us":recovery_start,
+        "setup_ms":[reference.0,recovered.0],"seconds":[reference.1,recovered.1]});
+    let probes = probes.context("unverified probes")?;
+    let rows = sample["samples"]
+        .as_array()
+        .context("missing target evidence")?;
+    let delivery =
+        delivery::account_with_probes(rows, std::slice::from_ref(&stats), Some(&ended), probes)?;
+    // A probe started under load is still timing evidence if its reply
+    // finished late. Only an in-window completion proves progress there.
+    sample["comparable"] = json!(
+        delivery["ordered"] == true
+            && sample["retained_progress"]["started_in_load"] == true
+            && sample["retained_progress"]["recovery_after_load"] == true
+    );
+    sample["delivery"] = delivery;
+    sample["excluded_udp_exchanges"] = json!(probes);
+    Ok(sample)
+}
+
+// One already-established TCP stream stays open across the load boundary.
+// Distinct payloads in both directions rule out old bytes and a fresh open.
+type Pair = (TcpStream, TcpStream);
+
+async fn marker((app, target): &mut Pair, id: u8) -> Result<()> {
+    let mut bytes = [0; 64];
+    app.write_all(&[id; 64]).await?;
+    target.read_exact(&mut bytes).await?;
+    ensure!(bytes == [id; 64], "changed request on retained stream");
+    target.write_all(&[!id; 64]).await?;
+    app.read_exact(&mut bytes).await?;
+    ensure!(bytes == [!id; 64], "changed response on retained stream");
+    Ok(())
+}
+
+fn stream_progress(start: Instant, first: Instant, done: Instant, recovery: Instant) -> Value {
+    let end = start + LOAD;
+    let started = (start..end).contains(&first);
+    let status = if !started {
+        "started_late"
+    } else if done >= end {
+        "completed_late"
+    } else {
+        "in_load"
+    };
+    json!({"midpoint":status,"started_in_load":started,"completed_in_load":status=="in_load",
+        "recovery_after_load":recovery>=end})
+}
+
+async fn check_stream(mut pair: Pair, start: Instant) -> Result<(Value, Value)> {
+    let mut stamps = Vec::new();
+    for (id, at) in [(2, LOAD / 2), (3, LOAD)] {
+        let due = start + at;
+        sleep_until(due.into()).await;
+        let began = Instant::now();
+        marker(&mut pair, id).await?;
+        stamps.push([due, began, Instant::now()]);
+    }
+    let progress = stream_progress(start, stamps[0][1], stamps[0][2], stamps[1][1]);
+    let times: Vec<_> = stamps
+        .into_iter()
+        .map(|row| row.map(|at| us(at, start)))
+        .collect();
+    pair.0.shutdown().await?;
+    pair.1.shutdown().await?;
+    ensure!(
+        pair.0.read(&mut [0]).await? == 0 && pair.1.read(&mut [0]).await? == 0,
+        "extra data on retained stream"
+    );
+    Ok((json!(times), progress))
+}
+
+// A 100 ms interval between two wakeups is normal. Measure the excess
+// over each absolute deadline, including any missed ticks.
+async fn timer_lag(start: Instant) -> Result<[u64; 14]> {
+    let mut lag = [0; 14];
+    for (i, delay) in lag.iter_mut().enumerate() {
+        let due = start + Duration::from_millis((i as u64 + 1) * 100);
+        sleep_until(due.into()).await;
+        *delay = us(Instant::now(), due);
+    }
+    Ok(lag)
+}
+
+async fn interrupt(start: Instant, pause: bool, server: &Cli) -> Result<Vec<[Instant; 3]>> {
+    let mut stops = Vec::new();
+    if pause {
+        let mut due = start + WARM;
+        for _ in 0..8 {
+            sleep_until(due.into()).await;
+            server.signal("-STOP")?;
+            let stopped = Instant::now();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            server.signal("-CONT")?;
+            let resumed = Instant::now();
+            stops.push([due, stopped, resumed]);
+            due = resumed + Duration::from_millis(45);
+        }
+        ensure!(due <= start + LOAD, "incomplete pauses in startup control");
+    }
+    Ok(stops)
+}
+
+// Use the same request and echo in both modes. Record every timestamp,
+// including time spent waiting before a scheduled task actually ran.
+async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<Value> {
+    if mode == Short::None {
+        return Ok(Value::Null);
+    }
+    let first = start + Duration::from_millis(150);
+    let mut jobs = JoinSet::new();
+    let mut times = Vec::with_capacity(SHORT);
+    for i in 0..SHORT {
+        let due = if mode == Short::Scheduled {
+            first + Duration::from_millis(i as u64 * 35)
+        } else if i == 0 {
+            first
+        } else {
+            Instant::now()
+        };
+        if Instant::now() < due {
+            sleep_until(due.into()).await;
+        }
+        let task = efficiency::timed_echo(socks, i as u64 + 1, due);
+        if mode == Short::Scheduled {
+            jobs.spawn(task);
+        } else {
+            times.push(task.await?);
+        }
+    }
+    while let Some(done) = jobs.join_next().await {
+        times.push(done??);
+    }
+    ensure!(times.len() == SHORT);
+    times.sort_unstable_by_key(|t| t[0]);
+    let stamps: Vec<_> = times.iter().map(|t| t.map(|at| us(at, start))).collect();
+    let end = start + LOAD;
+    let mut completed: Vec<_> = times.iter().map(|t| (t[1], t[4])).collect();
+    completed.sort_unstable_by_key(|&(_, done)| done);
+    let mut summary = delivery::progress(&completed, start, end);
+    summary["first_start_lag_us"] = json!(us(times[0][1], first));
+    summary["in_window"] = json!(completed
+        .iter()
+        .filter(|(_, done)| (start..end).contains(done))
+        .count());
+    summary["events_us"] = json!(stamps);
+    Ok(summary)
+}
+
+// Keep both endpoints independently schedulable. The paced control sends
+// 112 blocks over 1.4 seconds per direction on each of the 16 streams.
+async fn transfers(start: Instant, pairs: Vec<Pair>, load: Bulk) -> Result<Value> {
+    if load == Bulk::None {
+        return Ok(Value::Null);
+    }
+    let mut jobs = JoinSet::new();
+    for (i, (a, b)) in pairs.into_iter().enumerate() {
+        for (stream, direction) in [(a, 2 * i), (b, 2 * i + 1)] {
+            jobs.spawn(async move {
+                sleep_until(start.into()).await;
+                let began = Instant::now();
+                let counts = if load == Bulk::Paced {
+                    let sender = if direction.is_multiple_of(2) {
+                        i as u8
+                    } else {
+                        !(i as u8)
+                    };
+                    let n = 7 * MIB;
+                    let side = if direction.is_multiple_of(2) {
+                        "application"
+                    } else {
+                        "target"
+                    };
+                    endpoint(stream, n, n, 5 * MIB as u64, BLOCK, start, sender)
+                        .await
+                        .with_context(|| format!("paced stream {i}, {side}"))?;
+                    (n, n)
+                } else {
+                    window::transfer(stream, start + LOAD, direction as u8, false).await?
+                };
+                Ok::<_, anyhow::Error>((direction, counts, began, Instant::now()))
+            });
+        }
+    }
+    let mut results = Vec::new();
+    while let Some(done) = jobs.join_next().await {
+        results.push(done??);
+    }
+    ensure!(results.len() == TARGETS * 2);
+    results.sort_unstable_by_key(|r| r.0);
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    let mut end = start;
+    for pair in results.as_chunks::<2>().0 {
+        let (_, (up, down), a, sent) = pair[0];
+        let (_, (sent_back, received), b, back) = pair[1];
+        ensure!(
+            up == received && down == sent_back && up > 0 && down > 0,
+            "incomplete TCP transfer"
+        );
+        let stopped = sent.max(back);
+        bytes += up + down;
+        end = end.max(stopped);
+        rows.push(json!({"up":up,"down":down,
+            "started_us":[us(a,start),us(b,start)], "ended_us":us(stopped,start),
+            "mbps":(up+down) as f64*8e-6/stopped.duration_since(start).as_secs_f64()}));
+    }
+    Ok(json!({"streams":rows,"mbps":bytes as f64*8e-6/end.duration_since(start).as_secs_f64()}))
+}
+
+#[test]
+fn all_target_controls_have_both_orders_and_bounded_selection() -> Result<()> {
+    let full = schedule("all", 1)?;
+    ensure!(full.len() == CASES.len() * 4);
+    for &(name, case) in CASES {
+        let trials: Vec<_> = full.iter().filter(|t| t.name == name).collect();
+        ensure!(trials.len() == 4 && trials.iter().all(|t| t.case == case));
+        let order: Vec<_> = trials.iter().map(|t| t.candidate).collect();
+        ensure!(order == [false, true, true, false] || order == [true, false, false, true]);
+        ensure!(trials.iter().enumerate().all(|(index, t)| t.slot == index));
+    }
+    for bad in ["", "typo", "cold,cold", "cold,"] {
+        ensure!(schedule(bad, 1).is_err());
+    }
+    ensure!(schedule("all", 2).is_err() && schedule("compact", 0).is_err());
+    let repeated = schedule("cold,warm", 2)?;
+    ensure!(
+        repeated.len() == 16
+            && repeated[8].name == "warm"
+            && repeated[10].candidate != repeated[0].candidate
+    );
+    Ok(())
+}
+
+#[test]
+fn automatic_controls_require_native_admission_and_original_pool() -> Result<()> {
+    let ended = json!({"tcp_flows":100});
+    let mut report = json!({
+        "tcp":{"h3_admitted":100,"h2_admitted":0,"open_failures":0},
+        "udp":{"h3_native_admitted":17,"h2_reliable_admitted":0,"open_failures":0},
+        "h3_datagrams":{"finished_traffic":true},
+        "h3_pool":{"connections_created":1,"streams_reused":116,"idle_replacements":0}
+    });
+    check_admissions(&report, &ended, 100)?;
+    report["udp"]["h2_reliable_admitted"] = json!(1);
+    ensure!(check_admissions(&report, &ended, 100).is_err());
+    report["udp"]["h2_reliable_admitted"] = json!(0);
+    report["h3_pool"]["connections_created"] = json!(2);
+    ensure!(check_admissions(&report, &ended, 100).is_err());
+    Ok(())
+}
+
+#[test]
+fn late_stream_checks_separate_bytes_from_progress() {
+    let start = Instant::now();
+    let end = start + LOAD;
+    let before = end - Duration::from_nanos(1);
+    let timely = stream_progress(start, start, before, end);
+    assert_eq!(timely["midpoint"], "in_load");
+    let delayed = stream_progress(start, before, end, end);
+    assert_eq!(delayed["midpoint"], "completed_late");
+    assert_eq!(delayed["started_in_load"], true);
+    assert_eq!(delayed["completed_in_load"], false);
+    let late = stream_progress(start, end, end, end);
+    assert_eq!(late["midpoint"], "started_late");
+    assert_eq!(late["started_in_load"], false);
+    assert_eq!(
+        stream_progress(start, start, before, before)["recovery_after_load"],
+        false
+    );
+}

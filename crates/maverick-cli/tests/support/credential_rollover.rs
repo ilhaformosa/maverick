@@ -98,8 +98,14 @@ async fn check_with_program(
         &flags,
         Some(tx),
     )?;
-    let socks = client.ready(SOCKS_READY).await?;
-    client.ready(HTTP_READY).await?;
+    let socks = client
+        .ready(SOCKS_READY)
+        .await
+        .context("rollover SOCKS5 startup")?;
+    client
+        .ready(HTTP_READY)
+        .await
+        .context("rollover HTTP startup")?;
     let rejections = async || -> Result<(u64, u64)> {
         let counters = soak::metrics(metrics).await?;
         let rejected = counters["unauthenticated_rejections"]
@@ -232,7 +238,9 @@ async fn packaged_credential_rollover_and_restore() -> Result<()> {
         let fixture = Fixture::for_transport(false, 16)?;
         let dir = fixture.directory.path();
         fixture.server_config_with_metrics(false)?;
-        let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+        // Keep other loopback tests off this port during offline preparation.
+        let reserved = TcpListener::bind("127.0.0.1:0").await?;
+        let address = reserved.local_addr()?;
         let server_file = dir.join("server.yaml");
         let original_server = fs::read_to_string(&server_file)?.replacen(
             "listen: '127.0.0.1:0'",
@@ -279,6 +287,7 @@ async fn packaged_credential_rollover_and_restore() -> Result<()> {
         let overlap = original_server.replace(&active_user, &overlap_user);
         let expired = overlap.replace("2100-01-01", "2001-01-01");
         private_file(dir, "rotating.yaml", &rotated)?;
+        drop(reserved);
         for (phase, server_yaml, old_slot, new_slot) in [
             ("original", &original_server, "active", "none"),
             ("overlap", &overlap, "previous", "active"),
@@ -304,8 +313,15 @@ async fn packaged_credential_rollover_and_restore() -> Result<()> {
                 _ => ("client.yaml", "rotating.yaml"),
             };
             let mut server = Cli::start(dir, "server", "server.yaml")?;
-            ensure!(server.ready(H2_SERVER_READY).await? == address);
-            let metrics = server.ready(METRICS_READY).await?;
+            let reported = server
+                .ready(H2_SERVER_READY)
+                .await
+                .with_context(|| format!("{phase} server startup"))?;
+            ensure!(reported == address, "{phase} server address");
+            let metrics = server
+                .ready(METRICS_READY)
+                .await
+                .with_context(|| format!("{phase} metrics startup"))?;
             check_client(dir, old_client, metrics, "active", old_slot)
                 .await
                 .with_context(|| format!("{phase} old client"))?;
@@ -332,7 +348,9 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         let dir = fixture.directory.path();
         fs::create_dir(dir.join("public"))?;
         private_file(dir, "public/index.html", "Welcome")?;
-        let addr = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+        // Keep other loopback tests off this port during offline preparation.
+        let reserved = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = reserved.local_addr()?;
         let address = addr.to_string();
         let prepared = packaged_command(
             dir,
@@ -396,6 +414,7 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         ensure!(fs::read(&server_file)? == original && fs::read(dir.join(old))? == before);
         let transition = fs::read(dir.join("second/overlap.yaml"))?;
         let retirement = fs::read(dir.join("second/retired.yaml"))?;
+        drop(reserved);
         for (stage, bytes, old_slot, new_slot) in [
             ("before", &original, "active", "none"),
             ("overlap", &transition, "previous", "active"),
@@ -405,8 +424,15 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
             fs::write(&server_file, bytes)?;
             let name = format!("{stage}.json");
             let mut server = Cli::spawn(dir, "server", "server.yaml", &["--report", &name], None)?;
-            ensure!(server.ready(H2_SERVER_READY).await? == addr);
-            let metrics = server.ready(METRICS_READY).await?;
+            let reported = server
+                .ready(H2_SERVER_READY)
+                .await
+                .with_context(|| format!("{stage} server startup"))?;
+            ensure!(reported == addr, "{stage} server address");
+            let metrics = server
+                .ready(METRICS_READY)
+                .await
+                .with_context(|| format!("{stage} metrics startup"))?;
             check_client(dir, old, metrics, "active", old_slot)
                 .await
                 .context("original handoff")?;
@@ -458,8 +484,14 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
 #[cfg(unix)]
 async fn prepare_without_overlap(dir: &Path, server: &mut Cli) -> Result<()> {
     let mut client = Cli::start(&dir.join("first/client"), "client", "client.yaml")?;
-    let socks = client.ready(SOCKS_READY).await?;
-    client.ready(HTTP_READY).await?;
+    let socks = client
+        .ready(SOCKS_READY)
+        .await
+        .context("rollover SOCKS5 startup")?;
+    client
+        .ready(HTTP_READY)
+        .await
+        .context("rollover HTTP startup")?;
     let target = TcpListener::bind("127.0.0.1:0").await?;
     let (mut local, status) = socks_connect(socks, target.local_addr()?).await?;
     ensure!(status == 0);
@@ -522,8 +554,14 @@ async fn joint_cutover(original: &Path) -> Result<()> {
     ];
     for (index, executable) in programs.iter().flatten().enumerate() {
         let mut service = Cli::spawn_binary(executable, dir, "server", "server.yaml", &[], None)?;
-        let address = service.ready(H2_SERVER_READY).await?;
-        let metrics = service.ready(METRICS_READY).await?;
+        let address = service
+            .ready(H2_SERVER_READY)
+            .await
+            .context("joint cutover server startup")?;
+        let metrics = service
+            .ready(METRICS_READY)
+            .await
+            .context("joint cutover metrics startup")?;
         for (case, credential, pin_matches, slot) in [
             ("old", &old, false, "none"),
             ("stale-pin", &replacement, false, "active"),

@@ -175,6 +175,151 @@ CPU covers pressure setup and the tail, ending before recovery. Keep
 process, driver, socket and host counts separate. Results without a
 reproducible cause warrant investigation, never a change to delivery policy.
 
+### Isolating target startup on a warm H3 connection
+
+The [manual startup controls](../crates/maverick-cli/tests/support/startup.rs)
+complement the installed pressure checks. They keep the 1.4 s load
+window, 16 targets, and 1,000 numbered UDP messages per target. After
+100 ms, each target gets ten messages every 10 ms. Application send,
+target echo and application receive use separate tasks. The default
+also drives 16 unlimited two-way TCP streams. All clients and servers
+use local fixtures. Run alone with default workers. Start with the
+**same verified program** in both positions and keep the original
+[total budget](#one-hour-validation-limit), including preparation,
+comparison and cleanup.
+
+Both `MAVERICK_BASELINE_CLI` and `MAVERICK_CANDIDATE_CLI` require absolute
+paths. The driver records whether the executables have identical bytes
+and rechecks both digests at the end. Set `MAVERICK_STARTUP_PAIR=same`
+for calibration or `different` to require different executables. Without
+that option the reported comparison follows the measured digests.
+Compare whole windows and batches, never the individual datagrams as
+independent trials. For each case and block compare sums in both
+positions per executable. Report the signed change and the median
+absolute change. With identical binaries, prefer throughput variation
+within 2% and CPU within 5%. Treat 2–5% for throughput or 5–10% for CPU
+with caution. Greater variation cannot support small performance claims.
+Keep single-run extremes, incomplete windows and delivery failures visible.
+Use separate comparisons for tail latency and the slowest peer.
+
+The default `compact` set runs `cold,warm,together,staged,one,scheduled,auto`.
+Select `all` for all 24 cases or provide a comma-separated subset.
+
+```sh
+MAVERICK_STARTUP_PAIR=same MAVERICK_STARTUP_CASES=cold,warm,together,staged MAVERICK_STARTUP_BLOCKS=2 \
+  cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product bulk::startup_controls -- --exact --ignored --nocapture --test-threads=1
+```
+
+Every block uses both executable orders for every selected case. The
+second half reverses case order. Later blocks rotate the first case and
+swap the outside program. One block is the default. At most 24 case
+blocks (96 windows) fit the selector. The driver caps a window at 20 s
+and the matrix at 240 s. Choose fewer cases before starting if needed.
+Keep all observations, including failed windows. Require a successful
+test, matching `startup_begin` and `startup_complete` counts and every
+expected `startup_window` before comparing results. Also require
+`startup_complete.comparable` to equal the window count. A nonmonotonic
+handoff sequence, a midpoint probe started outside the load window or a
+premature recovery probe makes a window ineligible for comparison.
+Retain these observations. Installed package checks exercise
+`one`, `auto` and `auto-one` in both orders on each platform. Linux also runs
+`cold,auto,fixed-dual,auto-fixed,fixed-single,auto-single` with the same
+candidate executable in both positions. The checks require recovery
+and complete observations. Slow runs do not fail a speed threshold.
+
+| Case | Change from `cold` |
+|---|---|
+| `cold` | Each of 16 local SOCKS5 associations has one new UDP target. Only the outer H3 connection is warm. |
+| `warm` | Verify a separate round trip to each target before load. Retain each target and socket. |
+| `together`, `staged` | Request the same 16 extra round trips during bulk load, all at the start or 5 ms apart. The numbered bursts keep their original deadlines. Check which primers actually finished before those bursts. |
+| `one`, `one-warm`, `one-together`, `one-staged` | Share a single local SOCKS5 association across all 16 targets. |
+| `scheduled`, `scheduled-warm` | Launch 32 short TCP echoes 35 ms apart, independent of earlier completions. Compare with serial echoes on cold or warm targets. |
+| `no-short`, `no-bulk`, `paced` | Omit loaded short echoes, omit bulk streams or pace each direction of each stream at 5 MiB/s. |
+| `auto`, `auto-warm`, `auto-one` | Use automatic selection with cold targets, warm targets or one local association. Every admission must still use H3. |
+| `fixed-dual`, `auto-fixed` | Use fixed H3 against a dual listener or an automatic client against a fixed H3 listener. |
+| `fixed-single`, `auto-single` | Request one Tokio worker in each child process with fixed H3 or automatic selection and a dual listener. Leave the driver unchanged. |
+| `pause`, `pause-warm`, `pause-together`, `pause-staged` | Request eight 60 ms pauses of the fixture server, starting at the first numbered burst. |
+
+The first of the 16 `initial_tcp_setup_ms` samples opens the outer
+connection. The rest reuse it. These are complete local TCP setup
+times including the target. The numbered UDP workload starts later,
+so a cold UDP target here always uses a warm outer connection.
+
+Each `udp_after_resume` row corresponds to one `server_pauses` row.
+It counts numbered sends still awaiting a reply at resume, the subset
+returned before the next stop, and the subset missing at the cutoff.
+Outstanding work can include a lost request or a reply in flight.
+These counts cannot establish queue occupancy. A message can be
+outstanding across multiple pauses. `first_reply_us` includes earlier
+requests. `first_new_reply_us` requires a new send after resumption
+and ordered timestamps. Both intervals end at the next stop or the
+receive cutoff. Missing observations are null.
+
+Read times relative to a common start in microseconds. `timer_lag_us`
+measures excess delay at the collector's 100 ms deadlines. The older
+`driver_gap_us` measures time between collector events. Neither records
+the scheduling delay inside the proxy. `server_pauses` records planned
+stop, stop signal and resume signal. `short.events_us` records due time,
+actual start, connection, first response byte and completion. The idle
+reference still uses duplex transfers. Compare serial and scheduled
+echoes within this new series.
+
+`samples[].udp` uses the existing five timestamps. `first_250` covers
+sequence numbers 0 through 249. `inversions` counts a target read
+before the source send returned and an application read before the
+echo send returned. For a reversed sample, retain the payload counts
+and the round trip when its two endpoints are ordered. Exclude that
+sample from leg percentiles and individual leg attribution. The existing
+four-way sum includes unassignable late replies in `combined`. Each
+`timing_samples` record gives the usable denominators, inverted samples
+and the `unattributed_late` subset. The interval record includes the
+original endpoint timestamps for the longest reversed run.
+`app` indexes the local socket. Multiple targets may report the same
+Linux application counter. Count that socket only once. The separate
+`socket_drops_by_role` distinguishes client QUIC, client SOCKS, server
+QUIC and server target sockets. An unavailable reading is null.
+
+The `coverage` rows keep the load interval [0, 1,400 ms), the actual
+retained probe send and the receive cutoff at 2,400 ms distinct. Each
+target must return numbered traffic during load. A tail reply before
+a late marker cannot qualify as an in-load reply. The driver checks the
+actual sampling time even if an expired receive returns ready. A missing
+or expired marker or a sample beyond the cutoff fails the window. Keep
+the `startup_failure` target counts and any `startup_failure_end`
+terminal counters with the case, order and slot. They are raw evidence.
+No unverified probe is subtracted. An aborted window cannot qualify.
+
+The retained TCP stream checks distinct bytes in both directions before
+load and schedules two more exchanges for the midpoint and end.
+`retained_tcp` records due, actual start and completion. Only
+`retained_progress.midpoint` equal to `in_load` proves progress during
+load. A `completed_late` sample still measures a request issued in time.
+A `started_late` sample missed the in-load opportunity. Retain both.
+Each UDP target must see the same source endpoint
+and return a new `retained_us` marker on the original association after
+returning numbered traffic. At the common end, `fresh` also starts a
+new TCP exchange followed by a new UDP exchange. Require exactly one
+H3 connection and the expected reuse and admission counts. Only verified
+primers and recovery messages are removed from the fourteen handoff
+counts. CPU includes the wakeup lead, load, reply tail and recovery.
+Record gaps by window, program order and target, including slow samples.
+A successful recovery cannot establish delivery of earlier messages.
+
+The installed startup checks also compare two 4 MiB transfers in
+each direction. Each transfer opens a fresh TCP stream on the same H3
+connection. The first precedes pressure. The second starts only after
+the concurrent work, including the reply tail and the first recovery
+probes. Each endpoint checks the bytes, order and end of stream.
+`duplex_probe` records setup milliseconds and transfer seconds separately,
+in that order of trials. `after_load_us` measures how late the second
+transfer starts relative to the nominal end of pressure. Compare rates
+within a window. A single brief transfer cannot establish steady-state
+speed. The two transfers are outside the CPU sampling interval. They
+were added after the local experiments in the recovery report. In a
+failure summary, a null transfer result means the second transfer was
+skipped because an earlier probe failed.
+
 ### Reading the new measurements
 
 Each shared run spans 16 independent targets on one outer connection.

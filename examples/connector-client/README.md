@@ -16,18 +16,19 @@ installed, run one command.
 
 For a source comparison with locally available, trusted tags, choose
 one of the following commands in the invoking checkout. Before a tag is
-published, use the full reviewed local commit ID instead of `v1.12.0`
-in the snapshot command. Keep the prior tag for the upgrade check.
+published, use the full reviewed local commit ID in the snapshot
+command. Keep the latest trusted release as the application baseline.
 
 | Command | Application source | SDK, application manifest and lock |
 |---|---|---|
 | `./scripts/test-sdk-consumer.sh --snapshot v1.12.0` | 1.12.0 | 1.12.0 |
-| `./scripts/test-sdk-consumer.sh --upgrade-from v1.11.0` | 1.11.0 | Invoking checkout |
+| `./scripts/test-sdk-consumer.sh --upgrade-from v1.12.0` | 1.12.0 | Invoking checkout |
 
 Both modes move the example outside the workspace, adjust the relative
-SDK path and keep the chosen lockfile unchanged. The script checks that
-the SDK is the only direct Maverick dependency. Unless you set
-`CARGO_TARGET_DIR`, each mode removes its temporary build on exit.
+SDK path and keep the chosen lockfile unchanged. All modes check that
+the SDK is the only direct Maverick dependency, including the default
+in-checkout build. The two detached modes remove their temporary
+builds on exit unless you set `CARGO_TARGET_DIR`.
 
 The script builds the application independently in three configurations.
 Each build receives private test YAML through standard input. The driver
@@ -60,8 +61,9 @@ are still compiled from source. The packaged server is a separate process.
 ## Use the interface
 
 See [the application](src/main.rs). The application owns the Tokio runtime.
-Its deliberately small limit of one flow makes cancellation observable.
-It completes the following tasks in order.
+The first connector has room for just one flow. A second connector
+allows two, so a UDP exchange can span a TCP cancellation.
+The application completes the following tasks in order.
 
 1. Read the client with `client_config_from_yaml` and resolve trust files
    with `with_ca_base`. The driver starts the process in the YAML directory.
@@ -81,6 +83,15 @@ It completes the following tasks in order.
    session while checking the shared UDP limit. Close the connector,
    release the owned session and confirm both TCP and UDP report
    `OpenFailure::Closed`. See [shutdown and credential retention](../../docs/INTEGRATION.md#close-an-application-and-retain-its-profiles).
+6. On the two-flow connector, send a UDP request and hold its reply
+   at the target. Open a TCP relay, check that the pool is full,
+   cancel the relay and complete a replacement TCP exchange. Return
+   the delayed UDP reply and exchange a second message on the original
+   target-facing socket. Both TCP admissions and the UDP session must
+   use the same carriers as the first connector in this fixture.
+   Check the actual bytes, one cancelled relay, one graceful completion
+   and no active relays or other relay outcomes. The latest event
+   timestamps alone cannot identify which flow received a reply.
 
 The 1.11.0 example checks that each first reply follows the corresponding
 TCP or UDP admission. The direct SDK session records the UDP reply without
@@ -95,25 +106,35 @@ before relying on other APIs. Keep your own dependency lock when upgrading.
 
 ### Recover an interrupted profile update
 
-The [recovery exercise](src/recovery.rs) uses the public SDK with
-synthetic credentials and an in-memory store. It stages a replacement
-under the same display name. The selected metadata stays unchanged.
-Three interruptions leave different evidence.
+The [recovery exercise](src/recovery.rs) stages a replacement under the
+same display name with synthetic credentials and an in-memory store.
+It records the intended reference before a write. Only confirmed writes
+can be considered for removal. Recheck the latest selected metadata
+before using a pending record.
 
-| Interruption | New entries recorded for this attempt |
+| Interruption | Evidence and action |
 |---|---|
-| Active credential write fails | None, with the operation still marked pending |
-| Scheduled credential write fails | Active only |
-| Both succeed, but the new metadata is never selected | Active and scheduled |
+| Selection was saved but the operation record remains | Verify both selected entries. Refuse discard and clear only the completed operation record. |
+| Active credential write fails | The pending operation has no confirmed entries. |
+| Scheduled credential write fails | Only the active write was confirmed. |
+| Both writes succeed before selection changes. Discard then fails partway. | The scheduled entry was removed. Keep the active receipt and resume that removal only. |
+| The scheduled write takes effect but its confirmation is lost | Keep the confirmed active reference and the unresolved scheduled reference. Refuse discard. |
 
-The sample drops the candidate and the temporary writer. On simulated
-restart it reads the old selection from the store and checks the pending
-record. An explicit discard checks for references still in use, removes
-only this attempt's entries and verifies their absence. It loads the
-previous profile again for real TCP and UDP exchanges. It never opens
-the system credential store. The driver checks that the original client
-file is byte-for-byte unchanged. This demonstrates a host recovery decision
-in one process. It does not test disk durability or OS crash recovery.
+The browser H2 build starts a fresh process for each case. A private pipe
+carries the selected SDK metadata, the operation record and a separate
+copy of the synthetic store entries. The child has no unselected proposal or
+original YAML. It checks both selected credentials before and after the
+recovery decision, then uses its recovered selection for a TCP half-close
+and UDP round trips on loopback. The parent requires five successful
+children. Each must return the exact H2 and reliable UDP receipt without
+other output. The parent separately checks its selection against the
+original input. The driver verifies the source file is byte-for-byte
+unchanged.
+
+No system credential store is opened. The pipe models access to saved
+state. Disk durability and recovery after an OS crash remain untested.
+This fixture keeps only one selected revision. Check all retained
+revisions in a host with history before discarding anything.
 Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence

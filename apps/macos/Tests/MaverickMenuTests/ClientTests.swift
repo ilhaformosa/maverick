@@ -366,6 +366,78 @@ final class ClientTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testFailedSelectionChecksDuringUpdateAndStartup() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let model = ClientModel(library: library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Saved copy"))
+        model.start()
+        try await until { model.phase == .running || model.issue != nil }
+        XCTAssertEqual(model.phase, .running)
+        await stop(model)
+        let previous = try XCTUnwrap(model.sample)
+        let selected = try XCTUnwrap(model.catalog.selected)
+        let file = library.client(for: selected)
+        let parked = fixture.folder.appending(path: "offline")
+        let files = FileManager.default
+        let index = library.root.appending(path: "profiles.json")
+        let original = try Data(contentsOf: index)
+
+        // A bad proposal alone does not invalidate the installed copy.
+        model.beginImport(updating: selected)
+        model.prepare(.yaml(parked))
+        try await until { !model.busy }
+        XCTAssertNotNil(model.issue)
+        XCTAssertNotEqual(model.issue, .comparison)
+        model.endImport()
+        XCTAssertNil(model.issue)
+        XCTAssertNotNil(model.preview)
+
+        for changePorts in [false, true] {
+            model.beginImport(updating: selected, ports: changePorts)
+            try files.moveItem(at: file, to: parked)
+            if changePorts {
+                model.prepare(.ports(selected, Ports(socks: try freePort(), http: 0, dns: nil)))
+            } else {
+                model.prepare(.yaml(fixture.yaml))
+            }
+            try await until { !model.busy }
+            XCTAssertEqual(model.issue, .comparison)
+            XCTAssertNil(model.candidate)
+            await model.cancelImport()
+            model.endImport()
+            XCTAssertEqual(model.issue, .comparison)
+            XCTAssertNil(model.preview)
+            XCTAssertEqual(model.sample, previous)
+            XCTAssertTrue(model.canExportSummary)
+
+            try files.moveItem(at: parked, to: file)
+            model.reviewCurrent()
+            try await until { !model.busy }
+            XCTAssertNotNil(model.preview)
+            XCTAssertNil(model.issue)
+        }
+
+        // The selected list may become unreadable after the window opens.
+        try files.moveItem(at: index, to: parked)
+        try files.createDirectory(at: index, withIntermediateDirectories: false)
+        model.start()
+        try await until { !model.busy && model.phase == .stopped }
+        XCTAssertEqual(model.issue, .library)
+        XCTAssertEqual(model.sample, previous)
+        XCTAssertNil(model.listeners)
+        try files.removeItem(at: index)
+        try files.moveItem(at: parked, to: index)
+        model.discover()
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(model.sample, previous)
+        XCTAssertEqual(try Data(contentsOf: index), original)
+        XCTAssertTrue(model.canStart)
+        await model.shutdown()
+    }
+
     func testBusyPortRetryIsExplicitAndLastsOneSession() async throws {
         let fixture = try LocalFixture()
         let reserved = socket(AF_INET, SOCK_STREAM, 0)

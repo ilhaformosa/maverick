@@ -932,12 +932,31 @@ fn contradictory_stored_profile_serialization_rejects_invalid_binding() -> Resul
 }
 
 #[test]
-fn contradictory_stored_profile_serialization_rejects_required_binding_with_h3() -> Result<()> {
+fn stored_profile_keeps_required_binding_for_current_h3_settings() -> Result<()> {
+    for automatic in [false, true] {
+        let mut profile = required_channel_binding_profile()?;
+        profile.advanced.quiche_h3 = !automatic;
+        profile.advanced.auto_h3 = automatic;
+        let saved = serde_json::to_vec(&profile)?;
+        let restored: StoredClientProfile = serde_json::from_slice(&saved)?;
+        assert_eq!(restored.advanced.quiche_h3, !automatic);
+        assert_eq!(restored.advanced.auto_h3, automatic);
+        assert!(restored
+            .auth
+            .channel_binding
+            .is_some_and(|b| b.enabled && b.require));
+    }
+    Ok(())
+}
+
+#[test]
+fn contradictory_stored_profile_serialization_rejects_required_binding_with_retired_h3(
+) -> Result<()> {
     let mut profile = required_channel_binding_profile()?;
     profile.advanced.experimental_h3 = true;
 
     assert_contradictory_stored_profile_serialization_rejected(
-        "required channel binding with H3",
+        "required channel binding with retired H3",
         &profile,
     );
     Ok(())

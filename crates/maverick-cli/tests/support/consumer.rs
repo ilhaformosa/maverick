@@ -1,7 +1,70 @@
 //! The consumer only receives a private YAML stream and a real CLI server.
 //! Build its own workspace first. No shared process or in-memory SDK server.
 use super::*;
+use maverick_client::diagnostics::OpenFailure;
 use tokio::process::Command as ChildCommand;
+
+// Forward only complete, known labels. Raw application errors stay private.
+fn failure_labels(reason: &str) -> (&'static str, &'static str) {
+    let stage = reason.lines().find_map(|s| s.strip_prefix("Stage "));
+    let category = reason
+        .lines()
+        .find_map(|s| s.strip_prefix("Client check failed (")?.strip_suffix(')'));
+    let stage = [
+        "configuration",
+        "profile recovery",
+        "TCP",
+        "UDP",
+        "cancellation",
+        "lifecycle",
+        "overlap",
+    ]
+    .into_iter()
+    .find(|&s| Some(s) == stage)
+    .unwrap_or("unknown");
+    let category = [
+        OpenFailure::Config,
+        OpenFailure::LocalCapacity,
+        OpenFailure::Closed,
+        OpenFailure::Network,
+        OpenFailure::Tls,
+        OpenFailure::Handshake,
+        OpenFailure::ProxyTimeout,
+        OpenFailure::HandshakeTimeout,
+        OpenFailure::TargetTimeout,
+        OpenFailure::RemoteCapacity,
+        OpenFailure::TargetConnect,
+        OpenFailure::Protocol,
+        OpenFailure::Unsupported,
+        OpenFailure::Other,
+    ]
+    .into_iter()
+    .map(OpenFailure::as_str)
+    .chain(["timeout"])
+    .find(|&s| Some(s) == category)
+    .unwrap_or("unknown");
+    (stage, category)
+}
+
+#[test]
+fn reports_only_known_consumer_failures() {
+    for (stage, category) in [
+        ("configuration", "config"),
+        ("lifecycle", "closed"),
+        ("overlap", "remote_capacity"),
+        ("TCP", "proxy_timeout"),
+        ("cancellation", "handshake_timeout"),
+        ("UDP", "target_timeout"),
+        ("profile recovery", "timeout"),
+    ] {
+        let reason = format!("Stage {stage}\nClient check failed ({category})\n");
+        assert_eq!(failure_labels(&reason), (stage, category));
+    }
+    assert_eq!(
+        failure_labels("Stage TCP private\nClient check failed (tls) private"),
+        ("unknown", "unknown")
+    );
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the independently built Rust consumer"]
@@ -131,31 +194,7 @@ async fn exercise(
     let reason = String::from_utf8_lossy(&output.stderr);
     let succeeded = output.status.success() && reason.is_empty();
     if !succeeded {
-        let stage = [
-            "profile recovery",
-            "TCP",
-            "UDP",
-            "cancellation",
-            "lifecycle",
-        ]
-        .into_iter()
-        .find(|s| reason.contains(&format!("Stage {s}")))
-        .unwrap_or("unknown");
-        let category = [
-            "network",
-            "unsupported",
-            "protocol",
-            "config",
-            "handshake",
-            "tls",
-            "other",
-            "timeout",
-            "target_connect",
-            "local_capacity",
-        ]
-        .into_iter()
-        .find(|s| reason.contains(&format!("({s})")))
-        .unwrap_or("unknown");
+        let (stage, category) = failure_labels(&reason);
         bail!(
             "consumer {stage} failure ({category}) status {}",
             output.status

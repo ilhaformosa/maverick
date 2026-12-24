@@ -2299,8 +2299,11 @@ column coordinates added by `serde_json`.
 Only a `StoredClientProfile` whose `compatibility_status()` is `Current` can be
 serialized by that top-level type into a schema-1 envelope. A schema-1 profile
 is rejected with `invalid stored client profile metadata` when channel binding
-is disabled but required, or when required channel binding is combined with
-H3, the legacy CDN-fronting flag, or first-class TLS-terminating CDN fronting.
+is disabled but required. Required binding also rejects the retired
+`advanced.experimental_h3` setting and TLS-terminating fronting without
+end-to-end protection, including the legacy fronting flag. The current
+`quiche_h3` and `auto_h3` settings do not by themselves conflict with
+required binding. Validate the rest of the configuration separately.
 Legacy and unsupported schemas retain the existing current-schema-only
 serialization error, and schema-1 metadata missing channel binding retains its
 existing missing-data error. Legal `Current` envelope content and ordering are

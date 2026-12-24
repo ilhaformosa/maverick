@@ -49,6 +49,17 @@ the previous activity report remains available. An earlier reply still
 cannot make the revision preferred. The setup guide moves the selected
 listener's check into view when the user starts it.
 
+When a comparison cannot read the selected profile, cancelling the
+update or port review keeps its report and prevents promotion until a
+new run gets a reply. A failed index read on start directs the user to
+the profile library.
+
+The independent SDK client checks overlapping traffic, a released slot
+and interrupted credential writes. Product CI also builds the earlier
+published application's source with the current SDK. The two Linux
+harness steps run on the existing variants runner. Both outcomes remain
+required alongside the native packages and security analyses.
+
 The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
 previous behavior.
 

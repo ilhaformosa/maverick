@@ -211,8 +211,6 @@ jobs:
       - &fixture-fetch
         name: Fetch locked packages for the offline rehearsal
         run: cargo fetch --locked --manifest-path crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.toml
-      - name: Run the local product harness
-        run: ./scripts/local-harness.sh --ci-product
       - name: Build the exact-head GNU/Linux pilot archive
         id: pilot
         run: |
@@ -374,7 +372,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
+      product: ${{ steps.product.outcome }}
       delivery: ${{ steps.delivery.outcome }}
+      consumer: ${{ steps.consumer.outcome }}
       upstream: ${{ steps.upstream.outcome }}
     env:
       CARGO_INCREMENTAL: "0"
@@ -389,6 +389,11 @@ jobs:
       - *linux-restore
       - *linux-inventory
       - *linux-tools
+      # Keep the tested revision and compiler. Leave native performance
+      # measurements and serialized Linux restarts on their own runner.
+      - name: Run the local product harness
+        id: product
+        run: ./scripts/local-harness.sh --ci-product
       - name: Check delivery and publication fixtures
         id: delivery
         timeout-minutes: 12
@@ -400,6 +405,20 @@ jobs:
         run: ./scripts/check.sh h3 upstream
       - name: Check the supported rustls build and relay matrix
         run: ./scripts/check.sh rustls
+      - name: Verify the latest Stable consumer source with the current SDK
+        id: consumer
+        timeout-minutes: 12
+        # This job never saves its restored dependency cache. Run the old
+        # application outside the checkout and reuse this job's build tree.
+        run: |
+          set -euo pipefail
+          previous="$(./scripts/release-channel.sh --list manifests | tail -n 1)"
+          revision="$(awk '$1=="commit" {print $2}' "docs/releases/v$previous.manifest")"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$(git rev-parse --verify "refs/tags/v$previous^{commit}")" == "$revision" ]] || exit 1
+          header="$(printf 'Maverick stable release manifest v1\nversion %s\ncommit %s' "$previous" "$revision")"
+          [[ "$(head -n 3 "docs/releases/v$previous.manifest")" == "$header" ]] || exit 1
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" ./scripts/test-sdk-consumer.sh --upgrade-from "$revision"
       - name: Evaluate the default-off quiche candidate
         run: ./scripts/check.sh quiche-candidate
       - *linux-compare
@@ -671,7 +690,7 @@ jobs:
       contents: read
       security-events: read
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - name: Require all applicable checks
         env:
@@ -679,7 +698,9 @@ jobs:
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           LINUX_UPSTREAM: ${{ needs.linux-variants.outputs.upstream }}
           MACOS_UPSTREAM: ${{ needs.macos-quiche-candidate.outputs.upstream }}
+          PRODUCT_RESULT: ${{ needs.linux-variants.outputs.product }}
           DELIVERY_RESULT: ${{ needs.linux-variants.outputs.delivery }}
+          CONSUMER_RESULT: ${{ needs.linux-variants.outputs.consumer }}
           VARIANTS_RESULT: ${{ needs.linux-variants.result }}
           LINUX_RESULT: ${{ needs.linux-gate.result }}
           RESEARCH_RESULT: ${{ needs.macos-quiche-candidate.result }}
@@ -693,7 +714,7 @@ jobs:
               ;;
             false)
               [[ "$LINUX_UPSTREAM" == success && "$MACOS_UPSTREAM" == success ]] || exit 1
-              [[ "$DELIVERY_RESULT" == success ]] || exit 1
+              [[ "$PRODUCT_RESULT" == success && "$DELIVERY_RESULT" == success && "$CONSUMER_RESULT" == success ]] || exit 1
               [[ "$LINUX_RESULT" == success && "$VARIANTS_RESULT" == success && "$MACOS_RESULT" == success && "$RESEARCH_RESULT" == success ]] || exit 1
               ;;
             *) exit 1 ;;

@@ -5,7 +5,10 @@
 mod recovery;
 
 use anyhow::{ensure, Context, Result};
-use maverick_sdk::{client_config_from_yaml, Bytes, OpenFailure, ProxyConnector, TargetAddr};
+use maverick_sdk::{
+    client_config_from_yaml, Bytes, ClientConfig, OpenFailure, ProxyConnector, TargetAddr,
+    TransportKind, UdpCarrier,
+};
 use std::{
     io::Read,
     net::{Ipv4Addr, SocketAddrV4},
@@ -20,11 +23,17 @@ fn loopback() -> TargetAddr {
     TargetAddr::Ipv4(Ipv4Addr::LOCALHOST)
 }
 
-async fn tcp(connector: &ProxyConnector) -> Result<()> {
+fn check_endpoint(config: &ClientConfig) -> Result<()> {
+    let addr: SocketAddrV4 = config.server.address.parse()?;
+    ensure!(addr.ip() == &Ipv4Addr::LOCALHOST && addr.port() != 0);
+    Ok(())
+}
+
+async fn tcp(connector: &ProxyConnector) -> Result<TransportKind> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
     let session = connector.connect_tcp(loopback(), port).await?;
-    let carrier = session.carrier().as_str();
+    let carrier = session.carrier();
     let (mut target, _) = listener.accept().await?;
     let (mut app, local) = io::duplex(64);
     let relay = tokio::spawn(session.relay(local));
@@ -37,11 +46,10 @@ async fn tcp(connector: &ProxyConnector) -> Result<()> {
     target.shutdown().await?;
     ensure!(app.read_u32().await? == 17);
     relay.await??;
-    println!("TCP {carrier} half-close OK");
-    Ok(())
+    Ok(carrier)
 }
 
-async fn udp(connector: &ProxyConnector) -> Result<()> {
+async fn udp(connector: &ProxyConnector) -> Result<UdpCarrier> {
     let target = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     // The temporary target must also be able to return a maximum-sized
     // datagram. In particular, the macOS default may be much smaller.
@@ -51,7 +59,7 @@ async fn udp(connector: &ProxyConnector) -> Result<()> {
     let mut session = connector
         .open_udp(loopback(), target.local_addr()?.port())
         .await?;
-    let carrier = session.carrier().as_str();
+    let carrier = session.carrier();
     let admitted = connector.connection_snapshot().activity;
     let open = admitted.udp_admitted.context("missing UDP admission")?;
     ensure!(admitted.udp_first_reply.is_none() && admitted.udp_first_delivery.is_none());
@@ -75,8 +83,7 @@ async fn udp(connector: &ProxyConnector) -> Result<()> {
         ensure!(*first.get_or_insert(reply) == reply && events.udp_first_delivery.is_none());
     }
     session.close().await?;
-    println!("UDP {carrier} empty and maximum payload OK");
-    Ok(())
+    Ok(carrier)
 }
 
 async fn cancel(connector: &ProxyConnector) -> Result<()> {
@@ -99,7 +106,60 @@ async fn cancel(connector: &ProxyConnector) -> Result<()> {
     task.abort();
     ensure!(task.await.is_err_and(|e| e.is_cancelled()));
     ensure!(connector.connection_snapshot().active_tcp_relays == 0);
-    // The next operation must be able to acquire the same single flow slot.
+    // The next operation must be able to acquire the released slot.
+    Ok(())
+}
+
+// Keep one UDP flow alive while cancelling and replacing a TCP relay on
+// this same pool. Identify each reply by its bytes, not a pool timestamp.
+async fn overlap(
+    connector: &ProxyConnector,
+    expected_tcp: TransportKind,
+    expected_udp: UdpCarrier,
+) -> Result<()> {
+    let target = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let mut session = connector
+        .open_udp(loopback(), target.local_addr()?.port())
+        .await?;
+    ensure!(session.carrier() == expected_udp);
+    let mut buf = [0; 32];
+    ensure!(session.send(Bytes::from_static(b"pending"))?);
+    let (size, peer) = target.recv_from(&mut buf).await?;
+    ensure!(&buf[..size] == b"pending");
+
+    cancel(connector).await?;
+    ensure!(tcp(connector).await? == expected_tcp);
+    target.send_to(b"delayed", peer).await?;
+    ensure!(session.recv().await?.as_ref() == b"delayed");
+    ensure!(session.send(Bytes::from_static(b"still here"))?);
+    let (size, same_peer) = target.recv_from(&mut buf).await?;
+    ensure!(same_peer == peer && &buf[..size] == b"still here");
+    target.send_to(b"confirmed", peer).await?;
+    ensure!(session.recv().await?.as_ref() == b"confirmed");
+    session.close().await?;
+
+    let stats = connector.connection_snapshot();
+    // Include the cancelled session. The replacement alone cannot prove
+    // both opens used the requested transport.
+    ensure!(
+        stats.tcp_h2 == 2 * u64::from(expected_tcp == TransportKind::H2)
+            && stats.tcp_h3 == 2 * u64::from(expected_tcp == TransportKind::H3)
+            && stats.udp_h2_reliable == u64::from(expected_udp == UdpCarrier::H2Reliable)
+            && stats.udp_h3_native == u64::from(expected_udp == UdpCarrier::H3Native)
+    );
+    let ends = stats.tcp_relay_ends;
+    ensure!(
+        ends.cancelled == 1
+            && ends.graceful == 1
+            && ends.reset == 0
+            && ends.interrupted == 0
+            && ends.idle_timeouts == 0
+            && ends.failures_after_reply == 0
+    );
+    ensure!(stats.active_tcp_relays == 0 && stats.tcp_with_reply == 1);
+    ensure!(
+        stats.activity.udp_first_reply.is_some() && stats.activity.udp_first_delivery.is_none()
+    );
     Ok(())
 }
 
@@ -141,19 +201,20 @@ async fn run(stage: &mut &'static str) -> Result<()> {
     // The driver supplies both the private input and its handoff directory.
     let config = client_config_from_yaml(&input)?.with_ca_base(&std::env::current_dir()?);
     drop(input);
-    let addr: SocketAddrV4 = config.server.address.parse()?;
-    ensure!(addr.ip() == &Ipv4Addr::LOCALHOST && addr.port() != 0);
+    check_endpoint(&config)?;
     *stage = "profile recovery";
     let mut config = recovery::exercise(config)?;
     *stage = "configuration";
     config.advanced.max_concurrent_flows = 1;
-    let connector = ProxyConnector::new(config)?;
+    let connector = ProxyConnector::new(config.clone())?;
     *stage = "cancellation";
     cancel(&connector).await?;
     *stage = "TCP";
-    tcp(&connector).await?;
+    let tcp_carrier = tcp(&connector).await?;
+    println!("TCP {} half-close OK", tcp_carrier.as_str());
     *stage = "UDP";
-    udp(&connector).await?;
+    let udp_carrier = udp(&connector).await?;
+    println!("UDP {} empty and maximum payload OK", udp_carrier.as_str());
     *stage = "lifecycle";
     let stats = connector.connection_snapshot();
     ensure!(stats.tcp_with_reply == 1 && stats.last_udp_carrier.is_some());
@@ -165,12 +226,25 @@ async fn run(stage: &mut &'static str) -> Result<()> {
     let reply = activity.tcp_first_reply.context("missing TCP reply")?;
     ensure!(reply.sequence > open.sequence && reply.at >= open.at);
     shutdown(&connector).await?;
+    *stage = "overlap";
+    config.advanced.max_concurrent_flows = 2;
+    let shared = ProxyConnector::new(config)?;
+    overlap(&shared, tcp_carrier, udp_carrier).await?;
+    shared.close();
     println!("Cancellation, flow reuse, observations and shutdown OK");
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--resume")) {
+        let result = tokio::time::timeout(Duration::from_secs(5), recovery::resume()).await;
+        return if matches!(result, Ok(Ok(()))) {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     let mut stage = "configuration";
     let failure = match tokio::time::timeout(Duration::from_secs(30), run(&mut stage)).await {
         Ok(Ok(())) => return std::process::ExitCode::SUCCESS,

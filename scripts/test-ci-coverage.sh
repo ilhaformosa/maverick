@@ -67,6 +67,32 @@ awk '
   END { if (count != 1) exit 1 }
 ' q="'" .github/workflows/ci.yml || { echo "Unexpected native matrix scheduling" >&2; exit 1; }
 
+# An SDK snapshot tests a different pairing from old source with today's SDK.
+awk '
+  /^  [a-z-]+:$/ { job=$1 }
+  /^      - / { upgrade=0; product=0 }
+  /^      - name: Run the local product harness$/ {
+    if (job != "linux-variants:") exit 1
+    product=1
+  }
+  product && /^        id: product$/ { harness_id++ }
+  product && $2 == "./scripts/local-harness.sh" && $3 == "--ci-product" { harness++ }
+  /^      - name: Verify the latest Stable consumer source with the current SDK$/ {
+    if (job != "linux-variants:") exit 1
+    upgrade=1
+  }
+  upgrade && /^        id: consumer$/ { id_count++ }
+  upgrade && /release-channel\.sh --list manifests/ { manifest++ }
+  upgrade && /revision=.*docs\/releases\/v\$previous\.manifest/ { revision++ }
+  upgrade && /git rev-parse --verify "refs\/tags\/v\$previous/ { tag++ }
+  upgrade && /head -n 3 "docs\/releases\/v\$previous\.manifest"/ { header++ }
+  upgrade && /test-sdk-consumer\.sh --upgrade-from "\$revision"$/ { command_count++ }
+  END {
+    if (harness_id != 1 || harness != 1 || id_count != 1 || manifest != 1 ||
+        revision != 1 || tag != 1 || header != 1 || command_count != 1) exit 1
+  }
+' .github/workflows/ci.yml || { echo "Missing Linux product or Stable consumer source check" >&2; exit 1; }
+
 # Reproduce either side failing. The second suite must be joined before
 # the isolated backend is allowed to touch the repository.
 combined="$work/combined"
@@ -183,7 +209,7 @@ grep -Fq 'VARIANTS_RESULT' "$work/gate"
 grep -Fq 'RESEARCH_RESULT' "$work/gate"
 gate() {
   SCOPE_RESULT=success DOCS_ONLY="$1" LINUX_RESULT="$2" MACOS_RESULT="$3" RESEARCH_RESULT="$4" VARIANTS_RESULT="$5" DELIVERY_RESULT="${6-success}" \
-    LINUX_UPSTREAM="${7-success}" MACOS_UPSTREAM="${8-success}" bash "$work/gate"
+    LINUX_UPSTREAM="${7-success}" MACOS_UPSTREAM="${8-success}" CONSUMER_RESULT="${9-success}" PRODUCT_RESULT="${10-success}" bash "$work/gate"
 }
 gate true skipped skipped skipped skipped ""
 gate false success success success success
@@ -194,7 +220,9 @@ for failure in failure skipped cancelled ""; do
     gate false success success success "$failure" ||
     gate false success success success success "$failure" ||
     gate false success success success success success "$failure" ||
-    gate false success success success success success success "$failure"; then
+    gate false success success success success success success "$failure" ||
+    gate false success success success success success success success "$failure" ||
+    gate false success success success success success success success success "$failure"; then
     echo "CI accepted incomplete native checks" >&2
     exit 1
   fi
@@ -202,7 +230,12 @@ done
 
 # No builds or network access. A passing test without the expected exchanges
 # must fail even when the next variant would succeed.
-printf '#!/usr/bin/env bash\nexit 0\n' >"$work/cargo"
+cat >"$work/cargo" <<'CARGO'
+#!/usr/bin/env bash
+if [[ "$1" == metadata ]]; then
+  printf '{"packages":[{"name":"connector-client","dependencies":[{"name":"maverick-sdk"}%s]}]}\n' "${EXTRA_TEST_DEPENDENCY:-}"
+fi
+CARGO
 cat >"$work/driver" <<'DRIVER'
 #!/usr/bin/env bash
 echo 'test result: ok. 1 passed; 0 failed;'
@@ -211,6 +244,13 @@ if [[ "$MAVERICK_CONSUMER_BUILD" != minimal ]]; then
 fi
 DRIVER
 chmod +x "$work/cargo" "$work/driver"
+if PATH="$work:$PATH" MAVERICK_CONSUMER_DRIVER="$work/driver" \
+  EXTRA_TEST_DEPENDENCY=',{"name":"maverick-client","rename":"client"}' \
+  CARGO_TARGET_DIR="$work" ./scripts/test-sdk-consumer.sh >"$work/dependency" 2>&1; then
+  echo "A direct client dependency passed the SDK check" >&2
+  exit 1
+fi
+grep -q '^Expected an independent consumer' "$work/dependency"
 if PATH="$work:$PATH" MAVERICK_CONSUMER_DRIVER="$work/driver" \
   CARGO_TARGET_DIR="$work" ./scripts/test-sdk-consumer.sh >"$work/result" 2>&1; then
   echo "An empty consumer trial passed" >&2

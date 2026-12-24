@@ -106,4 +106,30 @@ done
 grep -Fxq -- '- swift recorded 2026-12-23T22:27:00Z' "$GITHUB_STEP_SUMMARY"
 grep -Fxq -- '- actions recorded unknown' "$GITHUB_STEP_SUMMARY"
 if grep -q PRIVATE_TEST_SENTINEL "$GITHUB_STEP_SUMMARY"; then exit 1; fi
+# The default archive must contain all product sources. The comparison
+# also checks a mode that requires tests and the standalone utilities.
+printf '%s\n' apps/macos/Package.swift apps/macos/Sources/Menu.swift \
+  apps/macos/Tests/Menu.swift script/Utility.swift >"$work/tracked"
+swift_paths() {
+  awk -v scope="$1" -f scripts/swift-coverage.awk "$work/tracked" "$work/paths" >"$work/coverage"
+}
+printf '%s\n' root/apps/macos/Package.swift root/apps/macos/Sources/Menu.swift \
+  root/apps/macos/Sources/Menu.swift >"$work/paths"
+swift_paths menu
+grep -Fxq 'Swift archive coverage: 2/4' "$work/coverage"
+grep -Fxq 'Absent from Swift archive: script/Utility.swift' "$work/coverage"
+if swift_paths expanded; then exit 1; fi
+for absent in Tests Utility; do
+  grep -v "$absent" "$work/tracked" >"$work/paths"
+  swift_paths menu
+  if swift_paths expanded; then exit 1; fi
+done
+cp "$work/tracked" "$work/paths"
+swift_paths expanded
+grep -Fxq 'Swift archive coverage: 4/4' "$work/coverage"
+for absent in Package Sources; do
+  grep -v "$absent" "$work/tracked" >"$work/paths"
+  echo nested/notapps/macos/Sources/Menu.swift >>"$work/paths"
+  if swift_paths menu; then exit 1; fi
+done
 echo "Code scanning reference and severity checks passed"

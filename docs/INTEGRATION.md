@@ -3,7 +3,7 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.11.0.
+interoperability on real networks remains unverified for 1.12.0.
 
 ## Use the Rust SDK
 
@@ -16,7 +16,7 @@ before accepting real access material.
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.11.0.
+The following is the supported Rust source surface for 1.12.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
@@ -102,11 +102,11 @@ tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 ```
 
-Alternatively, pin the Git dependency to the tag for your package. For a
-1.11.0 stable binary, use this dependency.
+After publication, pin the Git dependency to the tag for your package.
+For a 1.12.0 Stable binary, use this dependency.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.11.0", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.12.0", features = ["experimental-h3"] }
 ```
 
 The CLI's Apple
@@ -144,9 +144,11 @@ also tests cancellation, closure, typed failures, TCP half-close and
 the negotiated UDP payload boundary. Native package jobs repeat the
 cases against the previous trusted server.
 
-Snapshot mode was introduced in 1.10.0. For the current release, run
-`./scripts/test-sdk-consumer.sh --snapshot v1.11.0`. Supply a reviewed
-local tag or full commit. The script exports that tree, moves the consumer
+Snapshot mode was introduced in 1.10.0. Before publication, run
+`./scripts/test-sdk-consumer.sh --snapshot FULL_COMMIT` with the reviewed
+40-character commit ID in place of `FULL_COMMIT`. After verifying the
+published tag locally, run `./scripts/test-sdk-consumer.sh --snapshot v1.12.0`.
+The script exports that tree, moves the consumer
 outside it and changes only the path to the SDK. Cargo checks the separate
 application workspace, direct dependencies and original lock. The current
 driver and chosen server still come from the invoking checkout or the
@@ -156,7 +158,7 @@ product cache. Native package jobs retain their in-checkout builds.
 Run the detached check for release qualification and again for the tag.
 
 To check an older application's source against the current SDK, run
-`./scripts/test-sdk-consumer.sh --upgrade-from v1.10.0` with a trusted
+`./scripts/test-sdk-consumer.sh --upgrade-from v1.11.0` with a trusted
 local revision. Only the example source comes from that revision. The
 invoking checkout supplies its application manifest, independent lock
 and SDK. A verified `MAVERICK_BASELINE_CLI` repeats each case with the
@@ -169,7 +171,7 @@ steps present in that revision.
 
 ### Resolve trust files beside the client YAML
 
-In the source following 1.11.0, use `ClientConfig::with_ca_base` when
+In 1.12.0, use `ClientConfig::with_ca_base` when
 the handoff directory should supply relative CA paths. Pass the absolute
 path of the selected file and its private YAML text together.
 

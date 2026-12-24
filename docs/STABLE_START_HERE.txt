@@ -1,4 +1,4 @@
-Maverick 1.11.0
+Maverick 1.12.0
 
 This Stable release provides the command-line program (CLI) for Apple
 Silicon macOS and Linux x86_64. The archives contain no desktop app.
@@ -10,7 +10,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.11.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.12.0 Git tag from a trusted checkout.
 Checksums detect changes. Use the trusted checkout and matching manifest
 for download verification. For optional GitHub release verification,
 see docs/DEPLOYMENT.md.
@@ -33,14 +33,22 @@ login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
 The local DNS relay runs on H2. No system network setting changes.
 The check cannot tell you whether an external server will accept requests.
 
-Maverick Menu 1.2.0 is a separate local Mac build. If you have that app,
+Maverick Menu 1.3.0 is a separate local Mac build. If you have that app,
 choose "Import Profile" and review the server and trust settings with your
 operator. Choose "Use Once", then "Start Once". The app keeps the checked
 credentials in memory for that session and leaves your originals untouched.
 Saving a profile with "Save on This Mac" creates an owner-only file with
 plaintext credentials. Open "Use in an App" for the local address. The
-optional 45-second check observes activity without sending traffic.
-Confirm the reply in your app. See apps/macos/README.md in the source.
+optional "Start 45s Check" watches the chosen SOCKS5 or HTTP CONNECT
+listener. Wait for the countdown, then open a new TCP connection from
+the other app. Wait for the final reading. Confirm the reply in that app.
+
+To change ports for a saved revision, stop the proxy. Open Profile,
+choose "Change Ports", enter the ports and choose "Review". Choose
+"Ports Only". Check the changes and confirm that you trust the revision.
+Choose "Save Ports" to keep the preference without copying credentials.
+Restart and update the other app with the addresses shown. "Use Original Ports"
+resets this preference. See apps/macos/README.md in the source.
 
 Using the CLI with a private file from a trusted operator? Skip to step 4.
 For a portable link or QR with a separate credential, see docs/CLIENT_SETUP.md
@@ -82,7 +90,9 @@ authorized deployment. A successful offline check does not prove reachability.
 The link and QR code omit the credential secret but include identifying
 information. Keep both private and deliver the matching plaintext credential
 file separately. Custom CA files need separate verification and transfer.
-For custom settings, keep the original private YAML.
+For custom settings, keep the original private YAML. A portable v2
+profile imports with SOCKS5 port 1080. If the source uses a different
+port, add --use-starter-port only when the recipient accepts this change.
 
 3. Optional transport settings for operators
 
@@ -112,6 +122,10 @@ an intermediary or on a mode name.
 Use only a verified, private configuration for a destination you control.
 Start in the directory that contains client.yaml and its public CA files.
 If the CLI is elsewhere, replace ./maverick with its absolute path.
+When working from a different directory, use the actual path. For example,
+replace -c client.yaml with -c handoff/client.yaml --relative-to-config
+in both doctor and client. Only relative CA paths resolve beside the client
+file. Relative report paths still start in your working directory.
 Choose a fresh report filename for every run.
 
 ./maverick doctor -c client.yaml &&
@@ -125,14 +139,19 @@ client with Control-C to write the report.
 A listening socket, admission through the proxy and a reply from the
 target are separate events. The activity section orders observations per
 session. Check the local section for protocol mismatch, capacity and
-handshake failures. A past reply cannot confirm access after a later
-failure.
+handshake failures. Within one client run, use local.socks_tcp for
+SOCKS5 or local.http_tcp for HTTP CONNECT. Compare requests and
+flows_with_reply on the chosen listener. A reply to an older request can
+arrive after a newer request fails. Compare newest_replied_request and
+newest_failed_request to tell them apart.
 
 For SOCKS5 UDP, activity.udp_first_reply records a first reply from a
 target. The separate activity.udp_first_delivery records a first successful
 send to the local socket. These events can come from different associations.
 Compare udp.target_replies and udp.delivered_to_socket. Only the receiving
-app can confirm it read the reply.
+app can confirm it read the reply. If it misses messages despite successful
+local sends, check that it keeps reading during bursts. Look for receive
+drops on that app's own socket where the operating system reports them.
 
 Compare h3_datagrams with the SOCKS UDP totals. On the client, check
 inbound_datagram_drops for undelivered replies. Check h3_pool for
@@ -158,10 +177,10 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Before upgrading, save the 1.10.0 client and server executables, their
+Before upgrading, save the 1.11.0 client and server executables, their
 original private YAML and the matching TLS materials. Stop both programs
 before switching binaries. On macOS stage a fresh file and rename it
-into place. Use the 1.10.0 guide with that CLI.
+into place. Use the 1.11.0 guide with that CLI.
 
 Restore a matching set only if it is still authorized and valid. Never
 restore revoked or exposed access. After emergency replacement, keep the
@@ -169,4 +188,5 @@ safe replacement files even if you return to an earlier executable.
 Recheck the pair before restart, then confirm a fresh TCP response and
 UDP reply. For the separate Mac app, restore the matching app and private
 library backup together only while their credentials remain authorized.
+Menu 1.2.0 reads the original ports and ignores newer port preferences.
 Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

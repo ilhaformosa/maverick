@@ -1,10 +1,10 @@
 # Use a client someone prepared for you
 
-These steps cover the 1.11.0 CLI and note newer options. For 1.10.0 use its
-[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt).
+Use these steps with the 1.12.0 CLI. For 1.11.0, use its
+[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.11.0.txt).
 Maverick is experimental.
 
-Using the separate [Maverick Menu 1.2.0 local build](../apps/macos/README.md#first-use)?
+Using the separate [Maverick Menu 1.3.0 local build](../apps/macos/README.md#first-use)?
 After reviewing the handoff, choose **Use Once** and **Start Once** to
 try it without saving a profile. Keep the original files. For repeat use,
 **Save on This Mac** and **Save Profile** create an owner-only copy with

@@ -13,7 +13,7 @@ a profile without saving credentials. The downloads below cover the CLI.
 
 ## Choose the right files
 
-Open the [1.11.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0).
+When the files are available, open the [1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0).
 If you have an older program, follow the guide at its tag.
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
@@ -33,7 +33,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.11.0-pilot-$target"
+  base="maverick-1.12.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -48,7 +48,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-[1.11.0 manifest](releases/v1.11.0.manifest) to
+1.12.0 manifest (`docs/releases/v1.12.0.manifest`, added after verification) to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -56,13 +56,13 @@ private configuration for recovery. If the OS blocks execution, stop and
 keep its protections in place.
 
 ```sh
-mkdir -m 700 maverick-1.11.0 &&
-tar -xzf "$base.tar.gz" -C maverick-1.11.0 &&
-cd maverick-1.11.0/maverick-pilot &&
+mkdir -m 700 maverick-1.12.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.12.0 &&
+cd maverick-1.12.0/maverick-pilot &&
 ./maverick version
 ```
 
-Expect `maverick 1.11.0` on the first line. From that directory, save
+Expect `maverick 1.12.0` on the first line. From that directory, save
 the executable path for the next steps in this terminal.
 
 ```sh
@@ -193,9 +193,10 @@ write the report.
 | `tcp.*_admitted` increases | A target was reached. Look for `flows_with_reply` when a reply is expected. |
 | UDP queued without replies | Compare `ingress_queue_full` and `session_queue_full`, then `oversize`, `session_limit`, `target_replies` and `delivered_to_socket`. |
 | `activity.udp_first_reply` appears without a new `activity.udp_first_delivery` | The proxy saw a target reply. Check for oversized replies and local send errors. Overlapping sessions can contribute different events. Confirm receipt in the app. |
+| Local UDP sends succeed but the app misses replies | Compare the app's own message count with `udp.delivered_to_socket` for the same run. Check whether the app keeps reading during bursts and whether its receiving socket reports drops. A successful send cannot confirm receipt. |
 | Upgrade fails | Restore a previous setup only if still authorized. Keep revoked credentials retired. Recheck the pair and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
-error category. See the [release notes](releases/v1.11.0.md),
+error category. See the [release notes](releases/v1.12.0.md),
 [macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
-and [acceptance record](ACCEPTANCE_1_11.md).
+and [local validation guide](LOCAL_VALIDATION.md).

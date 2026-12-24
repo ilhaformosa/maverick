@@ -16,10 +16,9 @@ struct Welcome: View {
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .font(.title3).lineSpacing(3)
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { actions }.fixedSize(horizontal: true, vertical: false)
-                    VStack(spacing: 10) { actions }
-                }
+                // Keep a single set of buttons in the keyboard focus loop
+                // while a sheet changes their enabled state.
+                VStack(spacing: 10) { actions }
                 .controlSize(.large)
                 if !client.importing && (client.issue != nil || client.notice != nil) {
                     MessageBar(client: client).frame(maxWidth: 470)

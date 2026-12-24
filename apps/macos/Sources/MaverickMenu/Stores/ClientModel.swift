@@ -241,8 +241,21 @@ final class ClientModel {
             : ProfileLibrary(root: FileManager.default.temporaryDirectory, core: library.core)
         perform {
             defer { self.reviewProgress = nil }
-            let candidate = try await review.prepare(source, updating: self.updating) {
-                self.reviewProgress = $0
+            let candidate: Candidate
+            do {
+                candidate = try await review.prepare(source, updating: self.updating) {
+                    self.reviewProgress = $0
+                }
+            } catch LocalIssue.comparison where self.updating != nil {
+                // The installed revision failed its own check. Cancelling
+                // the proposal cannot make an earlier reply current again.
+                self.preview = nil
+                self.stoppedRunEligible = false
+                self.issueBeforeImport = .comparison
+                throw LocalIssue.comparison
+            }
+            if candidate.previous != nil && self.issueBeforeImport == .comparison {
+                self.issueBeforeImport = nil
             }
             if Task.isCancelled {
                 self.library.discard(candidate)
@@ -430,7 +443,13 @@ final class ClientModel {
             do {
                 // A restored selection requires a new user decision. Never
                 // launch the cached profile or silently substitute another.
-                guard try self.library.load() == self.catalog else { throw LocalIssue.libraryChanged }
+                let current: Catalog
+                do {
+                    current = try self.library.load()
+                } catch {
+                    throw error as? LocalIssue ?? .library
+                }
+                guard current == self.catalog else { throw LocalIssue.libraryChanged }
                 if let review = try await self.library.preparedPreferences(for: selected) {
                     self.preferenceWorkspace = review.workspace
                     self.preview = review.preview
@@ -629,7 +648,7 @@ final class ClientModel {
         let loaded: Catalog?
         do {
             loaded = try library.load()
-            if issue == .libraryChanged || issue == .missingIndex || (!libraryReady && issue == .save) {
+            if issue == .libraryChanged || issue == .missingIndex || issue == .library || (!libraryReady && issue == .save) {
                 issue = nil
             }
             indexIssue = nil

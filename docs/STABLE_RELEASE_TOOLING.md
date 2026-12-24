@@ -10,8 +10,15 @@ and its evidence. This guide explains the procedure.
 The public gate requires the native Linux and macOS jobs, the Linux
 rustls and experimental builds, and the isolated macOS research job.
 Both auxiliary jobs verify upstream QUIC and the isolated candidate.
-The Linux variants job also runs the delivery and publication fixtures.
-The public gate requires both upstream outcomes and the delivery outcome.
+The Linux variants job runs both the product harness and the offline
+delivery and publication fixtures.
+It checks the latest release tag against its manifest and compiles
+that version's example source with the current SDK, example manifest
+and lockfile. The public gate
+requires both upstream outcomes, both harness steps and that upgrade.
+The native jobs run the current example against both the candidate
+and the last published server. After a release is pinned, those
+server versions can coincide.
 Tag qualification checks the actual named steps on the same first-attempt
 main run alongside the product harness and both installed program checks.
 The alternate Linux builds share the checkout, compiler and restore

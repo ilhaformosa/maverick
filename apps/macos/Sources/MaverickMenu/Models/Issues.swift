@@ -71,7 +71,7 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
         case .portable:
             "Check that the link, private credential and any public CA files came from the same export."
         case .report: "Choose a new report filename in a writable folder."
-        case .library: "Could not read the profile library. Check access before importing again."
+        case .library: "Check access to the profile folder and its index. In Manage Profiles, choose Check Again."
         case .missingIndex: "The profile index is missing. Open Manage Profiles and choose Check Again."
         case .libraryChanged: "The profile list changed. While stopped, use Check Again in Manage Profiles before retrying."
         case .noQR: "Choose an image containing one clear Maverick QR code, or use a link file."

@@ -36,10 +36,14 @@ if [[ $# -gt 0 ]]; then
     "$app/Cargo.toml" >"$work/app.toml"
   grep -Fq 'path = "../source/crates/maverick-sdk"' "$work/app.toml"
   mv "$work/app.toml" "$app/Cargo.toml"
-  cargo metadata --manifest-path "$app/Cargo.toml" --locked --no-deps --format-version 1 |
-    jq -e '.packages | length == 1 and .[0].name == "connector-client" and
-      ([.[0].dependencies[].name | select(startswith("maverick-"))] == ["maverick-sdk"])' >/dev/null
 fi
+# Enforce the independent workspace and SDK boundary in native CI too.
+cargo metadata --manifest-path "$app/Cargo.toml" --locked --no-deps --format-version 1 |
+  jq -e '.packages | length == 1 and .[0].name == "connector-client" and
+    ([.[0].dependencies[].name | select(startswith("maverick-"))] == ["maverick-sdk"])' >/dev/null || {
+  echo "Expected an independent consumer with only maverick-sdk as a direct Maverick dependency" >&2
+  exit 1
+}
 output="${CARGO_TARGET_DIR:-$default_output}"
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"

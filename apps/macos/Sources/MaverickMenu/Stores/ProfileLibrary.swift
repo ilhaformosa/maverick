@@ -203,7 +203,7 @@ struct ProfileLibrary: Sendable {
             switch input {
             case .ports(let original, let ports):
                 localPorts = ports
-                guard original.id == updating?.id else { throw LocalIssue.comparison }
+                guard original.id == updating?.id else { throw LocalIssue.libraryChanged }
                 source = original.source
             case .yaml: source = .yaml
             case .link: source = .portable
@@ -225,7 +225,7 @@ struct ProfileLibrary: Sendable {
             let (preview, document) = try await core.prepare(
                 input, stage: checked, previous: updating.map(client(for:)), compare: !applyingPreferences)
             if let localPorts, Ports(preview.identity.listeners) != localPorts {
-                throw LocalIssue.comparison
+                throw LocalIssue.preservation
             }
             try Task.checkCancellation()
             return Candidate(

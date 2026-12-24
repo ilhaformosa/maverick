@@ -141,8 +141,9 @@ its own Cargo manifest and lockfile. It receives a generated test
 configuration through a pipe and talks to a separate CLI server. The
 sample covers minimal H2, browser TLS, H3 and automatic fallback. It
 also tests cancellation, closure, typed failures, TCP half-close and
-the negotiated UDP payload boundary. Native package jobs repeat the
-cases against the previous trusted server.
+the negotiated UDP payload boundary. Every mode verifies the independent
+workspace and its sole direct Maverick dependency. Native package jobs
+repeat the cases against the previous trusted server.
 
 Snapshot mode was introduced in 1.10.0. Before publication, run
 `./scripts/test-sdk-consumer.sh --snapshot FULL_COMMIT` with the reviewed
@@ -158,11 +159,18 @@ product cache. Native package jobs retain their in-checkout builds.
 Run the detached check for release qualification and again for the tag.
 
 To check an older application's source against the current SDK, run
-`./scripts/test-sdk-consumer.sh --upgrade-from v1.11.0` with a trusted
+`./scripts/test-sdk-consumer.sh --upgrade-from v1.12.0` with a trusted
 local revision. Only the example source comes from that revision. The
 invoking checkout supplies its application manifest, independent lock
 and SDK. A verified `MAVERICK_BASELINE_CLI` repeats each case with the
 previous server. Neither source check proves binary compatibility.
+
+Every product run checks the latest published application source against
+the current SDK and current server in the Linux variants job. It checks
+the latest manifest against the corresponding release tag before building.
+That job never saves its build tree. Native package jobs independently
+exercise the current application against both server versions.
+Publication requires both checks.
 
 Each server and build has its own list of required route and UDP policy
 pairs. A repeated result cannot replace a missing trial. Older source
@@ -216,32 +224,42 @@ before updating a stored profile.
 
 The [application example](../examples/connector-client/src/main.rs)
 tests a one-flow limit, successful reuse after cancellation, UDP refusal
-while TCP holds the slot and closure for both carriers. A
-`GuiClientRuntime` has an additional local lifecycle. Inspect
+while TCP holds the slot and closure for both carriers. The current
+source also keeps a UDP exchange open while cancelling and replacing a
+TCP relay in a two-flow pool. It checks both TCP admissions and the UDP
+carrier against the first pool, then verifies the delayed reply and a
+second exchange on the same UDP socket.
+
+A `GuiClientRuntime` has an additional local lifecycle. Inspect
 `connection_snapshot().local` on a present snapshot to distinguish
 a bad SOCKS5 or HTTP request from a failed remote open. Statistics
 belong to one runtime. Clear them on disconnect and start a fresh view
 when restarting. Listener startup cannot establish reachability.
 
 For a stored profile, stage a new revision under fresh references. Record
-each successful secret write, including any scheduled slot. Read the
+the intended reference before each write, including any scheduled slot.
+Keep an uncertain result separate until ownership is established. Read the
 metadata and both credentials back before selecting it. If a store
 refuses access, retain the references and leave the previous selection
-alone. If saving metadata fails, mark the new references as unused.
+alone. If saving metadata fails, re-read the selection before marking
+anything unused. A completed selection can outlive a failure to clear
+the operation record. Preserve both entries when it references them.
 A later, explicit retention decision can remove just those entries
 after checking that no preserved revision still references them.
 Deselecting, archiving, removing local material and revoking server
 access have four different effects. Do not reactivate a revoked key.
 
-The [standalone recovery example](../examples/connector-client/src/recovery.rs)
-fails each of the two credential writes in turn and simulates interruption
-just before publishing a replacement. An operation record survives the
-simulated restart even when the first write failed. The sample restores
-the previous selection before explicitly discarding only the entries
-created by that attempt. It then uses the restored profile for live
-loopback sessions. The store is synthetic and in memory. A real host
-must persist its own private records and handle unavailable or uncertain
-writes without guessing which entries it owns.
+The current [standalone recovery example](../examples/connector-client/src/recovery.rs)
+fails each write in turn, resumes an interrupted discard and refuses
+cleanup when a write takes effect without confirmation. In the two-slot
+fixture, a fresh process reloads the selected profile, pending references
+and synthetic store entries through a private pipe for each interruption.
+Each child uses its recovered selection for live loopback TCP and UDP
+sessions. One restart keeps a committed selection with an outstanding
+receipt. The parent requires all five H2 and reliable UDP receipts
+and independently checks its original selection. A real host must
+persist its records privately and check every retained revision before
+removal. The exercise does not establish disk durability.
 
 The [failure and recovery test](../crates/maverick-sdk/tests/profile_update.rs)
 uses a memory store. The [local Mac app](../apps/macos/README.md#private-files-and-diagnostics)

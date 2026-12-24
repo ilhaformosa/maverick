@@ -182,8 +182,12 @@ child too. Reopening after quit restores the selection and starts stopped.
   clean final reading while this revision stays selected. A subsequent
   failed start, failed profile recheck, newer failed request, stale
   reading or missing history prevents confirmation. After a failed
-  recheck, restore the file and confirm a new reply. After switching revisions
-  or relaunching, check a new request. Earlier replies remain history
+  recheck, restore the file and confirm a new reply. The same rule
+  applies if **Import Update** or **Change Ports** cannot read the
+  selected copy. Cancelling the review keeps the last activity report.
+  An invalid new handoff alone leaves the selected copy unchanged.
+  After switching revisions or relaunching, check a new request.
+  Earlier replies remain history
   and cannot establish current authorization. Nothing switches automatically.
   The sidebar shows one revision per profile. While a trial is selected
   you see that trial. The **Profile** tab lists earlier revisions.

@@ -152,10 +152,15 @@ private struct RevisionChoice: View {
         if client.statusOverdue { return "Wait for a fresh status before confirming this revision." }
         if client.replySaveFailed { return "The reply time could not be saved. Review the history warning." }
         if let listeners = client.summary(at: .now)?.waitingForReplyAfterFailure, !listeners.isEmpty {
-            return "A reply did not resolve every failure. Try a fresh request on \(listeners.joined(separator: ", "))."
+            let names = listeners.joined(separator: ", ")
+            return client.phase == .running
+                ? "Check for a new reply on \(names) after the failed request."
+                : "Start this revision again and check for a new reply on \(names)."
         }
         if let earlier = item.lastLocalReply {
-            return "Earlier local reply · \(earlier.formatted()). Check a new request in your app before relying on this copy."
+            let next = client.phase == .running
+                ? "Check a new request in your app." : "Start the proxy and check a new request in your app."
+            return "Earlier local reply · \(earlier.formatted()). \(next)"
         }
         return client.phase == .running
             ? "Send a request in your app. Look for a new reply before keeping this revision."

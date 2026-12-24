@@ -163,10 +163,12 @@ archived tools into the active source check.
 The standalone product command runs the whole harness. The full local
 check starts the eight independent offline fixtures alongside the product,
 rustls and H3 groups. It requires both results before checking the isolated
-backend and Mac client. In CI the Linux native
-job runs the product portion (`--ci-product`) and the separate Linux
-variants host runs the eight offline delivery fixtures (`--ci-delivery`).
-Both must pass. The native release archives, SBOM, upgrade/rollback and
+backend and Mac client. In CI the Linux variants job runs the product portion
+and all eight delivery fixtures as separate required steps. It shares
+the native job's checkout and compiler definitions. This frees the native
+runner to exercise the installed programs one at a time. The final gate
+and tag qualification require both harness results on the tested commit.
+The native release archives, SBOM, upgrade/rollback and
 CodeQL checks remain required. Linux and macOS run in parallel. Long
 performance runs are opt-in and are repeated for relevant runtime changes or
 unresolved failures, not every PR.
@@ -264,8 +266,8 @@ a failed step in an eventually cancelled run), queue time, last native
 completion, each analysis record, first successful poll, final required
 check and final verification. Compare time to a mergeable revision and
 total worker time. A faster native job can expose a late Swift scan.
-The gate waits only for missing evidence (up to four minutes of polling
-intervals within its five-minute job). API errors and failed analyses stop
+The gate waits only for missing evidence (up to six minutes of polling
+intervals within its seven-minute job). API errors and failed analyses stop
 the gate immediately.
 A service timestamp is not the first instant a record was readable.
 

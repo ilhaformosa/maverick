@@ -30,6 +30,13 @@ for a restored list before saving or starting a cached selection.
 A readable list can return without a write. Offline review can show the
 pins on an unlisted copy. Native credential storage remains disabled.
 
+The in-development guide follows the chosen SOCKS5 or HTTP CONNECT
+listener. It explains mixed traffic, interruptions and unavailable UDP.
+A failed profile recheck invalidates the prior trial for preference.
+A new launch of the same saved revision keeps its previous diagnosis
+until a new reading arrives. Menu now observes helper exit directly
+and still waits for the last status on standard output.
+
 The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
 previous behavior.
 

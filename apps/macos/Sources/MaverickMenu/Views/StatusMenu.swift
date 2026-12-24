@@ -14,7 +14,7 @@ struct StatusMenu: View {
             if client.temporary { Text("Temporary ports in use") }
             if client.changedPorts { Text("Check the app’s local addresses") }
             Text("SOCKS5 · \(listeners.socks)")
-            if let http = listeners.http { Text("HTTP CONNECT · \(http)") }
+            Text("HTTP CONNECT · \(listeners.http ?? "Off for this profile")")
             ForEach(client.menuLines, id: \.self) { line in Text(line) }
         } else if let issue = client.issue {
             Text(issue == .addressInUse ? "Local port in use" : "Check details in Maverick")
@@ -34,6 +34,7 @@ struct StatusMenu: View {
                 .keyboardShortcut(inCommands ? KeyboardShortcut("c", modifiers: [.shift, .command]) : nil)
             if let http = listeners.http {
                 Button("Copy HTTP Address") { client.copyAddress(http) }
+                    .keyboardShortcut(inCommands ? KeyboardShortcut("c", modifiers: [.option, .command]) : nil)
             }
         }
         if client.canRetryWithFreePorts {
@@ -44,9 +45,12 @@ struct StatusMenu: View {
         }
         if client.hasReport {
             Button("View Activity") {
+                guard client.canShowActivity else { return }
                 show()
+                client.guide = false
                 client.showActivity = true
             }
+            .disabled(!client.canShowActivity)
         }
         Button("Show Maverick", action: show)
         if !inCommands {

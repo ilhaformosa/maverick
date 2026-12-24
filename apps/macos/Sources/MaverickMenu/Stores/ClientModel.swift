@@ -14,8 +14,17 @@ final class ClientModel {
     private(set) var catalog = Catalog()
     private(set) var phase = Phase.stopped
     private(set) var preview: Preview?
-    private(set) var candidate: Candidate?
-    private(set) var listeners: Listeners?
+    private(set) var candidate: Candidate? {
+        didSet { oncePortConflict = false }
+    }
+    // Dismissing the warning should not change the proposed retry.
+    private(set) var oncePortConflict = false
+    private(set) var listeners: Listeners? {
+        didSet {
+            if listeners != oldValue { addressCopy = nil }
+            if listeners?.http == nil && guideEntry == .http { guideEntry = .socks }
+        }
+    }
     private(set) var report: Report? {
         didSet {
             // Commands and toolbars only need to update when a report appears or clears.
@@ -72,7 +81,7 @@ final class ClientModel {
     }
 
     var canPrefer: Bool {
-        guard !busy, !usingOnce, let id = catalog.selectedID, id == runRevision,
+        guard !busy, !usingOnce, preview != nil, let id = catalog.selectedID, id == runRevision,
             !replySaveFailed, let summary = summary(at: .now), summary.supportsPreference
         else { return false }
         switch phase {
@@ -84,6 +93,9 @@ final class ClientModel {
     @ObservationIgnored private var firstSaveAttempted = false
     @ObservationIgnored private var savedReplySequence: UInt64?
     var guide = false
+    var guideEntry = ActivityCheck.Entry.socks {
+        didSet { if guideEntry != oldValue { addressCopy = nil } }
+    }
     var showChecks = false
     var showLibrary = false
     var showActivity = false
@@ -94,7 +106,21 @@ final class ClientModel {
             if issue != nil { notice = nil }
         }
     }
-    var notice: String?
+    // A menu command can replace a copy while the guide is open.
+    // Keep both views on the same confirmation, separate from other notices.
+    var addressCopy: (value: String, field: String?)?
+    private var otherNotice: String?
+    var notice: String? {
+        get {
+            guard let addressCopy else { return otherNotice }
+            return availableListeners == nil ? nil : "Copied \(addressCopy.value) to the clipboard."
+        }
+        set {
+            addressCopy = nil
+            otherNotice = newValue
+        }
+    }
+    var guideCopy: String? { availableListeners == nil ? nil : addressCopy?.field }
     private var onceFailure: LocalIssue?
     var message: String? {
         guard let issue else { return notice }
@@ -121,6 +147,8 @@ final class ClientModel {
     var canStart: Bool {
         canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
     }
+    var canShowActivity: Bool { hasReport && !importing && !showLibrary && !showChecks }
+    var canExportSummary: Bool { canShowActivity && !guide }
     var canRetryWithFreePorts: Bool { savedPortConflict && canStart }
     var canStop: Bool { phase == .running || phase == .starting }
     var canQuitNow: Bool { !busy && session == nil && candidate == nil }
@@ -129,6 +157,9 @@ final class ClientModel {
         guard canManage, let selected = catalog.selected else { return }
         preview = nil
         perform {
+            // A failed recheck invalidates the trial. A later file with the
+            // same name cannot inherit a reply from the earlier session.
+            defer { if self.preview == nil { self.runRevision = nil } }
             self.preview = try await self.library.preview(selected, showPins: announce)
             if announce { self.notice = "Profile checked offline. The server has not been contacted." }
         }
@@ -314,6 +345,7 @@ final class ClientModel {
         defer { pendingStart = nil }
         if problem == .addressInUse, importing, !quitting, let pendingStart {
             candidate = pendingStart
+            oncePortConflict = true
             startedFromImport = false
             issue = .addressInUse
             return
@@ -386,7 +418,9 @@ final class ClientModel {
 
     private func start(ephemeralPorts: Bool) {
         guard canStart, let selected = catalog.selected else { return }
-        clearSession()
+        // Keep the previous reading available for diagnosis if this start
+        // never produces one. Eligibility always starts over.
+        clearSession(keepingReport: runRevision == selected.id)
         runRevision = selected.id
         preview = nil
         phase = .starting
@@ -427,6 +461,7 @@ final class ClientModel {
             defer { updateMenu(at: .now) }
             switch event {
             case .listening(let addresses, let observation):
+                if finalSample { finalSample = false }
                 pendingStart = nil
                 latest = (observation, .now)
                 if !refreshPending, listeners == addresses, let report, observation.sameActivity(as: report) {
@@ -465,6 +500,7 @@ final class ClientModel {
             guard let self else { return }
             listeners = nil
             phase = .stopped
+            guide = false
             endedCleanly = problem == nil && finalSample
             session = nil
             finishPreferences()
@@ -487,7 +523,10 @@ final class ClientModel {
         let current = phase == .running ? summary(at: now) : nil
         let overdue = current?.stale ?? false
         let lines = current?.menuLines ?? []
-        if statusOverdue != overdue { statusOverdue = overdue }
+        if statusOverdue != overdue {
+            statusOverdue = overdue
+            if overdue { addressCopy = nil }
+        }
         if menuLines != lines { menuLines = lines }
     }
 
@@ -560,11 +599,15 @@ final class ClientModel {
         notice = "Saved a summary without names, addresses or credentials."
     }
 
-    private func clearSession(keepingPortConflict: Bool = false) {
+    private func clearSession(keepingPortConflict: Bool = false, keepingReport: Bool = false) {
         if !keepingPortConflict { savedPortConflict = false }
         listeners = nil
-        report = nil
-        finalSample = false
+        if !keepingReport {
+            report = nil
+            finalSample = false
+            sample = nil
+            latest = nil
+        }
         runID = UUID()
         runRevision = nil
         endedCleanly = false
@@ -574,8 +617,6 @@ final class ClientModel {
         guide = false
         temporary = false
         portChanges = []
-        sample = nil
-        latest = nil
         issue = nil
         notice = nil
     }

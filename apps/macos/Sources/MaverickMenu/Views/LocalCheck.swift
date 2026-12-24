@@ -12,7 +12,7 @@ struct LocalCheck: View {
                 if client.busy { ProgressView().controlSize(.small) }
             }
             Text(
-                "Uses a temporary server on this Mac. It checks server credentials. Your own server and profile are untouched. Local apps need no proxy login."
+                "Tests a temporary server and credentials on this Mac. Your own server and profile are untouched. Local apps need no proxy login."
             )
             .fixedSize(horizontal: false, vertical: true)
             ScrollView {
@@ -30,6 +30,12 @@ struct LocalCheck: View {
                     } else {
                         Label("All local paths passed", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.teal).font(.headline)
+                        Text(
+                            client.catalog.selected == nil
+                                ? "When you have a trusted client file or link, choose Done and import it."
+                                : "Choose Done to return to your profile. Start the proxy and check a reply in your app."
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     if !client.practiceChecks.isEmpty {
                         GroupBox {
@@ -56,10 +62,6 @@ struct LocalCheck: View {
                         )
                         .font(.callout).foregroundStyle(.secondary)
                     }
-                    Divider()
-                    Text(
-                        "Next, check a profile offline. Start the proxy and try a request from your app."
-                    )
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {

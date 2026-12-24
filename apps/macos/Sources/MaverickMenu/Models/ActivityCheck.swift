@@ -39,8 +39,8 @@ struct ActivityCheck: Equatable {
             case .requested, .admitted: "No local reply on a new request yet. Check your app and Activity."
             case .replied: "Confirm the result in your app. Another app can use this same listener."
             case .interrupted: "Check the result in your app and review TCP endings in Activity."
-            case .mixed: "Check your app and review the failures in Activity."
-            case .failed(let reason): reason?.help ?? "Review the failure in Activity."
+            case .mixed: "Confirm the result in your app. Check this listener’s counts in Activity."
+            case .failed(let reason): reason?.help ?? "Check this listener’s counts in Activity."
             case .unknown: "The core reports combined traffic. A reply cannot confirm the selected listener."
             }
         }
@@ -56,6 +56,8 @@ struct ActivityCheck: Equatable {
     }
 
     let tcp: TCP
+    let mixedOpenFailure: OpenIssue?
+    let sawInterruption: Bool
     let udp: UDP?
     let priorConnection: Bool
     let otherTraffic: Bool
@@ -72,6 +74,8 @@ struct ActivityCheck: Equatable {
         else { return nil }
 
         let tcp: TCP
+        var mixedOpenFailure: OpenIssue?
+        var interrupted = false
         var prior = false
         if let before = entry.tcp(old), let after = entry.tcp(next) {
             guard after.follows(before) else { return nil }
@@ -79,11 +83,13 @@ struct ActivityCheck: Equatable {
             let replied =
                 after.newestRepliedRequest > before.requests && after.flowsWithReply > before.flowsWithReply
             let failed = after.newestFailedRequest > before.requests && after.openFailures > before.openFailures
-            let interrupted = (after.newestInterruptedRequest ?? 0) > before.requests
+            interrupted = (after.newestInterruptedRequest ?? 0) > before.requests
             let invalid = entry.refusals(next) > entry.refusals(old)
             prior = before.activeRelays > 0 || before.requests > before.admitted + before.openFailures
             if replied {
                 tcp = failed || interrupted || invalid ? .mixed : .replied
+                // A refusal alone must not reuse an open failure from before this check.
+                if failed { mixedOpenFailure = after.newestFailureReason }
             } else if failed {
                 tcp = .failed(after.newestFailureReason)
             } else if interrupted {
@@ -104,7 +110,8 @@ struct ActivityCheck: Equatable {
         let other: Entry = entry == .socks ? .http : .socks
         let udp = datagrams(initial, current)
         return Self(
-            tcp: tcp, udp: entry == .socks ? udp : nil, priorConnection: prior,
+            tcp: tcp, mixedOpenFailure: mixedOpenFailure, sawInterruption: interrupted,
+            udp: entry == .socks ? udp : nil, priorConnection: prior,
             otherTraffic: other.accepts(next) > other.accepts(old) || other.refusals(next) > other.refusals(old)
                 || other.tcp(next) != other.tcp(old) || (entry == .http && udp != nil),
             unassignedFailure: next.handshakeTimeouts > old.handshakeTimeouts || next.capacity > old.capacity)

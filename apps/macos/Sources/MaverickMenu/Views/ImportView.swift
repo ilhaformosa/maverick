@@ -85,7 +85,7 @@ struct ImportView: View {
                             )
                             .fixedSize(horizontal: false, vertical: true)
                             let ports = Ports(candidate.preview.identity.listeners)
-                            if client.issue != .addressInUse,
+                            if !client.oncePortConflict,
                                 [ports.socks, ports.http, ports.dns].contains(where: { ($0 ?? 0) != 0 })
                             {
                                 Toggle("Use automatic ports this time", isOn: $freePorts)
@@ -163,7 +163,7 @@ struct ImportView: View {
                         }.keyboardShortcut(.defaultAction)
                             .disabled(!allowed || !client.canManage || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } else {
-                        let retry = client.issue == .addressInUse
+                        let retry = client.oncePortConflict
                         Button(retry ? "Retry with Free Ports" : "Start Once") {
                             _ = client.useOnce(confirmed: confirmed, freePorts: freePorts || retry)
                         }
@@ -189,7 +189,7 @@ struct ImportView: View {
                 }
             }
             .onChange(of: client.candidate?.id) { _, id in
-                if id != nil, client.portRevision && client.issue != .addressInUse { choice = .ports }
+                if id != nil, client.portRevision && !client.oncePortConflict { choice = .ports }
             }
             .task(id: linkFile) { if portable && linkFile != nil { readLink() } }
             .task(id: link) {

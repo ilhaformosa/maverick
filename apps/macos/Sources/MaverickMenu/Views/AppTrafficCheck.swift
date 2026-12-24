@@ -15,7 +15,7 @@ struct AppTrafficCheck: View {
         case .finishing: "Reading final status…"
         case .complete(let elapsed): "Check complete · \(elapsed)s including final read"
         case .endedEarly: "Ended early. Start again for a full check."
-        case .interrupted: "Check interrupted. Refresh status and start a new check."
+        case .interrupted: "Check interrupted. Start again after a fresh status reading."
         }
     }
 
@@ -40,6 +40,12 @@ struct AppTrafficCheck: View {
                         Text("For a TCP check, open a fresh connection. Confirm UDP replies in your app.")
                     } else {
                         Text(result.tcp.guidance(finished: !window.phase.running))
+                    }
+                    if let reason = result.mixedOpenFailure {
+                        Text("\(entry.rawValue) open failure · \(reason.help)")
+                    }
+                    if result.sawInterruption, result.tcp != .interrupted {
+                        Text("A new \(entry.rawValue) transfer was reset or interrupted. Check the result in your app.")
                     }
                     if result.priorConnection {
                         Text("Earlier TCP connections may still be active. Their replies do not count here.")

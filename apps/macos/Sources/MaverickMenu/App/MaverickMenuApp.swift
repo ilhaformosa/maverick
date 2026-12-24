@@ -36,7 +36,7 @@ struct MaverickMenuApp: App {
                     .disabled(client.phase != .stopped || client.busy || client.importing || client.showLibrary)
                 Button("Export Summary…") { client.saveReport() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
-                    .disabled(!client.hasReport || client.importing)
+                    .disabled(!client.canExportSummary)
             }
         }
         Window("About Maverick", id: "about") {

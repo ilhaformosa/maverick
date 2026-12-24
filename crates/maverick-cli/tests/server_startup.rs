@@ -106,17 +106,31 @@ async fn mismatched_certificate_key_never_announces_ready() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 fn deployment_unit_passes_native_systemd_validation() -> Result<()> {
+    verify_unit(
+        include_str!("../../../deploy/maverick.service"),
+        "/opt/maverick/current/maverick",
+    )?;
+    verify_unit(
+        include_str!("../../../examples/systemd/maverick-server.service"),
+        "/usr/local/bin/maverick",
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn verify_unit(unit: &str, installed: &str) -> Result<()> {
     let directory = TempDir::new()?;
-    let unit = include_str!("../../../deploy/maverick.service");
-    ensure!(unit.matches("/opt/maverick/current/maverick").count() == 2);
+    ensure!(unit.matches(installed).count() == 2);
+    ensure!(unit
+        .lines()
+        .any(|line| line == "WorkingDirectory=/etc/maverick"));
+    ensure!(unit.contains(&format!(
+        "ExecStartPre={installed} check-config --kind server --check-local --check-tls -c /etc/maverick/server.yaml"
+    )));
     let executable = env!("CARGO_BIN_EXE_maverick");
     // Verify the shipped unit with this build's executable, without installing
     // a service, creating a system account or touching the host service manager.
     let unit = unit
-        .replace(
-            "/opt/maverick/current/maverick",
-            &format!("\"{executable}\""),
-        )
+        .replace(installed, &format!("\"{executable}\""))
         .replace(
             "WorkingDirectory=/etc/maverick",
             &format!("WorkingDirectory={}", directory.path().display()),

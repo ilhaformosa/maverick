@@ -135,9 +135,12 @@ keep their older H2-only verification profile. Do not overwrite those releases.
 The 1.10.0 CLI introduced [offline pair preparation, preflight and private handoff](OPERATOR.md).
 Run `server-check` from the service working directory. With `--client`,
 the check resolves client CA files relative to the handoff itself.
-The service template runs the existing permission, overlap and TLS material
-checks in the service working directory. Retain the matching unit for
-any rollback to binaries that predate these options.
+The service template checks configuration permissions, listener overlap
+and TLS key matching on each start. Run the full CLI's broader
+`server-check` before installation and upgrades. It also checks private
+key permissions, certificate dates, enabled accounts and the fallback
+configuration. Keep the matching unit for a rollback to a binary that
+predates these options.
 
 Generate credentials/configuration in a private directory using one recipe:
 
@@ -189,16 +192,31 @@ host/provider access-rule changes require their own authorized operator action.
 
 After the preceding private files/account/binary are ready on the authorized
 host, install the reviewed [maverick.service](../deploy/maverick.service) at
-`/etc/systemd/system/maverick.service`, then run:
+`/etc/systemd/system/maverick.service`. Use the following block for a
+first installation with the full CLI. The service account enters the
+restricted directory. A failed preflight or unit check stops the sequence
+before enabling the service.
 
 ```sh
-(cd /etc/maverick && sudo -u maverick /opt/maverick/current/maverick check-config --kind server --check-local --check-tls -c /etc/maverick/server.yaml)
-sudo systemd-analyze verify /etc/systemd/system/maverick.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now maverick.service
-sudo systemctl status maverick.service
+sudo -u maverick -- /bin/sh -c '
+  cd /etc/maverick &&
+  exec /opt/maverick/current/maverick server-check -c server.yaml
+' &&
+sudo systemd-analyze verify /etc/systemd/system/maverick.service &&
+sudo systemctl daemon-reload &&
+sudo systemctl enable --now maverick.service &&
+sudo systemctl status maverick.service &&
 sudo journalctl -u maverick.service --since '5 minutes ago'
 ```
+
+Review warnings before relying on the service. A minimal build needs
+a matching client for date checks. The compatibility example in
+`examples/systemd` uses a different executable location and writable
+directories. Only that example requires `/var/lib/maverick` and
+`/var/log/maverick` before startup. Create missing directories with the
+service account as owner and mode `0700`. Check existing ownership and
+contents before making any changes. Choose a single unit and verify
+its actual paths.
 
 In 1.2.5, use `check-config --check-local`
 with the staged YAML before stopping the running service. Check client and
@@ -226,18 +244,43 @@ pending setup is cancelled, H3 peers receive best-effort close, and listeners
 are released. They do not drain every active application transfer to completion.
 A forced kill or lost close packet can still require peer timeout detection.
 
+To leave the service stopped, use `sudo systemctl stop maverick.service`.
+For a planned restart after successful checks, use
+`sudo systemctl restart maverick.service`.
+
+### Check an upgrade before stopping the service
+
+There is no live configuration or certificate reload. Preserve the
+working binary, unit, private configuration, TLS identity and trust files
+together. Stage the verified candidate in its own release directory.
+Keep the current link and active files unchanged. Replace `REVIEWED-BUILD`
+and `server.next.yaml` below with the staged names. Make the candidate
+refer to the intended certificate, key and site before checking it.
+
 ```sh
-sudo systemctl stop maverick.service
-sudo systemctl restart maverick.service
+sudo -u maverick -- /bin/sh -c '
+  cd /etc/maverick &&
+  exec /opt/maverick/releases/REVIEWED-BUILD/maverick server-check -c server.next.yaml
+'
 ```
 
-There is no live configuration/certificate reload. For an upgrade, first
-validate the new binary/config and preserve the previous binary and private
-configuration as a matched pair. Stop the service, point the root-owned
-`current` link at the reviewed new build, then start and verify it. Roll back
-the matching pair only while the original credentials and trust remain
-valid. After emergency replacement, keep the safe configuration even if
-you return to an older executable.
+If the check fails, leave the working service in place for a routine
+upgrade. For exposed credentials follow the [emergency procedure](OPERATOR.md#5-replace-exposed-access)
+and keep affected services stopped. Review any warnings. When a matching
+client is available privately, also check the pair with `--client`.
+
+After successful checks, stop the service, install the reviewed
+configuration and point the root-owned `current` link at the new build.
+Repeat the service-account preflight with the installed paths. Verify
+any changed unit and reload systemd before starting the service. Confirm
+listener readiness and a fresh application reply when authorized.
+
+For rollback, check the former binary with its matching unit and a
+still-authorized configuration. After emergency replacement, keep the safe
+configuration even if you return to an older executable. If the former
+binary cannot use it, keep the service stopped. Recheck the installed files
+and fresh replies after recovery.
+
 For a manual CLI upgrade or rollback on macOS, stop the process and copy the
 verified executable to a fresh file in the installation directory. Then
 rename it over the live path (for example, `mv -f maverick.incoming maverick`).

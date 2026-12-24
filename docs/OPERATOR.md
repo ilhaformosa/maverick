@@ -59,6 +59,32 @@ certificate. Plan to reissue it when the leaf changes. Review the
 [trust policy by route](../CONFIG.md#which-issuers-are-trusted). An
 additional CA does not remove browser H2 default trust paths.
 
+### When the recipient needs HTTP CONNECT
+
+The starter and the portable link provide SOCKS5. If an application
+requires HTTP CONNECT, agree on that extra local listener with the
+recipient. Make a separate private copy of the generated `initial/client/`
+directory, including its issuer file if present. The generated
+`client.yaml` uses JSON syntax. In the copy, under `local`, replace the
+existing `http_connect` value with this object. Leave SOCKS5 unchanged.
+
+```json
+{ "enabled": true, "listen": "127.0.0.1:0" }
+```
+
+For a copy called `client-http`, keep owner-only permissions and check
+both sides from the service working directory.
+
+```sh
+maverick server-check -c initial/server.yaml --client client-http/client.yaml &&
+maverick doctor -c client-http/client.yaml --relative-to-config
+```
+
+Deliver that private directory. A portable link cannot preserve the
+additional listener. Port zero requests a free loopback port on each
+start. Use the actual HTTP CONNECT port in the recipient’s application.
+Neither offline check opens a listener.
+
 ### Choose the handoff format
 
 The private client directory preserves all settings, including automatic
@@ -81,7 +107,12 @@ Without `--use-starter-port` a different SOCKS5 port blocks export.
 Nothing else can be discarded with this option. If any other setting
 cannot be preserved, deliver the private client directory. Keep both
 outputs private. Send the matching credential separately. Include the
-required public CA files. An existing v2 reader can import the result.
+required public CA files. Use PEM files containing public certificates
+only. Current sources check their contents and exact bytes on export and
+paired import. Older tools can match the bytes of an unusable file.
+Run `doctor` on the delivered client before starting. Confirm the expected
+address, certificate names and any pins with the recipient independently.
+An existing v2 reader can import the result.
 See [recipient instructions](CLIENT_SETUP.md#choose-one-delivery-method)
 for changing the local port before startup.
 
@@ -121,6 +152,12 @@ roots. A successful check cannot establish the exact trust store used by a
 different executable, machine or launch environment. A protected intermediary
 checks the inner origin only. An unprotected intermediary cannot establish
 an endpoint's public TLS identity from the server files.
+
+Read the listener policy separately. An operator may check a pair that
+explicitly permits non-loopback listeners. Such a pair can pass
+`server-check` even though `doctor` and Maverick Menu reject it. For
+ordinary recipients use a loopback-only handoff and review the
+[identity on the receiving machine](CLIENT_SETUP.md#check-the-client-and-start).
 
 Check the deployment copy again after any path changes. A static pass
 cannot prove port availability, DNS routing, a live handshake or a working
@@ -214,7 +251,7 @@ prepare a replacement without a time window in a fresh private directory.
 
 ```sh
 maverick rotate-credential --server initial/server.yaml \
-  --client initial/client/client.yaml --prepare emergency --no-overlap
+  --client initial/client/client.yaml --prepare emergency --no-overlap &&
 maverick server-check -c emergency/retired.yaml \
   --client emergency/client/client.yaml
 ```
@@ -228,6 +265,39 @@ before creating the directory. Follow the [shared credential procedure](#recover
 A conflicting rotation, an expired identity or
 a compromised service key needs separate remediation. Keep the service
 stopped if the replacement cannot be verified.
+
+### Check a candidate for old credential material
+
+With a build listing `check-retired` in its help, run the following
+offline check on the **old** client. The 1.12.0 release lacks this command.
+
+```sh
+maverick check-retired --server emergency/retired.yaml --client initial/client/client.yaml
+```
+
+Require success for every affected old handoff. The command compares
+the current and any preloaded next secret in the supplied client with
+all active and previous entries, including disabled accounts and expired
+or future windows. Changing the ID alone cannot pass the check. A server
+`next` entry contains a reminder only. This checks parsed credential slots.
+It does not search comments or unrelated fields. Review separately stored credentials
+and any planned access outside these two files.
+
+The command reads only the two private files. Each match identifies
+the client slot (current or scheduled) and server slot (current or
+previous, enabled or disabled). It prints no IDs, secrets,
+digests or file paths. A mismatch in file permissions or an unreadable
+file leaves the result unresolved. With an older tool, compare every
+entry privately or keep the service stopped until the check is possible.
+This check cannot identify the installed configuration or close a session.
+
+When checking access in an isolated exercise, a client can reject a
+certificate pin after the server has allocated the first H3 channel.
+Closing that channel can increase `unauthenticated_rejections` even if the
+client sent no authentication message. Check `rejected_client_hellos`
+separately, together with the client failure category and successful
+sessions. A TLS failure alone cannot demonstrate credential revocation.
+Shared server totals cannot identify a particular client.
 
 Install only a checked configuration that excludes the exposed credential.
 Recheck the recipient’s identity before private delivery. If reverting
@@ -274,6 +344,15 @@ against it, including `one/client/client.yaml` and `two/client/client.yaml`.
 Check an unaffected client and compare its account restrictions. Confirm
 the exposed material is absent from **all** slots. A failed login at one
 time cannot exclude a future acceptance window.
+
+With a build supporting [the offline retirement check](#check-a-candidate-for-old-credential-material),
+repeat the check on the final file, including any separate old handoff
+for a previous credential.
+
+```sh
+maverick check-retired --server two/retired.yaml --client a.yaml &&
+maverick check-retired --server two/retired.yaml --client b.yaml
+```
 
 | Question | Evidence |
 |---|---|

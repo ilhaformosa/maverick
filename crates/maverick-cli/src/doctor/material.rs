@@ -8,14 +8,21 @@ use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde_json::Value;
 use std::{fs, path::Path};
 
-pub(crate) fn certificates(path: Option<&Path>) -> Result<Option<Vec<u8>>> {
+pub(crate) fn certificates(path: Option<&Path>) -> Check<Option<Vec<u8>>> {
     let Some(path) = path else { return Ok(None) };
-    ensure!(path.is_file());
-    let bytes = fs::read(path)?;
+    if !path.is_file() {
+        return Err("local_io");
+    }
+    let bytes = fs::read(path).map_err(|_| "local_io")?;
+    validate_certificates(&bytes).map_err(|_| "certificate")?;
+    Ok(Some(bytes))
+}
+
+fn validate_certificates(bytes: &[u8]) -> Result<()> {
     // A PEM reader can skip other blocks. A managed copy must never carry
     // a key or unrelated private file along with the requested certificates.
     let mut inside = false;
-    for line in std::str::from_utf8(&bytes)?.lines().map(str::trim) {
+    for line in std::str::from_utf8(bytes)?.lines().map(str::trim) {
         match line {
             "" => (),
             "-----BEGIN CERTIFICATE-----" if !inside => inside = true,
@@ -29,11 +36,11 @@ pub(crate) fn certificates(path: Option<&Path>) -> Result<Option<Vec<u8>>> {
         }
     }
     let mut roots = rustls::RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(&bytes) {
+    for cert in CertificateDer::pem_slice_iter(bytes) {
         roots.add(cert?)?;
     }
     ensure!(!inside && !roots.is_empty());
-    Ok(Some(bytes))
+    Ok(())
 }
 
 pub(crate) fn document(yaml: &str) -> Result<Value> {

@@ -33,7 +33,9 @@ No real account is needed. A pass confirms local operation only.
 Keep the executable path in this terminal with `cli="$PWD/maverick"`.
 Change to the private directory containing the handoff. The CLI resolves
 relative CA paths from the working directory for the commands below.
-Confirm the source and the expected server name independently before import.
+Confirm the source independently before import. Ask the operator for the
+expected address, certificate names and any certificate fingerprints
+through a trusted channel. You will compare them before connecting.
 
 * **Private YAML.** Keep the original file, its matching public CA
   certificates and their relative locations together. Treat the YAML
@@ -79,6 +81,24 @@ setting, ask for the full private YAML and matching public certificates.
 
 ## Check the client and start
 
+First review the identity in a **private terminal**. This command reads
+the local files without contacting the server. The result includes
+private addresses and names. Keep it off shared screens and out of reports.
+
+```sh
+"$cli" doctor -c client.yaml --json --private-preview --show-certificate-pins
+```
+
+Look under `private`. Compare `address` and `name` with the operator's
+details. Compare the entire `server_pin` fingerprint if one is expected.
+For a protected intermediary, also check the separate `origin` and
+`origin_pin`. A `null` pin means the profile has no pin for that endpoint.
+If a name or fingerprint differs, or an expected pin is missing, stop
+and request a verified handoff. A local check cannot verify the sender
+or the certificate a live server will offer.
+
+Once the review passes, start in the same directory.
+
 ```sh
 "$cli" doctor -c client.yaml &&
 "$cli" client -c client.yaml
@@ -100,6 +120,10 @@ handoff directory with the original commands above.
 Checking a file uses no network. Starting the client opens local listeners.
 Neither action establishes server access. Leave the client running. In the
 one app you want to use, choose SOCKS5 and enter the printed host and port.
+If your app requires HTTP CONNECT, use its separate printed address.
+An ordinary generated pair or portable link leaves HTTP CONNECT off.
+Ask the operator for [a private directory with HTTP CONNECT](OPERATOR.md#when-the-recipient-needs-http-connect)
+if that address is absent. The SOCKS5 port cannot serve HTTP CONNECT.
 For `127.0.0.1:1080` the host is `127.0.0.1` and the port is `1080`.
 Use the actual port shown at startup. If the app has no explicit proxy
 option, this workflow cannot route it. Leave system network settings alone.
@@ -126,7 +150,8 @@ from the new directory, replace the old path in this example. Keep the
 output private. It includes endpoint and certificate names.
 
 ```sh
-"$cli" doctor -c client.yaml --json --private-preview --compare-with ../previous/client.yaml
+"$cli" doctor -c client.yaml --json --private-preview --show-certificate-pins \
+  --compare-with ../previous/client.yaml
 ```
 
 Check new addresses, trust files, pins and credential changes with the

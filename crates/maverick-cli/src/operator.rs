@@ -60,11 +60,66 @@ fn read_server(path: &Path) -> Result<(String, ServerConfig)> {
         path.is_file(),
         "server configuration must be a regular file"
     );
-    println!("Run from the service working directory. Relative server paths start here.");
     let yaml = check_config::read_private_yaml(path, true)?;
     let server = ServerConfig::from_yaml_str(&yaml)
         .map_err(|_| anyhow!("server configuration rejected. Check version, users and policy"))?;
     Ok((yaml, server))
+}
+
+// Check the stored values directly, independent of enabled state, ID and
+// acceptance time. Server rotation.next is a reminder without secret material.
+fn retained_slots(
+    server: &ServerConfig,
+    secret: &maverick_core::SecretString,
+) -> std::collections::BTreeSet<&'static str> {
+    let mut slots = std::collections::BTreeSet::new();
+    for user in &server.users {
+        if &user.secret == secret {
+            slots.insert(if user.enabled {
+                "enabled current"
+            } else {
+                "disabled current"
+            });
+        }
+        if user
+            .rotation
+            .as_ref()
+            .is_some_and(|schedule| schedule.previous.iter().any(|key| &key.secret == secret))
+        {
+            slots.insert(if user.enabled {
+                "enabled previous"
+            } else {
+                "disabled previous"
+            });
+        }
+    }
+    slots
+}
+
+pub(super) fn check_retired(server_path: &Path, client_path: &Path) -> Result<()> {
+    let (_, server) = read_server(server_path)?;
+    let (_, client) =
+        doctor::read(client_path).map_err(|reason| anyhow!("old client rejected ({reason})"))?;
+    let mut present = false;
+    for (label, secret) in [
+        ("current", Some(&client.server.secret)),
+        (
+            "scheduled",
+            client.auth.rotation.next.as_ref().map(|next| &next.secret),
+        ),
+    ] {
+        let Some(secret) = secret else { continue };
+        for slot in retained_slots(&server, secret) {
+            eprintln!("Retained {label} client secret in {slot} server slot");
+            present = true;
+        }
+    }
+    ensure!(
+        !present,
+        "old client credential material remains in a configured server credential slot"
+    );
+    println!("Old client secrets absent from the configured server credential slots. Running access unverified.");
+    Ok(())
 }
 
 fn read_client(path: &Path) -> Result<(String, ClientConfig)> {
@@ -83,6 +138,7 @@ fn unix(at: OffsetDateTime) -> Result<UnixTime> {
 
 fn preflight(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
     use maverick_server::fallback::FallbackHandler;
+    println!("Run from the service working directory. Relative server paths start here.");
     let (route, udp) = check_config::server_policy(server)?;
     check_config::check_server_listeners(server)?;
     let checked = OffsetDateTime::from_unix_timestamp(at.unix_timestamp())?
@@ -213,9 +269,6 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
         !check_config::client_listener_conflict(client),
         "client TCP listeners overlap"
     );
-    if client.advanced.allow_non_loopback_listeners {
-        println!("Warning: this client permits non-loopback listeners. Review its local scope before use.");
-    }
     for path in [
         s.ca_cert.as_deref(),
         client
@@ -240,6 +293,11 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
         println!("Client next credential: {state}.");
     }
     check_config::compare(client, server, Some(at), true)?;
+    if client.advanced.allow_non_loopback_listeners {
+        println!("Warning: operator-only listener policy. This client permits non-loopback listeners. Doctor and Maverick Menu will reject this handoff.");
+    } else {
+        println!("Client listener policy: loopback only. Check the delivered files with doctor before starting.");
+    }
     if client.advanced.auto_h3 && !server.advanced.dual_h2_h3 {
         println!("Warning: only part of the automatic client policy is available on this server.");
     }

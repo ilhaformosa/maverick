@@ -1,7 +1,7 @@
 //! A secret-free policy link and a matching private credential file.
 //! This versions the handoff only. The resulting YAML remains version 1.
 use super::*;
-use crate::{check_config, config_permission_warning, gen_config};
+use crate::{check_config, config_permission_warning, doctor::material, gen_config};
 use anyhow::{bail, ensure};
 use maverick_core::config::{EndToEndClientConfig, TlsFingerprintMode, TlsKeyExchange, UdpPolicy};
 use sha2::{Digest, Sha256};
@@ -29,11 +29,10 @@ fn digest(data: &[u8]) -> String {
 }
 
 fn ca_digest(path: Option<&Path>) -> Result<Option<String>> {
-    path.map(|p| {
-        let bytes = fs::read(p).context("cannot read local CA file")?;
-        Ok(digest(&bytes))
-    })
-    .transpose()
+    let bytes = material::certificates(path).map_err(|_| {
+        anyhow::anyhow!("supply a readable CA file with public PEM certificates only")
+    })?;
+    Ok(bytes.as_deref().map(digest))
 }
 
 fn encode(config: &ClientConfig) -> Result<String> {
@@ -349,10 +348,10 @@ fn advice(code: &str) -> &'static str {
         "local_io" => "cannot read private credential or CA file",
         "pair" => MISMATCH,
         "server_ca_missing" | "server_ca_mismatch" => {
-            "supply the matching outer CA with --ca-cert only when requested"
+            "supply the matching outer CA with --ca-cert only when requested. Use public PEM certificates only"
         }
         "origin_ca_missing" | "origin_ca_mismatch" => {
-            "supply the matching origin CA with --origin-ca only when requested"
+            "supply the matching origin CA with --origin-ca only when requested. Use public PEM certificates only"
         }
         "unsupported" => "portable profile incompatible with this build or policy",
         "save" => "cannot write a new private client",
@@ -398,7 +397,13 @@ fn matched(
         if hash.is_some() && path.is_none() {
             return Err(missing);
         }
-        if ca_digest(path.as_deref()).map_err(|_| "local_io")?.as_ref() != hash.as_ref() {
+        // An older sender could hash arbitrary bytes. Check the same bytes
+        // for both certificate-only contents and exact agreement with the link.
+        let bytes = material::certificates(path.as_deref()).map_err(|reason| match reason {
+            "local_io" => reason,
+            _ => mismatch,
+        })?;
+        if bytes.as_deref().map(digest) != *hash {
             return Err(mismatch);
         }
     }

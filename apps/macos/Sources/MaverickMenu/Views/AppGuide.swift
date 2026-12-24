@@ -5,8 +5,14 @@ struct AppGuide: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        ScrollViewReader { reader in
+            guide(reader)
+        }
+    }
+
+    private func guide(_ reader: ScrollViewProxy) -> some View {
         let entry = client.guideEntry
-        VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: 16) {
             Label("Use in an App", systemImage: "square.on.square").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
@@ -61,7 +67,9 @@ struct AppGuide: View {
                             }
                         }
                         // Keep the interrupted check visible until the user starts another.
-                        AppTrafficCheck(client: client, entry: entry).id(entry)
+                        AppTrafficCheck(client: client, entry: entry) {
+                            reader.scrollTo(entry, anchor: .center)
+                        }.id(entry)
                         if let address {
                             DisclosureGroup("Examples for Firefox and curl") {
                                 VStack(alignment: .leading, spacing: 8) {

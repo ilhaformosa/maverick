@@ -275,7 +275,7 @@ struct SessionEvidence: View {
             } else if summary.report.activity.localAccepted != nil
                 && summary.report.activity.tcpRequested == nil && summary.report.udp.received == 0
             {
-                Text("A local app made contact. No complete proxy request has been observed.")
+                Text("A local app connected. No TCP destination request or UDP datagram has been observed.")
             }
             flow("TCP", summary.tcp)
             flow("UDP", summary.udp)

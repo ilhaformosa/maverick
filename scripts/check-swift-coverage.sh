@@ -19,23 +19,5 @@ unzip -p "$work/database.zip" '*/src.zip' >"$work/source.zip"
 unzip -Z1 "$work/source.zip" >"$work/paths"
 git ls-tree -r --name-only "$sha" | grep -E '\.swift$' >"$work/manifest"
 [[ -s "$work/manifest" ]] || fail "no Swift files"
-# Compare path suffixes because the archive includes the runner's prefix.
-awk -F/ '
-  FILENAME == ARGV[1] {
-    for (i=1; i<=NF; i++) {
-      if ($i == "apps" || $i == "script") {
-        path=$i
-        for (j=i+1; j<=NF; j++) path=path "/" $j
-        seen[path]=1
-      }
-    }
-    next
-  }
-  $0 in seen { included++; next }
-  { print "Absent from Swift archive: " $0 }
-  /^apps\/macos\/Sources\// || $0=="apps/macos/Package.swift" { missing++ }
-  END {
-    print "Swift archive coverage: " included+0 "/" FNR
-    if (!included || missing) exit 1
-  }
-' "$work/paths" "$work/manifest" || fail "review missing application sources"
+awk -v scope=menu -f scripts/swift-coverage.awk "$work/manifest" "$work/paths" ||
+  fail "review missing application sources"

@@ -235,11 +235,55 @@ reports every tracked Swift file outside it. Missing application sources
 or the package manifest fail the review. File inclusion alone cannot
 establish which lines were analyzed. At 9ce034e the archive contained
 all 29 application files and the package manifest, matching the scanner's
-30 of 37 files. The four Swift test files run through SwiftPM. The
-separate development, icon and Keychain probe tools receive compiler
-type checks. The probe is never run by CI. Review uncovered utilities
-when they change, especially private input and diagnostics. Keep all
+30 of 37 files. At 9d39935 this reached 32 of 39, again including the
+full application and manifest. The Swift tests run through SwiftPM.
+Standalone development, icon and Keychain probe tools receive compiler
+checks. CI runs the offline status map and never invokes the Keychain
+store. Review uncovered utilities when they change, especially private
+input and diagnostics. Keep all
 languages, query coverage and required checks when evaluating build time.
+
+For a manual comparison, run the Swift extraction comparison workflow
+once on the reviewed public main commit. Record the original verification
+start first. Supply its fixed one-hour deadline in UTC epoch seconds and
+the full main commit. Monitor the hosted queue and both jobs within the
+same budget. Cancel an outstanding run before that deadline. Each job
+needs 41 minutes left after checkout, including a cleanup reserve.
+
+The two standard macOS 26 hosts use Xcode 26.6. One builds the
+application. The other adds tests and compiles the auxiliary
+tools to object files, including both native probe variants and the
+offline status map. No probe, app or test suite runs. Source coverage and
+timings are reported. The database stays on the disposable runner.
+Use the CLI version and image in the automatic job as a reference.
+Check the official bundle digest and the compiler support range when
+updating the experiment. Compare the same commit, including the package
+manifest. Record queue and setup separately. Compare SwiftPM elapsed
+time directly. Its progress markers are relative to script start and
+can reflect output buffering. File presence cannot establish coverage
+of every conditional branch. Keep missing paths and failed commands
+visible.
+
+This measurement runs no queries and publishes no analysis. It cannot
+establish equivalent security coverage or estimate end-to-end savings
+from one pair of hosts. Keep the default scanning configuration and
+review it independently from extraction results.
+
+### Checking a live Mac import
+
+Use only a synthetic handoff and an isolated test library. Verify the
+application support location before launching. Run the packaged app and
+activate Import Profile from the welcome screen. Choose a file, review
+it, go back and review again using Return. Repeat with an invalid file
+and replace it in the open sheet. Confirm the alert goes away. Try
+the same flow through an update from Profile. The sheet must stay
+responsive while controls behind it become unavailable.
+
+A view can fit in the layout test while AppKit loops resolving keyboard
+focus in a real window. If that happens, sample the test process before
+stopping it. Check for a key-view search during a button state update.
+Verify the full action again. Keep real credentials, raw traces and
+machine details out of shared reports.
 
 ### Diagnosing a stalled H3 check
 

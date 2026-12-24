@@ -197,6 +197,7 @@ rg -q "$active_privacy_pattern" \
   scripts/test-prepare-test-server.sh scripts/verify-pilot-artifact.sh \
   scripts/verify-cyclonedx-sbom.sh scripts/verify-release-tag.sh \
   scripts/test-release-gates.sh scripts/check-code-scanning.sh scripts/test-code-scanning.sh scripts/check-swift-coverage.sh \
+  scripts/measure-swift-extraction.sh scripts/swift-coverage.awk \
   scripts/release-channel.sh scripts/release-publication-flags.sh \
   scripts/test-stable-release-rehearsal.sh \
   apps/macos script .codex/environments/environment.toml \

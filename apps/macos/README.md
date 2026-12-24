@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.3.0 is an experimental client in development for
+Maverick Menu 1.3.0 is an experimental local client for
 Apple Silicon and macOS 14 or later. Start a proxy for applications
 you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -46,7 +46,9 @@ protections on.
    **Save Profile**, then **Start Proxy** (Command-Return). Saved
    credentials are plaintext in private files. Listening confirms only
    local startup.
-5. Open **Use in an App** (Command-U). Record the other app's original
+5. Open **Use in an App** (Command-U). The guide starts on SOCKS5.
+   For HTTP, select **HTTP CONNECT** in the guide even if you already
+   copied an HTTP address elsewhere. Record the other app's original
    settings before changing them. Copy the host and port separately
    or copy the whole address. Select SOCKS5 without a local login,
    or HTTP CONNECT when offered. An app with no independent proxy
@@ -54,14 +56,15 @@ protections on.
 6. Choose **Start 45s Check**. When the guide says it is waiting,
    open a fresh connection in your app. Confirm the result there too.
    This optional check watches local counters and sends no traffic.
-   The current source checks new TCP requests on the selected listener.
+   With core 1.12.0 the check tracks new requests on the chosen TCP listener.
    Other apps can use that listener. A reply to an older request cannot
    confirm a new one. A SOCKS5 UDP send can come from an existing session.
-   The published 1.11.0 core lacks separate TCP reply counts by listener.
+   Core 1.11.0 lacks separate TCP reply counts by listener.
    In that case the guide reports that the evidence is unavailable.
    Wait for the final reading after 45 seconds. Stopping early, sleep or
    a gap in status readings leaves the check incomplete. Changing proxy
-   type starts a new guide without sending a request.
+   type clears the observation. Select **Start 45s Check** again to
+   check the new listener.
 7. Restore the other app's settings before stopping the proxy with
    Command-Return.
 
@@ -123,12 +126,15 @@ child too. Reopening after quit restores the selection and starts stopped.
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
   A one-time import keeps the review open on a bind conflict. Choose
   **Retry with Free Ports** or cancel to discard the pending session.
+  Cancelling a review does not undo a completed save.
   A session reminder stays visible. Compare the previous and new ports
-  across revisions and use **Copy Port** for the number alone. To keep a new port, stop and choose
-  **Profile → Change Ports**. Use 0 for automatic assignment. Choose
-  **Ports Only** and **Save Ports** to keep that preference on this Mac
-  for this revision. **Use Original Ports** removes it. A separate
-  revision does not inherit it. **Use Once** tries the change without
+  across revisions and use **Copy Port** for the number alone. To keep
+  a new port, stop and choose **Profile → Change Ports**. Use 0 for
+  automatic assignment. Select **Review**, then **Ports Only**. Check
+  the changes and confirm that you trust the revision. **Save Ports**
+  keeps the preference on this Mac for this revision. Select
+  **Use Original Ports** to remove it. Other revisions do not inherit it.
+  **Use Once** tries the change without
   saving. **Full Copy** creates another file with plaintext credentials.
   Check the host, port and automatic assignment after starting, including
   when opening a library from an earlier release with unknown hosts.
@@ -234,8 +240,11 @@ without running the old copy alongside it. Check the remembered selection,
 run the local check and review the profile. Confirm a fresh reply before
 retiring the old version. To roll back, quit, keep the newer folder and
 restore a matching app and library copy. Never reuse a revoked or exposed
-credential. Older apps can lose newer history and archive flags when
-they rewrite the index.
+credential. Menu 1.2.0 uses the ports in the saved handoff. It cannot
+apply a newer **Ports Only** preference. Verify the original ports before
+starting. Menu 1.2.0 may discard newer port choices, address history
+and profile ordering when it rewrites the index. Earlier versions that
+predate archiving may also drop archive flags.
 
 ## Build from a trusted source checkout
 
@@ -282,7 +291,7 @@ checkout, set `app` and `cli` to the extracted app and CLI paths.
 ```
 
 For a build entirely from source, use the Menu commit for both revisions.
-Keep the original 1.11.0 core with Menu 1.2.0 and 1.10.0 with Menu 1.1.0.
+Keep the 1.12.0 core with Menu 1.3.0, 1.11.0 with Menu 1.2.0 and 1.10.0 with Menu 1.1.0.
 The [1.2.0 acceptance record](../../docs/ACCEPTANCE_1_11.md#mac-application)
 describes earlier Menu changes after the CLI tag.
 

@@ -801,9 +801,9 @@ dependencies = [
 
 [[package]]
 name = "etherparse"
-version = "0.21.1"
+version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c78ea1640fbca18d7d2c7459be6db63705ca8cce8a18be4045f4ad7a1e7c4311"
+checksum = "26244ada7c3f66bddb519091de2284702c65b0d7c847e52e56d36bdc272014ed"
 dependencies = [
  "arrayvec",
 ]
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-cli"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-client"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-core"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "base64",
  "bytes",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-quiche"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "anyhow",
  "boring",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-sdk"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-server"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "anyhow",
  "boring",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-tests"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "maverick-tun"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "bytes",
  "etherparse",

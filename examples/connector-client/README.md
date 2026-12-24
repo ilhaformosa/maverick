@@ -15,12 +15,14 @@ installed, run one command.
 ```
 
 For a source comparison with locally available, trusted tags, choose
-one of the following commands in the invoking checkout.
+one of the following commands in the invoking checkout. Before a tag is
+published, use the full reviewed local commit ID instead of `v1.12.0`
+in the snapshot command. Keep the prior tag for the upgrade check.
 
 | Command | Application source | SDK, application manifest and lock |
 |---|---|---|
-| `./scripts/test-sdk-consumer.sh --snapshot v1.11.0` | 1.11.0 | 1.11.0 |
-| `./scripts/test-sdk-consumer.sh --upgrade-from v1.10.0` | 1.10.0 | Invoking checkout |
+| `./scripts/test-sdk-consumer.sh --snapshot v1.12.0` | 1.12.0 | 1.12.0 |
+| `./scripts/test-sdk-consumer.sh --upgrade-from v1.11.0` | 1.11.0 | Invoking checkout |
 
 Both modes move the example outside the workspace, adjust the relative
 SDK path and keep the chosen lockfile unchanged. The script checks that
@@ -116,7 +118,7 @@ Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence
 
-For the current release, see the [1.11.0 acceptance record](../../docs/ACCEPTANCE_1_11.md).
+For earlier results, see the [1.11.0 acceptance record](../../docs/ACCEPTANCE_1_11.md).
 
 An earlier version of this example ran with the published 1.8.0 SDK
 and the development SDK after 1.8.0. Each build used its own lock.

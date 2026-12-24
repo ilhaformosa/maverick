@@ -1,6 +1,9 @@
 # Prepare a server and hand off access
 
-Use 1.11.0 for credential windows, certificate lifetime and
+Use 1.12.0 for client-relative CA paths and an explicit portable starter
+port choice. Credential windows and certificate lifetime checks have
+been available since 1.10.0. Version 1.11.0 distinguishes scheduled
+credentials from those due for activation and adds
 [replacement without overlap](#5-replace-exposed-access). Preparation,
 preflight and routine rotation are also available in 1.10.0.
 For emergency replacement, check for `--no-overlap` under `rotate-credential --help`.

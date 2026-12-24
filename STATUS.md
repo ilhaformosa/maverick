@@ -15,9 +15,16 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Source for 1.12.0
+
+Use the [matching guide](docs/STABLE_START_HERE.txt) when the downloads
+are available. The six public assets cover the command-line program.
+The local Menu build is separate. Keep the previous program and library
+together for recovery. See [qualification notes](docs/releases/v1.12.0.md).
+
 ## Maverick 1.11.0
 
-[Maverick 1.11.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0) is Stable and Latest.
+[Maverick 1.11.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0) was the previous qualification baseline.
 The [main run](https://github.com/ilhaformosa/maverick/actions/runs/51453382798) qualified
 [77a4b30](https://github.com/ilhaformosa/maverick/commit/77a4b306fad7c65bb88a8a768bd6537353a4ee75) against
 22 earlier Stable versions on Apple Silicon macOS and x86_64 Linux.
@@ -43,7 +50,8 @@ events on the selected SOCKS5 or HTTP CONNECT listener. New TCP
 request numbers exclude earlier connections and late completions.
 The final sample must be requested after the observation window.
 The check sends no probe. Overdue status disables address actions.
-A stale or earlier reply cannot promote a trial after a failed run. A target reply and a successful local UDP socket send have separate
+A stale or earlier reply cannot promote a trial after a failed run.
+A target reply and a successful local UDP socket send have separate
 records. Neither identifies the receiving app or proves it read the data.
 
 The dashboard supports narrower windows. Cancel an import during local
@@ -66,10 +74,11 @@ its library.
 
 [Offline tools](docs/OPERATOR.md) check credential windows and certificate
 lifetime, prepare private handoffs and support replacement without
-overlap. The current sources support explicit client-relative CA paths
+overlap. The 1.12.0 CLI supports explicit client-relative CA paths
 and a portable handoff with a deliberate change to the starter port.
 The [shared credential drill](docs/OPERATOR.md#recover-a-shared-credential)
-separates preparation, service replacement and live loopback evidence. New files do not change live access. After exposure, close
+separates preparation, service replacement and live loopback evidence.
+New files do not change live access. After exposure, close
 sessions and retire the old key. The [mixed-version exercise](docs/ACCEPTANCE_1_11.md#operator-and-sdk)
 changed certificates and credentials together on loopback. No server
 was deployed.
@@ -78,7 +87,7 @@ was deployed.
 
 Use the [SDK with a matching source revision](docs/INTEGRATION.md#verify-from-a-separate-application).
 The independent application builds outside the checkout. A second check
-uses 1.10.0 application code with the current SDK. Direct SDK sessions
+pairs older application code with the current SDK. Direct SDK sessions
 report target replies without a SOCKS5 delivery event. The consumer
 example includes interrupted credential writes and recovery with a
 test store. It verifies each build and route combination separately.

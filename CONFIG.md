@@ -1425,7 +1425,7 @@ including custom listeners, rotation schedules, auth v2 and nondefault
 resource limits. Use the original private YAML for those configurations.
 
 For the [operator handoff](docs/OPERATOR.md#choose-the-handoff-format),
-newer portable exporters offer two explicit options. Check `config-uri
+the 1.12.0 exporter has two explicit options. Check `config-uri
 export --help`. Neither is available through 1.11.0. Both require
 `--portable` and leave the v2 format unchanged.
 

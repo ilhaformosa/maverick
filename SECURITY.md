@@ -34,10 +34,11 @@ screenshots, issues, commits, or chat.
 `SecretString` redacts ordinary formatting and serialization, but it cannot
 protect against a compromised process, crash dump, swap, or copied plaintext.
 
-[Maverick Menu 1.2.0](apps/macos/README.md#private-files-and-diagnostics)
+[Maverick Menu 1.3.0](apps/macos/README.md#private-files-and-diagnostics)
 keeps checked credentials in memory for **Use Once**. Explicitly saved
-profiles contain plaintext credentials in owner-only files. Keychain
-storage is disabled. Protect the original handoff and any backups.
+profiles contain plaintext credentials in owner-only files. Changing a
+revision's local ports with **Ports Only** leaves that file untouched.
+Keychain storage is disabled. Protect the original handoff and any backups.
 
 ## TLS
 
@@ -155,8 +156,10 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-uses the unsigned [1.11.0 manifest](docs/releases/v1.11.0.manifest).
-See the [acceptance record](docs/ACCEPTANCE_1_11.md) for release evidence.
+requires the unsigned manifest for the matching release. Check out a
+revision containing the 1.12.0 manifest after the downloads are verified.
+For 1.11.0, use its [manifest](docs/releases/v1.11.0.manifest) and
+[acceptance record](docs/ACCEPTANCE_1_11.md).
 
 Earlier unsigned [1.10.0](docs/releases/v1.10.0.manifest),
 [1.9.0](docs/releases/v1.9.0.manifest),

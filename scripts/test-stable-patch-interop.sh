@@ -253,6 +253,48 @@ test_baseline() {
         ' "$scratch/installed"
       } >>"$GITHUB_STEP_SUMMARY"
     fi
+    # Keep every existing load. Separately verify that the original TCP
+    # stream and UDP sessions survive and that new work uses the same pool.
+    stage retained-h3-sessions "$baseline_version"
+    MAVERICK_STARTUP_CASES=one,auto,auto-one MAVERICK_STARTUP_BLOCKS=1 \
+      "$h3_driver" --exact bulk::startup_controls --ignored --nocapture --test-threads=1 |
+      tee "$scratch/retained"
+    grep -Fq 'test result: ok. 1 passed; 0 failed;' "$scratch/retained"
+    jq -eRn '
+      [inputs | capture("startup_window (?<data>[{].*[}])$").data | fromjson] |
+        (map(.order)==[range(12)]) and
+        (map(.case)==["one","one","auto","auto","auto-one","auto-one",
+                      "auto-one","auto-one","auto","auto","one","one"]) and
+        (map(.candidate)==[false,true,true,false,false,true,true,false,false,true,true,false]) and
+        all(.[]; (.sample.coverage|length)==16 and .sample.retained_progress.recovery_after_load == true
+                 and .sample.associations==(if .case=="auto" then 16 else 1 end)
+                 and (.sample.duplex_probe | .bytes_each_way==4194304 and (.after_load_us | type=="number")
+                   and (.seconds | length==2 and all(.[]; type=="number" and .>0))
+                   and (.setup_ms | length==2 and all(.[]; type=="number" and .>=0))))
+    ' "$scratch/retained" >/dev/null
+    if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
+      # Calibrate runtime selection and constrained workers with identical
+      # bytes. Keep slow observations, without enforcing runner speed.
+      stage linux-h3-routes "$baseline_version"
+      MAVERICK_BASELINE_CLI="$MAVERICK_CANDIDATE_CLI" MAVERICK_STARTUP_PAIR=same \
+        MAVERICK_STARTUP_CASES=cold,auto,fixed-dual,auto-fixed,fixed-single,auto-single \
+        MAVERICK_STARTUP_BLOCKS=1 \
+        "$h3_driver" --exact bulk::startup_controls --ignored --nocapture --test-threads=1 |
+        tee "$scratch/routes"
+      grep -Fq 'test result: ok. 1 passed; 0 failed;' "$scratch/routes"
+      jq -eRn '
+        [inputs | capture("startup_window (?<data>[{].*[}])$").data | fromjson] |
+          (map(.order)==[range(24)]) and
+          (group_by([.case,.sample.route,.sample.listener,.sample.requested_workers_per_process])
+           | map([.[0].case,.[0].sample.route,.[0].sample.listener,
+                  .[0].sample.requested_workers_per_process,length])) ==
+          [["auto","auto","dual",null,4],["auto-fixed","auto","h3",null,4],
+           ["auto-single","auto","dual",1,4],["cold","h3","h3",null,4],
+           ["fixed-dual","h3","dual",null,4],["fixed-single","h3","h3",1,4]] and
+          all(.[]; (.sample.coverage|length)==16 and .sample.retained_progress.recovery_after_load == true
+                   and (.sample.duplex_probe.seconds | length==2 and all(.[]; type=="number" and .>0)))
+      ' "$scratch/routes" >/dev/null
+    fi
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
     stage configuration-handoff "$baseline_version"

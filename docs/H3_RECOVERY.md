@@ -1,0 +1,222 @@
+# H3 target startup and recovery
+
+These local experiments used synthetic traffic on Apple Silicon and
+the 1.11.0 release as a control. They do not establish field delivery
+or behavior on other systems. The [reproduction guide](LOCAL_VALIDATION.md#isolating-target-startup-on-a-warm-h3-connection)
+describes the retained controls. The [earlier evidence](ACCEPTANCE_1_11.md#h3-delivery-and-transfer-costs)
+includes the historical outliers.
+
+## What the controls establish
+
+The 1.4 second exercise combines up to 16 two-way TCP transfers, 32
+short TCP exchanges and 16 targets sending 1,000 numbered UDP messages
+each. It checks the contents and target of every reply. The receiver
+checks the original UDP targets again after load. It also requires a
+midpoint marker and a final exchange on an existing TCP stream, then
+fresh TCP and UDP work on the original H3 connection. A successful
+recovery cannot repair a missing numbered message.
+
+Cases ran alone with no project build competing for the local machine.
+Other applications remained active. Each block reversed both condition
+and program order. Differences below compare the two observations in
+each role within the same condition and block. Each block supplies one
+comparison, since packets share a connection and a pressure event. Development executables came
+from matched optimized builds. Timing and forced stalls used disposable
+builds. No instrumentation of packet contents ships in the product.
+
+With the same release executable in both positions, the original
+20 cases ran in 80 windows with each driver profile. This set includes
+all four server-pause conditions and excludes the later `fixed-dual`,
+`auto-fixed`, `fixed-single` and `auto-single` cases.
+
+| Driver | Returned | Over 100 ms from send | Median absolute throughput difference | Combined proxy CPU difference |
+|---|---:|---:|---:|---:|
+| Optimized | 1,280,000 | 0 | 1.38% | 0.29% |
+| Debug | 1,279,900 | 0 | 0.93% | 0.35% |
+
+All 160 midpoint exchanges finished during load. The debug driver
+missed 100 messages in one automatic, single-association window. The
+client counted 100 fewer local arrivals. Host receive overflow also
+rose by 100 but includes unrelated activity. Driver CPU in the cold
+case was about 1,785 ms per debug window and 1,376 ms when optimized.
+The driver affects timing. A single clean run cannot prove a fix.
+
+In the optimized control, the median time to the slowest reply to
+UDP message zero across 16 cold targets was 9.87 ms. With each target already warm it took
+2.95 ms. With one local association the corresponding results were
+9.52 and 3.17 ms. All used a warm outer connection. Advancing target
+setup changes the experiment and adds traffic. The product sends no
+such primers. The requested 60 ms server stops spanned a median of
+61.9 ms and reached 62.8 ms, measured between signal returns.
+
+A further 24 same-release windows measured the initial TCP setup
+sequence and each resumption directly. Initial setup took 1.40 ms at
+the median, versus 0.26 ms for the median of the following 15 setups.
+This includes the local proxy and target. Over 64 server resumes,
+960–1,120 previously sent messages were awaiting a reply at each
+signal. All returned before the next stop or the receive cutoff. The
+first observed reply took a median 1.01 ms (p95 4.41 ms), including
+work sent earlier. The first reply to a newly sent message took
+9.91 ms (p95 12.05 ms) including the wait for the next scheduled send.
+These intervals start at signal return, which can precede an actual
+application wakeup.
+
+## Distinguishing two local limits
+
+Holding one target's first consumption until a chosen point reproduced
+a sharp boundary. Other targets kept running. Each row was repeated
+four times with ten messages per target every ten milliseconds.
+
+| First consumption delayed by | Queued | Rejected | Missing zero-based positions |
+|---|---:|---:|---|
+| 184 ms | 190 | 0 | None |
+| 194 ms | 192 | 8 | 192–199 |
+| 204 ms | 192 | 18 | 192–209 |
+
+At the limit there were still 16,640 payload bytes available. This
+explains how the old eight-message pattern can occur. The original
+incident lacks a first-consumption timestamp. An isolated timing build separated
+pool entry, stream assignment, authentication and the target-open reply.
+For cold targets the p95 pool wait was 2.11 ms and stream assignment
+0.52 ms. Median time to the first dequeue was 6.03 ms with bulk work,
+1.38 ms without it and 6.88 ms with one local association. The largest
+observed backlog at first consumption was 19 other messages without a
+stop, or 69 under server pauses. The 192-slot queue, byte cap
+and admission controls stay unchanged.
+
+A separate limit precedes that queue. When a single SOCKS5 association
+serves all 16 targets, consecutive bursts can arrive before macOS
+reschedules the client. With the reader stopped, two bursts need
+193,920 bytes of payload and local headers plus socket overhead. The
+128 KiB socket delivered only 192–222 of 320 messages. At 196 KiB the
+weakest result was 316. At 208 KiB all four payload rotations fit.
+Larger bursts of 350 or 360 did not always fit.
+
+Only the macOS local SOCKS5 socket gains a conditional receive
+allowance. At the eighth simultaneous target, a native-capable
+association may request 80 KiB more once. The threshold offers headroom
+as new targets arrive. It is a local policy, independent of the final
+carrier when automatic fallback is allowed. Ordinary single-target
+associations, explicit H2, the SDK and the server have no such increase.
+The OS may decline. The extra allowance lasts until the association
+closes, even if some targets have gone idle. It cannot recover
+messages lost before expansion. A requested size is not resident memory.
+
+The targeted test stopped only its synthetic client, eight times for
+roughly 15 ms at a time. The sender kept its deadlines. Each role below
+had 16 windows and 256,000 sends, half fixed and half automatic H3, all
+using one local association. Only missing local arrivals are shown.
+
+| Comparison | Original | With reserve |
+|---|---:|---:|
+| 256 KiB experiment | 10,387 | 0 |
+| 208 KiB experiment | 10,474 | 0 |
+| Single attempt, 208 KiB, reversed roles | 10,302 | 0 |
+
+The separate-association controls had no such gaps. In a different
+64-window comparison without forced stops, doubling the batch to 20
+messages per target every 20 ms kept total volume and rate constant.
+The original role missed 52 local arrivals in a single window. The
+candidate missed none. This rare event is supporting evidence only.
+
+The 208 KiB trial increased the median longest gap between short TCP completions
+in the stalled fixed-H3 case from 27.8 to 32.0 ms. Reversing roles with
+the single-attempt code gave 27.6 to 28.8 ms. The receiver did more
+useful work under this deliberate stall. Check the cost along with
+the delivery gain.
+
+Without stops, all 960,000 messages arrived in 60 confirmation windows.
+Median paired changes for aggregate throughput (+0.76%) and combined
+proxy CPU (+0.12%) were below identical-program absolute variation
+(2.25% and 0.63% in 48 windows). The latter controls lost five local
+arrivals. Short-request gap estimates changed sign between trials.
+Identical-program gaps varied by 27.8% at the median. These observations
+do not support a small speed claim.
+
+## Competition across four clients
+
+In 40 same-program controls we rotated the short-traffic owner and
+covered one or four destinations per competing client, alongside
+single-client references. There were no missing messages. Each
+destination in those controls had its own local association. The
+slowest client's throughput varied by up to 5.77% across the four
+groups with four targets per client.
+
+To exercise the shared input during contention we also kept all 16 UDP
+targets on one association, distributing 16 bulk streams over four
+clients, four apiece. We checked one H3 connection per client and
+verified each transferred stream. This separate diagnostic driver ran
+with and without the short stops of the client handling UDP.
+On an unpaused, same-release control the application missed 50 messages
+in one window. All 50 were submitted by the client. None were counted by
+the server transport. In 48 paired windows the optional reserve removed
+6,062 local input gaps under forced stops. Both roles still had seven
+windows with later gaps (362 vs 275 messages). The slowest client's
+median paired change was −3.31%. We do not attribute a small throughput
+change to the reserve given variation between identical programs.
+
+In two diagnostic runs we matched locally generated UDP segments with
+the order in which the server handed them to its transport. The
+diagnostic code used temporary equality labels, without recording
+packet contents or altering any acceptance rule. We checked that every
+label used to match a message was unambiguous. Timing and memory
+figures from these builds are unsuitable for speed comparisons.
+
+* In 32 windows the missing 194 messages belonged to 114 segments
+  that all reached the server input. Later segments from the same
+  client had already advanced by 127–242 positions for those segments across the affected
+  windows. The receive count did not advance for the affected segments.
+* A second 32-window observation identified both socket inputs. All
+  169,998 message-bearing segments were accounted for. One window lost
+  29 messages. All nine affected segments arrived via the primary input.
+  Segments from the companion had advanced by 128–209 positions.
+
+These are observations of local scheduling and delivery. The gap is
+distinct from a full SOCKS5 receive buffer. No limit on accepted packets,
+authentication check, retransmission behavior or trust setting changed.
+
+## Changes rejected
+
+* Allowing parallel stream requests on a single resident connection
+  saved little time at the application boundary. Across 96 windows
+  both roles delivered everything. Median first-reply improvement
+  was smaller than variation in that measure. The default gate stays.
+* Checking for one pending stream earlier in the driver's turn gave
+  mixed results in 72 windows. Combining it with parallel requests
+  improved some first arrivals but made others slower. The original
+  role in one comparison and the experimental role in the other lost
+  56 and 31 messages respectively before local intake. Both builds
+  still used the original socket allowance.
+* Restricting a fast Mac client to a short feedback interval after
+  32 native sends with no new acknowledgments initially eliminated
+  57 gaps. The reverse trial lost more. Over both trials, each role
+  had seven affected windows out of 60 (251 vs 290 messages).
+* Serving a busy primary batch in groups of three before polling the
+  companion again increased windows with later gaps from 5 to 20
+  out of 54 per role, with missing messages increasing from 184 to
+  919. Static weighting can move the delay to the other input.
+* Avoiding the connected batch sender on a busy server connection
+  after receiving a DATAGRAM eliminated 60 missing messages across
+  three affected windows, with 48 windows per role. The client
+  handling UDP lost 2.69% throughput at the median. With UDP on all
+  four clients and one target each, the slowest client lost 10.55%
+  against same-program absolute variation of 1.49%. The measured
+  cost ruled out adopting this change.
+
+## Limits of this evidence
+
+The earlier reports of concentrated delays in hosted measurements
+were not reliably reproducible with the isolated local driver. The
+only replies more than 100 ms late in this local series came from
+intentionally holding the first consumption for over 180 ms. A missing
+reply has no measured round-trip time. A transport loss count can
+increase even when every numbered reply arrives. Retain both counts.
+
+The 34 local comparisons covered 1,620 windows, including 1,500 with
+retained-stream checks. All 1,500 midpoint markers completed during load.
+Forced failures, diagnostic builds, identical programs and competing
+approaches share this count. Pooling their messages into one delivery
+ratio would obscure the different experiments. Memory pressure stayed
+normal and the recorded swap counters did not grow. Other applications
+were active throughout. No long-distance network or independent device
+was involved.

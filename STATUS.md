@@ -84,8 +84,12 @@ report target replies without a SOCKS5 delivery event.
 localized missing UDP messages at more than one delivery step. Long
 delays and early losses remain possible. Preserving one sending peer
 during concurrent connections reduced some loss indicators on macOS
-but slowed the least-served client. The existing transport, limits and
-automatic selection remain in place.
+but slowed the least-served client. [New controls](docs/H3_RECOVERY.md)
+check retained streams, retained UDP targets and fresh work separately.
+A macOS SOCKS5 association with many native-capable destinations now
+requests more local receive space once. This helped during short client
+stalls. Messages can still be lost later in the path. Transport selection
+and per-target admission remain unchanged.
 
 ## Local and profile checks
 

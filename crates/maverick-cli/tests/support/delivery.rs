@@ -86,6 +86,17 @@ impl Host {
 /// those only from successful handoffs. Server counters span every connection
 /// and cannot be assigned to individual clients.
 fn account(rows: &[Value], reports: &[Value], quic: Option<&Value>) -> Result<Value> {
+    account_with_probes(rows, reports, quic, 1)
+}
+
+// Every excluded message must already have a verified round trip. Keep
+// failures in their original counters, even on a shared connection.
+pub(super) fn account_with_probes(
+    rows: &[Value],
+    reports: &[Value],
+    quic: Option<&Value>,
+    probes_per_client: u64,
+) -> Result<Value> {
     ensure!(!rows.is_empty() && !reports.is_empty());
     let required = |object: &Value, key: &str| {
         object[key]
@@ -96,7 +107,7 @@ fn account(rows: &[Value], reports: &[Value], quic: Option<&Value>) -> Result<Va
         |key: &str| -> Result<u64> { rows.iter().map(|row| required(&row["udp"], key)).sum() };
     let pressure = |v: u64, recovery: u64, key: &str| {
         v.checked_sub(recovery)
-            .with_context(|| format!("missing post-load handoff {key}"))
+            .with_context(|| format!("missing verified handoff {key}"))
     };
     let clients = |group: &str, key: &str, recovery: u64| -> Result<u64> {
         reports
@@ -106,12 +117,23 @@ fn account(rows: &[Value], reports: &[Value], quic: Option<&Value>) -> Result<Va
     };
     let mut steps = vec![
         ("sent", sum("sent_in_window")?),
-        ("local_received", clients("udp", "received", 1)?),
-        ("local_queued", clients("udp", "queued", 1)?),
-        ("client_sent", clients("h3_datagrams", "datagrams_sent", 1)?),
+        (
+            "local_received",
+            clients("udp", "received", probes_per_client)?,
+        ),
+        ("local_queued", clients("udp", "queued", probes_per_client)?),
+        (
+            "client_sent",
+            clients("h3_datagrams", "datagrams_sent", probes_per_client)?,
+        ),
     ];
-    let server =
-        |data: &Value, key: &str| pressure(required(data, key)?, reports.len() as u64, key);
+    let server = |data: &Value, key: &str| {
+        pressure(
+            required(data, key)?,
+            reports.len() as u64 * probes_per_client,
+            key,
+        )
+    };
     if let Some(q) = quic {
         steps.push((
             "server_received",
@@ -128,10 +150,16 @@ fn account(rows: &[Value], reports: &[Value], quic: Option<&Value>) -> Result<Va
     steps.extend([
         (
             "client_received",
-            clients("h3_datagrams", "datagrams_received", 1)?,
+            clients("h3_datagrams", "datagrams_received", probes_per_client)?,
         ),
-        ("client_replies", clients("udp", "target_replies", 1)?),
-        ("local_delivered", clients("udp", "delivered_to_socket", 1)?),
+        (
+            "client_replies",
+            clients("udp", "target_replies", probes_per_client)?,
+        ),
+        (
+            "local_delivered",
+            clients("udp", "delivered_to_socket", probes_per_client)?,
+        ),
         ("at_app", sum("replies")?),
     ]);
     let mut out = boundaries(&steps);
@@ -329,6 +357,26 @@ fn counters(
 fn replay(local: u64, target: u64, replies: u64, queued: u64) -> Result<Value> {
     let (events, client, server) = counters(16000, local, target, replies, queued);
     account(&[events], &[client], Some(&server))
+}
+
+#[test]
+fn remove_only_verified_target_and_recovery_probes() -> Result<()> {
+    // Two targets, each primed once and checked once, plus one fresh UDP
+    // exchange. The fixture above already includes the fresh exchange.
+    let (mut event, client, server) = counters(1004, 1004, 1002, 1000, 1003);
+    for name in ["sent_in_window", "at_target", "target_sent", "replies"] {
+        let slot = &mut event["udp"][name];
+        *slot = json!(slot.as_u64().unwrap() - 4);
+    }
+    let all = account_with_probes(&[event], &[client], Some(&server), 5)?;
+    ensure!(all["counts"]["sent"] == 1000 && all["counts"]["at_app"] == 996);
+    ensure!(
+        all["differences"]
+            == json!({"local_received_to_local_queued": 1, "client_sent_to_server_received": 1,
+               "server_sent_to_client_received": 2})
+    );
+    ensure!(all["transport"]["client_queue_full"] == 1);
+    Ok(())
 }
 
 #[test]

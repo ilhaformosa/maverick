@@ -15,6 +15,8 @@ pub(super) mod controls;
 use controls::Plan;
 #[path = "delivery.rs"]
 mod delivery;
+#[path = "startup.rs"]
+pub(super) mod startup;
 #[path = "window.rs"]
 pub(super) mod window;
 

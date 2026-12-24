@@ -436,6 +436,23 @@ impl TargetQueue {
     }
 }
 
+// A single local socket may receive traffic for many independent targets.
+// On macOS two consecutive bursts can fill its 128 KiB receive buffer while
+// the client is off CPU. Request an extra 80 KiB once for a busy association.
+// If the OS declines, continue with the original buffer.
+#[cfg(any(target_os = "macos", test))]
+fn reserve_shared_udp_input(
+    route: UdpRoute,
+    targets: usize,
+    attempted: &mut bool,
+    reserve: impl FnOnce(usize) -> std::io::Result<()>,
+) {
+    if targets == 8 && !*attempted && matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative) {
+        *attempted = true;
+        let _ = reserve(208 * 1024);
+    }
+}
+
 async fn serve_session_udp_associate(
     mut control: TcpStream,
     socket: UdpSocket,
@@ -451,6 +468,8 @@ async fn serve_session_udp_associate(
     let options = socket2::SockRef::from(socket.as_ref());
     options.set_send_buffer_size(131_072)?;
     options.set_recv_buffer_size(131_072)?;
+    #[cfg(target_os = "macos")]
+    let mut reserve_attempted = false;
     write_udp_associate_success(&mut control, socket.local_addr()?).await?;
     let mut children: HashMap<(TargetAddr, u16), TargetQueue> = HashMap::new();
     let mut tasks = tokio::task::JoinSet::new();
@@ -506,6 +525,10 @@ async fn serve_session_udp_associate(
                     if base { base_slot_free = false; }
                     let (sender, mut incoming) = TargetQueue::new(route);
                     children.insert(key.clone(), sender);
+                    #[cfg(target_os = "macos")]
+                    reserve_shared_udp_input(route, children.len(), &mut reserve_attempted, |size| {
+                        options.set_recv_buffer_size(size)
+                    });
                     let child_pool = Arc::clone(&pool);
                     let local = Arc::clone(&socket);
                     let child_key = key.clone();
@@ -649,6 +672,31 @@ mod tests {
     }
 
     #[test]
+    fn shared_input_reserve_is_optional_and_only_attempted_once_per_association() {
+        for route in [
+            UdpRoute::H3Native,
+            UdpRoute::PreferNative,
+            UdpRoute::H2Reliable,
+            UdpRoute::H2Legacy,
+            UdpRoute::Unsupported,
+        ] {
+            let mut attempted = false;
+            let mut requests = Vec::new();
+            for targets in [1, 7, 8, 9, 7, 8] {
+                reserve_shared_udp_input(route, targets, &mut attempted, |size| {
+                    requests.push((targets, size));
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                });
+            }
+            if matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative) {
+                assert_eq!(requests, [(8, 208 * 1024)]);
+            } else {
+                assert!(requests.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn udp_target_queue_bounds_payload_bytes_and_releases_capacity() {
         use maverick_core::frame::{MAX_NATIVE_UDP_PAYLOAD, MAX_RELIABLE_UDP_PAYLOAD};
         for (route, size, bytes) in [
@@ -702,6 +750,46 @@ mod tests {
             queue.enqueue(packet(193), &stats);
             assert_eq!(pending.try_recv().unwrap().0, packet(193));
             assert_eq!(stats.counters().socks_udp.queue_full, 1);
+        }
+    }
+
+    // The first burst is due at 0 ms. At 190 ms the twentieth burst
+    // takes the offer to 200. Control queue order directly, without
+    // making a socket or a timer decide when its reader gets a turn.
+    #[test]
+    fn native_target_first_drain_at_the_twentieth_burst() {
+        for route in [UdpRoute::H3Native, UdpRoute::PreferNative] {
+            for (drained, rejected) in [(0, 8), (7, 1), (8, 0)] {
+                let (queue, mut pending) = TargetQueue::new(route);
+                let stats = crate::diagnostics::Observations::default();
+                let packet = |i: usize| Bytes::from(vec![i as u8; [4, 256, 1024, 1100][i % 4]]);
+                let initial_bytes = queue.bytes.available_permits();
+                for burst in 0..20 {
+                    if burst == 19 {
+                        assert_eq!(pending.len(), 190);
+                        for i in 0..drained {
+                            assert_eq!(pending.try_recv().unwrap().0, packet(i));
+                        }
+                    }
+                    for i in 0..10 {
+                        queue.enqueue(packet(burst * 10 + i), &stats);
+                    }
+                }
+                assert_eq!(pending.len(), 192);
+                assert!(queue.bytes.available_permits() >= 1100);
+                assert_eq!(
+                    stats.counters().socks_udp.ingress_queue_full,
+                    rejected as u64
+                );
+                assert_eq!(stats.counters().socks_udp.session_queue_full, 0);
+                for i in drained..200 - rejected {
+                    assert_eq!(pending.try_recv().unwrap().0, packet(i));
+                }
+                assert_eq!(queue.bytes.available_permits(), initial_bytes);
+                queue.enqueue(packet(200), &stats);
+                assert_eq!(pending.try_recv().unwrap().0, packet(200));
+                assert_eq!(stats.counters().socks_udp.queue_full, rejected as u64);
+            }
         }
     }
 

@@ -140,6 +140,15 @@ fn schedule() -> Vec<(usize, Plan, bool)> {
     trials
 }
 
+pub(super) fn executable_hash(exe: &OsStr) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut hex = String::new();
+    for byte in Sha256::digest(std::fs::read(exe)?) {
+        write!(&mut hex, "{byte:02x}")?;
+    }
+    Ok(hex)
+}
+
 pub(in crate::bulk) async fn compare() -> Result<()> {
     let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
     let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
@@ -147,19 +156,11 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
         std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
         "use default workers"
     );
-    let hash = |exe: &OsStr| -> Result<String> {
-        use std::fmt::Write as _;
-        let mut hex = String::new();
-        for byte in Sha256::digest(std::fs::read(exe)?) {
-            write!(&mut hex, "{byte:02x}")?;
-        }
-        Ok(hex)
-    };
     let trials = schedule();
     println!(
         "native_control_start {}",
-        json!({"baseline":hash(&old)?,
-        "candidate":hash(&new)?,"windows":trials.len()})
+        json!({"baseline":executable_hash(&old)?,
+        "candidate":executable_hash(&new)?,"windows":trials.len()})
     );
     timeout(Duration::from_secs(300), async {
         for (index, (count, plan, candidate)) in trials.into_iter().enumerate() {

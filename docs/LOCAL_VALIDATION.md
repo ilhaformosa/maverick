@@ -223,10 +223,12 @@ expected `startup_window` before comparing results. Also require
 handoff sequence, a midpoint probe started outside the load window or a
 premature recovery probe makes a window ineligible for comparison.
 Retain these observations. Installed package checks exercise
-`one`, `auto` and `auto-one` in both orders on each platform. Linux also runs
-`cold,auto,fixed-dual,auto-fixed,fixed-single,auto-single` with the same
-candidate executable in both positions. The checks require recovery
-and complete observations. Slow runs do not fail a speed threshold.
+`one`, `auto` and `auto-one` in both orders on each platform. Linux also
+runs `cold`, `auto`, `fixed-dual`, `auto-fixed`, `fixed-single`,
+`auto-single`, `one` and `auto-one` with the same candidate executable
+in both positions. Use the last two cases to estimate variation on a
+shared input. Checks require recovery and complete observations.
+Slow runs do not fail a speed threshold.
 
 | Case | Change from `cold` |
 |---|---|

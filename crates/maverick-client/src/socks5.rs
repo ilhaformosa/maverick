@@ -437,10 +437,10 @@ impl TargetQueue {
 }
 
 // A single local socket may receive traffic for many independent targets.
-// On macOS two consecutive bursts can fill its 128 KiB receive buffer while
-// the client is off CPU. Request an extra 80 KiB once for a busy association.
-// If the OS declines, continue with the original buffer.
-#[cfg(any(target_os = "macos", test))]
+// Two back-to-back bursts on macOS or one burst with many large packets
+// on Linux can exhaust the initial receive space. Ask once for an extra
+// 80 KiB on this socket. The OS can cap or decline the request.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn reserve_shared_udp_input(
     route: UdpRoute,
     targets: usize,
@@ -468,7 +468,7 @@ async fn serve_session_udp_associate(
     let options = socket2::SockRef::from(socket.as_ref());
     options.set_send_buffer_size(131_072)?;
     options.set_recv_buffer_size(131_072)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let mut reserve_attempted = false;
     write_udp_associate_success(&mut control, socket.local_addr()?).await?;
     let mut children: HashMap<(TargetAddr, u16), TargetQueue> = HashMap::new();
@@ -525,7 +525,7 @@ async fn serve_session_udp_associate(
                     if base { base_slot_free = false; }
                     let (sender, mut incoming) = TargetQueue::new(route);
                     children.insert(key.clone(), sender);
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
                     reserve_shared_udp_input(route, children.len(), &mut reserve_attempted, |size| {
                         options.set_recv_buffer_size(size)
                     });

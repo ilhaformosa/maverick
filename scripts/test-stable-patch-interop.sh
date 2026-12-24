@@ -277,20 +277,22 @@ test_baseline() {
       # bytes. Keep slow observations, without enforcing runner speed.
       stage linux-h3-routes "$baseline_version"
       MAVERICK_BASELINE_CLI="$MAVERICK_CANDIDATE_CLI" MAVERICK_STARTUP_PAIR=same \
-        MAVERICK_STARTUP_CASES=cold,auto,fixed-dual,auto-fixed,fixed-single,auto-single \
+        MAVERICK_STARTUP_CASES=cold,auto,fixed-dual,auto-fixed,fixed-single,auto-single,one,auto-one \
         MAVERICK_STARTUP_BLOCKS=1 \
         "$h3_driver" --exact bulk::startup_controls --ignored --nocapture --test-threads=1 |
         tee "$scratch/routes"
       grep -Fq 'test result: ok. 1 passed; 0 failed;' "$scratch/routes"
       jq -eRn '
         [inputs | capture("startup_window (?<data>[{].*[}])$").data | fromjson] |
-          (map(.order)==[range(24)]) and
+          (map(.order)==[range(32)]) and
           (group_by([.case,.sample.route,.sample.listener,.sample.requested_workers_per_process])
            | map([.[0].case,.[0].sample.route,.[0].sample.listener,
                   .[0].sample.requested_workers_per_process,length])) ==
           [["auto","auto","dual",null,4],["auto-fixed","auto","h3",null,4],
-           ["auto-single","auto","dual",1,4],["cold","h3","h3",null,4],
-           ["fixed-dual","h3","dual",null,4],["fixed-single","h3","h3",1,4]] and
+           ["auto-one","auto","dual",null,4],["auto-single","auto","dual",1,4],
+           ["cold","h3","h3",null,4],["fixed-dual","h3","dual",null,4],
+           ["fixed-single","h3","h3",1,4],["one","h3","h3",null,4]] and
+          all(.[]; .sample.associations==(if .case=="one" or .case=="auto-one" then 1 else 16 end)) and
           all(.[]; (.sample.coverage|length)==16 and .sample.retained_progress.recovery_after_load == true
                    and (.sample.duplex_probe.seconds | length==2 and all(.[]; type=="number" and .>0)))
       ' "$scratch/routes" >/dev/null

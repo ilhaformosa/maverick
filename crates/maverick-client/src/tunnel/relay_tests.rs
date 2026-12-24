@@ -12,24 +12,36 @@ async fn h2_pair(
     h2::SendStream<Bytes>,
     JoinSet<Result<()>>,
 )> {
+    let (mut pairs, drivers) = h2_pairs(1, request_window, stall_timeout).await?;
+    let (tunnel, request, response) = pairs.pop().unwrap();
+    Ok((tunnel, request, response, drivers))
+}
+
+type H2Pair = (ClientTunnel, h2::RecvStream, h2::SendStream<Bytes>);
+
+async fn h2_pairs(
+    count: usize,
+    request_window: u32,
+    stall_timeout: Duration,
+) -> Result<(Vec<H2Pair>, JoinSet<Result<()>>)> {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let (peer_tx, peer_rx) = tokio::sync::oneshot::channel();
+    let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel(count);
     let mut drivers = JoinSet::new();
     drivers.spawn(async move {
         let mut connection = h2::server::Builder::new()
             .initial_window_size(request_window)
             .handshake(server_io)
             .await?;
-        let (request, mut respond) = connection.accept().await.context("missing H2 request")??;
-        let response = http::Response::builder()
-            .header("content-type", "application/grpc")
-            .body(())?;
-        let response = respond.send_response(response, false)?;
-        peer_tx
-            .send((request.into_body(), response))
-            .map_err(|_| anyhow::anyhow!("test peer closed"))?;
         while let Some(request) = connection.accept().await {
-            request?;
+            let (request, mut respond) = request?;
+            let response = http::Response::builder()
+                .header("content-type", "application/grpc")
+                .body(())?;
+            let response = respond.send_response(response, false)?;
+            peer_tx
+                .send((request.into_body(), response))
+                .await
+                .map_err(|_| anyhow::anyhow!("test peer closed"))?;
         }
         Ok(())
     });
@@ -39,24 +51,28 @@ async fn h2_pair(
         connection.await?;
         Ok(())
     });
-    let mut sender = sender.ready().await?;
-    let request = http::Request::builder().method("POST").uri("/").body(())?;
-    let (response, send_stream) = sender.send_request(request, false)?;
-    let recv_stream = response.await?.into_body();
-    let (request, response) = peer_rx.await?;
-    let tunnel = ClientTunnel::H2(Box::new(H2ClientTunnel {
-        udp_sessions: false,
-        send_stream,
-        recv_stream,
-        recv_buf: BytesMut::new(),
-        max_frame_size: DEFAULT_MAX_FRAME_SIZE,
-        padding: RuntimePadding::disabled(),
-        cover_traffic: RuntimeCoverTraffic::disabled(),
-        batcher: RuntimeBatcher::disabled(),
-        send_stall_timeout: stall_timeout,
-        connection_lease: None,
-    }));
-    Ok((tunnel, request, response, drivers))
+    let mut pairs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut sender = sender.clone().ready().await?;
+        let request = http::Request::builder().method("POST").uri("/").body(())?;
+        let (response, send_stream) = sender.send_request(request, false)?;
+        let recv_stream = response.await?.into_body();
+        let (request, response) = peer_rx.recv().await.context("missing test peer")?;
+        let tunnel = ClientTunnel::H2(Box::new(H2ClientTunnel {
+            udp_sessions: false,
+            send_stream,
+            recv_stream,
+            recv_buf: BytesMut::new(),
+            max_frame_size: DEFAULT_MAX_FRAME_SIZE,
+            padding: RuntimePadding::disabled(),
+            cover_traffic: RuntimeCoverTraffic::disabled(),
+            batcher: RuntimeBatcher::disabled(),
+            send_stall_timeout: stall_timeout,
+            connection_lease: None,
+        }));
+        pairs.push((tunnel, request, response));
+    }
+    Ok((pairs, drivers))
 }
 
 async fn request_frame(request: &mut h2::RecvStream, buffer: &mut BytesMut) -> Result<Frame> {
@@ -84,6 +100,76 @@ fn send_response_fin(response: &mut h2::SendStream<Bytes>) -> Result<()> {
     let mut trailers = http::HeaderMap::new();
     trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
     response.send_trailers(trailers)?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn h2_body_end_requires_a_terminal_frame_and_preserves_siblings() -> Result<()> {
+    let idle = Duration::from_secs(2);
+    let (mut pairs, _drivers) = h2_pairs(4, 65_535, idle).await?;
+    let (sibling, mut request, mut response) = pairs.pop().unwrap();
+    let data = encode_grpc_frame(
+        Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"prefix")),
+        DEFAULT_MAX_FRAME_SIZE,
+    )?;
+
+    // End cleanly at a message boundary while the application can still upload.
+    // Neither bare END_STREAM nor a status can replace Maverick flow completion.
+    for ((tunnel, _request, mut peer), status) in
+        pairs.into_iter().zip([None, Some("0"), Some("7")])
+    {
+        peer.send_data(data.clone(), status.is_none())?;
+        if let Some(status) = status {
+            let mut trailers = http::HeaderMap::new();
+            trailers.insert("grpc-status", http::HeaderValue::from_static(status));
+            peer.send_trailers(trailers)?;
+        }
+        let (local, mut app) = tokio::io::duplex(64);
+        let error = timeout(
+            Duration::from_secs(1),
+            relay_stream_and_tunnel(local, tunnel, idle),
+        )
+        .await?
+        .expect_err("body ended without a Maverick terminal frame");
+        let expected = if status == Some("7") {
+            "gRPC response status was not successful"
+        } else {
+            "H2 response ended without a TCP terminal frame"
+        };
+        assert_eq!(error.to_string(), expected);
+        let mut delivered = Vec::new();
+        app.read_to_end(&mut delivered).await?;
+        assert_eq!(delivered, b"prefix");
+    }
+
+    // The concurrent stream stays usable, including the legacy terminal DATA
+    // without trailers. FIN closes only its direction.
+    response.send_data(data, false)?;
+    response.send_data(
+        encode_grpc_frame(
+            Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()),
+            DEFAULT_MAX_FRAME_SIZE,
+        )?,
+        true,
+    )?;
+    let (local, mut app) = tokio::io::duplex(64);
+    let exchange = async {
+        let mut delivered = Vec::new();
+        app.read_to_end(&mut delivered).await?;
+        assert_eq!(delivered, b"prefix");
+        app.write_all(b"after-fin").await?;
+        app.shutdown().await?;
+        let mut buffer = BytesMut::new();
+        let first = request_frame(&mut request, &mut buffer).await?;
+        assert_eq!(first.payload, b"after-fin"[..]);
+        assert_eq!(
+            request_frame(&mut request, &mut buffer).await?.frame_type,
+            FrameType::TcpFin
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let (closed, ()) = tokio::try_join!(relay_stream_and_tunnel(local, sibling, idle), exchange)?;
+    assert_eq!(closed, RelayClose::Graceful);
     Ok(())
 }
 

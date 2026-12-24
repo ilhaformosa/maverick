@@ -12,14 +12,17 @@ Use the [1.12.0 record](docs/ACCEPTANCE_1_12.md) and local Menu 1.3.1
 as the baseline. Preserve a compatible app and independent library
 backup. An earlier app can ignore a newer port preference.
 
-1. Keep verifying startup, recovery and the difference between observed
-   traffic and a reply in the receiving application.
-2. Keep native credential storage disabled pending stable signing and
-   authorized tests of both access and refusal across versions.
-3. Use the [retained H3 controls](docs/H3_RECOVERY.md) for congestion
-   involving several clients. Check actual replies and the slowest
-   client before adopting a scheduling change.
-4. Measure end-to-end delivery and Swift source coverage together.
+1. Check TCP completion independently of first reply. Report abnormal
+   endings, cancellation and the listener affected by a failed request.
+2. Recover readable profile indexes before offering a repair. Preserve
+   history and port preferences. Keep temporary use available and
+   keep native storage disabled pending an authorized identity trial.
+3. Align handoff checks and verify replacement, retirement and rollback
+   with the default automatic policy and an independent SDK application.
+4. Trace shared UDP loss at the sending and receiving applications,
+   measure connection delays and check recovery when a replacement
+   connection also fails. Keep the [H3 controls](docs/H3_RECOVERY.md).
+5. Measure end-to-end delivery and Swift source coverage throughout.
    Preserve all required analyses and historical versions.
 
 No new routing mode, real credential migration, deployment, broad

@@ -344,7 +344,7 @@ where
                             return Ok(close);
                         }
                     }
-                    None => break,
+                    None => bail!("WebSocket closed before TCP relay completion"),
                 }
             }
         }
@@ -463,7 +463,10 @@ where
                     }
                 }
                 let Some(frame) = receiver.read_next_frame().await? else {
-                    return Ok::<_, anyhow::Error>(Some((RelayClose::Graceful, false)));
+                    // HTTP end-of-body cannot finish a TCP direction. Surface
+                    // any failing gRPC status even at a clean frame boundary.
+                    receiver.finish_response(false).await?;
+                    bail!("H2 response ended without a TCP terminal frame");
                 };
                 activity.mark();
                 if frame.flow_id != FLOW_ID {

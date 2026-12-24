@@ -518,8 +518,9 @@ versions are separate; runnable YAML remains version 1.
 | Direct H3 | Negotiate QUIC TLS ALPN `h3`. POST to the configured tunnel path with `content-type: application/octet-stream` and raw Maverick frames in request DATA. | One target per request. Multiple request streams may share the QUIC connection. No gRPC prefix. Verify origin TLS/pin and use that QUIC TLS exporter. |
 
 HTTP DATA boundaries are not frame boundaries. Buffer partial frames and parse
-coalesced frames. H2 responses must complete with successful `grpc-status: 0`
-trailers; H3 uses HTTP stream completion. Neither HTTP 200 nor a local listener
+coalesced frames. H2 peers send successful `grpc-status: 0` trailers after
+normal completion. The client accepts legacy Alpha.3 terminal DATA without
+trailers. H3 uses HTTP stream completion. Neither HTTP 200 nor a local listener
 establishes successful Maverick authentication or target admission.
 
 Never retry failed origin protection as an unprotected session. Current H3
@@ -549,6 +550,8 @@ compression and extra bytes inside a gRPC message are rejected.
    direction; a response can follow upload FIN, and upload can follow remote
    FIN. `CloseFlow` (`0x09`), `Error` (`0x0d`) and resets end the flow. Ignore
    `Padding` (`0x10`) as application data. A reset/error is not graceful EOF.
+   A clean HTTP end or WebSocket close cannot replace a missing Maverick
+   terminal frame, even after complete data messages or a successful status.
 5. Consume response completion/trailers and release the stream/session. The
    minimal interoperable model is one target per HTTP request, with fresh
    authentication per request. Use stream zero alone for peers advertising

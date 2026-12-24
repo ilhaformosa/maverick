@@ -128,6 +128,12 @@ struct ActivityLog: View {
                 }
                 Divider()
                 Text("Transport details").font(.headline)
+                if let socks = report.local.socksTcp, let http = report.local.httpTcp {
+                    listener("SOCKS5", socks)
+                    listener("HTTP CONNECT", http)
+                } else {
+                    Text("Earlier reports do not separate TCP replies by listener.").font(.callout)
+                }
                 DetailRow("TCP requests", value: String(report.tcp.requests))
                 DetailRow("Active TCP relays", value: String(report.tcp.activeRelays))
                 DetailRow(
@@ -137,9 +143,13 @@ struct ActivityLog: View {
                 )
                 DetailRow("TCP with a reply", value: String(report.tcp.flowsWithReply))
                 DetailRow("TCP open failures", value: String(report.tcp.openFailures))
-                DetailRow("UDP replies from targets", value: String(report.udp.targetReplies))
                 DetailRow("Configured TCP", value: report.configured.tcpPreference.title)
                 DetailRow("Allowed UDP", value: report.configured.udpAllowed.title)
+                DetailRow("UDP requests received", value: String(report.udp.received))
+                DetailRow("UDP open failures", value: String(report.udp.openFailures))
+                DetailRow("UDP requests too large", value: String(report.udp.oversize))
+                DetailRow("UDP session limit reached", value: String(report.udp.sessionLimit))
+                DetailRow("UDP session closed", value: String(report.udp.sessionClosed))
                 DetailRow("UDP replies at proxy", value: String(report.udp.targetReplies))
                 DetailRow("UDP sent locally", value: String(report.udp.deliveredToSocket))
                 DetailRow("UDP replies too large", value: String(report.udp.replyOversize))
@@ -170,6 +180,12 @@ struct ActivityLog: View {
                     "Start the proxy, then send a request through it from an app. Maverick does not test external destinations by itself."
                 ))
         }
+    }
+
+    private func listener(_ name: String, _ tcp: ListenerTCP) -> some View {
+        DetailRow(
+            name + " TCP requests / replies / open failures",
+            value: "\(tcp.requests) / \(tcp.flowsWithReply) / \(tcp.openFailures)")
     }
 
     private func time(_ event: Event?, at sample: Date) -> String {

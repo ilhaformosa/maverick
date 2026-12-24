@@ -674,6 +674,7 @@ console logs, profiles and credentials private.
 | `configured` | Local choices and limits. Application DNS remains unverified. |
 | `h3_pool` | Counts new QUIC connections, requests assigned to existing connections, single-stream peers and silent connection replacements. Reuse is counted before authentication and does not prove admission. |
 | `h3_datagrams` | In builds with H3, the client pool reports `datagrams_sent`, `datagrams_received`, `datagrams_lost`, `datagrams_evicted` and `datagrams_unread` for finished QUIC drivers. `inbound_datagram_drops` and `outbound_datagram_drops` count local handoff and submission failures. Compare these with the SOCKS counts. |
+| `local.socks_tcp`, `local.http_tcp` | Per-listener [TCP request and reply counts](#read-status-from-a-child-process) when supported. A local handshake alone does not count as a valid CONNECT request. |
 | `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
 | `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |
 | `tcp.idle_timeouts` | The local relay saw no progress in either direction during its idle interval. Open failures, remote closes and blocked writes are separate. |
@@ -877,6 +878,21 @@ failures. A rejected DNS request at capacity counts in both groups.
 `tcp.requests` counts attempts entering remote setup. An app can contact
 a local listener without reaching that point. A send to a local socket
 does not establish receipt by the intended application.
+
+Current source adds `local.socks_tcp` and `local.http_tcp` to the same
+schema. Each reports `requests`, `admitted`, `flows_with_reply`,
+`open_failures` and `active_relays` for parsed TCP requests on that
+listener. Request numbers start at 1. The greatest numbers to reach
+admission, a first local write or an open failure are `newest_admitted_request`,
+`newest_replied_request` and `newest_failed_request`. Zero means none.
+`newest_failure_reason` describes that highest-numbered failed request.
+
+Within one run, compare each number with the same listener’s earlier
+`requests` count. A greater number identifies an outcome for a newer
+request, even if an older request finished later. Outcomes may belong to
+different requests. A missing group in an earlier report leaves listener
+attribution unknown. Keep invalid handshakes, general capacity refusals,
+UDP deliveries and DNS events separate.
 
 Only the nested `report` uses the [local summary](#local-connection-report)
 allowlist. Never export the whole envelope. The `activity` fields are null

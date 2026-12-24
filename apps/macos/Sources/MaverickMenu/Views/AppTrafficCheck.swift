@@ -1,78 +1,85 @@
+import AppKit
+import Combine
 import SwiftUI
 
 struct AppTrafficCheck: View {
     let client: ClientModel
-    @State private var run: Date?
-    @State private var result: ActivityCheck?
-    @State private var remaining = 0
+    let entry: ActivityCheck.Entry
+    @State private var window = TrafficCheckWindow()
 
-    private var title: String {
-        if run == nil && result == .waiting { return "No new request observed" }
-        return result?.title ?? (run == nil ? "Check for traffic" : "Reading local status…")
+    private var status: String {
+        switch window.phase {
+        case .ready: "Check for traffic"
+        case .preparing: "Reading local status…"
+        case .watching(let remaining): "\(remaining)s remaining"
+        case .finishing: "Reading final status…"
+        case .complete(let elapsed): "Check complete · \(elapsed)s including final read"
+        case .endedEarly: "Ended early. Start again for a full check."
+        case .interrupted: "Check interrupted. Refresh status and start a new check."
+        }
     }
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(title)
-                        .font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text("\(entry.rawValue) · \(status)").font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    if run != nil {
-                        Button("End Check") { run = nil }
+                    if window.phase.running {
+                        Button("End Check") { window.end(interrupted: false) }
                     } else {
-                        Button(result == nil ? "Start 45s Check" : "Check Again") {
-                            result = nil
-                            remaining = 45
-                            run = .now
-                        }.buttonStyle(.borderedProminent)
+                        Button(window.phase == .ready ? "Start 45s Check" : "Check Again") {
+                            window.begin()
+                        }.buttonStyle(.borderedProminent).disabled(client.availableListeners == nil)
                     }
                 }
-                if let result {
-                    Text(result.guidance(finished: run == nil))
-                    Text(run == nil ? "Check ended" : "\(remaining)s remaining")
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                if let result = window.result, client.availableListeners != nil {
+                    Text(result.tcp.title(finished: !window.phase.running)).fontWeight(.medium)
+                    if result.udp != nil && (result.tcp == .waiting || result.tcp == .contact) {
+                        Text("For a TCP check, open a fresh connection. Confirm UDP replies in your app.")
+                    } else {
+                        Text(result.tcp.guidance(finished: !window.phase.running))
+                    }
+                    if result.priorConnection {
+                        Text("Earlier TCP connections may still be active. Their replies do not count here.")
+                    }
+                    if let udp = result.udp {
+                        Text("\(udp.rawValue) UDP activity can come from an earlier session.")
+                    }
+                    if result.otherTraffic {
+                        Text("Other listener activity was observed separately.")
+                    }
+                    if result.unassignedFailure {
+                        Text("A local handshake timed out or capacity was reached. The listener is unknown.")
+                    }
                 }
                 Text(
-                    "Watches local activity only. No test traffic is sent. Requests from all apps are combined. App identity and DNS choices remain unknown."
+                    "Watches local activity only. No test traffic is sent. Apps can share a listener. App identity and DNS choices remain unknown."
                 )
                 .font(.callout).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true).padding(6)
         }
-        .task(id: run) {
-            guard run != nil else { return }
-            // Take a new reading before inviting a request. Opening the sheet
-            // or switching proxy type never initiates a check.
-            let previous = client.sample
-            client.refresh()
-            for _ in 0..<24 {
-                if client.sample != previous { break }
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            guard client.sample != previous, let initial = client.report else {
-                result = .unavailable
-                run = nil
-                return
-            }
-            let clock = ContinuousClock()
-            let deadline = clock.now + .seconds(45)
-            result = .waiting
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                guard !Task.isCancelled else { return }
-                guard client.phase == .running, let summary = client.summary(at: .now), !summary.stale else {
-                    result = .unavailable
-                    break
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) {
+            _ in
+            window.end(interrupted: true)
+        }
+        .onChange(of: client.statusOverdue) { _, overdue in
+            if overdue { window.end(interrupted: true) }
+        }
+        .task(id: window.phase.running) {
+            while window.phase.running && !Task.isCancelled {
+                let sample: Report?
+                if window.phase == .preparing || window.phase == .finishing {
+                    sample = await client.readingForCheck()
+                } else {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    sample = client.availableListeners == nil ? nil : client.latest?.report
                 }
-                let left = clock.now.duration(to: deadline)
-                remaining = max(0, Int(left.components.seconds) + (left > .zero ? 1 : 0))
-                if left < .seconds(-1) { break }
-                result = ActivityCheck.compare(initial, summary.report)
-                if left <= .zero || result == .unavailable { break }
+                guard !Task.isCancelled else { return }
+                window.read(sample, for: entry)
             }
-            run = nil
         }
     }
 }

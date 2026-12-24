@@ -9,7 +9,7 @@ struct StatusMenu: View {
         Text("Maverick · \(client.statusTitle)")
         if let name = client.menuProfileName { Text(name) }
         if !client.libraryReady { Text("Check profile library") }
-        if let listeners = client.listeners {
+        if let listeners = client.availableListeners {
             if client.temporary { Text("Temporary ports in use") }
             if client.changedPorts { Text("Update the app’s ports") }
             Text("SOCKS5 · \(listeners.socks)")
@@ -21,8 +21,9 @@ struct StatusMenu: View {
         Button(client.canStop ? "Stop Proxy" : "Start Proxy", action: client.toggleProxy)
             .keyboardShortcut(inCommands ? KeyboardShortcut(.return, modifiers: .command) : nil)
             .disabled(!client.canStop && !client.canStart)
-        if let listeners = client.listeners {
+        if let listeners = client.availableListeners {
             Button("Use in an App…") {
+                guard client.availableListeners != nil else { return }
                 show()
                 client.guide = true
             }
@@ -32,6 +33,9 @@ struct StatusMenu: View {
             if let http = listeners.http {
                 Button("Copy HTTP Address") { client.copyAddress(http) }
             }
+        }
+        if !inCommands && client.statusOverdue {
+            Button("Refresh Status") { client.refresh() }
         }
         if client.hasReport {
             Button("View Activity") {

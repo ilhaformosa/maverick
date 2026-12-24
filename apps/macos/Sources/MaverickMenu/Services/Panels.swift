@@ -18,12 +18,12 @@ enum AddressPart: String, CaseIterable {
 
 extension ClientModel {
     func copySOCKS() {
-        if let address = listeners?.socks { copyAddress(address) }
+        if let address = availableListeners?.socks { copyAddress(address) }
     }
 
     @discardableResult
     func copyAddress(_ address: String, part: AddressPart = .full, to board: NSPasteboard = .general) -> Bool {
-        guard let listeners, [listeners.socks, listeners.http, listeners.dns].contains(address) else {
+        guard let listeners = availableListeners, [listeners.socks, listeners.http, listeners.dns].contains(address) else {
             return false
         }
         let value = part.value(in: address)

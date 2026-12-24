@@ -11,6 +11,8 @@ final class ClientSession {
     private var poller: Task<Void, Never>?
     private var grace: Task<Void, Never>?
     private var waiting: Int?
+    private var requestedAt: ContinuousClock.Instant?
+    private(set) var completedRequest: ContinuousClock.Instant?
     private var failure: LocalIssue?
     private(set) var stopping = false
 
@@ -64,6 +66,7 @@ final class ClientSession {
                     waiting = nil
                     switch event {
                     case .listening:
+                        completedRequest = requestedAt
                         if !stopping { onStatus(event) }
                     case .stopped:
                         cleanStop = true
@@ -107,6 +110,7 @@ final class ClientSession {
     func refresh() {
         guard !stopping, let input, waiting == nil else { return }
         do {
+            requestedAt = .now
             try input.write(contentsOf: Data([10]))
             waiting = 0
         } catch {

@@ -1,6 +1,25 @@
 import Foundation
 
+/// Ordinals start at 1 within a listener and reset with each client run.
+/// The highest request number for an outcome survives out-of-order completions.
+struct ListenerTCP: Codable, Equatable, Sendable {
+    let requests, admitted, flowsWithReply, openFailures, activeRelays: UInt64
+    let newestAdmittedRequest, newestRepliedRequest, newestFailedRequest: UInt64
+    let newestFailureReason: OpenIssue?
+
+    func follows(_ old: Self) -> Bool {
+        requests >= old.requests && admitted >= old.admitted && openFailures >= old.openFailures
+            && flowsWithReply >= old.flowsWithReply && admitted <= requests && openFailures <= requests - admitted
+            && flowsWithReply <= admitted && activeRelays <= admitted
+            && newestAdmittedRequest >= old.newestAdmittedRequest && newestAdmittedRequest <= requests
+            && newestRepliedRequest >= old.newestRepliedRequest && newestRepliedRequest <= newestAdmittedRequest
+            && newestFailedRequest >= old.newestFailedRequest && newestFailedRequest <= requests
+    }
+}
+
 struct LocalStats: Codable, Equatable, Sendable {
+    // Older cores report aggregate TCP observations only.
+    let socksTcp, httpTcp: ListenerTCP?
     let socksAccepted, httpAccepted, socksInvalid, httpInvalid, handshakeTimeouts, capacity: UInt64
     let udpInvalid, udpReceiveErrors, udpSendErrors, dnsRequests, dnsReplies, dnsFailures: UInt64
     let lastFailure: Refusal?

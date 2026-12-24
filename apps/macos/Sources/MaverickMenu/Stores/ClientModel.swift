@@ -36,6 +36,11 @@ final class ClientModel {
     private(set) var finalSample = false
     private(set) var libraryReady = false
     private(set) var libraryWarning: LocalIssue?
+    private var unsavedStarts: Set<UUID> = []
+    var startSaveFailed: Bool {
+        guard !usingOnce, let id = catalog.selectedID else { return false }
+        return unsavedStarts.contains(id)
+    }
     private(set) var recovery: [RecoveryCopy] = []
     private(set) var recoveryPreview: Preview?
     private(set) var recoveryItem: RecoveryCopy?
@@ -49,7 +54,28 @@ final class ClientModel {
     private(set) var updating: Profile?
     private(set) var portRevision = false
     @ObservationIgnored private var refreshPending = false
-    private(set) var replySaveFailed = false
+    // One write attempt during a run and a final opportunity at shutdown.
+    // A different revision or a temporary session cannot clear this warning.
+    private var replyWriteFailures: [UUID: UUID] = [:]
+    @ObservationIgnored private var runID = UUID()
+    private var runRevision: UUID?
+    private var endedCleanly = false
+
+    var replySaveFailed: Bool {
+        guard !usingOnce, let id = catalog.selectedID else { return false }
+        return replyWriteFailures[id] != nil
+    }
+
+    var canPrefer: Bool {
+        guard !busy, !usingOnce, let id = catalog.selectedID, id == runRevision,
+            !replySaveFailed, let summary = summary(at: .now), summary.supportsPreference
+        else { return false }
+        switch phase {
+        case .running: return !statusOverdue && !summary.stale
+        case .stopped: return endedCleanly && finalSample
+        default: return false
+        }
+    }
     @ObservationIgnored private var firstSaveAttempted = false
     @ObservationIgnored private var savedReplySequence: UInt64?
     var guide = false
@@ -240,12 +266,11 @@ final class ClientModel {
         else { return }
         var next = catalog
         do {
-            try next.prefer(selected)
+            try next.prefer(selected, verifiedRevision: canPrefer ? runRevision : nil)
             try library.persist(next)
             catalog = next
-            issue = nil
             notice = "Preferred revision updated. Earlier files remain available."
-        } catch { issue = error as? LocalIssue ?? .save }
+        } catch { if issue == nil { issue = error as? LocalIssue ?? .save } }
     }
 
     var portNotice: String? {
@@ -272,6 +297,7 @@ final class ClientModel {
     private func start(ephemeralPorts: Bool) {
         guard canStart, let selected = catalog.selected else { return }
         clearSession()
+        runRevision = selected.id
         preview = nil
         phase = .starting
         perform {
@@ -330,6 +356,7 @@ final class ClientModel {
             guard let self else { return }
             listeners = nil
             phase = .stopped
+            endedCleanly = problem == nil && finalSample
             session = nil
             updateMenu(at: .now)
             if usingOnce {
@@ -356,6 +383,30 @@ final class ClientModel {
     func summary(at now: Date) -> SessionSummary? {
         guard let report, let sample, let read = latest?.time else { return nil }
         return SessionSummary(report: report, sample: sample, read: read, now: now)
+    }
+
+    /// A stale address is useful as history, but unsafe to offer as current setup.
+    var availableListeners: Listeners? {
+        guard phase == .running, !statusOverdue, let read = latest?.time,
+            !SessionSummary.stale(read: read, at: .now)
+        else { return nil }
+        return listeners
+    }
+
+    // The first and last readings must have been requested after the boundary.
+    // An earlier poll may still be in flight. Let the existing poller finish it.
+    func readingForCheck() async -> Report? {
+        guard availableListeners != nil, let session else { return nil }
+        let start = ContinuousClock.now
+        session.refresh()
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return nil }
+            guard self.session === session, availableListeners != nil,
+                start.duration(to: ContinuousClock.now) <= .seconds(6)
+            else { return nil }
+            if let issued = session.completedRequest, issued >= start { return latest?.report }
+        }
+        return nil
     }
 
     func refresh() {
@@ -402,6 +453,9 @@ final class ClientModel {
         listeners = nil
         report = nil
         finalSample = false
+        runID = UUID()
+        runRevision = nil
+        endedCleanly = false
         firstSaveAttempted = false
         savedReplySequence = nil
         refreshPending = false
@@ -487,8 +541,8 @@ final class ClientModel {
                 clearSession()
             }
             catalog = updated
-            issue = nil
-            libraryWarning = nil
+            // Editing a name or bookmark cannot repair a failed connection.
+            if issue == .invalidName || issue == .duplicateName || issue == .save { issue = nil }
         } catch { issue = error as? LocalIssue ?? .save }
     }
 
@@ -501,7 +555,8 @@ final class ClientModel {
             }
             try library.persist(next)
             catalog = next
-        } catch { libraryWarning = .save }
+            unsavedStarts.remove(profile.id)
+        } catch { unsavedStarts.insert(profile.id) }
     }
 
     func rememberReply(_ report: Report, final: Bool) {
@@ -522,8 +577,10 @@ final class ClientModel {
             try library.persist(next)
             catalog = next
             savedReplySequence = event.sequence
-            replySaveFailed = false
-        } catch { replySaveFailed = true }
+            if let failed = replyWriteFailures.removeValue(forKey: profile.id), failed == runID {
+                notice = "The missing reply time was saved on stop."
+            }
+        } catch { replyWriteFailures[profile.id] = runID }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {

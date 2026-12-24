@@ -189,6 +189,8 @@ async fn tcp_matrix(protected: bool, carrier: u8) -> Result<()> {
         );
         ensure!(observed.tcp_h2 + observed.tcp_h3 == 2 && observed.tcp_with_reply == 2);
         ensure!(observed.active_tcp_relays == 0);
+        ensure!(observed.local.socks_tcp == ListenerTcpSnapshot::default());
+        ensure!(observed.local.http_tcp == ListenerTcpSnapshot::default());
         let events = observed.activity;
         ensure!(events.tcp_requested.unwrap().sequence < events.tcp_admitted.unwrap().sequence);
         ensure!(events.tcp_admitted.unwrap().sequence < events.tcp_first_reply.unwrap().sequence);

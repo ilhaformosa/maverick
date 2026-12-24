@@ -39,8 +39,11 @@ app is a local build with an ad hoc signature. There is no public Mac release.
 
 Review the handoff, choose **Use Once**, then start and confirm a reply
 in the application you configured. The optional 45-second check observes
-new events. It sends no probe. The menu and window mark overdue status
-reads. A target reply and a successful local UDP socket send have separate
+events on the selected SOCKS5 or HTTP CONNECT listener. New TCP
+request numbers exclude earlier connections and late completions.
+The final sample must be requested after the observation window.
+The check sends no probe. Overdue status disables address actions.
+A stale or earlier reply cannot promote a trial after a failed run. A target reply and a successful local UDP socket send have separate
 records. Neither identifies the receiving app or proves it read the data.
 
 A one-time session keeps credentials in memory. Explicitly saving creates

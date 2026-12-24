@@ -1,7 +1,9 @@
 //! Only allowlisted values enter the optional JSON file. Do not serialize
 //! ClientConfig, log lines, private paths or errors into this report.
 use anyhow::{bail, Result};
-use maverick_client::diagnostics::{ConnectionSnapshot, ObservationTime, OpenFailure};
+use maverick_client::diagnostics::{
+    ConnectionSnapshot, ListenerTcpSnapshot, ObservationTime, OpenFailure,
+};
 use maverick_client::transport::{TransportKind, UdpRoute};
 use maverick_client::udp_session::UdpCarrier;
 use maverick_core::{ClientConfig, Mode};
@@ -103,8 +105,23 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
         "h3_cooldown_skip":event(activity.h3_cooldown_skip),
         "h3_udp_unsupported":event(activity.h3_udp_unsupported),
     });
+    let listener_tcp = |tcp: ListenerTcpSnapshot| {
+        json!({
+            "requests":tcp.requests,
+            "admitted":tcp.admitted,
+            "flows_with_reply":tcp.flows_with_reply,
+            "open_failures":tcp.open_failures,
+            "active_relays":tcp.active_relays,
+            "newest_admitted_request":tcp.newest_admitted_request,
+            "newest_replied_request":tcp.newest_replied_request,
+            "newest_failed_request":tcp.newest_failed_request,
+            "newest_failure_reason":tcp.newest_failure_reason.map(OpenFailure::as_str),
+        })
+    };
     let local = stats.local;
     report["local"] = json!({
+        "socks_tcp":listener_tcp(local.socks_tcp),
+        "http_tcp":listener_tcp(local.http_tcp),
         "socks_accepted":local.socks_accepted, "http_accepted":local.http_accepted,
         "socks_invalid":local.socks_invalid, "http_invalid":local.http_invalid,
         "handshake_timeouts":local.handshake_timeouts, "capacity":local.capacity,

@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{timeout, Duration};
 
-use crate::diagnostics::{Observations, OpenFailure, TcpIdleTimeout};
+use crate::diagnostics::{LocalTcpRequest, Observations, OpenFailure, TcpIdleTimeout};
 use crate::socks5;
 use crate::tunnel::ClientTunnel;
 use crate::ClientTunnelPool;
@@ -79,6 +79,7 @@ pub(crate) async fn handle_socks_connection_with_pool(
     .await
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ConnectReply {
     Socks5,
     HttpConnect,
@@ -94,8 +95,8 @@ pub(crate) async fn handle_local_connect(
     _flow_permit: OwnedSemaphorePermit,
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let mut tunnel = match open_tcp_tunnel(&tunnel_pool, target, port).await {
-        Ok(tunnel) => tunnel,
+    let (mut tunnel, request) = match open_tcp_from(&tunnel_pool, target, port, Some(reply)).await {
+        Ok(opened) => opened,
         Err(err) => {
             let _ = write_connect_failure(&mut local, &reply, OpenFailure::classify(&err)).await;
             return Err(err);
@@ -117,6 +118,7 @@ pub(crate) async fn handle_local_connect(
         local,
         tunnel,
         Duration::from_secs(tunnel_pool.config().advanced.idle_timeout_secs),
+        request,
     )
     .await?;
     Ok(())
@@ -127,14 +129,22 @@ pub(crate) async fn open_tcp_tunnel(
     target: maverick_core::frame::TargetAddr,
     port: u16,
 ) -> Result<ClientTunnel> {
+    // Direct SDK and packet connectors have no local proxy listener.
+    open_tcp_from(tunnel_pool, target, port, None)
+        .await
+        .map(|(tunnel, _)| tunnel)
+}
+
+async fn open_tcp_from(
+    tunnel_pool: &ClientTunnelPool,
+    target: maverick_core::frame::TargetAddr,
+    port: u16,
+    listener: Option<ConnectReply>,
+) -> Result<(ClientTunnel, Option<LocalTcpRequest>)> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
     let started = tokio::time::Instant::now();
     let deadline = tunnel_pool.setup_deadline();
-    {
-        let mut stats = tunnel_pool.stats.counters();
-        stats.tcp_requests += 1;
-        stats.activity.tcp_requested = Some(stats.activity.stamp());
-    }
+    let request = tunnel_pool.stats.tcp_requested(listener);
     let result = async {
         let tunnel = tunnel_pool.open_until(deadline).await?;
         open_tcp_on_tunnel(tunnel, target, port, deadline).await
@@ -143,8 +153,9 @@ pub(crate) async fn open_tcp_tunnel(
     tunnel_pool.stats.tcp(
         result.as_ref().map(ClientTunnel::carrier),
         started.elapsed(),
+        request,
     );
-    result
+    result.map(|tunnel| (tunnel, request))
 }
 
 pub(crate) async fn open_tcp_on_tunnel(
@@ -245,11 +256,13 @@ pub(crate) async fn relay_observed<S>(
     local: S,
     tunnel: ClientTunnel,
     idle_timeout: Duration,
+    request: Option<LocalTcpRequest>,
 ) -> Result<RelayClose>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let result = relay_stream_and_tunnel(stats.observe_reply(local), tunnel, idle_timeout).await;
+    let result =
+        relay_stream_and_tunnel(stats.observe_reply(local, request), tunnel, idle_timeout).await;
     if result
         .as_ref()
         .is_err_and(|error| error.is::<TcpIdleTimeout>())

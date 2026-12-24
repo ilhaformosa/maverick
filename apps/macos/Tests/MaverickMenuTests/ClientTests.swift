@@ -275,6 +275,8 @@ final class ClientTests: XCTestCase {
             XCTAssertEqual(model.issue, .addressInUse)
             XCTAssertNil(model.listeners)
             if attempt == 2 { break }
+            model.rename(try XCTUnwrap(model.catalog.selected), to: "Renamed while busy")
+            XCTAssertEqual(model.issue, .addressInUse)
             model.retryWithFreePorts()
             try await until { model.issue != nil || model.phase == .running }
             XCTAssertNil(model.issue)
@@ -339,10 +341,18 @@ final class ClientTests: XCTestCase {
             XCTAssertTrue(model.menuLines.isEmpty)
             XCTAssertEqual(model.statusTitle, "Status unavailable")
             XCTAssertEqual(model.menuIcon, "exclamationmark.circle")
+            XCTAssertNil(model.availableListeners)
+            XCTAssertFalse(model.copyAddress(http, to: testBoard))
+            XCTAssertEqual(testBoard.string(forType: .string), String(http.split(separator: ":").last ?? ""))
             try await until { (model.latest?.time ?? first) > read && !model.statusOverdue }
+            XCTAssertEqual(model.availableListeners, listeners)
             XCTAssertEqual(model.sample, first, "an idle poll must not redraw the session")
             XCTAssertEqual(model.statusTitle, "Listening")
             XCTAssertEqual(model.menuLines, lines)
+            let beforeCheck = model.latest?.time
+            let fresh = await model.readingForCheck()
+            XCTAssertNotNil(fresh)
+            XCTAssertNotEqual(model.latest?.time, beforeCheck)
             let report = try XCTUnwrap(model.report)
             XCTAssertNil(report.activity.tcpAdmitted)
             XCTAssertNil(report.activity.udpFirstReply)
@@ -760,16 +770,21 @@ extension ClientTests {
             SessionSummary(report: report, sample: now.addingTimeInterval(-age), read: now, now: now)
         }
 
-        XCTAssertEqual(ActivityCheck.compare(initial, initial), .waiting)
-        XCTAssertEqual(try ActivityCheck.compare(initial, reading(["local_accepted": 1])), .contact)
-        XCTAssertEqual(try ActivityCheck.compare(initial, reading(["tcp_requested": 1])), .requested)
-        XCTAssertEqual(try ActivityCheck.compare(initial, reading(["udp_admitted": 1])), .admitted)
+        func check(_ from: Report, _ to: Report) throws -> ActivityCheck {
+            try XCTUnwrap(ActivityCheck.compare(from, to, for: .socks))
+        }
+        XCTAssertEqual(try check(initial, initial).tcp, .waiting)
+        XCTAssertEqual(try check(initial, reading(["udp_admitted": 1])).udp, .admitted)
         let earlier = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 1, targets: 1)
         let later = try reading(["udp_first_delivery": 2, "udp_first_reply": 3], delivered: 1, targets: 2)
-        XCTAssertEqual(ActivityCheck.compare(initial, earlier), .udp)
+        XCTAssertEqual(try check(initial, earlier).udp, .sent)
         // Later sends on the same association do not generate another first reply.
         let ongoing = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 96, targets: 96)
-        XCTAssertEqual(ActivityCheck.compare(earlier, ongoing), .udp)
+        XCTAssertEqual(try check(earlier, ongoing).udp, .sent)
+        let http = try XCTUnwrap(ActivityCheck.compare(earlier, ongoing, for: .http))
+        XCTAssertEqual(http.tcp, .waiting)
+        XCTAssertNil(http.udp)
+        XCTAssertTrue(http.otherTraffic)
         XCTAssertEqual(ongoing.latestReply?.sequence, earlier.latestReply?.sequence)
         XCTAssertEqual(summary(earlier, age: 100).udp.text, "1 reply sent locally this run")
         XCTAssertEqual(summary(ongoing).udp.text, "96 replies sent locally this run")
@@ -778,28 +793,33 @@ extension ClientTests {
         XCTAssertEqual(staleUDP.udp.text, "Status unavailable")
         XCTAssertTrue(staleUDP.menuLines.isEmpty)
         let dropped = try reading(["udp_first_reply": 1], targets: 1, drops: 1)
-        XCTAssertEqual(ActivityCheck.compare(initial, dropped), .dropped)
+        XCTAssertEqual(try check(initial, dropped).udp, .dropped)
         XCTAssertEqual(summary(dropped, age: 100).udp.text, "0 replies sent locally this run")
         let partial = try reading(["udp_first_delivery": 2], delivered: 1, targets: 2, drops: 1)
-        XCTAssertEqual(ActivityCheck.compare(initial, partial), .mixed)
-        XCTAssertEqual(ActivityCheck.compare(dropped, partial), .udp)
-        XCTAssertEqual(ActivityCheck.compare(earlier, later), .target)
+        XCTAssertEqual(try check(initial, partial).udp, .mixed)
+        XCTAssertEqual(try check(dropped, partial).udp, .sent)
+        XCTAssertEqual(try check(earlier, later).udp, .target)
         XCTAssertEqual(later.latestReply?.sequence, 2)
         XCTAssertTrue(summary(later).udp.text.hasPrefix("Reply at proxy"))
-        XCTAssertEqual(ActivityCheck.compare(later, initial), .unavailable)
+        XCTAssertNil(ActivityCheck.compare(later, initial, for: .socks))
         // Older reports cannot attach a time to a cumulative socket count.
         let old = try reading(["udp_first_reply": 3], delivered: 1, targets: 2)
         XCTAssertNil(old.latestReply)
         let revived = try reading(["tcp_failed": 4, "tcp_first_reply": 5], active: 1)
-        XCTAssertEqual(ActivityCheck.compare(initial, revived), .mixed)
+        // Aggregate TCP events alone never confirm this listener.
+        XCTAssertEqual(try check(initial, revived).tcp, .waiting)
         XCTAssertEqual(summary(revived).failureLabel, "Earlier failure")
+        XCTAssertTrue(summary(revived).supportsPreference)
+        let latestFailed = try reading(["tcp_first_reply": 3, "tcp_failed": 4])
+        XCTAssertFalse(summary(latestFailed, age: 100).supportsPreference)
         XCTAssertFalse(summary(revived).tcp.warning)
         XCTAssertNil(summary(revived, age: 100).failureLabel)
         XCTAssertEqual(summary(revived, age: 100).tcp.text, "1 active connection")
         XCTAssertTrue(SessionSummary(report: revived, sample: now, read: now, now: now.addingTimeInterval(-5)).stale)
         let both = try reading(["udp_first_delivery": 2, "tcp_first_reply": 5], delivered: 1)
-        XCTAssertEqual(ActivityCheck.compare(initial, both), .both)
-        XCTAssertEqual(ActivityCheck.compare(earlier, both), .tcp)
+        XCTAssertEqual(try check(initial, both).udp, .sent)
+        XCTAssertNil(try check(earlier, both).udp)
+        try verifyListenerChecks(initial, withTraffic: both)
 
         // Simulate an unavailable index using only the generated library.
         let index = fixture.library.root.appending(path: "profiles.json")
@@ -817,6 +837,172 @@ extension ClientTests {
         XCTAssertNotNil(saved.lastTCPReply)
         XCTAssertNotNil(saved.lastUDPDelivery)
         XCTAssertEqual(saved.lastReply, saved.lastTCPReply)
+        XCTAssertTrue(model.notice?.contains("saved on stop") == true)
+
+        // Reopen with a real previous reply record but no current run.
+        let reopened = ClientModel(library: fixture.library)
+        XCTAssertFalse(reopened.canPrefer)
+        reopened.issue = .addressInUse
+        reopened.keepUpdate()
+        XCTAssertEqual(reopened.issue, .addressInUse)
+        XCTAssertNotEqual(reopened.catalog.selected?.preferred, true)
+        reopened.start()
+        try await until { reopened.phase == .running || reopened.issue != nil }
+        XCTAssertFalse(reopened.canPrefer)
+        await stop(reopened)
+        XCTAssertFalse(reopened.canPrefer)
+
+        let indexBytes = try Data(contentsOf: index)
+        try Data().write(to: index)
+        reopened.rememberReply(both, final: true)
+        XCTAssertTrue(reopened.replySaveFailed)
+        try indexBytes.write(to: index)
+        reopened.beginImport()
+        reopened.prepare(.yaml(fixture.yaml))
+        try await until { !reopened.busy }
+        XCTAssertTrue(reopened.save(name: "Different revision"))
+        reopened.endImport()
+        XCTAssertFalse(reopened.replySaveFailed)
+        reopened.rememberReply(both, final: false)
+        reopened.select(saved)
+        try await until { !reopened.busy }
+        XCTAssertTrue(reopened.replySaveFailed, "A different save cannot repair this revision")
+        reopened.beginImport()
+        reopened.prepare(.yaml(fixture.yaml))
+        try await until { !reopened.busy }
+        XCTAssertTrue(reopened.useOnce())
+        reopened.endImport()
+        XCTAssertFalse(reopened.replySaveFailed)
+        await stop(reopened)
+        XCTAssertTrue(reopened.replySaveFailed)
+    }
+
+    private func verifyListenerChecks(_ initial: Report, withTraffic base: Report) throws {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(base)) as? [String: Any])
+        func reading(
+            _ fields: [String: Any], http: Bool = false, local: [String: Int] = [:],
+            legacy: Bool = false, both: Bool = false
+        ) throws -> Report
+        {
+            var report = raw
+            var stats = try XCTUnwrap(report["local"] as? [String: Any])
+            for (field, value) in local { stats[field] = value }
+            let key = http ? "http_tcp" : "socks_tcp"
+            var tcp = try XCTUnwrap(stats[key] as? [String: Any])
+            for (field, value) in fields { tcp[field] = value }
+            stats[key] = tcp
+            if both { stats["http_tcp"] = tcp }
+            if fields["newest_failed_request"] != nil {
+                report["activity"] = [
+                    "tcp_failed": ["sequence": 4, "age_ms": 500],
+                    "tcp_first_reply": ["sequence": 5, "age_ms": 100],
+                ]
+            }
+            if legacy {
+                stats["socks_tcp"] = nil
+                stats["http_tcp"] = nil
+            }
+            report["local"] = stats
+            return try JSONDecoder.maverick.decode(Report.self, from: JSONSerialization.data(withJSONObject: report))
+        }
+
+        func check(_ sample: Report, from: Report? = nil, for entry: ActivityCheck.Entry = .socks) throws -> ActivityCheck {
+            try XCTUnwrap(ActivityCheck.compare(from ?? initial, sample, for: entry))
+        }
+        XCTAssertEqual(try check(reading([:], local: ["socks_accepted": 1])).tcp, .contact)
+        XCTAssertEqual(try check(reading([:], local: ["socks_invalid": 1])).tcp, .invalid)
+        XCTAssertTrue(try check(reading([:], local: ["handshake_timeouts": 1])).unassignedFailure)
+        XCTAssertTrue(try check(reading([:], local: ["capacity": 1])).unassignedFailure)
+        let legacy = try reading([:], legacy: true)
+        XCTAssertEqual(try check(legacy, from: legacy).tcp, .unknown)
+
+        var first: [String: Any] = ["requests": 1]
+        let pending = try reading(first)
+        XCTAssertEqual(try check(pending).tcp, .requested)
+        first["admitted"] = 1
+        first["newest_admitted_request"] = 1
+        first["active_relays"] = 1
+        let admitted = try reading(first)
+        XCTAssertEqual(try check(admitted).tcp, .admitted)
+        first["newest_replied_request"] = 1
+        first["flows_with_reply"] = 1
+        let answer = try reading(first)
+        let served = try check(answer)
+        XCTAssertEqual(served.tcp, .replied)
+        XCTAssertEqual(served.udp, .sent)
+        let late = try check(answer, from: admitted)
+        XCTAssertEqual(late.tcp, .waiting)
+        XCTAssertTrue(late.priorConnection)
+        XCTAssertTrue(try check(answer, from: pending).priorConnection)
+        let http = try reading(first, http: true)
+        XCTAssertEqual(try check(http, for: .http).tcp, .replied)
+        XCTAssertEqual(try check(http).tcp, .waiting)
+        XCTAssertTrue(try check(http).otherTraffic)
+        XCTAssertEqual(try check(answer, for: .http).tcp, .waiting)
+        XCTAssertNil(ActivityCheck.compare(answer, pending, for: .socks))
+        let simultaneous = try reading(first, both: true)
+        for entry in [ActivityCheck.Entry.http, .socks] {
+            let result = try check(simultaneous, for: entry)
+            XCTAssertEqual(result.tcp, .replied)
+            XCTAssertTrue(result.otherTraffic)
+        }
+
+        // A late reply to request one cannot rescue a failed request two.
+        first["requests"] = 2
+        first["open_failures"] = 1
+        first["newest_failed_request"] = 2
+        first["newest_failure_reason"] = "tls"
+        let mixed = try reading(first)
+        XCTAssertEqual(try check(mixed).tcp, .mixed)
+        let lateSummary = SessionSummary(report: mixed, sample: .now, read: .now, now: .now)
+        XCTAssertFalse(lateSummary.supportsPreference)
+        XCTAssertTrue(lateSummary.tcp.warning)
+        XCTAssertEqual(lateSummary.failureLabel, "TCP request failed")
+        XCTAssertTrue(lateSummary.menuLines.first?.contains("another request failed") == true)
+        XCTAssertEqual(try check(mixed, from: admitted).tcp, .failed(.tls))
+        XCTAssertEqual(try check(mixed, for: .http).tcp, .waiting)
+        first["requests"] = 3
+        first["admitted"] = 2
+        first["newest_admitted_request"] = 3
+        first["newest_replied_request"] = 3
+        first["flows_with_reply"] = 2
+        let recovered = try reading(first)
+        XCTAssertEqual(try check(recovered, from: mixed).tcp, .replied)
+        XCTAssertTrue(SessionSummary(report: recovered, sample: .now, read: .now, now: .now).supportsPreference)
+        verifyCheckEnd(initial: initial, reply: answer)
+    }
+
+    private func verifyCheckEnd(initial: Report, reply: Report) {
+        let start = ContinuousClock.now
+        var window = TrafficCheckWindow()
+        window.begin()
+        for i in 0...45 {
+            window.read(initial, for: .socks, at: start + .seconds(i))
+        }
+        XCTAssertEqual(window.phase, .finishing)
+        // A reply to a request in the last fraction of a second arrived
+        // after the last periodic poll. It appears only in the final read.
+        var missing = window
+        missing.read(nil, for: .socks, at: start + .seconds(46))
+        XCTAssertEqual(missing.phase, .interrupted)
+        XCTAssertNil(missing.result)
+        window.read(reply, for: .socks, at: start + .seconds(46))
+        XCTAssertEqual(window.phase, .complete(46))
+        XCTAssertEqual(window.result?.tcp, .replied)
+
+        window.begin()
+        window.read(initial, for: .socks, at: start)
+        window.end(interrupted: false)
+        window.read(reply, for: .socks, at: start + .seconds(1))
+        XCTAssertEqual(window.phase, .endedEarly)
+        XCTAssertNil(window.result)
+        window.begin()
+        window.read(initial, for: .socks, at: start)
+        window.read(reply, for: .socks, at: start + .seconds(50))
+        XCTAssertEqual(window.phase, .interrupted)
+        XCTAssertNil(window.result)
     }
 
     func testBoundedCommandTimeoutAndCancellation() async throws {

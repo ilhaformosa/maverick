@@ -6,26 +6,24 @@ Use [status](STATUS.md) for current capabilities, [the development guide](docs/D
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## After 1.11.0
+## After 1.12.0
 
-Use the [1.11.0 acceptance record](docs/ACCEPTANCE_1_11.md) and local
-Menu 1.2.0 as the comparison point. Preserve the old app and an
-independent library copy for rollback.
+Use the [1.12.0 record](docs/ACCEPTANCE_1_12.md) and local Menu 1.3.0
+as the baseline. Preserve a compatible app and independent library
+backup. An earlier app can ignore a newer port preference.
 
-1. Track complete delivery time, first failures and Swift coverage. Keep
-   the same admission, security and historical release requirements.
-2. Make desktop builds identifiable. Verify the selected local listener
-   and the observation interval. Keep new traffic separate from history.
-3. Reduce unnecessary credential reads and copies. Exercise replacement,
-   denial and rollback with synthetic storage before any native trial.
-4. Compare cold and active H3 targets, original and new sessions and
-   separate traffic drivers. Require matched evidence before changing
-   transport behavior. Keep the synchronized bursts.
-5. Check operator handoffs, rotation and SDK recovery. Qualify both
-   the CLI and the local app against the same reviewed source.
+1. Keep verifying startup, recovery and the difference between observed
+   traffic and a reply in the receiving application.
+2. Keep native credential storage disabled pending stable signing and
+   authorized tests of both access and refusal across versions.
+3. Use the [retained H3 controls](docs/H3_RECOVERY.md) for congestion
+   involving several clients. Check actual replies and the slowest
+   client before adopting a scheduling change.
+4. Measure end-to-end delivery and Swift source coverage together.
+   Preserve all required analyses and historical versions.
 
-No migration of real credentials, deployment, broad performance rewrite
-or public desktop release is scheduled.
+No new routing mode, real credential migration, deployment, broad
+performance rewrite or public desktop distribution is scheduled.
 
 ## What would justify more work?
 

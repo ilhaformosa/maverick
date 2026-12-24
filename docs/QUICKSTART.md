@@ -13,7 +13,7 @@ a profile without saving credentials. The downloads below cover the CLI.
 
 ## Choose the right files
 
-When the files are available, open the [1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0).
+Open the [1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0).
 If you have an older program, follow the guide at its tag.
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
@@ -48,7 +48,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-1.12.0 manifest (`docs/releases/v1.12.0.manifest`, added after verification) to
+[1.12.0 manifest](releases/v1.12.0.manifest) to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -194,9 +194,10 @@ write the report.
 | UDP queued without replies | Compare `ingress_queue_full` and `session_queue_full`, then `oversize`, `session_limit`, `target_replies` and `delivered_to_socket`. |
 | `activity.udp_first_reply` appears without a new `activity.udp_first_delivery` | The proxy saw a target reply. Check for oversized replies and local send errors. Overlapping sessions can contribute different events. Confirm receipt in the app. |
 | Local UDP sends succeed but the app misses replies | Compare the app's own message count with `udp.delivered_to_socket` for the same run. Check whether the app keeps reading during bursts and whether its receiving socket reports drops. A successful send cannot confirm receipt. |
+| Short requests pause during a large transfer | Check whether the app is opening a new connection or using an existing one. Keep the interval and the selected route with the local report. A [Mac loopback observation](ACCEPTANCE_1_12.md#a-delayed-automatic-connection-on-macos) shows why final counts alone can miss a stall. |
 | Upgrade fails | Restore a previous setup only if still authorized. Keep revoked credentials retired. Recheck the pair and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
 error category. See the [release notes](releases/v1.12.0.md),
 [macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
-and [local validation guide](LOCAL_VALIDATION.md).
+and [acceptance record](ACCEPTANCE_1_12.md).

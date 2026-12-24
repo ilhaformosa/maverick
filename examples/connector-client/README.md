@@ -118,7 +118,7 @@ Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence
 
-For earlier results, see the [1.11.0 acceptance record](../../docs/ACCEPTANCE_1_11.md).
+For the current release, see the [1.12.0 acceptance record](../../docs/ACCEPTANCE_1_12.md).
 
 An earlier version of this example ran with the published 1.8.0 SDK
 and the development SDK after 1.8.0. Each build used its own lock.

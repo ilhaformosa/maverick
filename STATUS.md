@@ -15,34 +15,28 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Source for 1.12.0
+## Maverick 1.12.0
 
-Use the [matching guide](docs/STABLE_START_HERE.txt) when the downloads
-are available. The six public assets cover the command-line program.
-The local Menu build is separate. Keep the previous program and library
-together for recovery. See [qualification notes](docs/releases/v1.12.0.md).
+[Maverick 1.12.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0) is Stable and Latest.
+The [main run](https://github.com/ilhaformosa/maverick/actions/runs/51562585367)
+qualified [e9438d5](https://github.com/ilhaformosa/maverick/commit/e9438d54533076cc4e5f3cc10650f9b5a3c5b809)
+against 23 earlier Stable releases. Each native platform ran 690
+installation, interoperability, upgrade and recovery cases.
+The [publication job](https://github.com/ilhaformosa/maverick/actions/runs/51566168540)
+reused those files. All six downloads matched the authorized outputs
+and verified release statement. The one-commit approval was retired.
 
-## Maverick 1.11.0
-
-[Maverick 1.11.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0) was the previous qualification baseline.
-The [main run](https://github.com/ilhaformosa/maverick/actions/runs/51453382798) qualified
-[77a4b30](https://github.com/ilhaformosa/maverick/commit/77a4b306fad7c65bb88a8a768bd6537353a4ee75) against
-22 earlier Stable versions on Apple Silicon macOS and x86_64 Linux.
-Each platform ran 660 installation, upgrade and recovery cases.
-The [publication run](https://github.com/ilhaformosa/maverick/actions/runs/51456467935)
-used those artifacts. All six downloads matched the qualified files
-and the verified GitHub statement. The one-commit approval was retired.
-
-Read the [release notes](docs/releases/v1.11.0.md), [unsigned manifest](docs/releases/v1.11.0.manifest)
-and [acceptance record](docs/ACCEPTANCE_1_11.md). With 1.11.0 the
-recovery matrix now covers 23 releases, or 690 cases per platform.
+Read the [release notes](docs/releases/v1.12.0.md), [unsigned manifest](docs/releases/v1.12.0.manifest)
+and [acceptance record](docs/ACCEPTANCE_1_12.md). Including 1.12.0, the
+baseline list covers 24 versions and 720 cases per platform.
 
 ## Desktop client
 
 Menu 1.2.0 is the previous local build. The [1.3.0 sources](apps/macos/README.md#first-use)
 record the app and core revisions separately. Check **About Maverick**
 for the build, channel, signing method and embedded core digest. The Mac
-app is a local build with an ad hoc signature. There is no public Mac release.
+app is a local build with an ad hoc signature. The public macOS
+download contains the CLI. Menu is distributed locally.
 
 Review the handoff, choose **Use Once**, then start and confirm a reply
 in the application you configured. The optional 45-second check observes
@@ -106,6 +100,12 @@ second increase at sixteen destinations addresses longer scheduling
 gaps. Bursts containing larger packets also caused Linux input drops.
 Messages can also be lost later. Selection and admission are unchanged.
 
+A [Mac qualification window](docs/ACCEPTANCE_1_12.md#a-delayed-automatic-connection-on-macos)
+with one destination per association recorded a 799 ms gap in short
+TCP replies. All payloads arrived. Most of the wait occurred during
+setup. The shared-input reserve did not apply. The underlying cause
+remains open.
+
 ## Local and profile checks
 
 The [CLI](CONFIG.md#check-local-paths-and-compare-revisions) checks local
@@ -117,9 +117,9 @@ rustls H2 and H3.
 
 ## Previous release
 
-[1.10.0](docs/releases/v1.10.0.md) remains available with its
-[manifest](docs/releases/v1.10.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt)
-and [qualification evidence](docs/ACCEPTANCE_1_10.md).
+[1.11.0](docs/releases/v1.11.0.md) remains available with its
+[manifest](docs/releases/v1.11.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.11.0.txt)
+and [qualification evidence](docs/ACCEPTANCE_1_11.md).
 Keep the original private files. Never restore a revoked credential.
 
 ## Supported surface

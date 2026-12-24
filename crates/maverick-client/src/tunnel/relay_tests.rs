@@ -106,6 +106,8 @@ fn send_response_fin(response: &mut h2::SendStream<Bytes>) -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn h2_body_end_requires_a_terminal_frame_and_preserves_siblings() -> Result<()> {
     let idle = Duration::from_secs(2);
+    use crate::session::{relay_observed, ConnectReply};
+    let stats = std::sync::Arc::new(crate::diagnostics::Observations::default());
     let (mut pairs, _drivers) = h2_pairs(4, 65_535, idle).await?;
     let (sibling, mut request, mut response) = pairs.pop().unwrap();
     let data = encode_grpc_frame(
@@ -115,9 +117,13 @@ async fn h2_body_end_requires_a_terminal_frame_and_preserves_siblings() -> Resul
 
     // End cleanly at a message boundary while the application can still upload.
     // Neither bare END_STREAM nor a status can replace Maverick flow completion.
-    for ((tunnel, _request, mut peer), status) in
-        pairs.into_iter().zip([None, Some("0"), Some("7")])
-    {
+    for ((tunnel, _request, mut peer), (status, listener)) in pairs.into_iter().zip([
+        (None, None),
+        (Some("0"), Some(ConnectReply::Socks5)),
+        (Some("7"), Some(ConnectReply::HttpConnect)),
+    ]) {
+        let observed = stats.tcp_requested(listener);
+        stats.tcp(Ok(transport::TransportKind::H2), Duration::ZERO, observed);
         peer.send_data(data.clone(), status.is_none())?;
         if let Some(status) = status {
             let mut trailers = http::HeaderMap::new();
@@ -127,7 +133,7 @@ async fn h2_body_end_requires_a_terminal_frame_and_preserves_siblings() -> Resul
         let (local, mut app) = tokio::io::duplex(64);
         let error = timeout(
             Duration::from_secs(1),
-            relay_stream_and_tunnel(local, tunnel, idle),
+            relay_observed(&stats, local, tunnel, idle, observed, Bytes::new()),
         )
         .await?
         .expect_err("body ended without a Maverick terminal frame");
@@ -140,6 +146,16 @@ async fn h2_body_end_requires_a_terminal_frame_and_preserves_siblings() -> Resul
         let mut delivered = Vec::new();
         app.read_to_end(&mut delivered).await?;
         assert_eq!(delivered, b"prefix");
+    }
+
+    let snapshot = *stats.counters();
+    assert_eq!(snapshot.tcp_relay_ends.interrupted, 3);
+    assert_eq!(snapshot.tcp_relay_ends.failures_after_reply, 3);
+    assert_eq!(snapshot.tcp_relay_ends.graceful, 0);
+    for listener in [snapshot.local.socks_tcp, snapshot.local.http_tcp] {
+        assert_eq!(listener.relay_ends.interrupted, 1);
+        assert_eq!(listener.relay_ends.failures_after_reply, 1);
+        assert_eq!(listener.newest_interrupted_request, 1);
     }
 
     // The concurrent stream stays usable, including the legacy terminal DATA
@@ -422,6 +438,56 @@ async fn stalled_h2_send_and_local_write_keep_error_results() -> Result<()> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn full_close_reports_failed_local_flush() -> Result<()> {
+    buffered_close(false).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_close_bounds_stalled_local_flush() -> Result<()> {
+    buffered_close(true).await
+}
+
+async fn buffered_close(stalled: bool) -> Result<()> {
+    use crate::session::relay_observed;
+    use std::sync::Arc;
+    use tokio::io::{duplex, join, BufWriter};
+
+    let idle = Duration::from_secs(1);
+    let (tunnel, _request, mut response, _drivers) = h2_pair(65_535, idle).await?;
+    let (upload, _writer) = duplex(16);
+    let (output, peer) = duplex(1);
+    // Buffer a complete reply. Only shutdown sees that the application
+    // has gone away or stopped consuming bytes.
+    let _reader = stalled.then_some(peer);
+    let local = join(upload, BufWriter::with_capacity(64, output));
+    for frame in [
+        Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"buffered")),
+        Frame::new(FrameType::CloseFlow, 0, 1, Bytes::new()),
+    ] {
+        response.send_data(encode_grpc_frame(frame, DEFAULT_MAX_FRAME_SIZE)?, false)?;
+    }
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
+    response.send_trailers(trailers)?;
+    let stats = Arc::new(crate::diagnostics::Observations::default());
+    let error = timeout(
+        3 * idle,
+        relay_observed(&stats, local, tunnel, idle, None, Bytes::new()),
+    )
+    .await?
+    .expect_err("an incomplete local flush cannot finish the relay");
+    if stalled {
+        assert_eq!(error.to_string(), "local relay shutdown timed out");
+    } else {
+        assert!(error.is::<std::io::Error>());
+    }
+    let ends = stats.counters().tcp_relay_ends;
+    assert_eq!((ends.interrupted, ends.failures_after_reply), (1, 1));
+    assert_eq!(ends.graceful, 0);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn full_terminal_stops_upload_before_delayed_trailers() -> Result<()> {
     for (terminal, expected) in [
         (FrameType::CloseFlow, RelayClose::Graceful),
@@ -459,6 +525,123 @@ async fn full_terminal_stops_upload_before_delayed_trailers() -> Result<()> {
         .await
         .context("H2 full-terminal test did not finish")??;
     }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn connect_early_data_counts_an_interruption_on_first_send() -> Result<()> {
+    use crate::session::{relay_observed, ConnectReply};
+
+    let stats = std::sync::Arc::new(crate::diagnostics::Observations::default());
+    let idle = Duration::from_secs(5);
+    let (mut tunnel, _request, mut response, _drivers) = h2_pair(65_535, idle).await?;
+    let request = stats.tcp_requested(Some(ConnectReply::HttpConnect));
+    stats.tcp(Ok(transport::TransportKind::H2), Duration::ZERO, request);
+    response.send_reset(h2::Reason::CANCEL);
+    // Wait for reset delivery so the first write deterministically fails.
+    assert!(tunnel.read_next_frame().await.is_err());
+    let (local, _app) = tokio::io::duplex(8);
+    let error = relay_observed(
+        &stats,
+        local,
+        tunnel,
+        idle,
+        request,
+        Bytes::from_static(b"early"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.is::<h2::Error>()
+            || error.to_string() == "h2 send stream closed before capacity was available"
+    );
+    let snapshot = *stats.counters();
+    let http = snapshot.local.http_tcp;
+    assert_eq!(http.active_relays, 0);
+    assert_eq!(http.open_failures, 0);
+    assert_eq!(http.relay_ends.interrupted, 1);
+    assert_eq!(http.relay_ends.failures_after_reply, 0);
+    assert_eq!(http.unresolved_failure_request, 1);
+    assert_eq!(snapshot.tcp_relay_ends, http.relay_ends);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn observed_relay_keeps_reply_and_end_separate() -> Result<()> {
+    use crate::diagnostics::Observations;
+    use crate::session::{relay_observed, ConnectReply};
+    use std::sync::Arc;
+
+    enum End {
+        Fin,
+        Reset,
+        DropTransport,
+        Cancel,
+    }
+    let stats = Arc::new(Observations::default());
+    let idle = Duration::from_secs(10);
+    for end in [End::Fin, End::Reset, End::DropTransport, End::Cancel] {
+        let (tunnel, _request, mut response, mut drivers) = h2_pair(65_535, idle).await?;
+        let (local, mut app) = tokio::io::duplex(8);
+        let request = stats.tcp_requested(Some(ConnectReply::Socks5));
+        stats.tcp(Ok(transport::TransportKind::H2), Duration::ZERO, request);
+        let counters = Arc::clone(&stats);
+        let relay = tokio::spawn(async move {
+            relay_observed(&counters, local, tunnel, idle, request, Bytes::new()).await
+        });
+        response.send_data(
+            encode_grpc_frame(
+                Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"reply")),
+                DEFAULT_MAX_FRAME_SIZE,
+            )?,
+            false,
+        )?;
+        let mut reply = [0; 5];
+        app.read_exact(&mut reply).await?;
+        assert_eq!(&reply, b"reply");
+        assert_eq!(stats.counters().active_tcp_relays, 1);
+        match end {
+            End::Fin => {
+                app.shutdown().await?;
+                send_response_fin(&mut response)?;
+                assert_eq!(relay.await??, RelayClose::Graceful);
+            }
+            End::Reset => {
+                response.send_data(
+                    encode_grpc_frame(
+                        Frame::new(FrameType::TcpReset, 0, 1, Bytes::new()),
+                        DEFAULT_MAX_FRAME_SIZE,
+                    )?,
+                    false,
+                )?;
+                assert_eq!(relay.await??, RelayClose::Reset);
+            }
+            End::DropTransport => {
+                drivers.abort_all();
+                assert!(relay.await?.is_err());
+            }
+            End::Cancel => {
+                relay.abort();
+                assert!(relay.await.unwrap_err().is_cancelled());
+            }
+        }
+    }
+    let stats = stats.counters();
+    assert_eq!(stats.active_tcp_relays, 0);
+    assert_eq!(stats.tcp_open_failures, 0);
+    assert_eq!(stats.tcp_with_reply, 4);
+    let ends = stats.tcp_relay_ends;
+    assert_eq!((ends.graceful, ends.reset, ends.interrupted), (1, 1, 1));
+    assert_eq!((ends.cancelled, ends.idle_timeouts), (1, 0));
+    assert_eq!(ends.failures_after_reply, 2);
+    assert_eq!(stats.local.socks_tcp.relay_ends, ends);
+    assert_eq!(stats.local.socks_tcp.newest_interrupted_request, 3);
+    assert_eq!(
+        stats.local.http_tcp.relay_ends,
+        crate::diagnostics::TcpRelayEnds::default()
+    );
+    let activity = stats.activity;
+    assert!(activity.tcp_reset.unwrap().sequence < activity.tcp_interrupted.unwrap().sequence);
     Ok(())
 }
 

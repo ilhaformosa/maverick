@@ -680,6 +680,7 @@ console logs, profiles and credentials private.
 | `local.socks_tcp`, `local.http_tcp` | Per-listener [TCP request and reply counts](#read-status-from-a-child-process) when supported. A local handshake alone does not count as a valid CONNECT request. |
 | `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
 | `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |
+| `tcp.relay_ends` | How [started transfers ended](#read-status-from-a-child-process), including failures that followed a reply on the same transfer. |
 | `tcp.idle_timeouts` | The local relay saw no progress in either direction during its idle interval. Open failures, remote closes and blocked writes are separate. |
 | `last_admitted_carrier`, `last_session_carrier` | Most recent successful TCP or persistent UDP admission. Concurrent flows can use different carriers. |
 | `open_failures`, `last_failure` | Failed remote opens and the latest fixed failure label. Later successes preserve the last failure. |
@@ -911,6 +912,29 @@ request, even if an older request finished later. Outcomes may belong to
 different requests. A missing group in an earlier report leaves listener
 attribution unknown. Keep invalid handshakes, general capacity refusals,
 UDP deliveries and DNS events separate.
+
+Current clients also report `relay_ends` in `tcp` and in each listener
+group. Each started relay eventually counts in one category. Missing
+fields on older clients leave the corresponding outcomes unknown.
+
+| Category | Observation |
+|---|---|
+| `graceful` | Protocol forwarding closed normally. Verify delivery in the application. |
+| `reset` | The peer sent an explicit Maverick reset or error frame. |
+| `interrupted` | Another error interrupted the relay, including local I/O, protocol or transport failure. |
+| `idle_timeouts` | The local idle timer expired. The global value repeats `tcp.idle_timeouts`. |
+| `cancelled` | A running relay was dropped, including during client shutdown. |
+
+`failures_after_reply` counts the subset of resets and interruptions
+after a first local write on that same relay. Do not add it to the totals.
+Each listener's `newest_interrupted_request` is the greatest request
+number with either failure, or zero. This can equal
+`newest_replied_request`. The listener keeps its highest unresolved
+open failure, reset or interruption in `unresolved_failure_request`.
+Only a subsequent first reply on a higher-numbered request on that same
+listener clears it to zero. The historical request numbers stay intact.
+`activity.tcp_reset` and
+`activity.tcp_interrupted` track the latest such events by time.
 
 Only the nested `report` uses the [local summary](#local-connection-report)
 allowlist. Never export the whole envelope. The `activity` fields are null

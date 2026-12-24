@@ -6,9 +6,16 @@ struct ListenerTCP: Codable, Equatable, Sendable {
     let requests, admitted, flowsWithReply, openFailures, activeRelays: UInt64
     let newestAdmittedRequest, newestRepliedRequest, newestFailedRequest: UInt64
     let newestFailureReason: OpenIssue?
+    let newestInterruptedRequest: UInt64?
+    let unresolvedFailureRequest: UInt64?
+    let relayEnds: TCPRelayEnds?
 
     func follows(_ old: Self) -> Bool {
-        requests >= old.requests && admitted >= old.admitted && openFailures >= old.openFailures
+        let interrupted = newestInterruptedRequest ?? 0
+        guard interrupted >= (old.newestInterruptedRequest ?? 0), interrupted <= newestAdmittedRequest else {
+            return false
+        }
+        return requests >= old.requests && admitted >= old.admitted && openFailures >= old.openFailures
             && flowsWithReply >= old.flowsWithReply && admitted <= requests && openFailures <= requests - admitted
             && flowsWithReply <= admitted && activeRelays <= admitted
             && newestAdmittedRequest >= old.newestAdmittedRequest && newestAdmittedRequest <= requests

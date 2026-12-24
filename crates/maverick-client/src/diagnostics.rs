@@ -1,5 +1,5 @@
 //! Fixed labels for local diagnostics and embedders. Raw errors stay local.
-use crate::session::ConnectReply;
+use crate::session::{ConnectReply, RelayClose};
 use crate::transport::TransportKind;
 use crate::udp_session::UdpCarrier;
 use std::pin::Pin;
@@ -182,6 +182,10 @@ pub struct ConnectionActivity {
     pub tcp_admitted: Option<ObservationTime>,
     pub tcp_failed: Option<ObservationTime>,
     pub tcp_first_reply: Option<ObservationTime>,
+    /// Explicit remote reset or error frame on a running relay.
+    pub tcp_reset: Option<ObservationTime>,
+    /// A relay returned an I/O, protocol or transport error.
+    pub tcp_interrupted: Option<ObservationTime>,
     pub tcp_idle_timeout: Option<ObservationTime>,
     pub udp_admitted: Option<ObservationTime>,
     pub udp_failed: Option<ObservationTime>,
@@ -221,6 +225,8 @@ pub struct ConnectionSnapshot {
     pub tcp_websocket: u64,
     pub tcp_with_reply: u64,
     pub tcp_idle_timeouts: u64,
+    /// Ends of started relay futures. Unused sessions never enter this count.
+    pub tcp_relay_ends: TcpRelayEnds,
     pub tcp_open_failures: u64,
     pub last_tcp_carrier: Option<TransportKind>,
     pub last_tcp_setup: Option<Duration>,
@@ -275,7 +281,7 @@ pub struct LocalSnapshot {
 }
 
 /// Bounded TCP observations for one local listener in this client run.
-/// Each valid request increments `requests`. The three `newest_*_request`
+/// Each valid request increments `requests`. The `newest_*_request`
 /// values are the greatest request numbers to reach those outcomes, or zero.
 /// Comparing them with an earlier `requests` count excludes late completions
 /// of older requests, even when requests finish out of order.
@@ -292,6 +298,53 @@ pub struct ListenerTcpSnapshot {
     pub newest_failed_request: u64,
     /// The reason for `newest_failed_request`, not the last failure by time.
     pub newest_failure_reason: Option<OpenFailure>,
+    /// Highest request number with a reset or interruption, even after a reply.
+    pub newest_interrupted_request: u64,
+    /// Highest unresolved open failure, reset or interruption. Only a later
+    /// first reply on a higher-numbered request on this listener clears it.
+    pub unresolved_failure_request: u64,
+    pub relay_ends: TcpRelayEnds,
+}
+
+/// One outcome per started TCP relay once it finishes or is dropped.
+/// An orderly protocol close cannot confirm consumption by the application.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct TcpRelayEnds {
+    pub graceful: u64,
+    /// Explicit remote reset or error frames.
+    pub reset: u64,
+    /// Other relay failures, including local I/O and transport interruptions.
+    pub interrupted: u64,
+    pub idle_timeouts: u64,
+    /// Dropped futures, including client shutdown.
+    pub cancelled: u64,
+    /// Subset of reset and interrupted relays with a positive local write.
+    pub failures_after_reply: u64,
+}
+
+#[derive(Clone, Copy)]
+enum RelayEnd {
+    Graceful,
+    Reset,
+    Interrupted,
+    Idle,
+    Cancelled,
+}
+
+impl TcpRelayEnds {
+    fn record(&mut self, end: RelayEnd, replied: bool) {
+        match end {
+            RelayEnd::Graceful => self.graceful += 1,
+            RelayEnd::Reset => self.reset += 1,
+            RelayEnd::Interrupted => self.interrupted += 1,
+            RelayEnd::Idle => self.idle_timeouts += 1,
+            RelayEnd::Cancelled => self.cancelled += 1,
+        }
+        if replied && matches!(end, RelayEnd::Reset | RelayEnd::Interrupted) {
+            self.failures_after_reply += 1;
+        }
+    }
 }
 
 impl LocalSnapshot {
@@ -449,6 +502,8 @@ impl Observations {
                 if let Some(request) = request {
                     let tcp = stats.local.listener_tcp(request.listener);
                     tcp.open_failures += 1;
+                    tcp.unresolved_failure_request =
+                        tcp.unresolved_failure_request.max(request.number);
                     if request.number > tcp.newest_failed_request {
                         tcp.newest_failed_request = request.number;
                         tcp.newest_failure_reason = Some(failure);
@@ -493,39 +548,72 @@ impl Observations {
         self: &Arc<Self>,
         stream: S,
         request: Option<LocalTcpRequest>,
-    ) -> impl AsyncRead + AsyncWrite + Unpin {
+    ) -> ObservedRelay<S> {
         let mut stats = self.counters();
         stats.active_tcp_relays += 1;
         if let Some(request) = request {
             stats.local.listener_tcp(request.listener).active_relays += 1;
         }
-        FirstReply {
+        ObservedRelay {
             stream,
             stats: Arc::clone(self),
             request,
             pending: true,
+            end: RelayEnd::Cancelled,
         }
     }
 }
 
-struct FirstReply<S> {
+pub(crate) struct ObservedRelay<S> {
     stream: S,
     stats: Arc<Observations>,
     request: Option<LocalTcpRequest>,
     pending: bool,
+    end: RelayEnd,
 }
 
-impl<S> Drop for FirstReply<S> {
+impl<S> ObservedRelay<S> {
+    pub(crate) fn finish(mut self, result: &Result<RelayClose, Error>) {
+        self.end = match result {
+            Ok(RelayClose::Graceful) => RelayEnd::Graceful,
+            Ok(RelayClose::Reset) => RelayEnd::Reset,
+            #[cfg(feature = "experimental-h3")]
+            Err(error) if error.is::<crate::h3::H3TcpReset>() => RelayEnd::Reset,
+            Err(error) if error.is::<TcpIdleTimeout>() => RelayEnd::Idle,
+            Err(_) => RelayEnd::Interrupted,
+        };
+    }
+}
+
+// A dropped future skips finish(). Update the active count and outcome under
+// the same lock so snapshots never observe a gap between them.
+impl<S> Drop for ObservedRelay<S> {
     fn drop(&mut self) {
         let mut stats = self.stats.counters();
         stats.active_tcp_relays -= 1;
+        stats.tcp_relay_ends.record(self.end, !self.pending);
+        match self.end {
+            RelayEnd::Reset => stats.activity.tcp_reset = Some(stats.activity.stamp()),
+            RelayEnd::Interrupted => stats.activity.tcp_interrupted = Some(stats.activity.stamp()),
+            RelayEnd::Idle => {
+                stats.tcp_idle_timeouts = stats.tcp_relay_ends.idle_timeouts;
+                stats.activity.tcp_idle_timeout = Some(stats.activity.stamp());
+            }
+            RelayEnd::Graceful | RelayEnd::Cancelled => {}
+        }
         if let Some(request) = self.request {
-            stats.local.listener_tcp(request.listener).active_relays -= 1;
+            let tcp = stats.local.listener_tcp(request.listener);
+            tcp.active_relays -= 1;
+            tcp.relay_ends.record(self.end, !self.pending);
+            if matches!(self.end, RelayEnd::Reset | RelayEnd::Interrupted) {
+                tcp.newest_interrupted_request = tcp.newest_interrupted_request.max(request.number);
+                tcp.unresolved_failure_request = tcp.unresolved_failure_request.max(request.number);
+            }
         }
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for FirstReply<S> {
+impl<S: AsyncRead + Unpin> AsyncRead for ObservedRelay<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -535,7 +623,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for FirstReply<S> {
     }
 }
 
-impl<S> FirstReply<S> {
+impl<S> ObservedRelay<S> {
     fn observe(&mut self, result: Poll<std::io::Result<usize>>) -> Poll<std::io::Result<usize>> {
         if self.pending && matches!(result, Poll::Ready(Ok(1..))) {
             self.pending = false;
@@ -546,13 +634,16 @@ impl<S> FirstReply<S> {
                 let tcp = stats.local.listener_tcp(request.listener);
                 tcp.flows_with_reply += 1;
                 tcp.newest_replied_request = tcp.newest_replied_request.max(request.number);
+                if request.number > tcp.unresolved_failure_request {
+                    tcp.unresolved_failure_request = 0;
+                }
             }
         }
         result
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for FirstReply<S> {
+impl<S: AsyncWrite + Unpin> AsyncWrite for ObservedRelay<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -651,8 +742,43 @@ mod tests {
         assert_eq!(socks.newest_admitted_request, 2);
         assert_eq!(socks.newest_replied_request, 2);
         assert_eq!((socks.open_failures, socks.newest_failed_request), (2, 4));
+        assert_eq!(socks.unresolved_failure_request, 4);
         assert_eq!(socks.newest_failure_reason, Some(OpenFailure::Tls));
         assert_eq!(socks.active_relays, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn listener_recovery_requires_a_later_first_reply_on_a_newer_request(
+    ) -> std::io::Result<()> {
+        use tokio::io::{duplex, AsyncWriteExt};
+        let stats = Arc::new(Observations::default());
+        let start = |listener| {
+            let request = stats.tcp_requested(Some(listener));
+            stats.tcp(Ok(TransportKind::H2), Duration::ZERO, request);
+            let (local, peer) = duplex(8);
+            (stats.observe_reply(local, request), peer)
+        };
+        let socks = || stats.counters().local.socks_tcp;
+        let (mut older, _one) = start(ConnectReply::Socks5);
+        let (broken, _two) = start(ConnectReply::Socks5);
+        let (mut early, _three) = start(ConnectReply::Socks5);
+        let (mut other, _http) = start(ConnectReply::HttpConnect);
+
+        early.write_u8(1).await?;
+        broken.finish(&Ok(RelayClose::Reset));
+        assert_eq!(socks().newest_replied_request, 3);
+        assert_eq!(socks().unresolved_failure_request, 2);
+        older.write_u8(1).await?;
+        early.write_u8(2).await?; // A second write is not another first reply.
+        assert_eq!(socks().unresolved_failure_request, 2);
+        other.write_u8(1).await?;
+        assert_eq!(socks().unresolved_failure_request, 2);
+        let (mut fresh, _four) = start(ConnectReply::Socks5);
+        fresh.write_u8(1).await?;
+        assert_eq!(socks().unresolved_failure_request, 0);
+        assert_eq!(socks().newest_interrupted_request, 2);
+        assert_eq!(socks().newest_replied_request, 4);
         Ok(())
     }
 

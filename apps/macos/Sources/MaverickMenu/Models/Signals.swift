@@ -71,15 +71,21 @@ struct Event: Codable, Sendable {
 struct Activity: Codable, Sendable {
     let localAccepted, localFailed, dnsReply: Event?
     let tcpRequested, tcpAdmitted, tcpFailed, tcpFirstReply, tcpIdleTimeout: Event?
+    let tcpReset, tcpInterrupted: Event?
     let udpAdmitted, udpFailed, udpFirstReply, udpFirstDelivery: Event?
     let h3Unavailable, h3CooldownSkip, h3UdpUnsupported: Event?
+
+    var latestRelayFailure: Event? {
+        guard let tcpReset else { return tcpInterrupted }
+        return tcpReset.follows(tcpInterrupted) ? tcpReset : tcpInterrupted
+    }
 
     // Event sequence is monotonic within one client session. Ages also
     // change on idle polls and should never trigger a window relayout.
     var lastSequence: UInt64? {
         [
             localAccepted, localFailed, dnsReply,
-            tcpRequested, tcpAdmitted, tcpFailed, tcpFirstReply, tcpIdleTimeout,
+            tcpRequested, tcpAdmitted, tcpFailed, tcpFirstReply, tcpIdleTimeout, tcpReset, tcpInterrupted,
             udpAdmitted, udpFailed, udpFirstReply, udpFirstDelivery,
             h3Unavailable, h3CooldownSkip, h3UdpUnsupported,
         ]
@@ -87,10 +93,17 @@ struct Activity: Codable, Sendable {
     }
 }
 
+struct TCPRelayEnds: Codable, Sendable, Equatable {
+    let graceful, reset, interrupted, idleTimeouts, cancelled: UInt64
+    // Subset of reset and interrupted with a reply on that exact relay.
+    let failuresAfterReply: UInt64
+}
+
 struct TCPStats: Codable, Sendable, Equatable {
     let requests: UInt64
     let activeRelays, h2Admitted, h3Admitted, websocketAdmitted: UInt64
     let flowsWithReply, idleTimeouts, openFailures: UInt64
+    let relayEnds: TCPRelayEnds?
     let lastAdmittedCarrier: Carrier?
     let lastSetupMs: UInt64?
     let lastFailure: OpenIssue?

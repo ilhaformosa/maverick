@@ -95,7 +95,7 @@ pub(crate) async fn handle_local_connect(
     _flow_permit: OwnedSemaphorePermit,
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let (mut tunnel, request) = match open_tcp_from(&tunnel_pool, target, port, Some(reply)).await {
+    let (tunnel, request) = match open_tcp_from(&tunnel_pool, target, port, Some(reply)).await {
         Ok(opened) => opened,
         Err(err) => {
             let _ = write_connect_failure(&mut local, &reply, OpenFailure::classify(&err)).await;
@@ -104,21 +104,13 @@ pub(crate) async fn handle_local_connect(
     };
 
     write_connect_success(&mut local, &reply).await?;
-    if !initial_data.is_empty() {
-        tunnel
-            .send_frame(
-                Frame::new(FrameType::TcpData, 0, FLOW_ID, initial_data),
-                false,
-            )
-            .await?;
-    }
-
     let _ = relay_observed(
         &tunnel_pool.stats,
         local,
         tunnel,
         Duration::from_secs(tunnel_pool.config().advanced.idle_timeout_secs),
         request,
+        initial_data,
     )
     .await?;
     Ok(())
@@ -254,23 +246,34 @@ pub(crate) enum RelayClose {
 pub(crate) async fn relay_observed<S>(
     stats: &Arc<Observations>,
     local: S,
-    tunnel: ClientTunnel,
+    mut tunnel: ClientTunnel,
     idle_timeout: Duration,
     request: Option<LocalTcpRequest>,
+    initial_data: Bytes,
 ) -> Result<RelayClose>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let result =
-        relay_stream_and_tunnel(stats.observe_reply(local, request), tunnel, idle_timeout).await;
+    let mut relay = stats.observe_reply(local, request);
+    let result = async {
+        // An HTTP CONNECT read can include the first application bytes.
+        // They are part of the relay even if this first send fails.
+        if !initial_data.is_empty() {
+            tunnel
+                .send_frame(
+                    Frame::new(FrameType::TcpData, 0, FLOW_ID, initial_data),
+                    false,
+                )
+                .await?;
+        }
+        relay_stream_and_tunnel(&mut relay, tunnel, idle_timeout).await
+    }
+    .await;
+    relay.finish(&result);
     if result
         .as_ref()
         .is_err_and(|error| error.is::<TcpIdleTimeout>())
     {
-        let mut counts = stats.counters();
-        counts.tcp_idle_timeouts += 1;
-        counts.activity.tcp_idle_timeout = Some(counts.activity.stamp());
-        drop(counts);
         tracing::debug!(target: "maverick::tcp_open", "TCP stage=relay_ended reason=idle_timeout");
     }
     result
@@ -329,7 +332,7 @@ where
             remote_frame = tunnel.read_next_frame() => {
                 match remote_frame? {
                     Some(frame) if frame.flow_id == FLOW_ID && frame.frame_type == FrameType::TcpFin => {
-                        let _ = local_write.shutdown().await;
+                        finish_local_write(&mut local_write, idle_timeout).await?;
                         tunnel.finish_response().await?;
                         remote_eof = true;
                     }
@@ -484,7 +487,7 @@ where
                             .await?;
                     }
                     FrameType::TcpFin => {
-                        local_write.shutdown().await?;
+                        finish_local_write(&mut local_write, idle).await?;
                         receiver.finish_response(false).await?;
                         return Ok(None);
                     }
@@ -524,8 +527,11 @@ where
     if finish_response {
         // Full close/error stops the upload before exposing local EOF or
         // waiting for trailers. A response FIN keeps the upload alive above.
-        let _ = local_write.shutdown().await;
+        let flushed = finish_local_write(&mut local_write, idle).await;
         receiver.finish_response(false).await?;
+        if close == RelayClose::Graceful {
+            flushed?;
+        }
     }
     Ok(close)
 }
@@ -535,6 +541,18 @@ fn response_frame_is_complete(frame_type: FrameType) -> bool {
         frame_type,
         FrameType::TcpFin | FrameType::CloseFlow | FrameType::Error
     )
+}
+
+// A buffered SDK writer can accept the whole response and fail only when
+// shutdown flushes it. A stalled flush must not outlive the write budget.
+pub(crate) async fn finish_local_write<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    idle: Duration,
+) -> Result<()> {
+    timeout(idle, writer.shutdown())
+        .await
+        .context("local relay shutdown timed out")??;
+    Ok(())
 }
 
 async fn handle_remote_frame<W>(
@@ -554,11 +572,12 @@ where
             Ok(None)
         }
         FrameType::TcpFin | FrameType::CloseFlow => {
-            let _ = local_write.shutdown().await;
+            finish_local_write(local_write, idle_timeout).await?;
             Ok(Some(RelayClose::Graceful))
         }
         FrameType::TcpReset | FrameType::Error => {
-            let _ = local_write.shutdown().await;
+            // An explicit reset is already a failed transfer.
+            let _ = finish_local_write(local_write, idle_timeout).await;
             Ok(Some(RelayClose::Reset))
         }
         _ => Ok(None),
@@ -783,6 +802,22 @@ mod tests {
             assert_eq!(close, Some(RelayClose::Reset));
             let mut buf = [0u8; 1];
             assert_eq!(peer.read(&mut buf).await?, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn compatibility_close_reports_a_failed_local_flush() -> Result<()> {
+        for kind in [FrameType::TcpFin, FrameType::CloseFlow] {
+            let (writer, reader) = tokio::io::duplex(1);
+            let mut output = tokio::io::BufWriter::new(writer);
+            output.write_all(b"pending").await?;
+            drop(reader);
+            let frame = Frame::new(kind, 0, FLOW_ID, Bytes::new());
+            let error = handle_remote_frame(frame, &mut output, Duration::from_secs(1))
+                .await
+                .expect_err("a failed flush cannot finish a local response");
+            assert!(error.is::<std::io::Error>());
         }
         Ok(())
     }

@@ -13,7 +13,7 @@ struct ActivityCheck: Equatable {
     }
 
     enum TCP: Equatable {
-        case waiting, contact, requested, admitted, replied, invalid, mixed, unknown
+        case waiting, contact, requested, admitted, replied, interrupted, invalid, mixed, unknown
         case failed(OpenIssue?)
 
         func title(finished: Bool) -> String {
@@ -23,6 +23,7 @@ struct ActivityCheck: Equatable {
             case .requested: "New TCP request received"
             case .admitted: "New TCP request accepted"
             case .replied: "Local reply on a new TCP request"
+            case .interrupted: "A new TCP transfer was interrupted"
             case .mixed: "Replies and failures observed"
             case .failed: "A new TCP request failed"
             case .invalid: "Invalid local request"
@@ -37,6 +38,7 @@ struct ActivityCheck: Equatable {
                 "Check the app’s proxy type, host and port. Try a fresh connection."
             case .requested, .admitted: "No local reply on a new request yet. Check your app and Activity."
             case .replied: "Confirm the result in your app. Another app can use this same listener."
+            case .interrupted: "Check the result in your app and review TCP endings in Activity."
             case .mixed: "Check your app and review the failures in Activity."
             case .failed(let reason): reason?.help ?? "Review the failure in Activity."
             case .unknown: "The core reports combined traffic. A reply cannot confirm the selected listener."
@@ -77,12 +79,15 @@ struct ActivityCheck: Equatable {
             let replied =
                 after.newestRepliedRequest > before.requests && after.flowsWithReply > before.flowsWithReply
             let failed = after.newestFailedRequest > before.requests && after.openFailures > before.openFailures
+            let interrupted = (after.newestInterruptedRequest ?? 0) > before.requests
             let invalid = entry.refusals(next) > entry.refusals(old)
             prior = before.activeRelays > 0 || before.requests > before.admitted + before.openFailures
             if replied {
-                tcp = failed || invalid ? .mixed : .replied
+                tcp = failed || interrupted || invalid ? .mixed : .replied
             } else if failed {
                 tcp = .failed(after.newestFailureReason)
+            } else if interrupted {
+                tcp = .interrupted
             } else if invalid {
                 tcp = .invalid
             } else if after.newestAdmittedRequest > before.requests {

@@ -28,6 +28,10 @@ struct HistoryItem: Identifiable {
             a.tcpFailed, "TCP open failed", report.tcp.lastFailure?.help ?? "No additional detail.",
             warning: true)
         add(a.tcpFirstReply, "TCP reply", "A connection delivered its first response.")
+        add(a.tcpReset, "TCP transfer reset", "The peer ended a transfer with a reset or error.", warning: true)
+        add(
+            a.tcpInterrupted, "TCP transfer interrupted",
+            "Forwarding stopped unexpectedly. Verify any partial result in your app.", warning: true)
         add(a.tcpIdleTimeout, "TCP idle timeout", "An inactive stream expired.")
         add(a.udpAdmitted, "UDP accepted", report.udp.lastRoute ?? "Carrier unknown")
         add(
@@ -143,6 +147,16 @@ struct ActivityLog: View {
                 )
                 DetailRow("TCP with a reply", value: String(report.tcp.flowsWithReply))
                 DetailRow("TCP open failures", value: String(report.tcp.openFailures))
+                if let ends = report.tcp.relayEnds {
+                    DetailRow("Orderly TCP endings", value: String(ends.graceful))
+                    DetailRow("Resets / interruptions", value: "\(ends.reset) / \(ends.interrupted)")
+                    DetailRow("Of those, after a reply", value: String(ends.failuresAfterReply))
+                    DetailRow("Idle expirations / cancellations", value: "\(ends.idleTimeouts) / \(ends.cancelled)")
+                    Text("Stopping the proxy can cancel active transfers. Confirm complete delivery in your app.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("TCP ending totals are unavailable from this core.").font(.callout)
+                }
                 DetailRow("Configured TCP", value: report.configured.tcpPreference.title)
                 DetailRow("Allowed UDP", value: report.configured.udpAllowed.title)
                 DetailRow("UDP requests received", value: String(report.udp.received))

@@ -33,7 +33,7 @@ Choose `aarch64-apple-darwin` for Apple Silicon macOS or
 checksum and software bill of materials for that platform. Verify them
 before extracting into a new directory. Keep the old executable and
 private files together for rollback. The six downloadable files cover
-the CLI. [Maverick Menu 1.2.0](apps/macos/README.md) is a separate local
+the CLI. [Maverick Menu](apps/macos/README.md) is a separate local
 Mac build. It leaves system networking unchanged. **Use Once** avoids
 saving another credential copy. Explicitly saved profiles contain
 plaintext credentials in owner-only files. Keychain storage is disabled.

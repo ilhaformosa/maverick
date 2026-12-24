@@ -1,11 +1,11 @@
 # Maverick for Mac
 
-Maverick Menu 1.2.0 is a local, experimental client for Apple Silicon
-and macOS 14 or later. Start a proxy for applications you choose. The
-app leaves system proxy, VPN and DNS settings alone. It starts stopped
+Maverick Menu 1.3.0 is an experimental client in development for
+Apple Silicon and macOS 14 or later. Start a proxy for applications
+you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
 
-Use a trusted local build. The six [1.11.0 release files](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0)
+Use a trusted local build. The six [release files](https://github.com/ilhaformosa/maverick/releases/latest)
 cover the two CLI packages, checksums and software inventories. The Mac
 app is built separately and has no public download. Leave system security
 protections on.
@@ -169,11 +169,35 @@ relative event ages. A missing final sample can leave incomplete totals.
 Names, addresses, certificate names, paths, credentials and raw logs
 stay outside the summary. No report is uploaded automatically.
 
+## Identify your build
+
+Choose **Options → About Maverick** in the dashboard or **About Maverick**
+in the menu bar. No profile or connection is needed. The window lists the
+Menu version, numeric build, channel, signing type and source revision.
+The embedded core has its own version, origin, revision and program
+SHA-256. For a published CLI the packager also checks the included guide
+against its original tag. A published core and the app can come from different commits.
+
+* **Local delivery** uses a release build from a clean commit. The build
+  number records the UTC packaging time in seconds. Keep the ZIP checksum
+  with that specific build.
+* **Development** uses a separate app identifier and profile folder.
+  A modified checkout shows its base commit with a modified marker.
+* **Package rehearsal** is a temporary test of the same assembly steps.
+  It uses the checked CLI and a debug Menu build. Its core digest identifies
+  the input without assuming it came from the checkout.
+
+These are local ad hoc signatures. They do not establish a developer
+identity or guarantee credential access across upgrades.
+
 ## Install and upgrade a local build
 
 Keep the old application, zip and original private handoffs. Stop the proxy,
 quit the app and copy the entire private library to a protected backup.
-Verify the local package and unpack it in a new folder. Open the new app
+Compare the ZIP digest with the value retained by the trusted builder.
+From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.3.0.zip.sha256`.
+The adjacent checksum alone cannot establish who supplied the files.
+Unpack into a new folder. Leave system protections enabled. Open the new app
 without running the old copy alongside it. Check the remembered selection,
 run the local check and review the profile. Confirm a fresh reply before
 retiring the old version. To roll back, quit, keep the newer folder and
@@ -193,26 +217,42 @@ launch the development build and run the Mac checks.
 ```
 
 Development uses a separate profile folder under `target/macos`. Use
-`--build` to skip launch or `--verify` to confirm launch. Packaging creates
-`dist/Maverick-Mac-1.2.0/Maverick.app` and its zip. For another build use a
-fresh absolute `MAVERICK_MAC_OUTPUT` directory. The signature is ad hoc.
-No developer identity, remote service, enrollment or upload is required.
+`--build` to skip launch or `--verify` to confirm launch. The Mac checks
+also assemble, sign and unpack a temporary app without launching it. They
+reject a mismatched core, changed revisions and damaged signed resources.
 
-To package both app and core from source, run `./script/build_and_run.sh --package`.
-To bundle the published core, use a trusted checkout that includes the
-Menu fixes in the [acceptance record](../../docs/ACCEPTANCE_1_11.md#mac-application).
-Keep the local Git tag `v1.11.0` and [download manifest](../../docs/releases/v1.11.0.manifest).
-The manifest was added after publication and is absent at the tag itself.
+To package both app and core from source, run `./script/build_and_run.sh --package`
+from a clean, reviewed commit. This creates `Maverick.app`, its ZIP and a
+separate `.zip.sha256` file under `dist/Maverick-Mac-1.3.0/`. For another
+build use a fresh absolute `MAVERICK_MAC_OUTPUT` directory. The packager
+verifies signatures, compares the embedded program, then unpacks the ZIP
+and compares every file. No developer identity, enrollment or upload is required.
+
+To use a published core, the checkout and the archive must have matching
+core versions. Use a source build when testing changes since that tag.
+Keep its local Git tag and [download manifest](../../docs/releases/).
+The manifest is added after publication and is absent at the tag itself.
 [Verify all three Mac files](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and keep them together. For a sibling `downloads` directory, run
 
 ```sh
-MAVERICK_MAC_ARCHIVE="$PWD/../downloads/maverick-1.11.0-pilot-aarch64-apple-darwin.tar.gz" \
+version="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
+MAVERICK_MAC_ARCHIVE="$PWD/../downloads/maverick-$version-pilot-aarch64-apple-darwin.tar.gz" \
   ./script/build_and_run.sh --package
 ```
 
-Menu 1.2.0 requires the private review support in core 1.11.0.
-Keep the previous 1.10.0 core with Menu 1.1.0.
+To verify an extracted app independently, use the original Menu commit
+and the separately verified CLI. For example, from the reviewed Menu
+checkout, set `app` and `cli` to the extracted app and CLI paths.
+
+```sh
+./script/verify_macos.sh "$app" "$cli" "$(git rev-parse HEAD)" "$(git rev-parse "refs/tags/v$version^{commit}")"
+```
+
+For a build entirely from source, use the Menu commit for both revisions.
+Keep the original 1.11.0 core with Menu 1.2.0 and 1.10.0 with Menu 1.1.0.
+The [1.2.0 acceptance record](../../docs/ACCEPTANCE_1_11.md#mac-application)
+describes earlier Menu changes after the CLI tag.
 
 ## Integration and limits
 

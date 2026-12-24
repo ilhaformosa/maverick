@@ -222,6 +222,7 @@ struct Dashboard: View {
                         NSWorkspace.shared.open(client.library.root)
                     }
                     Divider()
+                    AboutMenuButton()
                     Button("Quit Maverick") { NSApp.terminate(nil) }
                 } label: {
                     Label("Options", systemImage: "ellipsis.circle")

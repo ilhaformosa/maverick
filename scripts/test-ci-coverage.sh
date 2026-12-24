@@ -5,6 +5,19 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export GITHUB_STEP_SUMMARY="$work/summary"
+
+# Users may follow the guide in a tag before a later manifest exists.
+# Catch a release link or a download command left at the previous version.
+current_guides() {
+  local version=$1 root=$2 url="https://github.com/ilhaformosa/maverick/releases/tag"
+  grep -Fq "[Maverick $version]($url/v$version)" "$root/README.md" &&
+    grep -Fq "[$version release]($url/v$version)" "$root/docs/QUICKSTART.md" &&
+    grep -Fxq "  base=\"maverick-$version-pilot-\$target\"" "$root/docs/QUICKSTART.md"
+}
+guide_version="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
+current_guides "$guide_version" . || { echo "Update the version in the release guides" >&2; exit 1; }
+if current_guides 0.0.0 .; then echo "Stale guide accepted" >&2; exit 1; fi
+
 (
   source scripts/validation-budget.sh
   unset MAVERICK_VALIDATION_DEADLINE

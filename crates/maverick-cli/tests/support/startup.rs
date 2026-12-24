@@ -7,6 +7,8 @@ use window::{us, LOAD, WARM};
 
 #[path = "startup_udp.rs"]
 mod udp;
+#[cfg(unix)]
+pub(in crate::bulk) use udp::process::run as isolated_endpoint;
 
 const TARGETS: usize = 16;
 const SHORT: usize = 32;
@@ -36,6 +38,14 @@ enum Short {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Driver {
+    Standard,
+    Local,
+    Reader,
+    Split,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Case {
     opening: Opening,
     one_association: bool,
@@ -45,6 +55,8 @@ struct Case {
     pause: bool,
     bulk: Bulk,
     short: Short,
+    driver: Driver,
+    spread: bool,
 }
 
 const COLD: Case = Case {
@@ -56,6 +68,8 @@ const COLD: Case = Case {
     pause: false,
     bulk: Bulk::Duplex,
     short: Short::Serial,
+    driver: Driver::Standard,
+    spread: false,
 };
 const ONE: Case = Case {
     one_association: true,
@@ -65,6 +79,10 @@ const AUTO: Case = Case {
     automatic: true,
     dual: true,
     ..COLD
+};
+const AUTO_ONE: Case = Case {
+    one_association: true,
+    ..AUTO
 };
 const PAUSE: Case = Case {
     pause: true,
@@ -79,6 +97,13 @@ impl Case {
     }
     const fn traffic(self, bulk: Bulk) -> Self {
         Self { bulk, ..self }
+    }
+    const fn app(self, driver: Driver, spread: bool) -> Self {
+        Self {
+            driver,
+            spread,
+            ..self
+        }
     }
 }
 const CASES: &[(&str, Case)] = &[
@@ -122,17 +147,28 @@ const CASES: &[(&str, Case)] = &[
         },
     ),
     ("auto-warm", AUTO.prime(Opening::Warm)),
-    (
-        "auto-one",
-        Case {
-            one_association: true,
-            ..AUTO
-        },
-    ),
+    ("auto-one", AUTO_ONE),
     ("pause", PAUSE),
     ("pause-warm", PAUSE.prime(Opening::Warm)),
     ("pause-together", PAUSE.prime(Opening::Together)),
     ("pause-staged", PAUSE.prime(Opening::Staged)),
+];
+
+// These cases require explicit selection. Both native package jobs run
+// the same executable in all three layouts, apart from the version matrix.
+const APP_CASES: &[(&str, Case)] = &[
+    ("one-local", ONE.app(Driver::Local, false)),
+    ("one-reader", ONE.app(Driver::Reader, false)),
+    ("one-split", ONE.app(Driver::Split, false)),
+    ("one-local-spread", ONE.app(Driver::Local, true)),
+    ("one-reader-spread", ONE.app(Driver::Reader, true)),
+    ("one-split-spread", ONE.app(Driver::Split, true)),
+    ("auto-one-local", AUTO_ONE.app(Driver::Local, false)),
+    ("auto-one-reader", AUTO_ONE.app(Driver::Reader, false)),
+    ("auto-one-split", AUTO_ONE.app(Driver::Split, false)),
+    ("auto-one-local-spread", AUTO_ONE.app(Driver::Local, true)),
+    ("auto-one-reader-spread", AUTO_ONE.app(Driver::Reader, true)),
+    ("auto-one-split-spread", AUTO_ONE.app(Driver::Split, true)),
 ];
 
 #[derive(Clone, Copy)]
@@ -157,8 +193,13 @@ fn schedule(names: &str, repeats: usize) -> Result<Vec<Trial>> {
             for name in names.split(',') {
                 let choice = CASES
                     .iter()
+                    .chain(APP_CASES)
                     .find(|(label, _)| *label == name)
                     .context("unknown startup case")?;
+                ensure!(
+                    cfg!(unix) || !matches!(choice.1.driver, Driver::Reader | Driver::Split),
+                    "isolated endpoints require Unix"
+                );
                 ensure!(!selected.contains(choice), "duplicate startup case");
                 selected.push(*choice);
             }
@@ -348,7 +389,7 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     // Warm-up, idle series, reference transfer, retained stream, pressure and fresh recovery.
     let loaded = if case.short == Short::None { 0 } else { SHORT };
     let tcp = TARGETS + SHORT + 2 + pairs.len() + loaded + 1;
-    let endpoints = udp::Endpoints::prepare(socks, case).await?;
+    let mut endpoints = udp::Endpoints::prepare(socks, case).await?;
     let host = delivery::Host::sample();
     let ids = [std::process::id(), p.server.child.id(), p.client.child.id()];
     let before = soak::process_clocks(ids)?;
@@ -366,12 +407,12 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     // A missing probe must leave the numbered evidence intact. Wait for
     // the other probes even if one fails, including the final resume.
     let udp = async {
-        let records = endpoints.measure(start).await?;
+        let (records, workers) = endpoints.measure(start).await?;
         let (valid, coverage) = endpoints.audit(&records, start)?;
         if !valid {
             plan.emit("startup_failure", order, &json!({"targets":coverage}));
         }
-        Ok::<_, anyhow::Error>((valid, coverage, records))
+        Ok::<_, anyhow::Error>((valid, coverage, records, workers))
     };
     let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
         udp,
@@ -385,7 +426,7 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     let after = soak::process_clocks(ids)?;
     let elapsed_us = measured.elapsed().as_micros();
     let cpu = std::array::from_fn::<_, 3, _>(|i| after[i].elapsed_ms(before[i]));
-    let (valid, coverage, records) = observed?;
+    let (valid, coverage, records, workers) = observed?;
     let complete = valid
         && files.is_ok()
         && requests.is_ok()
@@ -399,12 +440,17 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
         .as_ref()
         .ok()
         .map(|stops| udp::resumption(&records, stops));
+    let app_driver = (case.driver != Driver::Standard)
+        .then(|| udp::app_evidence(start, &records, case, workers));
     let mut sample = if complete {
         endpoints.summarize(records, start)?
     } else {
         json!({})
     };
     sample["coverage"] = json!(coverage);
+    if let Some(evidence) = app_driver {
+        sample["app_driver"] = evidence;
+    }
     sample["host_delta"] = delta;
     sample["clients_server_socket_drops"] = json!(sockets.map(|(c, s)| [c.total(), s.total()]));
     sample["socket_drops_by_role"] = json!(sockets.map(|(client, server)| json!({
@@ -473,6 +519,8 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
         .context("missing target evidence")?;
     let delivery =
         delivery::account_with_probes(rows, std::slice::from_ref(&stats), Some(&ended), probes)?;
+    // This flag describes delivery accounting and retained TCP progress.
+    // Consult app_driver for uncertainty on cross-process timestamps.
     // A probe started under load is still timing evidence if its reply
     // finished late. Only an in-window completion proves progress there.
     sample["comparable"] = json!(
@@ -588,7 +636,12 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
         if Instant::now() < due {
             sleep_until(due.into()).await;
         }
-        let task = efficiency::timed_echo(socks, i as u64 + 1, due);
+        let task = async move {
+            let mut stamps = [due; 5];
+            let times =
+                efficiency::observed_echo(socks, i as u64 + 1, due, Some(&mut stamps)).await?;
+            Ok::<_, anyhow::Error>((times, stamps))
+        };
         if mode == Short::Scheduled {
             jobs.spawn(task);
         } else {
@@ -599,18 +652,33 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
         times.push(done??);
     }
     ensure!(times.len() == SHORT);
-    times.sort_unstable_by_key(|t| t[0]);
-    let stamps: Vec<_> = times.iter().map(|t| t.map(|at| us(at, start))).collect();
+    times.sort_unstable_by_key(|(t, _)| t[0]);
+    let stamps: Vec<_> = times
+        .iter()
+        .map(|(t, _)| t.map(|at| us(at, start)))
+        .collect();
     let end = start + LOAD;
-    let mut completed: Vec<_> = times.iter().map(|t| (t[1], t[4])).collect();
+    let mut completed: Vec<_> = times.iter().map(|(t, _)| (t[1], t[4])).collect();
     completed.sort_unstable_by_key(|&(_, done)| done);
     let mut summary = delivery::progress(&completed, start, end);
-    summary["first_start_lag_us"] = json!(us(times[0][1], first));
+    summary["first_start_lag_us"] = json!(us(times[0].0[1], first));
     summary["in_window"] = json!(completed
         .iter()
         .filter(|(_, done)| (start..end).contains(done))
         .count());
     summary["events_us"] = json!(stamps);
+    // Use the same local clock on every short exchange, including the
+    // installed comparison. Do not pair times from unrelated requests.
+    ensure!(
+        times.iter().all(|(events, stage)| {
+            events[1] <= stage[0] && stage.is_sorted() && stage[4] <= events[2]
+        }),
+        "inconsistent local setup times"
+    );
+    summary["local_setup_us"] = json!(times
+        .iter()
+        .map(|(_, stage)| stage.map(|at| us(at, start)))
+        .collect::<Vec<_>>());
     Ok(summary)
 }
 
@@ -679,6 +747,14 @@ async fn transfers(start: Instant, pairs: Vec<Pair>, load: Bulk) -> Result<Value
 fn all_target_controls_have_both_orders_and_bounded_selection() -> Result<()> {
     let full = schedule("all", 1)?;
     ensure!(full.len() == CASES.len() * 4);
+    ensure!(full.iter().all(|t| t.case.driver == Driver::Standard));
+    for &(name, case) in APP_CASES {
+        ensure!(case.one_association && case.opening == Opening::Cold);
+        if cfg!(unix) || case.driver == Driver::Local {
+            let trials = schedule(name, 1)?;
+            ensure!(trials.len() == 4 && trials.iter().all(|t| t.case == case));
+        }
+    }
     for &(name, case) in CASES {
         let trials: Vec<_> = full.iter().filter(|t| t.name == name).collect();
         ensure!(trials.len() == 4 && trials.iter().all(|t| t.case == case));

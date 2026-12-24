@@ -360,6 +360,41 @@ for mutation in '1d' '1s/"udp_replies":1/"udp_replies":0/' '1s/"from_send":3/"fr
   fi
 done
 
+# The first window starts late and must remain in the comparison.
+app_sha="$(printf '%064d' 1)"
+jq -nr --arg sha "$app_sha" '
+  ("startup_begin " + ({baseline:$sha,candidate:$sha,comparison:"same",blocks:1,windows:12}|tojson)),
+  (range(12) as $i |
+   ["Local","Reader","Split","Split","Reader","Local"][($i/2 | floor)] as $layout |
+   {Local:[],Reader:["reader"],Split:["reader","sender"]}[$layout] as $roles |
+   {order:$i,block:0,slot:($i%2 + (if $i<6 then 0 else 2 end)),
+    candidate:([false,true,true,false][$i%4]),case:("auto-one-" + ($layout|ascii_downcase)),
+    sample:{route:"auto",listener:"dual",requested_workers_per_process:null,associations:1,
+      comparable:($i>0),retained_progress:{started_in_load:($i>0),recovery_after_load:true},
+      app_driver:{layout:$layout,spread:false,workers:[$roles[] |
+        {role:.,clock_uncertainty_ns:400,cpu_ms:{total:3,user:2,system:1}}]},
+      coverage:[range(16)|{target:.,valid:true,retained:"verified",sent_in_window:1000}],
+      delivery:{ordered:true,counts:{sent:16000}},excluded_udp_exchanges:17,
+      short:{events_us:[range(32)|[1,2,7,8,9]],local_setup_us:[range(32)|[2,3,4,5,6]]},
+      duplex_probe:{bytes_each_way:4194304,after_load_us:2000000,seconds:[1,2],setup_ms:[0,1]}}}
+   | "startup_window " + tojson),
+  ("startup_complete " + ({windows:12,comparable:11}|tojson))
+' >"$work/app-windows"
+app_windows() {
+  jq -eRn --arg executable "$app_sha" -f scripts/check-app-window.jq "$1" >/dev/null
+}
+app_windows "$work/app-windows" || { echo "Complete H3 application evidence rejected" >&2; exit 1; }
+for mutation in '1s/0000/1111/g' '2d' '2p' '2s/"comparable":false/"comparable":null/' \
+  '2s/"valid":true/"valid":1/' '2s/2,3,4,5,6/null,null,null,null,null/' \
+  '2s/1,2,7,8,9/1,2,7,8,-1/' '4s/"role":"reader"/"role":"sender"/' '4s/clock_uncertainty_ns/missing/' \
+  '6s/"system":1/"system":null/' '14s/"comparable":11/"comparable":12/'; do
+  sed "$mutation" "$work/app-windows" >"$work/partial"
+  if app_windows "$work/partial"; then
+    echo "Incomplete H3 application evidence accepted ($mutation)" >&2
+    exit 1
+  fi
+done
+
 # A failing release fixture must propagate after every peer has exited.
 awk '/^finish_fixture_batch\(\)/ {show=1} show {print} show && /^}/ {exit}' \
   scripts/test-release-gates.sh >"$work/batch"

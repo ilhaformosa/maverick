@@ -3,16 +3,20 @@
 use super::*;
 use window::{Pace, Trace, LATE_US, MESSAGES, SIZES};
 
+#[cfg(unix)]
+#[path = "startup_process.rs"]
+pub(in crate::bulk) mod process;
+
 const PRIME: usize = MESSAGES;
 const RETAINED: usize = MESSAGES + 1;
 const STRIDE: usize = MESSAGES + 2;
 type Replies = Vec<Option<Instant>>;
 type Echoes = Vec<Option<(Instant, Instant)>>;
 type ExpiredRead = Option<(usize, Instant)>;
+type Packets = Vec<Vec<Vec<u8>>>;
 
 struct Target {
     socket: UdpSocket,
-    packets: Vec<Vec<u8>>,
     warm: Option<(SocketAddr, u64)>,
 }
 
@@ -20,7 +24,12 @@ pub(super) struct Endpoints {
     _leases: Vec<TcpStream>,
     apps: Vec<Arc<UdpSocket>>,
     targets: Arc<Vec<Target>>,
+    packets: Arc<Packets>,
     opening: Opening,
+    plan: Plan,
+    driver: Driver,
+    #[cfg(unix)]
+    workers: Vec<process::Worker>,
 }
 
 #[derive(Default)]
@@ -31,6 +40,111 @@ pub(super) struct Record {
     echoes: Echoes,
     expired_target: ExpiredRead,
     replies: Replies,
+}
+
+// Count SOCKS bytes on one socket, before kernel overhead. Match the
+// half-open rolling intervals of window::peak_sends.
+fn peak_bytes(sorted: &[(Instant, usize)], width: Duration) -> usize {
+    let (mut first, mut bytes, mut peak) = (0, 0, 0);
+    for &(now, n) in sorted {
+        bytes += n;
+        while now.duration_since(sorted[first].0) >= width {
+            bytes -= sorted[first].1;
+            first += 1;
+        }
+        peak = peak.max(bytes);
+    }
+    peak
+}
+
+// Only the numbered pressure traffic belongs here. A gap between reads can
+// mean no traffic or a stalled reader. Report the echo and sender activity
+// inside it without assuming that the replies had reached this socket.
+pub(super) fn app_evidence(
+    start: Instant,
+    records: &[Record],
+    case: Case,
+    workers: Vec<Value>,
+) -> Value {
+    // The two monotonic offsets can move in opposite directions. Retain
+    // counts whose late/on-time classification depends on that estimate.
+    let uncertainty = Duration::from_nanos(
+        workers
+            .iter()
+            .map(|w| w["clock_uncertainty_ns"].as_u64().expect("worker timing"))
+            .sum(),
+    );
+    let mut uncertain = 0;
+    let mut uncertain_plan = 0;
+    let mut boundary = 0;
+    let end = start + LOAD;
+    let cutoff = end + Duration::from_secs(1);
+    // Conservative bound for any comparison involving a worker. A hard
+    // delivery check still applies even if an earlier/later time is plausible.
+    let ambiguous =
+        |at: Instant, limit: Instant| at + uncertainty >= limit && at < limit + uncertainty;
+    let plan = Plan {
+        stagger: case.spread,
+        ..Plan::STANDARD
+    };
+    let mut sends = Vec::new();
+    let mut reads = Vec::new();
+    let mut echoes = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        let pace = Pace::new(plan, index, TARGETS, false);
+        for stamp in record
+            .retained
+            .into_iter()
+            .chain(record.replies.get(RETAINED).copied().flatten())
+        {
+            boundary += usize::from(ambiguous(stamp, end) || ambiguous(stamp, cutoff));
+        }
+        for (i, &sent) in record.sent.iter().enumerate() {
+            let bytes = 10 + SIZES[i % SIZES.len()];
+            sends.push((sent, bytes));
+            boundary += usize::from(ambiguous(sent, end));
+            if let Some(reply) = record.replies[i] {
+                reads.push((reply, bytes));
+                boundary += usize::from(ambiguous(reply, end) || ambiguous(reply, cutoff));
+                let due = pace.due(start, i);
+                if us(reply + uncertainty, due) > LATE_US && us(reply, due + uncertainty) <= LATE_US
+                {
+                    uncertain_plan += 1;
+                }
+                if us(reply + uncertainty, sent) > LATE_US
+                    && us(reply, sent + uncertainty) <= LATE_US
+                {
+                    uncertain += 1;
+                }
+            }
+            if let Some((_, back)) = record.echoes[i] {
+                echoes.push((back, bytes));
+            }
+        }
+    }
+    sends.sort_unstable();
+    reads.sort_unstable();
+    let gap = reads.windows(2).max_by_key(|w| w[1].0 - w[0].0).map(|w| {
+        let (from, to) = (w[0].0, w[1].0);
+        let during = |rows: &[(Instant, usize)]| {
+            rows.iter()
+                .filter(|(at, _)| *at > from && *at < to)
+                .map(|(_, n)| *n)
+                .sum::<usize>()
+        };
+        json!({"interval_us":[us(from,start),us(to,start)],
+            "socks_sent_bytes":during(&sends),"echo_as_socks_bytes":during(&echoes)})
+    });
+    let peaks =
+        |rows: &[(Instant, usize)]| [1, 10].map(|ms| peak_bytes(rows, Duration::from_millis(ms)));
+    json!({"layout":format!("{:?}",case.driver), "spread":case.spread,"workers":workers,
+        "rtt_uncertainty_ns":uncertainty.as_nanos(),"ambiguous_over_100ms":uncertain,
+        "socks_send_bytes_1ms_10ms":peaks(&sends),"socks_read_bytes_1ms_10ms":peaks(&reads),
+        "ambiguous_plan_over_100ms":uncertain_plan,"ambiguous_boundaries":boundary,
+        "first_send_us":sends.first().map(|v| us(v.0,start)),
+        "first_read_us":reads.first().map(|v| us(v.0,start)),
+        "last_read_us":reads.last().map(|v| us(v.0,start)),
+        "longest_inter_read_gap":gap})
 }
 
 // Count user-visible outstanding messages at the observed resume signal.
@@ -88,16 +202,32 @@ fn locate(data: &[u8], priming: bool) -> Result<(usize, usize)> {
     Ok((target, index))
 }
 
+fn packets_for(index: usize, address: SocketAddr) -> Vec<Vec<u8>> {
+    (0..STRIDE)
+        .map(|n| {
+            let size = if n < MESSAGES {
+                SIZES[n % SIZES.len()]
+            } else {
+                4
+            };
+            let mut data = vec![0xa8; size];
+            data[..4].copy_from_slice(&((index * STRIDE + n) as u32).to_be_bytes());
+            native_udp::packet(address, &data)
+        })
+        .collect()
+}
+
 async fn send_all(
     index: usize,
     app: Arc<UdpSocket>,
-    targets: Arc<Vec<Target>>,
+    packets: Arc<Packets>,
     start: Instant,
     opening: Opening,
+    plan: Plan,
 ) -> Result<(usize, Record)> {
-    let target = &targets[index];
+    let target = &packets[index];
     let send = async |n: usize| -> Result<Instant> {
-        let wire = &target.packets[n];
+        let wire = &target[n];
         ensure!(app.send(wire).await? == wire.len(), "partial local request");
         Ok(Instant::now())
     };
@@ -109,9 +239,9 @@ async fn send_all(
         sleep_until((start + offset).into()).await;
         record.primer = Some(send(PRIME).await?);
     }
-    let pace = Pace::new(Plan::STANDARD, index, TARGETS, false);
+    let pace = Pace::new(plan, index, TARGETS, false);
     for i in 0..MESSAGES {
-        if i.is_multiple_of(Plan::STANDARD.burst) {
+        if i.is_multiple_of(plan.burst) {
             sleep_until(pace.due(start, i).into()).await;
         }
         record.sent.push(send(i).await?);
@@ -124,6 +254,7 @@ async fn send_all(
 async fn echo(
     index: usize,
     targets: Arc<Vec<Target>>,
+    packets: Arc<Packets>,
     deadline: Instant,
     priming: bool,
 ) -> Result<(usize, Echoes, ExpiredRead)> {
@@ -142,7 +273,7 @@ async fn echo(
         let arrived = Instant::now();
         let (owner, seq) = locate(&buf[..n], priming)?;
         ensure!(
-            owner == index && got[seq].is_none() && buf[..n] == target.packets[seq][10..],
+            owner == index && got[seq].is_none() && buf[..n] == packets[index][seq][10..],
             "wrong, repeated or misrouted UDP request for target {index}"
         );
         ensure!(
@@ -170,7 +301,7 @@ async fn echo(
 
 async fn receive(
     app: Arc<UdpSocket>,
-    targets: Arc<Vec<Target>>,
+    packets: Arc<Packets>,
     owners: std::ops::Range<usize>,
     deadline: Instant,
     priming: bool,
@@ -186,7 +317,7 @@ async fn receive(
         ensure!(n >= 14, "short SOCKS reply");
         let (owner, seq) = locate(&buf[10..n], priming)?;
         ensure!(
-            owners.contains(&owner) && buf[..n] == targets[owner].packets[seq],
+            owners.contains(&owner) && buf[..n] == packets[owner][seq],
             "changed UDP reply or wrong association for target {owner}"
         );
         let at = &mut rows[owner - owners.start][seq];
@@ -209,33 +340,19 @@ impl Endpoints {
             apps.push(Arc::new(app));
         }
         let mut targets = Vec::new();
+        let mut packets = Vec::new();
         for i in 0..TARGETS {
             let socket = UdpSocket::bind("127.0.0.1:0").await?;
             let address = socket.local_addr()?;
-            let packets = (0..STRIDE)
-                .map(|n| {
-                    let size = if n < MESSAGES {
-                        SIZES[n % SIZES.len()]
-                    } else {
-                        4
-                    };
-                    let mut data = vec![0xa8; size];
-                    data[..4].copy_from_slice(&((i * STRIDE + n) as u32).to_be_bytes());
-                    native_udp::packet(address, &data)
-                })
-                .collect();
-            targets.push(Target {
-                socket,
-                packets,
-                warm: None,
-            });
+            packets.push(packets_for(i, address));
+            targets.push(Target { socket, warm: None });
         }
         if case.opening == Opening::Warm {
             // A quiet preflight completes one verified round trip per
             // target before bulk starts. Keep those exact sockets for recovery.
             for (i, target) in targets.iter_mut().enumerate() {
                 let app = &apps[i % apps.len()];
-                let wire = &target.packets[PRIME];
+                let wire = &packets[i][PRIME];
                 let mut buf = [0u8; 64];
                 let started = Instant::now();
                 ensure!(app.send(wire).await? == wire.len());
@@ -247,11 +364,22 @@ impl Endpoints {
                 target.warm = Some((peer, us(Instant::now(), started)));
             }
         }
+        let plan = Plan {
+            stagger: case.spread,
+            ..Plan::STANDARD
+        };
+        #[cfg(unix)]
+        let workers = process::prepare(case, &apps[0], &targets).await?;
         Ok(Self {
             _leases: leases,
             apps,
             targets: Arc::new(targets),
+            packets: Arc::new(packets),
             opening: case.opening,
+            plan,
+            driver: case.driver,
+            #[cfg(unix)]
+            workers,
         })
     }
 
@@ -261,13 +389,20 @@ impl Endpoints {
         per_target * TARGETS as u64 + 1
     }
 
-    pub(super) async fn measure(&self, start: Instant) -> Result<Vec<Record>> {
+    pub(super) async fn measure(&mut self, start: Instant) -> Result<(Vec<Record>, Vec<Value>)> {
         let deadline = start + LOAD + Duration::from_secs(1);
         let priming = primer_offset(self.opening, 0).is_some();
+        #[cfg(unix)]
+        for worker in &mut self.workers {
+            worker.begin(start).await?;
+        }
         let mut readers = JoinSet::new();
         let mut echoes = JoinSet::new();
         let mut writers = JoinSet::new();
         for (i, app) in self.apps.iter().enumerate() {
+            if matches!(self.driver, Driver::Reader | Driver::Split) {
+                break;
+            }
             let owners = if self.apps.len() == 1 {
                 0..TARGETS
             } else {
@@ -275,21 +410,30 @@ impl Endpoints {
             };
             readers.spawn(receive(
                 Arc::clone(app),
-                Arc::clone(&self.targets),
+                Arc::clone(&self.packets),
                 owners,
                 deadline,
                 priming,
             ));
         }
         for i in 0..TARGETS {
-            echoes.spawn(echo(i, Arc::clone(&self.targets), deadline, priming));
-            writers.spawn(send_all(
+            echoes.spawn(echo(
                 i,
-                Arc::clone(&self.apps[i % self.apps.len()]),
                 Arc::clone(&self.targets),
-                start,
-                self.opening,
+                Arc::clone(&self.packets),
+                deadline,
+                priming,
             ));
+            if self.driver != Driver::Split {
+                writers.spawn(send_all(
+                    i,
+                    Arc::clone(&self.apps[i % self.apps.len()]),
+                    Arc::clone(&self.packets),
+                    start,
+                    self.opening,
+                    self.plan,
+                ));
+            }
         }
         let mut records: Vec<_> = (0..TARGETS).map(|_| Record::default()).collect();
         while let Some(job) = writers.join_next().await {
@@ -307,7 +451,17 @@ impl Endpoints {
                 records[offset + i].replies = row;
             }
         }
-        Ok(records)
+        #[cfg(unix)]
+        let workers = {
+            let mut results = Vec::new();
+            for worker in &mut self.workers {
+                results.push(worker.finish(start, &mut records).await?);
+            }
+            results
+        };
+        #[cfg(not(unix))]
+        let workers = Vec::new();
+        Ok((records, workers))
     }
 
     pub(super) fn audit(&self, records: &[Record], start: Instant) -> Result<(bool, Vec<Value>)> {
@@ -335,8 +489,14 @@ impl Endpoints {
         let mut rows = Vec::new();
         for (i, record) in records.into_iter().enumerate() {
             let app = i % self.apps.len();
-            let (row, stamps) =
-                record.describe(start, i, &self.targets[i], &self.apps[app], self.opening)?;
+            let (row, stamps) = record.describe(
+                start,
+                i,
+                &self.targets[i],
+                &self.apps[app],
+                self.opening,
+                self.plan,
+            )?;
             rows.push(json!({"target":i,"app":app,"udp":row}));
             sends.extend(stamps);
         }
@@ -455,6 +615,7 @@ impl Record {
         target: &Target,
         app: &UdpSocket,
         opening: Opening,
+        plan: Plan,
     ) -> Result<(Value, Vec<Instant>)> {
         ensure!(
             self.sent.len() == MESSAGES
@@ -508,7 +669,7 @@ impl Record {
             received: self.echoes,
             replies: self.replies,
         };
-        let pace = Pace::new(Plan::STANDARD, index, TARGETS, false);
+        let pace = Pace::new(plan, index, TARGETS, false);
         let (mut row, stamps) = window::summarize(
             start,
             (index * STRIDE) as u32,
@@ -524,6 +685,57 @@ impl Record {
         row["retained_us"] = json!(retained);
         Ok((row, stamps))
     }
+}
+
+#[test]
+fn opposing_clock_offsets_can_change_the_late_count() {
+    let start = Instant::now();
+    let us = |n| Some(start + Duration::from_micros(n));
+    let record = Record {
+        sent: vec![start; 3],
+        echoes: vec![None; 3],
+        replies: vec![us(99_990), us(100_001), us(100_020)],
+        ..Record::default()
+    };
+    let timings = vec![
+        json!({"clock_uncertainty_ns":7000}),
+        json!({"clock_uncertainty_ns":5000}),
+    ];
+    let evidence = app_evidence(start, &[record], ONE.app(Driver::Split, false), timings);
+    assert_eq!(evidence["rtt_uncertainty_ns"], 12000);
+    assert_eq!(evidence["ambiguous_over_100ms"], 2);
+}
+
+#[test]
+fn socket_evidence_excludes_the_retained_probe_and_counts_bytes_inside_the_gap() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let record = Record {
+        sent: vec![at(3), at(3), at(4)],
+        echoes: vec![
+            Some((at(3), at(3))),
+            Some((at(4), at(4))),
+            Some((at(5), at(5))),
+        ],
+        replies: vec![Some(at(3)), None, Some(at(6)), Some(at(1400))],
+        ..Record::default()
+    };
+    let evidence = app_evidence(start, &[record], ONE.app(Driver::Local, false), vec![]);
+    assert_eq!(evidence["first_send_us"], 3000);
+    assert_eq!(evidence["first_read_us"], 3000);
+    assert_eq!(evidence["last_read_us"], 6000);
+    assert_eq!(evidence["ambiguous_boundaries"], 0);
+    assert_eq!(evidence["socks_send_bytes_1ms_10ms"], json!([1034, 1314]));
+    assert_eq!(evidence["socks_read_bytes_1ms_10ms"], json!([1034, 1048]));
+    assert_eq!(
+        evidence["longest_inter_read_gap"]["interval_us"],
+        json!([3000, 6000])
+    );
+    assert_eq!(evidence["longest_inter_read_gap"]["socks_sent_bytes"], 1034);
+    assert_eq!(
+        evidence["longest_inter_read_gap"]["echo_as_socks_bytes"],
+        1300
+    );
 }
 
 #[test]

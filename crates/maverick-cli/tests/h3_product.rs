@@ -432,11 +432,25 @@ impl Fixture {
 }
 
 async fn socks_connect(proxy: SocketAddr, target: SocketAddr) -> Result<(TcpStream, u8)> {
+    socks_connect_observed(proxy, target, None).await
+}
+
+async fn socks_connect_observed(
+    proxy: SocketAddr,
+    target: SocketAddr,
+    mut stages: Option<&mut [Instant; 5]>,
+) -> Result<(TcpStream, u8)> {
     let mut stream = TcpStream::connect(proxy).await?;
+    if let Some(times) = &mut stages {
+        times[1] = Instant::now();
+    }
     stream.write_all(&[5, 1, 0]).await?;
     let mut greeting = [0; 2];
     stream.read_exact(&mut greeting).await?;
     ensure!(greeting == [5, 0], "SOCKS greeting failed");
+    if let Some(times) = &mut stages {
+        times[2] = Instant::now();
+    }
     let IpAddr::V4(ip) = target.ip() else {
         bail!("expected a loopback IPv4 target")
     };
@@ -444,6 +458,9 @@ async fn socks_connect(proxy: SocketAddr, target: SocketAddr) -> Result<(TcpStre
     request.extend_from_slice(&ip.octets());
     request.extend_from_slice(&target.port().to_be_bytes());
     stream.write_all(&request).await?;
+    if let Some(times) = stages {
+        times[3] = Instant::now();
+    }
     let mut reply = [0; 10];
     stream.read_exact(&mut reply).await?;
     ensure!(reply[0] == 5 && reply[3] == 1, "invalid SOCKS reply");

@@ -176,8 +176,9 @@ Linux and IPv6 keep the single listener.
 A macOS or Linux SOCKS5 association starts with a 128 KiB receive request.
 If it can use native H3, the relay asks once for 208 KiB on reaching
 eight simultaneous targets, including targets awaiting admission.
-On macOS, 16 simultaneous targets can trigger one further request
-for 320 KiB. Each size is requested at most once, even if targets come
+On macOS, 16 simultaneous targets can trigger a request for 768 KiB.
+Only if that request fails does the client try 320 KiB. Each size
+is requested at most once, even if targets come
 and go. Only the local receive socket changes. A native-capable automatic
 association may later fall back to H2. The OS may cap or decline the
 increase. Linux includes extra space for packet accounting, so a reported
@@ -186,8 +187,11 @@ See the [target startup study](H3_RECOVERY.md).
 
 On both platforms the SOCKS relay keeps a separate
 [bounded queue per target](../CONFIG.md#local-connection-report).
-If H3 is allowed at setup, up to 192 small datagrams can wait locally.
-Native-only targets also have a 128 KiB payload ceiling. The relay
+If H3 is eligible, up to 256 small datagrams can wait locally through
+admission or a stall. The byte budget is 150 KiB for native-only
+targets and 2,096,224 bytes when reliable fallback is allowed.
+See the [delayed admission comparison](H3_RECOVERY.md#when-a-native-target-opens-late).
+The relay
 leaves packets there until its transport has room. When it takes a
 native packet and at least 32 more are pending, it yields to other
 ready work before sending. This limits bursts after a stalled reader

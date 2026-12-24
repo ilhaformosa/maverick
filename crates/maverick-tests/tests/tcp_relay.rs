@@ -2509,6 +2509,17 @@ async fn socks5_udp_associate_roundtrip() -> Result<()> {
     assert_eq!(&response[..4], &[0x00, 0x00, 0x00, 0x01]);
     assert_eq!(&response[len - 8..len], b"udp-echo");
 
+    // Only a malformed message from the bound application belongs to
+    // this association. Follow both inputs with a new, distinct reply.
+    let other = UdpSocket::bind("127.0.0.1:0").await?;
+    other.send_to(b"x", udp_bind).await?;
+    udp.send_to(b"y", udp_bind).await?;
+    datagram.extend_from_slice(b"-again");
+    udp.send_to(&datagram, udp_bind).await?;
+    let (len, _) = timeout(Duration::from_secs(5), udp.recv_from(&mut response)).await??;
+    assert!(response[..len].ends_with(b"udp-echo-again"));
+    assert_eq!(fixture.client.connection_snapshot().local.udp_invalid, 1);
+
     fixture.shutdown().await?;
     Ok(())
 }

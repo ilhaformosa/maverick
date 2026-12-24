@@ -214,6 +214,8 @@ pub(crate) async fn serve_udp_associate_with_pool(
             }
             datagram = socket.recv_from(&mut udp_buf) => {
                 let (len, peer) = datagram.inspect_err(|_| tunnel_pool.stats.local_failure(LocalFailure::UdpReceive))?;
+                let mut accepted = associated_udp_peer;
+                if !accept_udp_peer(&mut accepted, peer, control_peer) { continue; }
                 let packet = match decode_udp_request(&udp_buf[..len]) {
                     Ok(packet) => packet,
                     Err(err) => {
@@ -222,15 +224,7 @@ pub(crate) async fn serve_udp_associate_with_pool(
                         continue;
                     }
                 };
-                if !accept_udp_peer(&mut associated_udp_peer, peer, control_peer) {
-                    let allowed = associated_udp_peer.unwrap_or(peer);
-                    tracing::debug!(
-                        %peer,
-                        %allowed,
-                        "dropping SOCKS UDP packet from unassociated peer"
-                    );
-                    continue;
-                }
+                associated_udp_peer = accepted;
                 tunnel_pool.stats.counters().socks_udp.received += 1;
                 if association.is_none() {
                     let mut observation = UdpObservation::opening(tunnel_pool.config());
@@ -407,11 +401,15 @@ struct TargetQueue {
 
 impl TargetQueue {
     fn new(route: UdpRoute) -> (Self, mpsc::Receiver<PendingPacket>) {
-        use maverick_core::frame::NATIVE_UDP_BURST;
+        // A target can still be opening after the first 200 messages of
+        // a burst. Bound both the packet descriptors and payload bytes.
+        const NATIVE_SLOTS: usize = 256;
         const RELIABLE_BYTES: usize = 32 * maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD;
         let (slots, limit) = match route {
-            UdpRoute::H3Native => (NATIVE_UDP_BURST, 128 * 1024),
-            UdpRoute::PreferNative => (NATIVE_UDP_BURST, RELIABLE_BYTES),
+            // 128 full-sized native messages or 256 from the mixed
+            // workload. The transport's inbound handoff is separate.
+            UdpRoute::H3Native => (NATIVE_SLOTS, 150 * 1024),
+            UdpRoute::PreferNative => (NATIVE_SLOTS, RELIABLE_BYTES),
             _ => (64, RELIABLE_BYTES),
         };
         let (sender, incoming) = mpsc::channel(slots);
@@ -444,23 +442,29 @@ fn reserve_shared_udp_input(
     route: UdpRoute,
     targets: usize,
     highest_attempt: &mut usize,
-    reserve: impl FnOnce(usize) -> std::io::Result<()>,
+    mut reserve: impl FnMut(usize) -> std::io::Result<()>,
 ) {
     if targets <= *highest_attempt || !matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative)
     {
         return;
     }
-    let kib = match targets {
-        8 => 208,
-        // Three aligned bursts across 16 destinations can exceed 208 KiB.
+    // A threshold crossing is remembered even if the OS declines. Avoid
+    // repeating socket options as targets leave and return.
+    match targets {
+        8 => {
+            let _ = reserve(208 * 1024);
+        }
         #[cfg(target_os = "macos")]
-        16 => 320,
+        16 => {
+            // Catch-up bursts after a short scheduling gap can fill 320 KiB.
+            // Keep the earlier request available on hosts with lower limits.
+            if reserve(768 * 1024).is_err() {
+                let _ = reserve(320 * 1024);
+            }
+        }
         _ => return,
-    };
-    // The OS may cap or refuse a request. Remember the
-    // threshold even if a target leaves and a new one takes its place.
+    }
     *highest_attempt = targets;
-    let _ = reserve(kib * 1024);
 }
 
 async fn serve_session_udp_associate(
@@ -473,6 +477,13 @@ async fn serve_session_udp_associate(
 ) -> Result<()> {
     use std::collections::HashMap;
     const TARGET_LIMIT: usize = 64;
+    // Reject impossible native packets before claiming a target slot. When
+    // H2 is still eligible, the session determines the actual limit.
+    let packet_limit = if route == UdpRoute::H3Native {
+        maverick_core::frame::MAX_NATIVE_UDP_PAYLOAD
+    } else {
+        maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD
+    };
     let budget = Arc::clone(flow_permit.semaphore());
     let socket = Arc::new(socket);
     let options = socket2::SockRef::from(socket.as_ref());
@@ -501,20 +512,21 @@ async fn serve_session_udp_associate(
             }
             received = socket.recv_from(&mut buffer) => {
                 let (size, peer) = received.inspect_err(|_| pool.stats.local_failure(LocalFailure::UdpReceive))?;
+                // Count only this association's sender. An invalid first
+                // packet must not bind the association to its source port.
+                let mut accepted = associated_peer;
+                if !accept_udp_peer(&mut accepted, peer, control_peer) { continue; }
                 let Ok(packet) = decode_udp_request(&buffer[..size]) else {
                     pool.stats.local_failure(LocalFailure::UdpRequest);
                     continue;
                 };
-                let packet_limit = if pool.config().advanced.udp_policy.is_none() {
-                    maverick_core::frame::MAX_NATIVE_UDP_PAYLOAD
-                } else { maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD };
                 if packet.data.len() > packet_limit {
                     let mut stats = pool.stats.counters();
                     stats.socks_udp.received += 1;
                     stats.socks_udp.oversize += 1;
                     continue;
                 }
-                if !accept_udp_peer(&mut associated_peer, peer, control_peer) { continue; }
+                associated_peer = accepted;
                 pool.stats.counters().socks_udp.received += 1;
                 let key = (packet.target.clone(), packet.port);
                 if !children.contains_key(&key) {
@@ -700,13 +712,30 @@ mod tests {
             }
             if matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative) {
                 #[cfg(target_os = "macos")]
-                assert_eq!(requests, [(8, 208 * 1024), (16, 320 * 1024)]);
+                assert_eq!(
+                    requests,
+                    [(8, 208 * 1024), (16, 768 * 1024), (16, 320 * 1024)]
+                );
                 #[cfg(not(target_os = "macos"))]
                 assert_eq!(requests, [(8, 208 * 1024)]);
             } else {
                 assert!(requests.is_empty());
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn successful_shared_input_reserve_stays_at_the_larger_size() {
+        let mut highest = 0;
+        let mut requests = Vec::new();
+        for targets in [7, 8, 15, 16, 17, 8, 16, 64] {
+            reserve_shared_udp_input(UdpRoute::H3Native, targets, &mut highest, |size| {
+                requests.push(size);
+                Ok(())
+            });
+        }
+        assert_eq!(requests, [208 * 1024, 768 * 1024]);
     }
 
     #[test]
@@ -723,7 +752,11 @@ mod tests {
                 MAX_RELIABLE_UDP_PAYLOAD,
                 32 * MAX_RELIABLE_UDP_PAYLOAD,
             ),
-            (UdpRoute::H3Native, MAX_NATIVE_UDP_PAYLOAD, 128 * 1024),
+            (
+                UdpRoute::H3Native,
+                MAX_NATIVE_UDP_PAYLOAD,
+                128 * MAX_NATIVE_UDP_PAYLOAD,
+            ),
         ] {
             let (queue, mut pending) = TargetQueue::new(route);
             let stats = crate::diagnostics::Observations::default();
@@ -746,40 +779,47 @@ mod tests {
 
     #[test]
     fn native_target_accepts_a_catch_up_burst_without_an_active_reader() {
+        let slots = 256;
         for route in [UdpRoute::H3Native, UdpRoute::PreferNative] {
             let (queue, mut pending) = TargetQueue::new(route);
             let stats = crate::diagnostics::Observations::default();
             // Use the same four sizes as the installed-package burst.
             let packet = |i: usize| Bytes::from(vec![i as u8; [4, 256, 1024, 1100][i % 4]]);
-            for i in 0..192 {
+            for i in 0..slots {
                 queue.enqueue(packet(i), &stats);
             }
             assert_eq!(stats.counters().socks_udp.queue_full, 0);
-            queue.enqueue(packet(192), &stats);
+            queue.enqueue(packet(slots), &stats);
             assert_eq!(stats.counters().socks_udp.ingress_queue_full, 1);
-            for i in 0..192 {
+            for i in 0..slots {
                 assert_eq!(pending.try_recv().unwrap().0, packet(i));
             }
-            queue.enqueue(packet(193), &stats);
-            assert_eq!(pending.try_recv().unwrap().0, packet(193));
+            queue.enqueue(packet(slots + 1), &stats);
+            assert_eq!(pending.try_recv().unwrap().0, packet(slots + 1));
             assert_eq!(stats.counters().socks_udp.queue_full, 1);
         }
     }
 
-    // The first burst is due at 0 ms. At 190 ms the twentieth burst
-    // takes the offer to 200. Control queue order directly, without
-    // making a socket or a timer decide when its reader gets a turn.
+    // Retain the original twentieth burst. At the twenty-sixth burst,
+    // the reader must free at least four positions to avoid rejection.
     #[test]
-    fn native_target_first_drain_at_the_twentieth_burst() {
+    fn native_target_first_drain_at_a_burst_boundary() {
         for route in [UdpRoute::H3Native, UdpRoute::PreferNative] {
-            for (drained, rejected) in [(0, 8), (7, 1), (8, 0)] {
+            for (offer, drained, rejected) in [
+                (200, 0, 0),
+                (200, 7, 0),
+                (200, 8, 0),
+                (260, 0, 4),
+                (260, 3, 1),
+                (260, 4, 0),
+            ] {
                 let (queue, mut pending) = TargetQueue::new(route);
                 let stats = crate::diagnostics::Observations::default();
                 let packet = |i: usize| Bytes::from(vec![i as u8; [4, 256, 1024, 1100][i % 4]]);
                 let initial_bytes = queue.bytes.available_permits();
-                for burst in 0..20 {
-                    if burst == 19 {
-                        assert_eq!(pending.len(), 190);
+                for burst in 0..offer / 10 {
+                    if burst == offer / 10 - 1 {
+                        assert_eq!(pending.len(), offer - 10);
                         for i in 0..drained {
                             assert_eq!(pending.try_recv().unwrap().0, packet(i));
                         }
@@ -788,19 +828,20 @@ mod tests {
                         queue.enqueue(packet(burst * 10 + i), &stats);
                     }
                 }
-                assert_eq!(pending.len(), 192);
-                assert!(queue.bytes.available_permits() >= 1100);
+                assert_eq!(pending.len(), offer - drained - rejected);
+                let used: usize = (drained..offer - rejected).map(|i| packet(i).len()).sum();
+                assert_eq!(queue.bytes.available_permits(), initial_bytes - used);
                 assert_eq!(
                     stats.counters().socks_udp.ingress_queue_full,
                     rejected as u64
                 );
                 assert_eq!(stats.counters().socks_udp.session_queue_full, 0);
-                for i in drained..200 - rejected {
+                for i in drained..offer - rejected {
                     assert_eq!(pending.try_recv().unwrap().0, packet(i));
                 }
                 assert_eq!(queue.bytes.available_permits(), initial_bytes);
-                queue.enqueue(packet(200), &stats);
-                assert_eq!(pending.try_recv().unwrap().0, packet(200));
+                queue.enqueue(packet(offer), &stats);
+                assert_eq!(pending.try_recv().unwrap().0, packet(offer));
                 assert_eq!(stats.counters().socks_udp.queue_full, rejected as u64);
             }
         }

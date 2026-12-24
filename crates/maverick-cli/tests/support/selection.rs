@@ -322,6 +322,195 @@ async fn auto_network_fallback_is_cached_and_existing_h3_flow_is_not_migrated() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_silent_reuse_and_replacement_then_fresh_h2_and_h3() -> Result<()> {
+    use maverick_client::diagnostics::OpenFailure;
+    use maverick_core::config::UdpPolicy;
+    use std::cell::Cell;
+
+    // Two destinations race to create sessions through one local association.
+    // Check both replies independently of order and do not resend on failure.
+    async fn udp_pair(socks: SocketAddr, phase: u8) -> Result<()> {
+        let (_control, app) = native_udp::socks_udp(socks).await?;
+        let targets = [
+            UdpSocket::bind("127.0.0.1:0").await?,
+            UdpSocket::bind("127.0.0.1:0").await?,
+        ];
+        let mut expected = Vec::new();
+        for (i, target) in targets.iter().enumerate() {
+            let wire = native_udp::packet(target.local_addr()?, &[phase, i as u8]);
+            ensure!(app.send(&wire).await? == wire.len());
+            expected.push(wire);
+        }
+        let mut buf = [0; 64];
+        for (i, target) in targets.iter().enumerate() {
+            let (n, peer) = target.recv_from(&mut buf).await?;
+            ensure!(buf[..n] == [phase, i as u8]);
+            ensure!(target.send_to(&buf[..n], peer).await? == n);
+        }
+        while !expected.is_empty() {
+            let n = app.recv(&mut buf).await?;
+            let i = expected
+                .iter()
+                .position(|wire| buf[..n] == *wire)
+                .context("missing or duplicate fallback datagram")?;
+            expected.swap_remove(i);
+        }
+        for target in &targets {
+            ensure!(
+                matches!(target.try_recv_from(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+                "unexpected queued datagram at target"
+            );
+        }
+        Ok(())
+    }
+
+    let fixture = Fixture::for_transport(true, 8)?;
+    let mut config = server_config(&fixture)?;
+    let h3 = maverick_server::start_server(config.clone()).await?;
+    config.advanced.quiche_h3 = false;
+    let (h2, socket) = server_with_guard(config, UdpSocket::bind).await?;
+    let mut config = client_config(&fixture, h2.local_addr, Fault::None, 0)?;
+    config.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
+    config.advanced.connect_timeout_ms = 2500;
+    let client = maverick_client::start_client(config).await?;
+    let socks = client.local_addr;
+    let http = client.http_connect_addr.context("missing HTTP listener")?;
+    let denied = TcpListener::bind("127.0.0.1:0").await?;
+    let blocked = Cell::new(false);
+    let old_seen = Cell::new(false);
+    let replacement_seen = Cell::new(false);
+    let forward = async {
+        prepare_quic_relay(&socket)?;
+        let mut peer = None;
+        let mut buf = [0; PROBE_BUFFER];
+        loop {
+            let (n, from) = socket.recv_from(&mut buf).await?;
+            ensure!(n < buf.len());
+            if blocked.get() {
+                if Some(from) == peer {
+                    old_seen.set(true);
+                } else if from != h3.local_addr {
+                    replacement_seen.set(true);
+                }
+                continue;
+            }
+            let to = if from == h3.local_addr {
+                peer.context("response before request")?
+            } else {
+                peer = Some(from);
+                h3.local_addr
+            };
+            socket.send_to(&buf[..n], to).await?;
+        }
+    };
+    let exercise = async {
+        // Keep the original connection live so its local port cannot be
+        // reassigned to the replacement while both paths are silent.
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut warm, status) = socks_connect(socks, target.local_addr()?).await?;
+        ensure!(status == 0);
+        let mut origin = target.accept().await?.0;
+        warm.write_u8(7).await?;
+        ensure!(origin.read_u8().await? == 7);
+        origin.write_u8(8).await?;
+        ensure!(warm.read_u8().await? == 8 && client.connection_snapshot().tcp_h3 == 1);
+        // Let the acknowledgement for the warmup arrive before silencing both directions.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        blocked.set(true);
+        let address = denied.local_addr()?;
+        let start = Instant::now();
+        let ((a, socks_delay), (b, http_delay)) = timeout(Duration::from_millis(3500), async {
+            tokio::join!(
+                async { (socks_connect(socks, address).await, start.elapsed()) },
+                async { (http_response(http, address).await, start.elapsed()) }
+            )
+        })
+        .await
+        .context("concurrent replacement exceeded the shared setup budget and test margin")?;
+        let failed = start.elapsed();
+        ensure!(a?.1 == 1 && b?.1.starts_with(b"HTTP/1.1 504 "));
+        ensure!(
+            old_seen.get() && replacement_seen.get(),
+            "missing silent H3 attempt"
+        );
+        let stats = client.connection_snapshot();
+        ensure!(stats.h3_streams_reused == 2 && stats.h3_idle_replacements == 1);
+        ensure!(stats.tcp_open_failures == 2 && stats.tcp_h2 == 0);
+        for listener in [stats.local.socks_tcp, stats.local.http_tcp] {
+            ensure!(listener.open_failures == 1);
+            ensure!(
+                listener.newest_failure_reason == Some(OpenFailure::ProxyTimeout),
+                "unexpected silent replacement outcome: {:?}",
+                listener.newest_failure_reason
+            );
+        }
+        ensure!(stats.h3_unavailable == 0 && stats.h3_cooldown_skips == 0);
+        ensure!(client.h2_connection_pool_snapshot().connections_created == 0);
+        drop(warm);
+        drop(origin);
+
+        // A separate new open can select H2. It starts the shared cooldown.
+        let fresh = Instant::now();
+        tokio::try_join!(
+            async { echo(target.accept().await?.0).await },
+            exchange(socks, target.local_addr()?, false, b"fresh H2")
+        )?;
+        let h2_exchange = fresh.elapsed();
+        let recovered = start.elapsed();
+        let stats = client.connection_snapshot();
+        ensure!(stats.tcp_h2 == 1 && stats.h3_unavailable == 1);
+        blocked.set(false);
+        udp_pair(socks, 1).await?;
+        let stats = client.connection_snapshot();
+        ensure!(stats.udp_h2_reliable == 2 && stats.h3_cooldown_skips == 2);
+        ensure!(stats.udp_h3_native == 0 && stats.socks_udp.target_replies == 2);
+
+        let cooldown = Instant::now();
+        tokio::time::sleep(Duration::from_millis(30_100)).await;
+        let waited = cooldown.elapsed();
+        let recheck = Instant::now();
+        tokio::try_join!(
+            async { echo(target.accept().await?.0).await },
+            exchange(http, target.local_addr()?, true, b"fresh H3")
+        )?;
+        let h3_exchange = recheck.elapsed();
+        udp_pair(socks, 2).await?;
+        let stats = client.shutdown_with_snapshot().await?;
+        ensure!(stats.tcp_h3 == 2 && stats.h3_connections == 2 && stats.tcp_h2 == 1);
+        ensure!(stats.udp_h2_reliable == 2 && stats.udp_h3_native == 2);
+        ensure!(stats.udp_open_failures == 0 && stats.h3_cooldown_skips == 2);
+        let udp = stats.socks_udp;
+        ensure!(udp.received == 4 && udp.queued == 4 && udp.target_replies == 4);
+        ensure!(udp.delivered_to_socket == 4 && udp.queue_full == 0);
+        ensure!(stats.tcp_with_reply == 3 && stats.tcp_open_failures == 2);
+        println!(
+            concat!(
+                "silent_h3 failures={} socks_ms={} http_ms={} failed_pair_ms={} ",
+                "fresh_h2_ms={} through_fresh_h2_exchange_ms={} ",
+                "cooldown_wait_ms={} fresh_h3_us={}"
+            ),
+            stats.tcp_open_failures,
+            socks_delay.as_millis(),
+            http_delay.as_millis(),
+            failed.as_millis(),
+            h2_exchange.as_millis(),
+            recovered.as_millis(),
+            waited.as_millis(),
+            h3_exchange.as_micros()
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result = timeout(Duration::from_secs(45), exercise) => result.context("automatic recovery timed out")?,
+        result = forward => result,
+        accepted = denied.accept() => { accepted?; bail!("failed request reached the target") }
+    }?;
+    h2.shutdown().await?;
+    h3.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_tls_pin_auth_and_protocol_failures_never_contact_h2() -> Result<()> {
     timeout(Duration::from_secs(40), async {
         let fixture = Fixture::for_transport(true, 16)?;

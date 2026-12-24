@@ -698,13 +698,16 @@ reached stops new packets from entering that queue.
 | Allowed transport at setup | Datagrams | Payload bytes |
 |---|---:|---:|
 | Reliable H2 only | 64 | 2,096,224 |
-| Native H3 only | 192 | 131,072 |
-| Native H3 with reliable H2 allowed | 192 | 2,096,224 |
+| Native H3 only | 256 | 153,600 |
+| Native H3 with reliable H2 allowed | 256 | 2,096,224 |
 
 These are ceilings on pending payloads, excluding queue bookkeeping.
-The larger byte budget accommodates 32 maximum-size reliable datagrams.
-A native-only queue holds at most 109 full 1,200-byte payloads. More
-small packets can fit. Session admission and path capacity still
+Both H3-capable paths have room for 64 more small datagrams per
+target than 1.12.0. Native-only targets can hold up to 128 full
+1,200-byte payloads. The extra payload space is bounded at 22 KiB per
+target. The reliable byte budget still accommodates 32 maximum-size
+reliable datagrams. A sustained sender can exhaust either limit before
+the target opens. Session admission and path capacity still
 determine whether an individual datagram can be sent.
 
 At 48 queued packets the receiver gives the target worker a turn.

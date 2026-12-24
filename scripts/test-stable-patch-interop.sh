@@ -4,6 +4,8 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 [[ $# -eq 2 ]] || { echo "usage: $0 BASELINE_ARCHIVE|--all-published CANDIDATE_ARCHIVE" >&2; exit 1; }
+stable_jobs=${MAVERICK_STABLE_JOBS-1}
+[[ "$stable_jobs" == 1 || "$stable_jobs" == 2 ]] || { echo "Use MAVERICK_STABLE_JOBS=1 or 2" >&2; exit 2; }
 candidate_archive="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 target="$(rustc -vV | awk '/^host:/ {print $2}')"
@@ -68,6 +70,7 @@ phase=initialization
 phase_version=candidate
 phase_start=$SECONDS
 passed=0
+pids=()
 stage() {
   printf 'package stage ok: %s %s %s (%ss)\n' "$target" "$phase_version" "$phase" "$((SECONDS-phase_start))"
   phase="$1"
@@ -78,6 +81,7 @@ stage() {
 finish() {
   local status=$?
   local result=passed
+  if (( ${#pids[@]} )); then wait "${pids[@]}" || true; fi
   if (( status != 0 )); then result=failed; fi
   printf 'package review %s: %s %s %s exit=%s completed=%s elapsed=%ss\n' \
     "$result" "$target" "$phase_version" "$phase" "$status" "$passed" "$SECONDS"
@@ -138,8 +142,8 @@ test_baseline() {
     stage legacy-link-migration "$baseline_version"
     migration=published_1_2_6_reexports_legacy_profile_links
     cargo test --locked -p maverick-cli --no-default-features --features experimental-h3 \
-      --test config_handoff "$migration" -- --exact --ignored | tee "$scratch/migration"
-    grep -Fxq "test $migration ... ok" "$scratch/migration"
+      --test config_handoff "$migration" -- --exact --ignored | tee "$baseline_dir/migration"
+    grep -Fxq "test $migration ... ok" "$baseline_dir/migration"
   fi
   # From 1.3.3 onward, include both H3 directions. The latest peer
   # already runs this test in the full installed group below.
@@ -147,8 +151,8 @@ test_baseline() {
         "$baseline_version" != 1.3.[012] ]]; then
     stage h3-bidirectional "$baseline_version"
     local legacy=bulk::installed::h3_in_both_directions
-    "$h3_driver" "$legacy" --exact --ignored | tee "$scratch/legacy"
-    grep -Fxq "test $legacy ... ok" "$scratch/legacy"
+    "$h3_driver" "$legacy" --exact --ignored | tee "$baseline_dir/legacy"
+    grep -Fxq "test $legacy ... ok" "$baseline_dir/legacy"
   fi
   # Run the handoff suite once per native candidate, using the same installed
   # executable as the current-stable upgrade drill.
@@ -333,13 +337,13 @@ test_baseline() {
   if [[ "$baseline_version" != 1.2.[0-7] ]]; then
     stage hybrid-interoperability "$baseline_version"
     pairing=pq_tls::strict_with_published_hybrid_peer
-    "$h3_driver" "$pairing" --exact --ignored | tee "$scratch/pairing"
-    grep -Fxq "test $pairing ... ok" "$scratch/pairing"
+    "$h3_driver" "$pairing" --exact --ignored | tee "$baseline_dir/pairing"
+    grep -Fxq "test $pairing ... ok" "$baseline_dir/pairing"
   fi
   stage installation-upgrade-restore "$baseline_version"
   "$matrix_driver" package_interop::stable_patch_package_interop --exact --ignored --nocapture |
-    tee "$scratch/result"
-  grep -Fxq 'Stable patch package matrix: 30/30 passed' "$scratch/result"
+    tee "$baseline_dir/result"
+  grep -Fxq 'Stable patch package matrix: 30/30 passed' "$baseline_dir/result"
   [[ "$(hash_file "$candidate_archive")" == "$candidate_sha" ]] || {
     echo "candidate archive changed during interop" >&2
     return 1
@@ -348,7 +352,7 @@ test_baseline() {
     "$target" "$baseline_version" "$baseline_revision" "$baseline_sha" "$version" "$revision" "$candidate_sha"
 }
 
-# Prepare immutable public files together. Keep all loopback trials serial.
+# Prepare immutable public files together before any loopback trials.
 # A caller may supply an existing directory of pairs. It is read only.
 if [[ "$selection" == --all-published ]]; then
   stage published-downloads
@@ -403,7 +407,6 @@ h3_driver="$(test_driver maverick-cli h3_product --no-default-features --feature
 
 # Static inspection uses independent private directories. Reap the full
 # batch on failure and start no installed program until every check passes.
-pids=()
 selected=()
 wait_for_archives() {
   local pid result=0
@@ -433,8 +436,51 @@ for record in "${baselines[@]}"; do
 done
 if (( ${#pids[@]} )); then wait_for_archives || exit 1; fi
 (( ${#selected[@]} )) || { echo "unsupported baseline archive" >&2; exit 1; }
-for record in "${selected[@]}"; do
-  read -r baseline_version baseline_revision baseline_sha <<<"$record"
-  test_baseline "$baseline_version" "$baseline_revision" "$baseline_sha"
-  passed=$((passed+1))
-done
+
+# Compare scheduling with the same installed programs and assertions. Only
+# older baselines may overlap. The latest peer owns every performance trial.
+run_selected() {
+  local first second record peer index status failed
+  local baseline_version baseline_revision baseline_sha
+  while (( $# )); do
+    first=$1
+    second=${2-}
+    if [[ "$stable_jobs" == 1 || -z "$second" || "${first%% *}" == "$latest" || "${second%% *}" == "$latest" ]]; then
+      read -r baseline_version baseline_revision baseline_sha <<<"$first"
+      test_baseline "$baseline_version" "$baseline_revision" "$baseline_sha"
+      passed=$((passed+1))
+      shift
+      continue
+    fi
+
+    stage historical-pair "${first%% *}+${second%% *}"
+    for record in "$first" "$second"; do
+      read -r baseline_version baseline_revision baseline_sha <<<"$record"
+      (
+        phase=initialization
+        phase_version=$baseline_version
+        trap 'printf "Historical baseline %s %s exit=%d\n" "$phase_version" "$phase" "$?"' EXIT
+        test_baseline "$baseline_version" "$baseline_revision" "$baseline_sha"
+      ) >"$scratch/$baseline_version/events" 2>&1 &
+      pids+=("$!")
+    done
+    # Keep logs in version order. A failure must not skip the other wait.
+    failed=0
+    for index in 0 1; do
+      peer=${1%% *}
+      status=0
+      wait "${pids[$index]}" || status=$?
+      cat "$scratch/$peer/events"
+      if (( status == 0 )); then
+        passed=$((passed+1))
+      elif (( failed == 0 )); then
+        phase_version=$peer
+        failed=$status
+      fi
+      shift
+    done
+    pids=()
+    if (( failed != 0 )); then return "$failed"; fi
+  done
+}
+run_selected "${selected[@]}"

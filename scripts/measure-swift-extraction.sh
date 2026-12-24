@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A database-only experiment. Never run the app, tests or standalone tools.
+# Compare local query runs without publishing an analysis. Never run the app, tests or standalone tools.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -108,5 +108,19 @@ unzip -Z1 "$db/src.zip" >"$work/paths"
 git ls-tree -r --name-only "$GITHUB_SHA" | grep -E '\.swift$' >"$work/tracked"
 awk -v scope="$scope" -f scripts/swift-coverage.awk "$work/tracked" "$work/paths" |
   tee -a "$GITHUB_STEP_SUMMARY" || status=1
-report "- Total script time ${SECONDS} s. No queries or uploads."
+# Compare the same default Swift queries on each database. The job has
+# read-only permissions. SARIF, source text and paths stay in the workspace.
+measure "Default Swift queries" "$cli" database analyze --threads=0 \
+  --format=sarifv2.1.0 --output="$work/analysis.sarif" -- "$db" codeql/swift-queries
+summary="$(jq -cer '
+  select(.version == "2.1.0" and (.runs | length) > 0)
+  | select(all(.runs[]; (.results | type) == "array" and
+      all(.invocations[]?; .executionSuccessful != false)))
+  | {rules: ([.runs[] | .tool.driver.rules[]?, .tool.extensions[]?.rules[]?] | length),
+     results: ([.runs[].results[]] | length)}
+  | select(.rules > 0)
+' "$work/analysis.sarif")" || fail "invalid query report"
+report "- Query summary $summary"
+report "- Total script time ${SECONDS} s. No analysis uploaded."
+[[ "$(jq -r .results <<<"$summary")" == 0 ]] || fail "review query results"
 exit "$status"

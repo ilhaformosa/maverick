@@ -78,7 +78,10 @@ independent fixtures, all route checks and both rollback directions.
 Within one version the silent UDP fallback runs alongside the five other
 routes. Its server still binds first and the original fallback deadlines
 remain in effect. Each timing line names the route and installation state.
-Both groups finish before the next baseline or performance trial.
+The default local comparison finishes both groups before the next version.
+Native CI sets `MAVERICK_STABLE_JOBS=2` in this step only. Two older versions run together,
+each with private files and its own log. Both must finish successfully
+before the next pair. The latest peer and its performance trials run alone.
 The default-off candidate still checks dependency isolation and the
 peer-push behavior of a separate library experiment. Its registry and
 workspace checks require a quiet build tree. Keep that gate separate

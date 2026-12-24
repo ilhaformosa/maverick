@@ -23,6 +23,7 @@ gh() {
       local revision="$SHA" mode="$CASE"
       case "$mode" in
         delayed | delayed_pr | moved_during_wait) if [[ ! -s "$TICKS" ]]; then mode=no_swift; fi ;;
+        later) if (( $(wc -l <"$TICKS") < 21 )); then mode=no_swift; fi ;;
         never) mode=no_swift ;;
         denied_analysis) return 1 ;;
       esac
@@ -84,7 +85,7 @@ sleep() {
 }
 export -f sleep
 
-for CASE in delayed delayed_pr never moved_during_wait failed_while_pending denied_analysis; do
+for CASE in delayed delayed_pr later never moved_during_wait failed_while_pending denied_analysis; do
   : >"$TICKS"
   REF=refs/heads/main
   args=(--wait "$SHA")
@@ -98,7 +99,10 @@ for CASE in delayed delayed_pr never moved_during_wait failed_while_pending deni
   case "$CASE" in
     delayed | delayed_pr)
       [[ "$code" == 0 && "$ticks" -eq 1 && "$result" == *'CodeQL (swift,'* && "$result" == *'"open":[]'* ]] || fail_case ;;
-    never) [[ "$code" != 0 && "$ticks" -eq 18 ]] || fail_case ;;
+    later)
+      [[ "$code" == 0 && "$ticks" -eq 21 && "$result" == *'observed all analyses at'* &&
+        "$result" == *'swift recorded 2026-12-23T22:27:00Z'* ]] || fail_case ;;
+    never) [[ "$code" != 0 && "$ticks" -eq 24 ]] || fail_case ;;
     moved_during_wait) [[ "$code" != 0 && "$ticks" -eq 1 && "$result" == *'reference moved'* ]] || fail_case ;;
     failed_while_pending | denied_analysis) [[ "$code" != 0 && "$ticks" -eq 0 ]] || fail_case ;;
   esac

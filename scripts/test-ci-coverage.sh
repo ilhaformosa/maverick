@@ -2,21 +2,39 @@
 # Exercise failure paths on the host's Bash, including macOS Bash 3.2.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-export GITHUB_STEP_SUMMARY="$work/summary"
 
 # Users may follow the guide in a tag before a later manifest exists.
 # Catch a release link or a download command left at the previous version.
-current_guides() {
-  local version=$1 root=$2 url="https://github.com/ilhaformosa/maverick/releases/tag"
-  grep -Fq "[Maverick $version]($url/v$version)" "$root/README.md" &&
-    grep -Fq "[$version release]($url/v$version)" "$root/docs/QUICKSTART.md" &&
-    grep -Fxq "  base=\"maverick-$version-pilot-\$target\"" "$root/docs/QUICKSTART.md"
-}
 guide_version="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
-current_guides "$guide_version" . || { echo "Update the version in the release guides" >&2; exit 1; }
-if current_guides 0.0.0 .; then echo "Stale guide accepted" >&2; exit 1; fi
+previous="$(./scripts/release-channel.sh --list manifests |
+  awk -v current="$guide_version" '$0!=current {last=$0} END {print last}')"
+previous_guide="$(./scripts/release-channel.sh --guide "$previous")"
+current_guides() {
+  local readme=$1 quick=$2 url="https://github.com/ilhaformosa/maverick/releases/tag"
+  grep -Fq "[Maverick $guide_version]($url/v$guide_version)" "$readme" &&
+    grep -Fq "($url/v$previous)" "$readme" &&
+    grep -Fq "($previous_guide)" "$readme" &&
+    grep -Fq "(docs/releases/v$previous.manifest)" "$readme" &&
+    grep -Fq "[$guide_version release]($url/v$guide_version)" "$quick" &&
+    grep -Fxq "  base=\"maverick-$guide_version-pilot-\$target\"" "$quick" &&
+    grep -Fxq "mkdir -m 700 maverick-$guide_version &&" "$quick" &&
+    grep -Fxq "tar -xzf \"\$base.tar.gz\" -C maverick-$guide_version &&" "$quick" &&
+    grep -Fxq "cd maverick-$guide_version/maverick-pilot &&" "$quick" &&
+    grep -Fq "Expect \`maverick $guide_version\`" "$quick"
+}
+current_guides README.md docs/QUICKSTART.md || { echo "Update the version in the release guides" >&2; exit 1; }
+if [[ $# == 1 && "$1" == --guides-only ]]; then exit 0; fi
+[[ $# == 0 ]] || exit 2
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export GITHUB_STEP_SUMMARY="$work/summary"
+for field in '/ release]/' '/base=/' '/mkdir -m 700 maverick-/' '/tar -xzf/' '/^cd maverick-/' '/^Expect /'; do
+  sed "${field}s/[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*/0.0.0/g" docs/QUICKSTART.md >"$work/stale"
+  if current_guides README.md "$work/stale"; then echo "Stale guide accepted ($field)" >&2; exit 1; fi
+done
+sed 's|/tag/v[0-9.]*|/tag/v0.0.0|g' README.md >"$work/stale"
+if current_guides "$work/stale" docs/QUICKSTART.md; then echo "Stale README accepted" >&2; exit 1; fi
 
 (
   source scripts/validation-budget.sh
@@ -39,6 +57,123 @@ for check in quick load; do
   [[ "$code" == 124 ]] && grep -q 'No validation time left' "$work/expiry" || exit 1
 done
 printf 'Coverage tools: Bash %s and %s\n' "$BASH_VERSION" "$(jq --version)"
+
+# Only full native matrix steps opt into pairs. Local runs remain serial.
+awk '
+  /^      - / { matrix=0 }
+  /^      - name: Verify published Stable baselines,/ { matrix=1 }
+  /MAVERICK_STABLE_JOBS:/ { if (!matrix || $2 != q "2" q) exit 1; count++ }
+  END { if (count != 2) exit 1 }
+' q="'" .github/workflows/ci.yml || { echo "Unexpected native matrix scheduling" >&2; exit 1; }
+
+# Reproduce either side failing. The second suite must be joined before
+# the isolated backend is allowed to touch the repository.
+combined="$work/combined"
+mkdir -p "$combined/scripts" "$combined/script"
+cp scripts/check.sh scripts/validation-budget.sh "$combined/scripts/"
+cat >"$combined/scripts/local-harness.sh" <<'HARNESS'
+#!/usr/bin/env bash
+set -eu
+case "$1" in
+  --ci-delivery) sleep 0.1; touch delivery.done; exit "$DELIVERY" ;;
+  --ci-product) touch product.done; exit "$PRODUCT" ;;
+  *) exit 73 ;;
+esac
+HARNESS
+for entry in scripts/check-{rustls,h3,quiche-candidate}.sh script/test_macos.sh; do
+  cat >"$combined/$entry" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+case "$0" in
+  *check-quiche-candidate.sh) [[ -f delivery.done && -f product.done ]] || exit 74; touch isolated.done ;;
+esac
+STUB
+done
+chmod +x "$combined"/{script,scripts}/*.sh
+for pair in 25-0 0-26 0-0; do
+  rm -f "$combined/delivery.done" "$combined/product.done"
+  result=0
+  DELIVERY=${pair%-*} PRODUCT=${pair#*-} "$combined/scripts/check.sh" >"$work/joined" 2>&1 || result=$?
+  [[ -f "$combined/delivery.done" && -f "$combined/product.done" ]] || exit 1
+  case "$pair" in
+    25-0) [[ "$result" == 25 && ! -e "$combined/isolated.done" ]] || exit 1 ;;
+    0-26) [[ "$result" == 26 && ! -e "$combined/isolated.done" ]] || exit 1 ;;
+    0-0) [[ "$result" == 0 && -f "$combined/isolated.done" ]] || exit 1 ;;
+  esac
+done
+
+# Feed short, synthetic process samples to the local load wrapper. Supply
+# only a fixture driver, including on a Mac without GNU timeout.
+samples="$work/load"
+mkdir "$samples"
+jq -nr '
+  ("h3","auto","h2") as $r |
+  def point($phase;$i):
+    {cpu_seconds:$i,rss_kib:1024} as $p |
+    "soak " + ({carrier:$r,phase:$phase,client:$p,server:$p,generator_cpu_seconds:$i,h3_packet_queue_drops:0}|tojson);
+  def tick($i): "pacing " + ({carrier:$r,writes:$i,groups:$i,received_bytes:$i,seconds:$i,over_5ms:0}|tojson);
+  point("baseline";0), (range(5) as $i | tick($i), point("load-0";$i)),
+  tick(5), point("drained-0";5),
+  ("soak " + ({carrier:$r,load_seconds:({h3:720,auto:600,h2:360}[$r]),block_bytes:1,
+    long_bytes:5,short_flows:1,recovery:"passed"}|tojson)), ("load_complete " + $r)
+' >"$samples/sustained"
+jq -nr '("h3","auto","h2") as $r |
+  "mixed_load " + ({configured:$r,carrier:(if $r=="h2" then "h2_reliable" else "h3_native" end),
+    sent:180000,target_received:180000,app_received:180000,queue_full:0,h3_packet_queue_drops:0}|tojson)
+' >"$samples/mixed"
+cat >"$samples/cargo" <<'CARGO'
+#!/usr/bin/env bash
+jq -cn --arg exe "$SAMPLES/driver" '{target:{name:"h3_product"},executable:$exe}'
+CARGO
+cat >"$samples/driver" <<'DRIVER'
+#!/usr/bin/env bash
+set -eu
+shift 4
+case "$1" in
+  soak::priority_load)
+    cat "$SAMPLES/sustained"
+    if [[ "$CASE" == duplicate ]]; then grep '"recovery"' "$SAMPLES/sustained"; fi ;;
+  mixed_load::concurrent_applications)
+    if [[ "$CASE" == missing ]]; then sed '2d' "$SAMPLES/mixed"
+    else cat "$SAMPLES/mixed"; fi ;;
+  mixed_load::idle_and_reconnect) if [[ "$CASE" == stopped ]]; then exit 24; fi ;;
+esac
+echo "test result: ok. $# passed; 0 failed;"
+DRIVER
+cat >"$samples/timeout" <<'TIMEOUT'
+#!/usr/bin/env bash
+shift 3
+exec "$@"
+TIMEOUT
+chmod +x "$samples/cargo" "$samples/driver" "$samples/timeout"
+for tool in lsof curl python3; do ln -s driver "$samples/$tool"; done
+for scenario in complete missing duplicate stopped; do
+  trial="$samples/$scenario"
+  mkdir -p "$trial/scripts"
+  cp scripts/check-local-load.sh scripts/validation-budget.sh "$trial/scripts/"
+  result=0
+  # Only canned inputs run here. Keep the caller's real deadline on the outer check.
+  PATH="$samples:$PATH" SAMPLES="$samples" CASE="$scenario" env -u MAVERICK_VALIDATION_DEADLINE \
+    bash "$trial/scripts/check-local-load.sh" \
+    >"$trial/log" 2>&1 || result=$?
+  outputs=("$trial"/runtime-evidence/local-load.*)
+  summary="${outputs[0]}/summary.json"
+  progress="${outputs[0]}/progress.log"
+  if [[ "$scenario" == complete ]]; then
+    [[ "$result" == 0 ]] || exit 1
+    jq -e 'map(.carrier)==["auto","h2","h3"] and all(.[]; (.intervals|length)==3)' "$summary" >/dev/null
+  else
+    [[ "$result" != 0 && ! -f "$summary" ]] || exit 1
+    grep -q ' load passed$' "$progress"
+    if [[ "$scenario" == stopped ]]; then
+      [[ "$result" == 24 ]] || exit 1
+      grep -q ' idle incomplete exit=24$' "$progress"
+    else
+      grep -q ' summary incomplete exit=' "$progress"
+    fi
+  fi
+done
+
 awk '/name: Require all applicable checks/ { gate=1 }
      gate && /run: \|/ { body=1; next }
      body && !/^          / { exit }
@@ -211,6 +346,54 @@ bash -eu "$work/batch" "$work" >"$work/batch-log" 2>&1 || result=$?
   exit 1
 }
 grep -Fxq 'Release fixture failed: fail' "$work/batch-log"
+
+# Exercise the actual Stable scheduler without building or opening sockets.
+awk '/^run_selected\(\)/ {show=1} show {print} show && /^}/ {exit}' \
+  scripts/test-stable-patch-interop.sh >"$work/matrix"
+cat >>"$work/matrix" <<'MATRIX'
+scratch=$1 stable_jobs=$2 failure=$3
+latest=current
+passed=0
+pids=()
+stage() { phase=$1; }
+test_baseline() {
+  mkdir "$scratch/$1/started"
+  if [[ "$stable_jobs" == 2 && "$1" == a ]]; then
+    for ((i=0; i<100; i++)); do
+      if [[ -d "$scratch/b/started" ]]; then break; fi
+      sleep 0.01
+    done
+    [[ -d "$scratch/b/started" ]] || return 41
+  elif [[ "$stable_jobs" == 1 && "$1" == b ]]; then
+    [[ -f "$scratch/a/done" ]] || return 42
+  elif [[ "$1" == c || "$1" == current ]]; then
+    [[ -f "$scratch/a/done" && -f "$scratch/b/done" ]] || return 43
+    [[ "$1" != current || -f "$scratch/c/done" ]] || return 44
+    [[ ! -f "$scratch/$1/events" ]] || return 45
+  fi
+  phase=installation-upgrade-restore
+  if [[ "$1" == "$failure" ]]; then return 23; fi
+  if [[ "$failure" != none ]]; then sleep 0.1; fi
+  touch "$scratch/$1/done"
+}
+run_selected "a rev sha" "b rev sha" "c rev sha" "current rev sha"
+[[ "$passed" == 4 ]] || exit 46
+MATRIX
+for setup in 1-none 2-none 2-a 2-b; do
+  batch="$work/$setup"
+  mkdir -p "$batch"/{a,b,c,current}
+  failure=${setup#*-}
+  result=0
+  bash -eu "$work/matrix" "$batch" "${setup%-*}" "$failure" >"$batch/log" 2>&1 || result=$?
+  if [[ "$failure" == none ]]; then
+    [[ "$result" == 0 && -f "$batch/current/done" ]] || exit 1
+  else
+    peer=a
+    if [[ "$failure" == a ]]; then peer=b; fi
+    [[ "$result" == 23 && -f "$batch/$peer/done" && ! -d "$batch/c/started" ]] || exit 1
+    grep -Fxq "Historical baseline $failure installation-upgrade-restore exit=23" "$batch/log"
+  fi
+done
 
 # The rehearsal must wait for the successful peer and reject either failure.
 mkdir -p "$work/source/scripts"

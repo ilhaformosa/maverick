@@ -73,7 +73,7 @@ final class ClientModel {
     private var replyWriteFailures: [UUID: UUID] = [:]
     @ObservationIgnored private var runID = UUID()
     private var runRevision: UUID?
-    private var endedCleanly = false
+    private var stoppedRunEligible = false
 
     var replySaveFailed: Bool {
         guard !usingOnce, let id = catalog.selectedID else { return false }
@@ -86,7 +86,7 @@ final class ClientModel {
         else { return false }
         switch phase {
         case .running: return !statusOverdue && !summary.stale
-        case .stopped: return endedCleanly && finalSample
+        case .stopped: return stoppedRunEligible && finalSample
         default: return false
         }
     }
@@ -159,7 +159,9 @@ final class ClientModel {
         perform {
             // A failed recheck invalidates the trial. A later file with the
             // same name cannot inherit a reply from the earlier session.
-            defer { if self.preview == nil { self.runRevision = nil } }
+            // Keep the report tied to its revision even if starting it
+            // again fails to produce a new reading.
+            defer { if self.preview == nil { self.stoppedRunEligible = false } }
             self.preview = try await self.library.preview(selected, showPins: announce)
             if announce { self.notice = "Profile checked offline. The server has not been contacted." }
         }
@@ -501,7 +503,7 @@ final class ClientModel {
             listeners = nil
             phase = .stopped
             guide = false
-            endedCleanly = problem == nil && finalSample
+            stoppedRunEligible = problem == nil && finalSample
             session = nil
             finishPreferences()
             updateMenu(at: .now)
@@ -610,7 +612,7 @@ final class ClientModel {
         }
         runID = UUID()
         runRevision = nil
-        endedCleanly = false
+        stoppedRunEligible = false
         firstSaveAttempted = false
         savedReplySequence = nil
         refreshPending = false

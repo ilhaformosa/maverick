@@ -110,6 +110,7 @@ async fn prepared_handoff_uses_only_public_roots_and_never_binds() -> Result<()>
         )
         .await?;
         ensure!(recheck.contains("service working directory"));
+        ensure!(recheck.contains("Client listener policy: loopback only"));
         ensure!(recheck.contains("handoff directory") && recheck.contains("reissuing this pin"));
         if cfg!(feature = "browser-tls") {
             ensure!(
@@ -316,6 +317,20 @@ async fn preflight_catches_access_policy_and_pair_failures() -> Result<()> {
     fs::write(&file, serde_json::to_vec(&changed)?)?;
     let info = run(dir, &preflight, true).await?;
     ensure!(info.contains("No upstream connection") && info.contains("private=true"));
+    let mut special: Value = serde_json::from_slice(&fs::read(dir.join(preflight[4]))?)?;
+    special["advanced"]["allow_non_loopback_listeners"] = true.into();
+    private_file(&dir.join("h2/client/special.yaml"), &special.to_string())?;
+    let mut operator_only = preflight;
+    operator_only[4] = "h2/client/special.yaml";
+    let warning = run(dir, &operator_only, true).await?;
+    ensure!(warning.contains("operator-only") && warning.contains("will reject this handoff"));
+    let rejected = run(
+        dir,
+        &["doctor", "-c", operator_only[4], "--relative-to-config"],
+        false,
+    )
+    .await?;
+    ensure!(rejected.contains("listener_scope"));
     busy.set_nonblocking(true)?;
     ensure!(matches!(busy.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
     check_scheduled_switch(dir, changed).await?;
@@ -331,6 +346,121 @@ async fn preflight_catches_access_policy_and_pair_failures() -> Result<()> {
             fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retirement_checks_every_stored_secret_without_service_files() -> Result<()> {
+    let temp = TempDir::new()?;
+    let dir = temp.path();
+    let old = SecretString::generate();
+    let next = SecretString::generate();
+    let replacement = SecretString::generate();
+    let input = format!(
+        "{}auth:\n  rotation:\n    next:\n      id: planned\n      secret: '{}'\n      not_before: '2099-01-01T00:00:00Z'\n",
+        client_yaml(&old),
+        next.expose_secret()
+    );
+    let client = dir.join("old.yaml");
+    let server = dir.join("candidate.yaml");
+    private_file(&client, &input)?;
+    private_file(&server, "")?;
+    let args = [
+        "check-retired",
+        "--server",
+        "candidate.yaml",
+        "--client",
+        "old.yaml",
+    ];
+    let active = json!({"id":"synthetic-user","secret":replacement.expose_secret()});
+    let mut candidate = json!({
+        "version":1,"listen":"127.0.0.1:0",
+        "tls":{"cert_path":"missing.pem","key_path":"private-test-key.pem"},
+        "maverick":{"tunnel_path":"/private-tunnel"},
+        "fallback":{"type":"static","static_dir":"missing"},
+        "users":[active]
+    });
+    let previous = |secret: &SecretString, start, end| {
+        json!({
+            "id":"history","secret":secret.expose_secret(),
+            "not_before":start,"not_after":end
+        })
+    };
+    for (extra, expected) in [
+        (
+            json!({"id":"other","secret":old.expose_secret()}),
+            &["current client secret in enabled current"][..],
+        ),
+        (
+            json!({"id":"other","enabled":false,"secret":next.expose_secret()}),
+            &["scheduled client secret in disabled current"][..],
+        ),
+        (
+            json!({"id":"other","secret":replacement.expose_secret(),"rotation":{"previous":[
+                previous(&old, "2000-01-01T00:00:00Z", "2000-01-02T00:00:00Z")
+            ]}}),
+            &["current client secret in enabled previous"][..],
+        ),
+        (
+            json!({"id":"other","enabled":false,"secret":replacement.expose_secret(),"rotation":{"previous":[
+                previous(&next, "2099-01-01T00:00:00Z", "2099-01-02T00:00:00Z")
+            ]}}),
+            &["scheduled client secret in disabled previous"][..],
+        ),
+        (
+            json!({"id":"other","secret":replacement.expose_secret(),"rotation":{"next":{
+                "id":"planned","not_before":"2099-01-01T00:00:00Z"
+            }}}),
+            &[][..],
+        ),
+        (
+            json!({"id":"other","secret":old.expose_secret(),"rotation":{"previous":[
+                previous(&next, "2000-01-01T00:00:00Z", "2000-01-02T00:00:00Z")
+            ]}}),
+            &[
+                "current client secret in enabled current",
+                "scheduled client secret in enabled previous",
+            ][..],
+        ),
+    ] {
+        candidate["users"] = json!([active, extra]);
+        let original = candidate.to_string();
+        fs::write(&server, &original)?;
+        let absent = expected.is_empty();
+        let message = run(dir, &args, absent).await?;
+        let categories: Vec<_> = message
+            .lines()
+            .filter_map(|line| line.strip_prefix("Retained ")?.strip_suffix(" server slot"))
+            .collect();
+        ensure!(categories == expected, "retirement category mismatch");
+        if absent {
+            ensure!(
+                message.contains("absent from the configured server credential slots")
+                    && message.contains("Running access unverified")
+            );
+        } else {
+            ensure!(message.contains("material remains"));
+        }
+        for marker in [
+            SecretString::PREFIX,
+            "sha256/",
+            "old.yaml",
+            "candidate.yaml",
+            "planned",
+            "history",
+        ] {
+            ensure!(
+                !message.contains(marker),
+                "retirement result disclosed private data"
+            );
+        }
+        ensure!(fs::read_to_string(&server)? == original && fs::read_to_string(&client)? == input);
+    }
+    fs::write(&client, "bad input")?;
+    ensure!(run(dir, &args, false)
+        .await?
+        .contains("old client rejected"));
+    ensure!(fs::read_dir(dir)?.count() == 2);
     Ok(())
 }
 
@@ -503,6 +633,23 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
             && fs::read(dir.join("h2/client/client.yaml"))? == client
     );
     ensure!(update.join("RECOVERY.txt").is_file());
+    for (server, absent) in [
+        ("update/overlap.yaml", false),
+        ("update/retired.yaml", true),
+    ] {
+        run(
+            dir,
+            &[
+                "check-retired",
+                "--server",
+                server,
+                "--client",
+                "h2/client/client.yaml",
+            ],
+            absent,
+        )
+        .await?;
+    }
     for (server, client, at, ok) in [
         ("before.yaml", "h2/client/client.yaml", &start, true),
         ("before.yaml", "update/client/client.yaml", &start, false),

@@ -123,12 +123,7 @@ impl Rotate {
             // A unique ID does not guarantee a unique secret. A candidate
             // for emergency use must exclude the exposed value entirely.
             ensure!(
-                retirement.users.iter().all(|user| {
-                    user.secret != old.secret
-                        && user.rotation.as_ref().is_none_or(|schedule| {
-                            schedule.previous.iter().all(|key| key.secret != old.secret)
-                        })
-                }),
+                retained_slots(&retirement, &old.secret).is_empty(),
                 "the exposed credential is also used by another account. Keep the service stopped. Follow the shared credential recovery steps in docs/OPERATOR.md before preparing any replacement"
             );
             pair(&retirement, &replacement, from)?;
@@ -139,7 +134,8 @@ impl Rotate {
                 "No overlap. These files alone change no running access.
 Stop affected services and close existing sessions. Keep them stopped until safe to restart.
 Check retired.yaml with the new client from the original service working directory.
-Check that the old credential is excluded. A file or certificate error cannot prove retirement.
+Use check-retired --server retired.yaml --client OLD_CLIENT with the original handoff.
+A file or certificate error cannot prove retirement.
 Install only a checked configuration excluding exposed access. Confirm the old sessions ended.
 Never restore an exposed credential. An older executable still needs the safe configuration.
 Verify the recipient independently and deliver only the private client directory.

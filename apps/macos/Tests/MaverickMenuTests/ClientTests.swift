@@ -324,6 +324,48 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(model.catalog.selected?.name, "Separate copy")
     }
 
+    func testFailedRecheckAndRestartRetainOnlyTheEarlierReport() async throws {
+        let fixture = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Checked copy"))
+        let file = fixture.library.client(for: try XCTUnwrap(model.catalog.selected))
+        model.start()
+        try await until { model.phase == .running || model.issue != nil }
+        XCTAssertEqual(model.phase, .running)
+        await stop(model)
+        let last = try XCTUnwrap(model.sample)
+        XCTAssertTrue(model.finalSample)
+
+        let held = fixture.folder.appending(path: "held.yaml")
+        try FileManager.default.moveItem(at: file, to: held)
+        model.reviewCurrent()
+        try await until { !model.busy }
+        XCTAssertNotNil(model.issue)
+        XCTAssertNil(model.preview)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertTrue(model.hasReport)
+        model.start()
+        try await until { !model.busy && model.phase == .stopped }
+        XCTAssertNotNil(model.issue)
+        XCTAssertNil(model.availableListeners)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertTrue(model.hasReport)
+        XCTAssertEqual(model.sample, last)
+        XCTAssertTrue(model.finalSample)
+        XCTAssertTrue(model.canExportSummary)
+
+        try FileManager.default.moveItem(at: held, to: file)
+        model.reviewCurrent()
+        try await until { !model.busy }
+        XCTAssertNotNil(model.preview)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertEqual(model.sample, last)
+        try model.export(to: fixture.folder.appending(path: "prior.json"))
+        await model.shutdown()
+    }
+
     func testBusyPortRetryIsExplicitAndLastsOneSession() async throws {
         let fixture = try LocalFixture()
         let reserved = socket(AF_INET, SOCK_STREAM, 0)

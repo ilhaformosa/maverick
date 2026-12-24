@@ -28,6 +28,7 @@ async fn check_client(
 }
 
 struct Cutover<'a> {
+    expected_auto: bool,
     pin_matches: bool,
     report: &'a str,
 }
@@ -67,6 +68,21 @@ async fn check_with_program(
         "offline rollover verdict"
     );
     let report = std::str::from_utf8(&output.stdout)?;
+    // The rehearsal sets the expected policy. An accidental H2-only
+    // replacement must not turn off the live H3 evidence checks below.
+    let automatic = cutover.as_ref().is_some_and(|case| case.expected_auto);
+    let (shared, allowed, carrier) = if automatic {
+        ("H2, H3", "h3_native,h2_reliable", "h3_native")
+    } else {
+        ("H2", "h2_reliable", "h2_reliable")
+    };
+    for protocol in ["TCP", "UDP"] {
+        let expected = format!("shared {protocol} carriers: {shared}");
+        ensure!(
+            report.lines().any(|line| line == expected),
+            "unexpected {protocol} rollover policy"
+        );
+    }
     let verdict = if matches {
         "match"
     } else {
@@ -84,17 +100,18 @@ async fn check_with_program(
 
     let (tx, mut events) = mpsc::unbounded_channel();
     let path = dir.join(client_file);
+    let client_dir = path.parent().context("client directory")?;
     let mut flags = vec!["--diagnose-udp"];
     let report = cutover
         .as_ref()
-        .filter(|_| !admitted)
+        .filter(|_| automatic || !admitted)
         .map(|case| case.report);
     if let Some(file) = report {
         flags.extend(["--report", file]);
     }
     let mut client = Cli::spawn_binary(
         program,
-        path.parent().context("client directory")?,
+        client_dir,
         "client",
         path.file_name()
             .and_then(|name| name.to_str())
@@ -110,7 +127,7 @@ async fn check_with_program(
         .ready(HTTP_READY)
         .await
         .context("rollover HTTP startup")?;
-    let rejections = async || -> Result<(u64, u64)> {
+    let rejections = async || -> Result<(u64, u64, u64)> {
         let counters = soak::metrics(metrics).await?;
         let rejected = counters["unauthenticated_rejections"]
             .as_u64()
@@ -122,16 +139,23 @@ async fn check_with_program(
         } else {
             0
         };
-        Ok((rejected, hellos))
+        let accepted = counters["authenticated_sessions"]
+            .as_u64()
+            .context("missing authenticated session counter")?;
+        Ok((rejected, hellos, accepted))
     };
-    // These probes run one at a time against an isolated service. A TLS
-    // refusal cannot account for a rejected Maverick authentication frame.
-    let expected = |a: (u64, u64), b: (u64, u64)| {
-        if pin_matches {
-            b.0 > a.0 && b.1 > a.1
-        } else {
-            a == b
-        }
+    // A server can reserve the first H3 channel as soon as TLS completes.
+    // Closing it on a pin mismatch can count as an unauthenticated close
+    // without a single Maverick ClientHello. Neither refusal can log in.
+    let expected = |(rejected, hellos, accepted): (u64, u64, u64), after: (u64, u64, u64)| {
+        let (new_rejected, new_hellos, new_accepted) = after;
+        new_accepted == accepted
+            && if pin_matches {
+                new_rejected > rejected && new_hellos > hellos
+            } else {
+                new_hellos == hellos
+                    && (new_rejected == rejected || (automatic && new_rejected == rejected + 1))
+            }
     };
     let before = rejections().await?;
     let mut after_tcp = before;
@@ -159,7 +183,7 @@ async fn check_with_program(
         after_tcp = rejections().await?;
         ensure!(
             expected(before, after_tcp),
-            "unexpected TCP rejection stage"
+            "unexpected TCP rejection stage {before:?} -> {after_tcp:?}, pin matched {pin_matches}"
         );
     } else {
         rejected_before_target(socks).await?;
@@ -169,13 +193,13 @@ async fn check_with_program(
     let target = UdpSocket::bind("127.0.0.1:0").await?;
     let address = target.local_addr()?;
     app.send(&packet(address, b"request")).await?;
-    ensure!(
-        next_event(&mut events).await?
-            == "1 stage=opening allowed=h2_reliable carrier=unknown target_reply=not_observed"
-    );
+    let event = |stage: &str, actual: &str| {
+        format!("1 stage={stage} allowed={allowed} carrier={actual} target_reply=not_observed")
+    };
+    ensure!(next_event(&mut events).await? == event("opening", "unknown"));
     let mut buf = [0; 256];
     if admitted {
-        ensure!(next_event(&mut events).await? == "1 stage=admitted allowed=h2_reliable carrier=h2_reliable target_reply=not_observed");
+        ensure!(next_event(&mut events).await? == event("admitted", carrier));
         let (n, peer) = target.recv_from(&mut buf).await?;
         ensure!(&buf[..n] == b"request");
         for reply in [b"first".as_slice(), b"second"] {
@@ -184,7 +208,7 @@ async fn check_with_program(
             ensure!(buf[..n] == packet(address, reply));
         }
     } else {
-        ensure!(next_event(&mut events).await? == "1 stage=open_failed allowed=h2_reliable carrier=unknown target_reply=not_observed");
+        ensure!(next_event(&mut events).await? == event("open_failed", "unknown"));
         ensure!(
             matches!(target.try_recv(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
         );
@@ -200,7 +224,7 @@ async fn check_with_program(
         if cutover.is_some() {
             ensure!(
                 expected(after_tcp, after_udp),
-                "unexpected UDP rejection stage"
+                "unexpected UDP rejection stage {after_tcp:?} -> {after_udp:?}, pin matched {pin_matches}"
             );
         } else {
             ensure!(
@@ -212,15 +236,35 @@ async fn check_with_program(
     drop(control);
     client.stop("-INT").await?;
     if let Some(file) = report {
-        let summary: serde_json::Value = serde_json::from_slice(&fs::read(dir.join(file))?)?;
+        let summary: serde_json::Value = serde_json::from_slice(&fs::read(client_dir.join(file))?)?;
         ensure!(
             summary["local"]["last_failure"].is_null(),
             "local proxy error during cutover"
         );
+        if automatic {
+            let tcp = &summary["tcp"];
+            let udp = &summary["udp"];
+            let count = u64::from(admitted);
+            ensure!(
+                summary["configured"]["tcp_preference"] == "auto"
+                    && summary["configured"]["udp_allowed"] == allowed
+                    && summary["automatic_selection"]["h3_unavailable"] == 0
+                    && summary["automatic_selection"]["h3_cooldown_skips"] == 0
+                    && summary["automatic_selection"]["h3_udp_unsupported"] == 0
+                    && tcp["h2_admitted"] == 0
+                    && udp["h2_reliable_admitted"] == 0
+                    && tcp["h3_admitted"] == count
+                    && udp["h3_native_admitted"] == count
+                    && tcp["flows_with_reply"] == count
+                    && udp["target_replies"] == 2 * count
+                    && udp["delivered_to_socket"] == 2 * count,
+                "automatic rollover carrier or reply mismatch"
+            );
+        }
         for protocol in ["tcp", "udp"] {
             ensure!(
-                summary[protocol]["open_failures"] == 1,
-                "missing {protocol} failure"
+                summary[protocol]["open_failures"] == u64::from(!admitted),
+                "unexpected {protocol} failure count"
             );
             if !pin_matches {
                 // The live category is TLS. Only the separate offline
@@ -228,6 +272,11 @@ async fn check_with_program(
                 ensure!(
                     summary[protocol]["last_failure"] == "tls",
                     "expected {protocol} TLS rejection"
+                );
+            } else if automatic && !matches {
+                ensure!(
+                    summary[protocol]["last_failure"] == "handshake",
+                    "expected {protocol} H3 authentication rejection"
                 );
             }
         }
@@ -347,40 +396,50 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
     use serde_json::{json, Value};
     use std::os::unix::fs::PermissionsExt;
     use time::format_description::well_known::Rfc3339;
-    timeout(Duration::from_secs(60), async {
-        let fixture = Fixture::for_transport(false, 16)?;
+    let run = async |automatic: bool| -> Result<()> {
+        let fixture = Fixture::for_transport(automatic, 16)?;
         let dir = fixture.directory.path();
         fs::create_dir(dir.join("public"))?;
         private_file(dir, "public/index.html", "Welcome")?;
-        // Keep other loopback tests off this port during offline preparation.
-        let reserved = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = reserved.local_addr()?;
-        let address = addr.to_string();
-        let prepared = packaged_command(
-            dir,
-            &[
-                "prepare-pair",
-                "--address",
-                &address,
-                "--listen",
-                &address,
-                "--name",
-                "localhost",
-                "--cert",
-                "cert.pem",
-                "--key",
-                "key.pem",
-                "--ca-cert",
-                "ca.pem",
-                "--public-dir",
-                "public",
-                "--transport",
-                "h2",
-                "--output",
-                "first",
-            ],
+        // The default server needs both transports on the same assigned port.
+        let reserved = port_guard::with_port_guard(
+            async || {
+                let tcp = TcpListener::bind("127.0.0.1:0").await?;
+                let addr = tcp.local_addr()?;
+                Ok((tcp, addr))
+            },
+            UdpSocket::bind,
+            async |tcp| {
+                drop(tcp);
+                Ok(())
+            },
         )
         .await?;
+        let addr = reserved.0.local_addr()?;
+        let address = addr.to_string();
+        let mut args = vec![
+            "prepare-pair",
+            "--address",
+            &address,
+            "--listen",
+            &address,
+            "--name",
+            "localhost",
+            "--cert",
+            "cert.pem",
+            "--key",
+            "key.pem",
+            "--ca-cert",
+            "ca.pem",
+            "--public-dir",
+            "public",
+            "--output",
+            "first",
+        ];
+        if !automatic {
+            args.extend(["--transport", "h2"]);
+        }
+        let prepared = packaged_command(dir, &args).await?;
         ensure!(prepared.status.success(), "create operator handoff");
         let server_file = dir.join("server.yaml");
         let mut server: Value = serde_json::from_slice(&fs::read(dir.join("first/server.yaml"))?)?;
@@ -391,10 +450,47 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         let old = "first/client/client.yaml";
         let new = "second/client/client.yaml";
         let mut client: Value = serde_json::from_slice(&fs::read(dir.join(old))?)?;
+        ensure!(server["advanced"]["dual_h2_h3"] == automatic);
+        if automatic {
+            ensure!(
+                client["advanced"]["auto_h3"] == true
+                    && client["advanced"]["udp_policy"] == "allow_reliable",
+                "unexpected default handoff policy"
+            );
+        }
+        ensure!(client["local"]["http_connect"]["enabled"] == false);
         prepare_portable_copy(dir, old, &client).await?;
         client["local"]["http_connect"] = json!({"enabled":true,"listen":"127.0.0.1:0"});
         let before = serde_json::to_vec_pretty(&client)?;
         fs::write(dir.join(old), &before)?;
+        let preview = packaged_command(
+            dir,
+            &[
+                "doctor",
+                "-c",
+                old,
+                "--relative-to-config",
+                "--json",
+                "--private-preview",
+                "--show-certificate-pins",
+            ],
+        )
+        .await?;
+        ensure!(
+            preview.status.success(),
+            "check HTTP handoff before connecting"
+        );
+        let review: Value = serde_json::from_slice(&preview.stdout)?;
+        let private = &review["private"];
+        ensure!(
+            review["remote"] == "unverified"
+                && private["address"] == address
+                && private["name"] == "localhost"
+                && private["server_pin"].is_string()
+                && private["server_pin"] == client["server"]["cert_pin"]
+                && private["listeners"]["http"] == "127.0.0.1:0"
+                && private["listeners"]["socks"] == client["local"]["socks5"]["listen"]
+        );
         let now = time::OffsetDateTime::now_utc().replace_nanosecond(0)?;
         let start = (now - time::Duration::seconds(120)).format(&Rfc3339)?;
         let end = (now + time::Duration::hours(1)).format(&Rfc3339)?;
@@ -430,7 +526,11 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
             let name = format!("{stage}.json");
             let mut server = Cli::spawn(dir, "server", "server.yaml", &["--report", &name], None)?;
             let reported = server
-                .ready(H2_SERVER_READY)
+                .ready(if automatic {
+                    DUAL_SERVER_READY
+                } else {
+                    H2_SERVER_READY
+                })
                 .await
                 .with_context(|| format!("{stage} server startup"))?;
             ensure!(reported == addr, "{stage} server address");
@@ -438,19 +538,25 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
                 .ready(METRICS_READY)
                 .await
                 .with_context(|| format!("{stage} metrics startup"))?;
+            // The service and each handoff have separate private directories.
+            let verify = async |file: &str, slot: &str| {
+                let evidence = automatic.then_some(Cutover {
+                    expected_auto: automatic,
+                    pin_matches: true,
+                    report: &name,
+                });
+                check_with_program(&tested_cli(), dir, file, metrics, "active", slot, evidence)
+                    .await
+            };
             if stage == "before" {
-                check_client(dir, "portable/client.yaml", metrics, "active", "active")
+                verify("portable/client.yaml", "active")
                     .await
                     .context("portable operator handoff")?;
             }
-            check_client(dir, old, metrics, "active", old_slot)
-                .await
-                .context("original handoff")?;
-            check_client(dir, new, metrics, "active", new_slot)
-                .await
-                .context("replacement handoff")?;
+            verify(old, old_slot).await.context("original handoff")?;
+            verify(new, new_slot).await.context("replacement handoff")?;
             if stage == "restored" {
-                prepare_without_overlap(dir, &mut server).await?;
+                prepare_without_overlap(dir, &mut server, automatic).await?;
             } else {
                 server.stop("-TERM").await?;
             }
@@ -481,10 +587,16 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
                 packaged_command(dir, &["server", "-c", "server.yaml", "--report", &name]).await?;
             ensure!(!existing.status.success() && fs::read(path)? == data);
         }
-        shared_recovery::check(dir, &server, &client).await?;
-        joint_cutover(dir).await?;
+        if !automatic {
+            shared_recovery::check(dir, &server, &client).await?;
+        }
+        joint_cutover(dir, automatic).await?;
         ensure!(fs::read(server_file)? == original && fs::read(dir.join(old))? == before);
-        Ok::<_, anyhow::Error>(())
+        Ok(())
+    };
+    timeout(Duration::from_secs(60), async {
+        run(false).await.context("fixed H2 credential rotation")?;
+        run(true).await.context("automatic H3 credential rotation")
     })
     .await
     .context("prepared credential rotation timed out")?
@@ -568,8 +680,15 @@ async fn prepare_portable_copy(
 // Preparing files cannot revoke running access. Keep one connection open
 // across the offline operation, then stop this test service and verify EOF.
 #[cfg(unix)]
-async fn prepare_without_overlap(dir: &Path, server: &mut Cli) -> Result<()> {
-    let mut client = Cli::start(&dir.join("first/client"), "client", "client.yaml")?;
+async fn prepare_without_overlap(dir: &Path, server: &mut Cli, automatic: bool) -> Result<()> {
+    let handoff = dir.join("first/client");
+    let mut client = Cli::spawn(
+        &handoff,
+        "client",
+        "client.yaml",
+        &["--report", "held.json"],
+        None,
+    )?;
     let socks = client
         .ready(SOCKS_READY)
         .await
@@ -605,21 +724,29 @@ async fn prepare_without_overlap(dir: &Path, server: &mut Cli) -> Result<()> {
     for endpoint in [&mut local, &mut peer] {
         ensure!(timeout(Duration::from_secs(3), endpoint.read(&mut [0])).await?? == 0);
     }
-    client.stop("-INT").await
+    client.stop("-INT").await?;
+    let held: serde_json::Value = serde_json::from_slice(&fs::read(handoff.join("held.json"))?)?;
+    let carrier = if automatic { "h3" } else { "h2" };
+    ensure!(
+        held["tcp"]["last_admitted_carrier"] == carrier && held["tcp"]["flows_with_reply"] == 1,
+        "unexpected carrier for the connection held through replacement"
+    );
+    Ok(())
 }
 
 // Rotate the leaf and key under the same DNS name. All clients receive
 // the new public root so issuer errors cannot mask a pin mismatch. Test
 // binary rollback exclusively with the replacement service configuration.
 #[cfg(unix)]
-async fn joint_cutover(original: &Path) -> Result<()> {
+async fn joint_cutover(original: &Path, automatic: bool) -> Result<()> {
     use serde_json::{json, Value};
-    let fresh = Fixture::for_transport(false, 16)?;
+    let fresh = Fixture::for_transport(automatic, 16)?;
     let dir = fresh.directory.path();
     let load = |file: &str| -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(original.join(file))?)?)
     };
     let mut server = load("emergency/retired.yaml")?;
+    ensure!(server["advanced"]["dual_h2_h3"] == automatic);
     server["tls"]["cert_path"] = json!("cert.pem");
     server["tls"]["key_path"] = json!("key.pem");
     server["listen"] = json!("127.0.0.1:0");
@@ -641,7 +768,11 @@ async fn joint_cutover(original: &Path) -> Result<()> {
     for (index, executable) in programs.iter().flatten().enumerate() {
         let mut service = Cli::spawn_binary(executable, dir, "server", "server.yaml", &[], None)?;
         let address = service
-            .ready(H2_SERVER_READY)
+            .ready(if automatic {
+                DUAL_SERVER_READY
+            } else {
+                H2_SERVER_READY
+            })
             .await
             .context("joint cutover server startup")?;
         let metrics = service
@@ -662,21 +793,29 @@ async fn joint_cutover(original: &Path) -> Result<()> {
             }
             let file = format!("{index}-{case}.yaml");
             private_file(dir, &file, serde_json::to_vec(&client)?)?;
-            let checked = packaged_command(
-                dir,
-                &["server-check", "-c", "server.yaml", "--client", &file],
-            )
-            .await?;
+            // Preflight with the server version under test.
+            let checked = tokio::process::Command::new(executable)
+                .current_dir(dir)
+                .args(["server-check", "-c", "server.yaml", "--client", &file])
+                .env("LC_ALL", "C")
+                .kill_on_drop(true)
+                .output()
+                .await?;
             ensure!(
                 checked.status.success() == (case == "renewed"),
                 "unexpected preflight verdict for {case}"
             );
             if case == "stale-pin" {
                 ensure!(String::from_utf8_lossy(&checked.stderr).contains("leaf pin mismatch"));
+            } else if case == "revoked" {
+                ensure!(String::from_utf8_lossy(&checked.stdout).contains(
+                    "selected credential: no enabled credential in its acceptance window"
+                ));
             }
             for (client_index, program) in programs.iter().flatten().enumerate() {
                 let report = format!("{index}-{client_index}-{case}.json");
                 let evidence = Cutover {
+                    expected_auto: automatic,
                     pin_matches,
                     report: &report,
                 };

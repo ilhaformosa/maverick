@@ -5,6 +5,7 @@ import SwiftUI
 struct AppTrafficCheck: View {
     let client: ClientModel
     let entry: ActivityCheck.Entry
+    let reveal: () -> Void
     @State private var window = TrafficCheckWindow()
 
     private var status: String {
@@ -31,6 +32,7 @@ struct AppTrafficCheck: View {
                     } else {
                         Button(window.phase == .ready ? "Start 45s Check" : "Check Again") {
                             window.begin()
+                            reveal()
                         }.buttonStyle(.borderedProminent).disabled(client.availableListeners == nil)
                     }
                 }

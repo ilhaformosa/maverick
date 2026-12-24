@@ -93,6 +93,15 @@ enum Commands {
     PreparePair(operator::Prepare),
     /// Check server readiness, optionally with the client, without binding or dialing.
     ServerCheck(operator::Check),
+    /// Check offline for old client secrets in the configured server credential slots.
+    CheckRetired {
+        /// Candidate server YAML, including disabled accounts and all previous key windows.
+        #[arg(long)]
+        server: PathBuf,
+        /// Old private client YAML. Both current and scheduled secrets are checked.
+        #[arg(long)]
+        client: PathBuf,
+    },
     /// Generate a high-entropy user credential.
     GenUser {
         #[arg(long, default_value = "user")]
@@ -288,6 +297,7 @@ fn main() -> Result<()> {
         }
         Commands::PreparePair(options) => options.run(),
         Commands::ServerCheck(options) => options.run(),
+        Commands::CheckRetired { server, client } => operator::check_retired(&server, &client),
         Commands::GenUser { name } => {
             let secret = SecretString::generate();
             let id = format!("u_{}", random_id());
@@ -511,6 +521,7 @@ fn migration_report(kind: &str, input: &str) -> Result<Vec<String>> {
                 input,
                 &[
                     "advanced.experimental_h3",
+                    "advanced.experimental_cloudflare_ws",
                     "advanced.udp_idle_timeout_ms",
                     "advanced.shaping.enabled",
                     "advanced.experimental_ech",
@@ -529,8 +540,12 @@ fn migration_report(kind: &str, input: &str) -> Result<Vec<String>> {
                 input,
                 &[
                     "advanced.experimental_h3",
+                    "advanced.experimental_cloudflare_ws",
                     "advanced.udp_idle_timeout_ms",
+                    "advanced.max_concurrent_connections",
+                    "advanced.max_concurrent_connections_per_source",
                     "advanced.pre_auth_max_concurrent",
+                    "advanced.fallback_max_concurrent",
                     "advanced.auth_failure_window_secs",
                     "advanced.max_auth_failures_per_window",
                     "advanced.auth_failure_cache_max_entries",
@@ -557,8 +572,12 @@ fn migration_defaults(input: &str, fields: &[&str]) -> Result<Vec<String>> {
         .filter(|field| !yaml_has_path(&value, field))
         .map(|field| match *field {
             "advanced.experimental_h3" => "advanced.experimental_h3=false".to_owned(),
+            "advanced.experimental_cloudflare_ws" => format!("{field}=false"),
             "advanced.udp_idle_timeout_ms" => "advanced.udp_idle_timeout_ms=30000".to_owned(),
+            "advanced.max_concurrent_connections" => format!("{field}=2048"),
+            "advanced.max_concurrent_connections_per_source" => format!("{field}=256"),
             "advanced.pre_auth_max_concurrent" => "advanced.pre_auth_max_concurrent=512".to_owned(),
+            "advanced.fallback_max_concurrent" => format!("{field}=512"),
             "advanced.auth_failure_window_secs" => {
                 "advanced.auth_failure_window_secs=60".to_owned()
             }
@@ -798,6 +817,10 @@ server:
         );
         let report = migration_report("client", &input).unwrap();
         assert!(report.contains(&"advanced.experimental_h3=false".to_owned()));
+        assert!(report.contains(&"advanced.experimental_cloudflare_ws=false".to_owned()));
+        assert!(!report
+            .iter()
+            .any(|line| line.contains("max_concurrent_connections")));
         assert!(report.contains(&"advanced.udp_idle_timeout_ms=30000".to_owned()));
         assert!(report.contains(&"advanced.shaping.enabled=false".to_owned()));
         assert!(report.contains(&"advanced.experimental_ech=false".to_owned()));
@@ -869,6 +892,34 @@ fallback:
             secret.expose_secret()
         );
         let report = migration_report("server", &input).unwrap();
+        let defaults = ServerConfig::from_yaml_str(&input).unwrap().advanced;
+        let configured = format!(
+            "{input}advanced:\n  experimental_cloudflare_ws: false\n  max_concurrent_connections: 2049\n  max_concurrent_connections_per_source: 255\n  fallback_max_concurrent: 511\n"
+        );
+        let explicit = migration_report("server", &configured).unwrap();
+        for (field, value) in [
+            (
+                "experimental_cloudflare_ws",
+                defaults.experimental_cloudflare_ws.to_string(),
+            ),
+            (
+                "max_concurrent_connections",
+                defaults.max_concurrent_connections.to_string(),
+            ),
+            (
+                "max_concurrent_connections_per_source",
+                defaults.max_concurrent_connections_per_source.to_string(),
+            ),
+            (
+                "fallback_max_concurrent",
+                defaults.fallback_max_concurrent.to_string(),
+            ),
+        ] {
+            assert!(report.contains(&format!("advanced.{field}={value}")));
+            assert!(!explicit
+                .iter()
+                .any(|item| item.starts_with(&format!("advanced.{field}="))));
+        }
         assert!(report.contains(&"advanced.pre_auth_max_concurrent=512".to_owned()));
         assert!(report.contains(&"advanced.auth_failure_window_secs=60".to_owned()));
         assert!(report.contains(&"advanced.max_auth_failures_per_window=24".to_owned()));

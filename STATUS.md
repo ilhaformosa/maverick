@@ -37,6 +37,18 @@ A new launch of the same saved revision keeps its previous diagnosis
 until a new reading arrives. Menu now observes helper exit directly
 and still waits for the last status on standard output.
 
+Portable export and paired import now require usable certificate-only
+PEM files. Operators can check whether an old client's current or
+scheduled secret is still present in a server configuration with
+`check-retired`. A clean file alone says nothing about live sessions.
+Review [the handoff](docs/OPERATOR.md) and the
+[service-account preflight](docs/DEPLOYMENT.md#check-an-upgrade-before-stopping-the-service).
+
+After a failed profile check and a failed restart of the same revision,
+the previous activity report remains available. An earlier reply still
+cannot make the revision preferred. The setup guide moves the selected
+listener's check into view when the user starts it.
+
 The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
 previous behavior.
 

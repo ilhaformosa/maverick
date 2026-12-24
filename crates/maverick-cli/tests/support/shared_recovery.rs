@@ -162,6 +162,7 @@ pub(super) async fn check(original: &Path, service: &Value, client: &Value) -> R
             "active",
             if accepted { "active" } else { "none" },
             Some(Cutover {
+                expected_auto: false,
                 pin_matches: true,
                 report: &report,
             }),

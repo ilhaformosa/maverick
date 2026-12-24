@@ -289,6 +289,112 @@ async fn portable_requires_matching_ca_and_preserves_strict_tls_policy() -> Resu
 }
 
 #[tokio::test]
+async fn portable_rejects_invalid_ca_even_with_a_matching_digest() -> Result<()> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+
+    let hash = |input: &[u8]| URL_SAFE_NO_PAD.encode(Sha256::digest(input));
+    for origin in [false, true] {
+        let tmp = if origin {
+            generate(&[
+                "--relay",
+                "--origin-name",
+                "localhost",
+                "--origin-cert",
+                "origin.pem",
+                "--origin-ca",
+                "origin.pem",
+            ])
+            .await?
+        } else {
+            generate(&["--h2"]).await?
+        };
+        let dir = tmp.path();
+        let source = dir.join("client.generated.yaml");
+        if !origin {
+            let yaml = fs::read_to_string(&source)?.replace("ca_cert: null", "ca_cert: origin.pem");
+            fs::write(&source, yaml)?;
+        }
+        let link = String::from_utf8(export(dir, "valid.key").await?)?;
+        let path = dir.join("origin.pem");
+        let valid = fs::read_to_string(&path)?;
+        let invalid = if origin {
+            format!("{valid}\nprivate-sentinel\n")
+        } else {
+            "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n".into()
+        };
+        fs::write(&path, &invalid)?;
+        let failed = cli(
+            dir,
+            &[
+                "config-uri",
+                "export",
+                "--portable",
+                "--client",
+                "client.generated.yaml",
+                "--credential-file",
+                "bad.key",
+                "--output",
+                "bad.uri",
+            ],
+            None,
+        )
+        .await?;
+        ensure!(!failed.status.success() && failed.stdout.is_empty());
+        ensure!(!dir.join("bad.key").exists() && !dir.join("bad.uri").exists());
+        ensure!(String::from_utf8(failed.stderr)?.contains("public PEM certificates only"));
+
+        // Model a v2 sender that checked only the bytes of the supplied file.
+        let old = link
+            .trim()
+            .replace(&hash(valid.as_bytes()), &hash(invalid.as_bytes()));
+        ensure!(old != link.trim());
+        let config = client(dir, "client.generated.yaml")?;
+        private_file(
+            &dir.join("old.key"),
+            &format!(
+                "sha256/{}\n{}\n",
+                hash(old.as_bytes()),
+                config.server.secret.expose_secret()
+            ),
+        )?;
+        let (flag, reason) = if origin {
+            ("--origin-ca", "origin_ca_mismatch")
+        } else {
+            ("--ca-cert", "server_ca_mismatch")
+        };
+        let mut args = vec![
+            "--credential-file",
+            "old.key",
+            flag,
+            "origin.pem",
+            "--output",
+            "client.yaml",
+        ];
+        let plain = import(dir, old.as_bytes(), &args).await?;
+        ensure!(!plain.status.success() && plain.stdout.is_empty());
+        args.push("--json");
+        let structured = import(dir, old.as_bytes(), &args).await?;
+        let report: serde_json::Value = serde_json::from_slice(&structured.stdout)?;
+        ensure!(!structured.status.success() && report["reason"] == reason);
+        ensure!(report["written"] == false && report["paired"] == false);
+        ensure!(!dir.join("client.yaml").exists());
+        for output in [plain.stderr, structured.stderr, structured.stdout] {
+            let text = std::str::from_utf8(&output)?;
+            for marker in [
+                SecretString::PREFIX,
+                "origin.pem",
+                "private-sentinel",
+                "sha256/",
+            ] {
+                ensure!(!text.contains(marker));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn portable_rejects_changed_or_ambiguous_profiles_and_unsafe_output() -> Result<()> {
     let tmp = generate(&["--h2"]).await?;
     let dir = tmp.path();

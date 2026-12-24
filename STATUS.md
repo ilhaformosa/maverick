@@ -66,6 +66,11 @@ the original local driver on both platforms. Extra timings separate
 test setup from the wait for the proxy. The earlier 799 ms observation
 remains unexplained.
 
+On a Mac, an H3 client sharing at least 16 concurrent requests with
+native UDP can request an additional 512 KiB for incoming packets.
+TCP-only connections and the server retain the previous behavior.
+See the [return traffic study](docs/H3_RECOVERY.md#return-traffic-on-a-busy-mac-connection).
+
 Native-only UDP drops oversized first messages before target admission.
 Both H3-capable queues can hold 256 small messages per target.
 Native-only inputs allow up to 150 KiB of payload. Automatic selection

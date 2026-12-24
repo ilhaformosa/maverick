@@ -440,3 +440,88 @@ per target, or 1.375 MiB across 64 fully occupied targets in one
 association. Allow for queue metadata as well. The separate 192-slot
 inbound handoff in each transport is unchanged. The proxy cannot
 recover missing application reads or guarantee delivery under overload.
+
+## Return traffic on a busy Mac connection
+
+The [installed Mac comparison](https://github.com/ilhaformosa/maverick/actions/runs/51678676672/job/159748566797)
+had a window with 16 independent SOCKS5 associations on one H3 connection.
+Out of 16,000 sends, 243 were missing before local intake and 234 between
+intake and queueing. All 15,523 that reached the targets got replies.
+The server handed 15,523 replies to its transport. The client received
+13,833. Its local app received the same 13,833. The server counted 1,690
+lost datagrams on 231 lost QUIC packets. Host receive overflows rose by
+474 during that window. One QUIC packet can carry multiple datagrams.
+The host count includes all sockets. It cannot establish which socket
+overflowed.
+
+A separate Mac study varied the client's receive allowance while keeping
+the same server behavior and 16 targets. Each window included 16 duplex
+TCP transfers, short requests, 16,000 numbered datagrams and new TCP
+and UDP recovery traffic on the original connection. The target could collect replies for 32 or 112 ms
+while continuing to read incoming messages. The test could also stop
+only its own client for 100 ms beginning 10 ms before those replies
+were due. Controls included ordinary forwarding, eight short server
+pauses, target delay only, a client stop only and the same program in
+both positions. No original message was resent.
+
+The first 384 windows compared three receive limits on the outer
+client socket. A deliberately small 1 MiB request missed 3,042 of
+448,000 replies across 28 windows. In the direct comparison between
+the original 2 MiB and 4 MiB builds, each handled 1,920,000 offers.
+The old limit missed 548 replies in five windows and the larger one
+missed none. All five had both a target delay and a stopped client.
+Other controls at 2 MiB also recorded loss. Increasing every client's
+receive allowance to 4 MiB would have affected many untested workloads.
+
+The next comparison requested extra room only on Mac client connections
+with at least 16 concurrent requests including native datagrams. The
+observation sampled the socket limits and queue occupancy on the two
+test processes every 50 ms. A sample can miss a short peak. This
+distinguishes the requested limit, the queued bytes observed during
+a pause and the processes' resident memory. The last figure does not
+capture the full cost to the kernel.
+
+All 408 observed windows showed the intended socket limits. The table
+uses matched roles within each comparison. The 2.5 MiB rows include
+the additional checks of interaction timing. The 3 MiB comparison had
+its own original positions.
+
+| Workload | Sends per role | Missing at 2 MiB | Missing with the increase |
+|---|---:|---:|---:|
+| Ordinary forwarding, 2.5 MiB | 512,000 | 0 | 0 |
+| Eight 10 ms server stops, 2.5 MiB | 256,000 | 0 | 0 |
+| 32 ms batch and client stop, 2.5 MiB | 512,000 | 178 | 0 |
+| 112 ms batch and client stop, 2.5 MiB | 512,000 | 407 | 0 |
+| All four cases, 3 MiB | 1,024,000 | 358 | 0 |
+
+The smaller increase adds up to 512 KiB of requested kernel space on
+a qualifying client connection. One observed receive queue reached
+2,116.283 KiB. Ten of 112 original positions lost replies, versus none
+of 112 with the extra room. There were 89,633 and 89,537 replies over
+100 ms respectively. All of those late replies were in the two
+combined holds. In the shorter combined hold the late count increased
+from 20,662 to 21,240. There is no general latency improvement here.
+
+The first eight paired blocks for that shorter hold suggested a 4.33%
+slowest-stream slowdown. Across all sixteen the median was 2.66% slower.
+The 95th percentile of short-request time increased in twelve of those
+blocks, by a median 2.180 ms (16.62%) over all sixteen. The seven
+blocks in which all short requests completed before the deliberate
+holds showed a median increase of 0.123 ms. This is a subset selected
+by completion time. Keep the full result, including a possible cost
+under pressure. Ordinary forwarding showed a median increase of
+0.093 ms. In the longer hold the median fell by 0.261 ms.
+
+Across all 56 paired blocks with the smaller increase, median changes
+were +0.59% for throughput, +1.05% for the slowest stream and −0.29%
+for combined proxy CPU per GiB. The paired median change in combined
+process memory was +0.063 MiB. Only 18 of these blocks had no observed
+interference. The separate identical-program positions varied, and
+some also lost replies. Host activity precludes a speed claim.
+
+The entire study retained 792 windows, including the smaller control,
+deliberate stalls, both scheduling orders and all follow-ups. Every
+window recovered on the same connection. All measured gaps were on
+the return segment. This supports the smaller conditional request.
+It does not establish which individual socket overflowed on the hosted
+machine, guarantee UDP delivery, or justify resending application data.

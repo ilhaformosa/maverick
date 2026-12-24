@@ -419,6 +419,25 @@ pub(super) struct BulkBurst {
     linux_shared: bool,
 }
 
+// Bulk data and native replies can arrive together after a scheduling
+// gap. Only the client owns this socket. Keep the ordinary allowance
+// for TCP-only traffic and small groups of requests.
+#[cfg(target_os = "macos")]
+fn reserve_mixed_input(socket: &UdpSocket, pending: &mut bool, streams: usize, native: bool) {
+    const MIXED_INPUT: usize = 2560 * 1024;
+    if !*pending || !native || streams < 16 {
+        return;
+    }
+    *pending = false;
+    let options = socket2::SockRef::from(socket);
+    if options
+        .recv_buffer_size()
+        .is_ok_and(|bytes| bytes < MIXED_INPUT)
+    {
+        let _ = options.set_recv_buffer_size(MIXED_INPUT);
+    }
+}
+
 impl BulkBurst {
     const LARGE: usize = 16 * 1024;
     // Allow longer bursts on macOS for large packets without competition.
@@ -585,6 +604,8 @@ impl Driver {
         };
         let mut recovery = NativeRecovery::default();
         let mut datagram_feedback = DatagramFeedback::default();
+        #[cfg(target_os = "macos")]
+        let mut pending_reserve = matches!(self.role, Role::Client { .. });
         let mut shared_turns = 0;
         let mut prioritized = false;
         let mut validated = self.conn.pmtu().unwrap_or(1200);
@@ -667,6 +688,13 @@ impl Driver {
                 tokio::task::yield_now().await;
             }
             burst.observe_requests(&streams, shared_socket);
+            #[cfg(target_os = "macos")]
+            reserve_mixed_input(
+                &self.io.socket,
+                &mut pending_reserve,
+                streams.len(),
+                burst.competing,
+            );
             let mut resume = burst.begin_turn(&self.conn);
             let mut progress = false;
             let mut allow_datagrams = true;
@@ -1082,6 +1110,36 @@ mod tests {
         burst.record(65536, 8192);
         assert!(!burst.short_burst);
         assert!(burst.until.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mixed_receive_reserve_only_runs_once_for_many_requests_with_udp() -> Result<()> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let options = socket2::SockRef::from(&socket);
+        let original = options.recv_buffer_size()?;
+        let mut pending = true;
+        reserve_mixed_input(&socket, &mut pending, 16, false);
+        reserve_mixed_input(&socket, &mut pending, 15, true);
+        assert!(pending);
+        assert_eq!(options.recv_buffer_size()?, original);
+
+        // Match this host's actual allowance, including a refused request.
+        let reference = UdpSocket::bind("127.0.0.1:0").await?;
+        let expected = socket2::SockRef::from(&reference);
+        if expected.recv_buffer_size()? < 2560 * 1024 {
+            let _ = expected.set_recv_buffer_size(2560 * 1024);
+        }
+        reserve_mixed_input(&socket, &mut pending, 16, true);
+        assert!(!pending);
+        assert_eq!(options.recv_buffer_size()?, expected.recv_buffer_size()?);
+
+        // A later turn must not issue another request.
+        options.set_recv_buffer_size(128 * 1024)?;
+        let reduced = options.recv_buffer_size()?;
+        reserve_mixed_input(&socket, &mut pending, 32, true);
+        assert_eq!(options.recv_buffer_size()?, reduced);
+        Ok(())
     }
 
     #[test]

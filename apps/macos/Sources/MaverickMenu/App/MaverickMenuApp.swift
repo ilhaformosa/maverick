@@ -43,7 +43,7 @@ struct MaverickMenuApp: App {
             AboutMaverick()
         }
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 480, height: 415)
+        .defaultSize(width: 550, height: 470)
         MenuBarExtra {
             StatusMenu(client: client)
         } label: {

@@ -171,8 +171,9 @@ stay outside the summary. No report is uploaded automatically.
 
 ## Identify your build
 
-Choose **Options → About Maverick** in the dashboard or **About Maverick**
-in the menu bar. No profile or connection is needed. The window lists the
+Choose **About Maverick** on the welcome screen or in the menu bar.
+With a profile, choose **Options → About Maverick** in the dashboard.
+No profile or connection is needed. The window lists the
 Menu version, numeric build, channel, signing type and source revision.
 The embedded core has its own version, origin, revision and program
 SHA-256. For a published CLI the packager also checks the included guide

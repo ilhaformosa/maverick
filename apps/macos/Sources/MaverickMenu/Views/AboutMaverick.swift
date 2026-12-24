@@ -50,15 +50,18 @@ struct AboutMaverick: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(22)
         }
-        .frame(minWidth: 360, minHeight: 330)
+        .frame(minWidth: 430, minHeight: 340)
     }
 
     private func identifier(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.callout.weight(.medium))
+            // A visible line-break hyphen would change a hand-copied digest.
             Text(verbatim: value)
                 .font(.system(.callout, design: .monospaced))
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .allowsTightening(false)
         }
         .accessibilityElement(children: .combine)
     }

@@ -66,6 +66,8 @@ struct Dashboard: View {
                     .help("Save a private summary without names or addresses")
                     .disabled(!client.hasReport)
                 }
+            } else {
+                ToolbarItem { AboutMenuButton().help("Show the Menu build and embedded core") }
             }
             ToolbarItem {
                 Button {

@@ -7,7 +7,13 @@ struct CheckResult: Decodable, Sendable {
         let outerCa, outerPin, originCa, originPin: Bool
         let roots: Roots
     }
+    struct CredentialSchedule: Decodable, Sendable {
+        let checkedAt: Int64
+        let nextAt: Int64?
+        let automatic, nextReferenced, usingNext: Bool
+    }
     struct Identity: Decodable, Sendable {
+        let credentialSchedule: CredentialSchedule?
         let address, name: String
         let origin: String?
         let serverPin, originPin: String?
@@ -61,7 +67,7 @@ struct Preview: Sendable {
     }
 }
 
-struct Listeners: Decodable, Sendable, Equatable {
+struct Listeners: Codable, Sendable, Equatable {
     let socks: String
     let http: String?
     let dns: String?
@@ -78,6 +84,29 @@ struct Listeners: Decodable, Sendable, Equatable {
         ].compactMap { name, old, new in
             old == new ? nil : "\(name)  \(Self.setting(old)) → \(Self.setting(new))"
         }
+    }
+
+    func changes(since item: Profile?, configured: Ports) -> [String] {
+        guard let item, let old = item.lastPorts else { return [] }
+        var result: [String]
+        if let previous = item.lastListeners {
+            result = changes(from: previous)
+        } else {
+            result = Ports(self).changes(from: old)
+            result.append("Earlier hosts are unknown. Check each address.")
+        }
+        if let previous = item.lastConfiguredPorts {
+            let pairs = [
+                ("SOCKS5", Optional(previous.socks), Optional(configured.socks)),
+                ("HTTP", previous.http, configured.http), ("DNS", previous.dns, configured.dns),
+            ]
+            for (name, before, after) in pairs {
+                if let before, let after, (before == 0) != (after == 0) {
+                    result.append("\(name) · \(after == 0 ? "Now automatic" : "Now fixed")")
+                }
+            }
+        }
+        return result
     }
 
     func validate() throws {

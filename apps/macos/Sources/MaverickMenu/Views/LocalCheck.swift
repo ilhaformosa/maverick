@@ -32,7 +32,7 @@ struct LocalCheck: View {
                     }
                     if !client.practiceChecks.isEmpty {
                         GroupBox {
-                            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+                            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                                 GridRow {
                                     Text("Practice").fontWeight(.medium)
                                     ForEach(routes, id: \.self) { route in
@@ -70,7 +70,7 @@ struct LocalCheck: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).disabled(client.busy)
             }
-        }.padding(24).frame(width: 560, height: 565)
+        }.padding(24).frame(minWidth: 430, idealWidth: 560, minHeight: 420, idealHeight: 565)
             .interactiveDismissDisabled(client.busy)
     }
 

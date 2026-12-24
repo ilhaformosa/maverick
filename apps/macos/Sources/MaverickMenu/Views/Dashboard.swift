@@ -22,7 +22,7 @@ struct Dashboard: View {
                 detail
             }
         }
-        .frame(minWidth: 750, minHeight: 550)
+        .frame(minWidth: 610, minHeight: 450)
         .onChange(of: client.usingOnce) { _, _ in section = .overview }
         .onChange(of: client.catalog.selectedID) { _, _ in section = .overview }
         .onChange(of: client.phase) { _, state in if state == .starting { section = .overview } }
@@ -76,7 +76,7 @@ struct Dashboard: View {
                     Label("Import Profile", systemImage: "plus")
                 }
                 .keyboardShortcut("i", modifiers: .command)
-                .disabled(!client.canManage)
+                .disabled(!client.canImport)
                 .help("Import a client file or portable link")
             }
         }
@@ -96,7 +96,6 @@ struct Dashboard: View {
         ) { LibraryView(client: client) }
         .onAppear {
             columns = client.catalog.profiles.isEmpty ? .detailOnly : .all
-            if client.preview == nil { client.reviewCurrent(announce: false) }
         }
     }
 
@@ -120,7 +119,7 @@ struct Dashboard: View {
                     ForEach(client.catalog.sidebar) { profile in
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(profile.name).lineLimit(1)
+                                Text(profile.name).lineLimit(1).truncationMode(.middle)
                                 Text(profile.sidebarLabel).font(.caption).foregroundStyle(.secondary)
                             }
                         } icon: {
@@ -166,6 +165,12 @@ struct Dashboard: View {
         }
     }
 
+    private var sectionPicker: some View {
+        Picker("View", selection: $section) {
+            ForEach(Section.allCases, id: \.self) { section in Text(section.rawValue).tag(section) }
+        }
+    }
+
     private var detail: some View {
         let listening = client.phase == .running && !client.statusOverdue
         return VStack(alignment: .leading, spacing: 16) {
@@ -178,7 +183,8 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(client.usingOnce ? "One-Time Session" : client.catalog.selected?.name ?? "Select a profile")
                         .font(.title2.weight(.semibold))
-                        .lineLimit(1).truncationMode(.middle)
+                        .lineLimit(2).truncationMode(.middle)
+                        .help(client.usingOnce ? "One-Time Session" : client.catalog.selected?.name ?? "Select a profile")
                     Text(listening ? "Listening on this Mac" : client.statusTitle)
                         .foregroundStyle(.secondary)
                 }
@@ -194,13 +200,14 @@ struct Dashboard: View {
                     .disabled(!client.canStart && !client.canStop)
                     .help("Start or stop the selected profile (⌘ Return)")
             }
-            LibraryNotice(client: client)
-            if !client.importing { MessageBar(client: client) }
-            Picker("View", selection: $section) {
-                ForEach(Section.allCases, id: \.self) { section in Text(section.rawValue).tag(section) }
-            }.pickerStyle(.segmented).labelsHidden()
+            ViewThatFits(in: .horizontal) {
+                sectionPicker.pickerStyle(.segmented).labelsHidden().fixedSize()
+                sectionPicker.pickerStyle(.menu)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    LibraryNotice(client: client)
+                    if !client.importing { MessageBar(client: client) }
                     switch section {
                     case .overview: Overview(client: client)
                     case .activity: ActivityLog(client: client)
@@ -240,26 +247,28 @@ struct MessageBar: View {
     @Bindable var client: ClientModel
     var body: some View {
         if let text = client.message {
-            HStack(spacing: 10) {
-                Image(systemName: client.issue == nil ? "info.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(client.issue == nil ? Color.accentColor : Color.orange)
-                    .accessibilityHidden(true)
-                Text(text).font(.callout).frame(minWidth: 205, maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onAppear { if client.issue != nil { AccessibilityNotification.Announcement(text).post() } }
-                    .onChange(of: text) { _, value in
-                        if client.issue != nil { AccessibilityNotification.Announcement(value).post() }
-                    }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: client.issue == nil ? "info.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(client.issue == nil ? Color.accentColor : Color.orange)
+                        .accessibilityHidden(true)
+                    Text(text).font(.callout).frame(minWidth: 205, maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onAppear { if client.issue != nil { AccessibilityNotification.Announcement(text).post() } }
+                        .onChange(of: text) { _, value in
+                            if client.issue != nil { AccessibilityNotification.Announcement(value).post() }
+                        }
+                    Button {
+                        client.issue = nil
+                        client.notice = nil
+                    } label: {
+                        Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
+                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                }
                 if client.issue == .addressInUse && client.canStart {
                     Button("Use Free Ports Once") { client.retryWithFreePorts() }
                         .help("Choose fresh local ports once without changing the saved profile")
                 }
-                Button {
-                    client.issue = nil
-                    client.notice = nil
-                } label: {
-                    Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
             .padding(12)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))

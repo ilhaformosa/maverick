@@ -32,6 +32,7 @@ async fn doctor(dir: &Path, args: &[&str], reason: Option<&str>) -> Result<Value
         }
         if !args.contains(&"--private-preview") {
             ensure!(!text.contains("private.example.invalid") && !text.contains("127.0.0.1"));
+            ensure!(!text.contains("credential_schedule") && !text.contains("next_at"));
         }
     }
     Ok(result)
@@ -134,6 +135,46 @@ async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
             fs::Permissions::from_mode(0o644),
         )?;
         doctor(d, &args, Some("permission")).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_review_explains_a_new_authentication_without_identifiers() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let d = tmp.path();
+    let input = client_yaml(&SecretString::generate());
+    let path = d.join("test-client.yaml");
+    let args = ["-c", "test-client.yaml", "--private-preview"];
+    private_file(&path, &input)?;
+    let plain = doctor(d, &args, None).await?;
+    let schedule = &plain["private"]["credential_schedule"];
+    ensure!(schedule["next_at"].is_null() && schedule["using_next"] == false);
+    let next = SecretString::generate();
+    for (automatic, when, expected) in [
+        (false, "2000-01-01T00:00:00Z", false),
+        (true, "2000-01-01T02:00:00+02:00", true),
+        (true, "2099-01-01T00:00:00Z", false),
+    ] {
+        let yaml = format!(
+            "{input}\nauth:\n  rotation:\n    auto_switch: {automatic}\n    next_credential_id: test-upcoming-id\n    next:\n      id: test-upcoming-id\n      secret: '{}'\n      not_before: '{when}'\n",
+            next.expose_secret()
+        );
+        fs::write(&path, &yaml)?;
+        let preview = doctor(d, &args, None).await?;
+        let s = &preview["private"]["credential_schedule"];
+        ensure!(s["automatic"] == automatic && s["using_next"] == expected);
+        ensure!(s["next_referenced"] == true && s["checked_at"].is_i64());
+        ensure!(
+            s["next_at"]
+                == if when.starts_with("2000") {
+                    946_684_800_i64
+                } else {
+                    4_070_908_800_i64
+                }
+        );
+        ensure!(!preview.to_string().contains("test-upcoming-id"));
+        doctor(d, &args[..2], None).await?;
     }
     Ok(())
 }

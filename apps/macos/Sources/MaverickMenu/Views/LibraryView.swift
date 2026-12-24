@@ -18,7 +18,7 @@ struct LibraryView: View {
                 Button("Show in Finder") { NSWorkspace.shared.open(client.library.root) }
             }
             Text(
-                "Archiving hides a revision from the sidebar. Copies and credentials stay on this Mac. Only your operator can revoke access."
+                "Moving a profile keeps its revisions together. Archiving hides a revision without deleting its file or revoking access."
             )
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
@@ -35,7 +35,7 @@ struct LibraryView: View {
                             Text("Previously selected · \(previous.name)")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        entries("Available revisions", client.catalog.active)
+                        entries("Available revisions", client.catalog.orderedRevisions)
                         entries("Archived", client.catalog.profiles.filter(\.isArchived))
                         if client.catalog.profiles.isEmpty && client.recovery.isEmpty {
                             Text("No local copies found. Import the original handoff to start again.")
@@ -47,9 +47,9 @@ struct LibraryView: View {
             HStack {
                 Button("Check Again") { client.discover() }.disabled(client.busy)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).disabled(client.busy)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(client.busy)
             }
-        }.padding(24).frame(width: 590, height: 560)
+        }.padding(24).frame(minWidth: 430, idealWidth: 575, minHeight: 410, idealHeight: 555)
             .interactiveDismissDisabled(client.busy)
             .onAppear { client.discover() }
             .onDisappear { client.cancelRecovery() }
@@ -70,7 +70,7 @@ struct LibraryView: View {
                 isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } }),
                 titleVisibility: .visible, presenting: selection
             ) { item in
-                Button("Check and Select") {
+                Button("Recheck and Select") {
                     client.select(item, confirmed: true)
                     dismiss()
                 }
@@ -170,10 +170,10 @@ struct LibraryView: View {
                                     client.retain(item)
                                 }
                                 if !item.isArchived {
-                                    Button("Move Up") { client.move(item, by: -1) }.disabled(
-                                        profiles.first?.id == item.id)
-                                    Button("Move Down") { client.move(item, by: 1) }.disabled(
-                                        profiles.last?.id == item.id)
+                                    Button("Move Profile Up") { client.move(item, by: -1) }
+                                        .disabled(profiles.first?.group == item.group)
+                                    Button("Move Profile Down") { client.move(item, by: 1) }
+                                        .disabled(profiles.last?.group == item.group)
                                     Divider()
                                     Button("Archive") { client.archive(item, archived: true) }
                                 }
@@ -229,7 +229,7 @@ struct LibraryNotice: View {
         }
     }
     private var message: String {
-        if !client.libraryReady { return "The profile index is missing or unreadable. Imports are paused." }
+        if !client.libraryReady { return "The profile list needs repair. You can still use a new handoff once." }
         if client.replySaveFailed {
             return "The selected revision received a reply, but its history could not be saved. Traffic is unaffected. Check disk space and folder access."
         }

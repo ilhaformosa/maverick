@@ -60,7 +60,7 @@ struct Overview: View {
         } else if let preview = client.preview {
             if client.phase == .stopped {
                 if client.issue == .addressInUse {
-                    Text("Try free ports once or save different ports in a new revision.")
+                    Text("Try free ports once or save local port preferences.")
                     Button("Change Ports…") {
                         if let item = client.catalog.selected {
                             client.beginImport(updating: item, ports: true)
@@ -96,7 +96,7 @@ struct Overview: View {
                 }.padding(8)
             }
         } else if client.catalog.selected != nil && !client.busy {
-            Text("Review the selected files or choose another authorized revision.")
+            Text("Choose Start Proxy to check and use this profile. Recheck Profile inspects it offline.")
             HStack {
                 Button("Recheck Profile") { client.reviewCurrent() }
                 Button("Manage Profiles…") { client.showLibrary = true }
@@ -220,6 +220,11 @@ struct ProfileSummary: View {
                 DetailRow("Allowed UDP", value: preview.policy.udpAllowed.title)
                 DetailRow("Key exchange", value: preview.exchange)
                 DetailRow("Channel binding", value: preview.binding)
+                if let schedule = preview.identity.credentialSchedule {
+                    CredentialReview(schedule: schedule)
+                } else {
+                    DetailRow("Credential schedule", value: "Unavailable from this core")
+                }
                 let endpoints = preview.identity.listeners
                 DetailRow("Configured SOCKS5", value: Listeners.setting(endpoints.socks))
                 DetailRow("HTTP CONNECT", value: Listeners.setting(endpoints.http))
@@ -321,6 +326,31 @@ struct PrivacyInfo: View {
                 Text(title).font(.headline)
                 Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// Display local review facts only, without a credential identifier or secret.
+private struct CredentialReview: View {
+    let schedule: CheckResult.CredentialSchedule
+
+    private func localTime(_ value: Int64) -> String {
+        Date(timeIntervalSince1970: Double(value)).formatted(
+            .dateTime.year().month().day().hour().minute().second().timeZone(.specificName(.long)))
+    }
+
+    var body: some View {
+        if let at = schedule.nextAt {
+            DetailRow("Next credential", value: "Included")
+            DetailRow("Automatic switch", value: schedule.automatic ? "On" : "Off")
+            DetailRow("Eligible from", value: localTime(at))
+            DetailRow("At review", value: schedule.checkedAt < at ? "Before activation" : "Activation time reached")
+            DetailRow("New authentication", value: schedule.usingNext ? "Next credential" : "Original credential")
+            Text("Local estimate at \(localTime(schedule.checkedAt)). Recheck after a clock or schedule change. An open connection may use a different credential. Only the server can confirm access.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            DetailRow("Next credential", value: schedule.nextReferenced ? "Referenced only, unavailable" : "None included")
         }
     }
 }

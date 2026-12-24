@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import SwiftUI
 import XCTest
+import os
 
 @testable import MaverickMenu
 
@@ -125,6 +126,87 @@ final class ClientTests: XCTestCase {
         checkWarning()
     }
 
+    func testCancelReviewAndRetryWithOriginalFiles() async throws {
+        let fixture = try LocalFixture()
+        let bytes = try Data(contentsOf: fixture.yaml)
+        let model = ClientModel(library: fixture.library)
+        model.beginImport()
+        model.prepare(.yaml(fixture.yaml))
+        XCTAssertTrue(model.busy)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.candidate)
+        XCTAssertNil(model.reviewProgress)
+        XCTAssertTrue(model.catalog.profiles.isEmpty)
+        model.beginImport()
+        let link = fixture.folder.appending(path: "link")
+        model.checkLink(file: link, text: "") { _, _ in XCTFail("Cancelled link was applied") }
+        XCTAssertTrue(model.busy)
+        XCTAssertFalse(model.canQuitNow)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertTrue(model.canQuitNow)
+        XCTAssertNil(model.reviewProgress)
+        model.beginImport()
+        var decoded = false
+        model.checkLink(file: link, text: "") { _, _ in decoded = true }
+        try await until { !model.busy }
+        XCTAssertTrue(decoded)
+        model.endImport()
+        model.beginImport()
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertNotNil(model.candidate)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertNil(model.candidate)
+        XCTAssertTrue(try Data(contentsOf: fixture.yaml) == bytes)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.library.root.path).isEmpty)
+    }
+
+    func testNarrowViewsWithLargeText() async throws {
+        let fixture = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        func fits<V: View>(_ content: V, _ label: String) {
+            let controller = NSHostingController(
+                rootView: content.font(.title3).dynamicTypeSize(.accessibility1))
+            let size = controller.sizeThatFits(in: CGSize(width: 430, height: 490))
+            XCTAssertGreaterThan(size.height, 10, label)
+            XCTAssertLessThanOrEqual(size.width, 430, label)
+            XCTAssertLessThanOrEqual(size.height, 490, label)
+        }
+        fits(Welcome(client: model), "first use")
+        fits(LocalCheck(client: model), "local check")
+        model.beginImport()
+        fits(ImportView(client: model), "file picker")
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        fits(ImportView(client: model), "save or use once")
+        XCTAssertTrue(model.save(name: String(repeating: "Word ", count: 12)))
+        model.endImport()
+        let item = try XCTUnwrap(model.catalog.selected)
+        fits(LibraryView(client: model), "library")
+        fits(ScrollView { ProfileDetail(client: model) }, "profile")
+        model.beginImport(updating: item, ports: true)
+        try await until { !model.busy }
+        XCTAssertNil(model.issue)
+        XCTAssertNotNil(model.preview)
+        fits(ImportView(client: model), "ports")
+        model.prepare(.ports(item, Ports(socks: try freePort(), http: 0, dns: nil)))
+        try await until { !model.busy }
+        XCTAssertNotNil(model.candidate?.previous)
+        fits(ImportView(client: model), "revision changes")
+        model.endImport()
+        model.start()
+        try await until { model.phase == .running || model.issue != nil }
+        XCTAssertTrue(model.availableListeners != nil)
+        fits(AppGuide(client: model), "app setup")
+        await stop(model)
+        model.issue = .addressInUse
+        fits(MessageBar(client: model), "port retry")
+    }
+
     func testLocalPortableQRMatchesItsCredential() async throws {
         let fixture = try LocalFixture()
         let text = fixture.folder.appending(path: "qr.txt")
@@ -232,7 +314,9 @@ final class ClientTests: XCTestCase {
         model.beginImport()
         model.prepare(.yaml(fixture.yaml))
         try await until { !model.busy }
-        XCTAssertEqual(model.candidate?.duplicateName, "Separate copy")
+        let candidate = try XCTUnwrap(model.candidate)
+        let duplicate = await fixture.library.duplicateName(for: candidate, in: model.catalog)
+        XCTAssertEqual(duplicate, "Separate copy")
         model.endImport()
         let files = try FileManager.default.contentsOfDirectory(atPath: fixture.library.root.path)
         XCTAssertEqual(files.count, 3)
@@ -259,6 +343,21 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(model.issue, .onceBusy)
         XCTAssertNil(model.listeners)
         XCTAssertNil(model.catalog.selected)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.library.root.path).isEmpty)
+        // A bind failure while the review sheet is open permits an explicit retry.
+        model.beginImport()
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.useOnce())
+        try await until { model.phase == .stopped }
+        XCTAssertEqual(model.issue, .addressInUse)
+        XCTAssertNotNil(model.candidate)
+        XCTAssertTrue(model.useOnce(freePorts: true))
+        try await until { model.phase == .running || model.phase == .stopped }
+        XCTAssertEqual(model.phase, .running)
+        XCTAssertTrue(model.temporary)
+        model.endImport()
+        await stop(model)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.library.root.path).isEmpty)
         model.beginImport()
         model.prepare(.yaml(fixture.yaml))
@@ -301,6 +400,7 @@ final class ClientTests: XCTestCase {
         XCTAssertTrue(model.save(name: name))
         XCTAssertTrue(model.menuProfileName?.hasSuffix(" · 27") == true)
         XCTAssertEqual(model.menuProfileName?.count, 30)
+        var previous: Listeners?
         for cycle in 0...1 {
             XCTAssertNil(model.portNotice)
             model.toggleProxy()
@@ -308,11 +408,14 @@ final class ClientTests: XCTestCase {
             XCTAssertNil(model.issue)
             let listeners = try XCTUnwrap(model.listeners)
             XCTAssertEqual(model.menuIcon, "arrow.left.arrow.right.circle.fill")
+            let changed = previous.map { $0 != listeners } ?? false
+            XCTAssertEqual(model.changedPorts, changed)
             XCTAssertEqual(
                 model.portNotice,
-                model.changedPorts
-                    ? "Ports changed. Update your app’s settings."
+                changed
+                    ? "Check the local addresses and update your app’s proxy settings if needed."
                     : "Automatic ports can change on restart")
+            previous = listeners
             let http = try XCTUnwrap(listeners.http)
             let testBoard = NSPasteboard.withUniqueName()
             defer { testBoard.releaseGlobally() }
@@ -365,7 +468,7 @@ final class ClientTests: XCTestCase {
             if cycle == 0 {
                 XCTAssertEqual(model.issue, .timeout)
                 XCTAssertEqual(model.message, LocalIssue.timeout.help + "\n" + saved)
-                // The combined notice sits above the scrollable detail pane.
+                // The combined notice must fit the narrow detail pane.
                 let bar = NSHostingController(
                     rootView: MessageBar(client: model).dynamicTypeSize(.accessibility1))
                 let fit = bar.sizeThatFits(in: CGSize(width: 430, height: 160))
@@ -492,6 +595,25 @@ extension ClientTests {
         try Data("interrupted".utf8).write(to: index)
         let model = ClientModel(library: library)
         XCTAssertFalse(model.canManage)
+        XCTAssertTrue(model.canImport)
+        let before = try FileManager.default.contentsOfDirectory(atPath: library.root.path).sorted()
+        model.beginImport()
+        model.prepare(.yaml(f.yaml))
+        try await until { !model.busy }
+        let candidate = try XCTUnwrap(model.candidate)
+        XCTAssertFalse(candidate.checked.path.hasPrefix(library.root.path))
+        XCTAssertFalse(model.save(name: "Disallowed"))
+        XCTAssertTrue(model.useOnce())
+        model.endImport()
+        try await until { model.phase == .running || model.issue != nil }
+        XCTAssertNil(model.issue)
+        XCTAssertTrue(model.usingOnce)
+        await stop(model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: candidate.checked.path))
+        XCTAssertTrue(try Data(contentsOf: index) == Data("interrupted".utf8))
+        XCTAssertTrue(try Data(contentsOf: backup) == validBackup)
+        XCTAssertTrue(try Data(contentsOf: library.client(for: profile)) == bytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.root.path).sorted(), before)
         model.practice()
         try await until { !model.busy }
         XCTAssertNotNil(model.notice)
@@ -610,6 +732,9 @@ extension ClientTests {
         for number in 2...3 {
             let old = try XCTUnwrap(model.catalog.selected)
             model.beginImport(updating: old, ports: true)
+            try await until { !model.busy }
+            XCTAssertNil(model.issue)
+            XCTAssertNotNil(model.preview)
             let port = try freePort()
             model.prepare(.ports(old, Ports(socks: port, http: 0, dns: nil)))
             try await until { !model.busy }
@@ -649,8 +774,10 @@ extension ClientTests {
         XCTAssertNotEqual(restored.catalog.selectedID, original.id)
         restored.archive(original, archived: false)
         restored.rename(original, to: "Renamed")
+        let before = restored.catalog
         restored.move(original, by: 1)
-        XCTAssertEqual(restored.catalog.active[1].name, "Renamed")
+        XCTAssertEqual(restored.catalog, before, "Only one family is visible")
+        XCTAssertEqual(restored.catalog.revisions(of: original).last?.name, "Renamed")
         restored.select(restored.catalog.lastSuccessful)
         XCTAssertEqual(restored.issue, .confirmation)
         XCTAssertNotEqual(restored.catalog.selectedID, original.id)
@@ -1053,6 +1180,126 @@ extension ClientTests {
 }
 
 extension ClientTests {
+    func testLocalPortsReuseOneInstalledCredential() async throws {
+        let f = try LocalFixture()
+        let original = try await f.library.prepare(.yaml(f.yaml))
+        let installed = try f.library.save(original, name: "Saved", in: Catalog())
+        let profile = try XCTUnwrap(installed.selected)
+        let file = f.library.client(for: profile)
+        let bytes = try Data(contentsOf: file)
+        let index = f.library.root.appending(path: "profiles.json")
+        let backup = f.library.root.appending(path: "profiles.backup.json")
+        let contents = try FileManager.default.contentsOfDirectory(atPath: f.library.root.path).sorted()
+        let model = ClientModel(library: f.library)
+        XCTAssertNil(model.preview)
+        model.beginImport(updating: profile, ports: true)
+        try await until { !model.busy }
+        XCTAssertNotNil(model.preview)
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard socket >= 0 else { throw LocalIssue.localIO }
+        defer { Darwin.close(socket) }
+        let port = try reserveLocalPort(socket)
+        XCTAssertEqual(Darwin.listen(socket, 1), 0)
+        let preferences = Ports(socks: port, http: 0, dns: nil)
+        model.prepare(.ports(profile, preferences))
+        try await until { !model.busy }
+        XCTAssertFalse(model.savePorts(confirmed: false))
+        let intact = try Data(contentsOf: index)
+        try Data().write(to: index)
+        XCTAssertFalse(model.savePorts(confirmed: true))
+        XCTAssertNil(model.catalog.selected?.localPorts)
+        XCTAssertNotNil(model.candidate)
+        try intact.write(to: index)
+        XCTAssertTrue(model.savePorts(confirmed: true))
+        model.endImport()
+        let reopened = ClientModel(library: f.library)
+        XCTAssertEqual(reopened.catalog.profiles.count, 1)
+        XCTAssertEqual(reopened.catalog.selected?.localPorts, preferences)
+        XCTAssertNil(reopened.preview)
+        reopened.start()
+        try await until { reopened.phase == .running || reopened.issue != nil }
+        XCTAssertEqual(reopened.issue, .addressInUse)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.library.root.path).sorted(), contents)
+        reopened.retryWithFreePorts()
+        try await until { reopened.phase == .running || reopened.issue != nil }
+        XCTAssertNil(reopened.issue)
+        let live = try XCTUnwrap(reopened.listeners)
+        XCTAssertNotEqual(Ports(live).socks, port)
+        XCTAssertTrue(reopened.temporary)
+        XCTAssertFalse(reopened.usingOnce)
+        await stop(reopened)
+        XCTAssertEqual(reopened.catalog.selected?.lastListeners, live)
+        XCTAssertEqual(try f.library.load().selected?.localPorts, preferences)
+        reopened.resetPorts()
+        XCTAssertNil(try f.library.load().selected?.localPorts)
+        reopened.start()
+        try await until { reopened.phase == .running || reopened.issue != nil }
+        XCTAssertNil(reopened.issue)
+        XCTAssertFalse(reopened.temporary)
+        await stop(reopened)
+        for url in [index, backup] {
+            let metadata = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertFalse(metadata.contains("secret") || metadata.contains("credential_id"))
+        }
+        XCTAssertTrue(try Data(contentsOf: file) == bytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.library.root.path).sorted(), contents)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path), ["client.yaml"])
+    }
+
+    func testBrowsingDoesNotPreviewSavedFiles() async throws {
+        let f = try LocalFixture()
+        var catalog = Catalog()
+        for name in ["First", "Second"] {
+            let review = try await f.library.prepare(.yaml(f.yaml))
+            catalog = try f.library.save(review, name: name, in: catalog)
+        }
+        let first = try XCTUnwrap(catalog.profiles.first)
+        // Neither browsing nor trying an independent file needs the missing body.
+        let url = f.library.client(for: first)
+        try FileManager.default.moveItem(at: url, to: f.folder.appending(path: "parked"))
+        #if DEBUG
+            let lookups = OSAllocatedUnfairLock(initialState: [UUID]())
+            var observed = f.library
+            observed.observeClientLookup = { id in lookups.withLock { $0.append(id) } }
+        #else
+            let observed = f.library
+        #endif
+        let browsing = ClientModel(library: observed)
+        browsing.select(first)
+        try await until { !browsing.busy }
+        XCTAssertNil(browsing.issue)
+        XCTAssertEqual(browsing.catalog.selectedID, first.id)
+        XCTAssertNil(browsing.preview)
+        browsing.beginImport()
+        browsing.prepare(.yaml(f.yaml))
+        try await until { !browsing.busy }
+        XCTAssertTrue(browsing.useOnce())
+        browsing.endImport()
+        try await until { browsing.phase == .running || browsing.issue != nil }
+        XCTAssertNil(browsing.issue)
+        await stop(browsing)
+        #if DEBUG
+            XCTAssertTrue(lookups.withLock { $0.isEmpty })
+        #endif
+        browsing.reviewCurrent()
+        try await until { !browsing.busy }
+        XCTAssertNotNil(browsing.issue)
+        XCTAssertNil(browsing.preview)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        #if DEBUG
+            // Explicit review must reach the instrumented lookup, even on failure.
+            XCTAssertEqual(lookups.withLock { $0 }, [first.id])
+            lookups.withLock { $0.removeAll() }
+        #endif
+        let other = try XCTUnwrap(catalog.profiles.first { $0.id != first.id })
+        let replacement = try await observed.prepare(.yaml(f.yaml), updating: other)
+        defer { observed.discard(replacement) }
+        XCTAssertNotNil(replacement.previous)
+        #if DEBUG
+            XCTAssertEqual(Set(lookups.withLock { $0 }), [other.id])
+        #endif
+    }
+
     func testReviewAndUseOnceDoNotPersistOrChangeSelection() async throws {
         let f = try LocalFixture()
         let model = ClientModel(library: f.library)
@@ -1095,6 +1342,9 @@ extension ClientTests {
         let index = f.library.root.appending(path: "profiles.json")
         let bytes = try Data(contentsOf: index)
         model.beginImport(updating: saved, ports: true)
+        try await until { !model.busy }
+        XCTAssertNil(model.issue)
+        XCTAssertNotNil(model.preview)
         model.prepare(.ports(saved, Ports(socks: 0, http: 0, dns: nil)))
         try await until { !model.busy }
         XCTAssertEqual(model.issue, .unchangedPorts)
@@ -1149,5 +1399,13 @@ extension ClientTests {
         let moved = Listeners(socks: "[::1]:0", http: nil, dns: nil)
         let label = try XCTUnwrap(moved.changes(from: before).first)
         XCTAssertTrue(label.contains("127.0.0.1") && label.contains("[::1]") && label.contains("automatic"))
+        let fixed = Ports(socks: 1234, http: nil, dns: nil)
+        var profile = Profile(id: UUID(), name: "Previous", source: .yaml, imported: .now, lastPorts: fixed)
+        let actual = Listeners(socks: "[::1]:1234", http: nil, dns: nil)
+        XCTAssertTrue(actual.changes(since: profile, configured: fixed).contains { $0.contains("unknown") })
+        profile.lastListeners = Listeners(socks: "127.0.0.1:1234", http: nil, dns: nil)
+        profile.lastConfiguredPorts = Ports(socks: 0, http: nil, dns: nil)
+        let changes = actual.changes(since: profile, configured: fixed)
+        XCTAssertEqual(changes, ["SOCKS5  127.0.0.1:1234 → [::1]:1234", "SOCKS5 · Now fixed"])
     }
 }

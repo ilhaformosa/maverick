@@ -12,11 +12,13 @@ struct ImportView: View {
     @State private var issuer: URL?
     @State private var origin: URL?
     @State private var name = ""
-    @State private var decoding = false
+    @State private var cancelling = false
     @State private var requirements: LinkRequirements?
     @State private var checkedLink: Data?
     @State private var confirmed = false
-    @State private var saveCopy = false
+    private enum Choice { case once, ports, copy }
+    @State private var choice = Choice.once
+    @State private var duplicateName: String?
     @State private var freePorts = false
     @State private var socksPort = ""
     @State private var httpPort = ""
@@ -32,13 +34,24 @@ struct ImportView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let candidate = client.candidate {
-                        Picker("After review", selection: $saveCopy) {
-                            Text("Use Once").tag(false)
-                            Text("Save on This Mac").tag(true)
+                    if client.usingOnce {
+                        ProgressView("Starting the proxy…")
+                            .frame(maxWidth: .infinity).padding()
+                    } else if let candidate = client.candidate {
+                        if client.libraryReady {
+                            Picker("After review", selection: $choice) {
+                                Text("Use Once").tag(Choice.once)
+                                if candidate.localPorts != nil { Text("Ports Only").tag(Choice.ports) }
+                                Text(candidate.localPorts == nil ? "Save on This Mac" : "Full Copy").tag(Choice.copy)
+                            }
+                            .pickerStyle(.segmented)
+                        } else {
+                            Label("Use Once · The damaged library stays untouched.", systemImage: "clock")
                         }
-                        .pickerStyle(.segmented)
-                        if saveCopy {
+                        if choice == .ports {
+                            Text("Save only ports with this revision on this Mac. The credential file stays unchanged. You can restore the original ports in Profile.")
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if choice == .copy {
                             Text(
                                 "Save a separate copy with plaintext credentials in owner-only files. You can start it later."
                             )
@@ -54,7 +67,12 @@ struct ImportView: View {
                                     }
                                     editingName = true
                                 }
-                            if let duplicate = candidate.duplicateName {
+                                .task(id: candidate.id) {
+                                    let match = await client.library.duplicateName(for: candidate, in: client.catalog)
+                                    guard !Task.isCancelled else { return }
+                                    duplicateName = match
+                                }
+                            if let duplicate = duplicateName {
                                 Label(
                                     "Matches “\(duplicate)”. Cancel to reuse it or choose a new name to keep both.",
                                     systemImage: "doc.on.doc"
@@ -67,21 +85,31 @@ struct ImportView: View {
                             )
                             .fixedSize(horizontal: false, vertical: true)
                             let ports = Ports(candidate.preview.identity.listeners)
-                            if [ports.socks, ports.http, ports.dns].contains(where: { ($0 ?? 0) != 0 }) {
+                            if client.issue != .addressInUse,
+                                [ports.socks, ports.http, ports.dns].contains(where: { ($0 ?? 0) != 0 })
+                            {
                                 Toggle("Use automatic ports this time", isOn: $freePorts)
                             }
                         }
                         DetailRow("Source", value: candidate.source.label)
                         if let previous = candidate.previous, let changes = candidate.preview.identity.changes {
+                            if candidate.updating?.localPorts != nil && !client.portRevision {
+                                Label("A new revision uses its own ports. Local overrides stay with the earlier revision.",
+                                    systemImage: "slider.horizontal.3")
+                            }
                             RevisionReview(previous: previous, proposed: candidate.preview, changes: changes)
                         }
                         ProfileSummary(preview: candidate.preview)
                         Text("Confirm these details with the operator before continuing.")
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if client.portRevision, let preview = client.preview {
-                        PortFields(
-                            socks: $socksPort, http: $httpPort, dns: $dnsPort,
-                            current: preview.identity.listeners)
+                    } else if client.portRevision {
+                        if let preview = client.preview {
+                            PortFields(
+                                socks: $socksPort, http: $httpPort, dns: $dnsPort,
+                                current: preview.identity.listeners)
+                        } else if !client.busy {
+                            Button("Recheck Profile") { client.reviewCurrent(announce: false) }
+                        }
                     } else {
                         filePicker
                     }
@@ -95,55 +123,83 @@ struct ImportView: View {
             MessageBar(client: client)
             Divider()
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    .disabled(client.busy || decoding)
+                Button(cancelling ? "Cancelling…" : "Cancel") {
+                    cancelling = true
+                    Task {
+                        await client.cancelImport()
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(cancelling)
                 if client.candidate != nil {
                     Button("Back") {
                         confirmed = false
                         freePorts = false
-                        saveCopy = false
+                        choice = .once
+                        duplicateName = nil
                         client.discard()
                         client.issue = nil
                     }
                 }
                 Spacer()
-                if client.busy || decoding { ProgressView().controlSize(.small) }
-                if client.candidate != nil {
-                    let allowed = client.canManage && (client.updating == nil || confirmed)
-                    if saveCopy {
+                if client.busy {
+                    ProgressView().controlSize(.small)
+                    Text(client.reviewProgress ?? "Checking…")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if client.usingOnce {
+                    EmptyView()
+                } else if client.candidate != nil {
+                    let allowed = client.canImport && (client.updating == nil || confirmed) && !cancelling
+                    if choice == .ports {
+                        Button("Save Ports") {
+                            if client.savePorts(confirmed: confirmed) { dismiss() }
+                        }.keyboardShortcut(.defaultAction).disabled(!allowed || !client.canManage)
+                    } else if choice == .copy {
                         Button(client.updating == nil ? "Save Profile" : "Save Revision") {
                             if client.save(name: name, confirmed: confirmed) { dismiss() }
                         }.keyboardShortcut(.defaultAction)
-                            .disabled(!allowed || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!allowed || !client.canManage || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } else {
-                        Button("Start Once") {
-                            if client.useOnce(confirmed: confirmed, freePorts: freePorts) { dismiss() }
-                        }.buttonStyle(.borderedProminent).disabled(!allowed)
+                        let retry = client.issue == .addressInUse
+                        Button(retry ? "Retry with Free Ports" : "Start Once") {
+                            _ = client.useOnce(confirmed: confirmed, freePorts: freePorts || retry)
+                        }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.borderedProminent).disabled(!allowed || cancelling)
                     }
                 } else {
                     Button("Review") { review() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!canReview || decoding || client.busy)
+                        .disabled(!canReview || cancelling || client.busy)
                 }
             }
-        }.padding(24).frame(width: 550, height: 565)
-            .onAppear {
-                if client.portRevision, let current = client.preview?.identity.listeners {
+        }.padding(22).frame(minWidth: 430, idealWidth: 560, minHeight: 430, idealHeight: 580)
+            .onChange(of: client.phase) { _, state in
+                if state == .running && client.usingOnce && !cancelling { dismiss() }
+            }
+            .onChange(of: client.preview?.identity.listeners, initial: true) { _, listeners in
+                if client.portRevision, let current = listeners, !client.usingOnce {
                     let ports = Ports(current)
                     socksPort = String(ports.socks)
                     httpPort = String(ports.http ?? 0)
                     dnsPort = String(ports.dns ?? 0)
                 }
             }
-            .task(id: linkFile) { if portable { await readLink() } }
+            .onChange(of: client.candidate?.id) { _, id in
+                if id != nil, client.portRevision && client.issue != .addressInUse { choice = .ports }
+            }
+            .task(id: linkFile) { if portable && linkFile != nil { readLink() } }
             .task(id: link) {
                 guard portable, linkFile == nil else { return }
                 do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-                await readLink()
+                readLink()
             }
             .onChange(of: link) { clearLink() }
             .onChange(of: linkFile) { clearLink() }
-            .interactiveDismissDisabled(client.busy || decoding)
+            .interactiveDismissDisabled(client.busy || client.usingOnce || cancelling)
     }
 
     private var title: String {
@@ -172,6 +228,10 @@ struct ImportView: View {
                 if linkFile == nil {
                     SecureField("Or paste a portable v2 link", text: $link)
                         .textFieldStyle(.roundedBorder)
+                }
+                if checkedLink != nil {
+                    Label("Link read on this Mac", systemImage: "checkmark.circle")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 choose("Credential file", file: $credential)
                 if let requirements {
@@ -203,7 +263,7 @@ struct ImportView: View {
             .foregroundStyle(.secondary)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .disabled(client.busy || decoding)
+        .disabled(client.busy || cancelling)
     }
 
     private func choose(_ label: String, file: Binding<URL?>) -> some View {
@@ -212,8 +272,10 @@ struct ImportView: View {
             Spacer()
             if let current = file.wrappedValue {
                 Text(current.lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    .help(current.lastPathComponent)
                 Button {
                     file.wrappedValue = nil
+                    client.issue = nil
                 } label: {
                     Label("Clear \(label)", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                 }.buttonStyle(.plain)
@@ -231,19 +293,11 @@ struct ImportView: View {
         client.issue = nil
     }
 
-    private func readLink() async {
-        guard linkFile != nil || !link.isEmpty else { return }
-        decoding = true
-        defer { decoding = false }
-        do {
-            let data: Data
-            if let linkFile { data = try await PortableInput.read(linkFile) } else { data = Data(link.utf8) }
-            let needed = try await client.library.core.linkRequirements(data)
-            try Task.checkCancellation()
+    private func readLink() {
+        guard !Task.isCancelled, !cancelling else { return }
+        client.checkLink(file: linkFile, text: link) { data, needed in
             requirements = needed
             checkedLink = data
-        } catch {
-            if !Task.isCancelled { client.issue = error as? LocalIssue ?? .input }
         }
     }
 
@@ -276,7 +330,7 @@ private struct ImportFileButton: View {
     @State private var choosing = false
 
     var body: some View {
-        Button("Choose…") { choosing = true }
+        Button(file == nil ? "Choose…" : "Replace…") { choosing = true }
             .accessibilityLabel("Choose \(label)")
             .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
                 switch result {

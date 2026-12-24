@@ -13,7 +13,7 @@ struct AppGuide: View {
                 VStack(alignment: .leading, spacing: 11) {
                     if let endpoints = client.listeners {
                         if client.availableListeners != nil {
-                            Text("1. Set up one app").font(.headline)
+                            Text("1. Choose a listener and copy its address").font(.headline)
                             Text(
                                 "Keep a copy of the app’s current settings. Choose a manual proxy inside that app. Leave system settings alone."
                             )
@@ -33,7 +33,7 @@ struct AppGuide: View {
                                     Text(change).font(.callout).monospacedDigit()
                                 }
                             }
-                            Text("2. Check the result in your app").font(.headline)
+                            Text("2. Set the proxy in your app").font(.headline)
                             if http {
                                 Text(
                                     "Use HTTP CONNECT for a tunnel. Plain HTTP forwarding is unavailable."
@@ -55,6 +55,9 @@ struct AppGuide: View {
                                 Button("Stop Proxy") { client.stop() }
                             }
                         }
+                        Text("3. Send a request in your app").font(.headline)
+                        Text("Start the check, then open a new connection. Confirm that the result reaches your app.")
+                            .fixedSize(horizontal: false, vertical: true)
                         AppTrafficCheck(client: client, entry: http ? .http : .socks).id(http)
                         if client.availableListeners != nil {
                             DisclosureGroup("Examples for Firefox and curl") {
@@ -83,7 +86,7 @@ struct AppGuide: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                             }
                         }
-                        Text("3. Restore your settings").font(.headline)
+                        Text("4. Restore your settings").font(.headline)
                         Text(
                             "Restore the app’s settings before stopping Maverick to avoid losing access. Apps without their own proxy option cannot use this setup."
                         )
@@ -99,7 +102,7 @@ struct AppGuide: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-        }.padding(22).frame(minWidth: 470, idealWidth: 550, minHeight: 480, idealHeight: 580)
+        }.padding(22).frame(minWidth: 430, idealWidth: 550, minHeight: 410, idealHeight: 580)
     }
 
     private func fields(_ address: String) -> some View {

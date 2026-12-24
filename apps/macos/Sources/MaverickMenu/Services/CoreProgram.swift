@@ -118,7 +118,7 @@ struct CoreProgram: Sendable {
     }
 
     func prepare(
-        _ source: ImportSource, stage: URL, previous: URL?
+        _ source: ImportSource, stage: URL, previous: URL?, compare: Bool = true
     ) async throws -> (Preview, SessionDocument) {
         var options = ["--private-preview", "--show-certificate-pins", "--stage", stage.path, "--session-preview"]
         var directory = stage.deletingLastPathComponent()
@@ -139,7 +139,7 @@ struct CoreProgram: Sendable {
             if let issuer { options += ["--ca-cert", issuer.path] }
             if let origin { options += ["--origin-ca", origin.path] }
         }
-        if let previous { options += ["--compare-with", previous.path] }
+        if compare, let previous { options += ["--compare-with", previous.path] }
         if let ports {
             options += ["--socks-port", String(ports.socks)]
             if let port = ports.http { options += ["--http-port", String(port)] }
@@ -148,7 +148,7 @@ struct CoreProgram: Sendable {
         let (record, document) = try await doctor(options, in: directory, link: link, session: true)
         let preview = try Preview(record, version: version, staged: true)
         guard record.sessionFrame == 1, let document,
-            previous == nil || preview.identity.changes != nil
+            !compare || previous == nil || preview.identity.changes != nil
         else { throw LocalIssue.incompatible }
         return (preview, document)
     }

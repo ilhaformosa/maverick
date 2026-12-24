@@ -426,6 +426,17 @@ listener state separate from these cumulative observations. For one
 particular flow use the session's `carrier()`. A successful TCP admission
 counts even when the peer sends no reply. The first successful write of
 target data to the caller's stream increments `tcp_with_reply` once.
+
+Read `tcp_relay_ends` for [how started relays ended](../CONFIG.md#read-status-from-a-child-process).
+An admitted session dropped before its relay future is polled has no
+relay outcome. Dropping a running future increments `cancelled`.
+`failures_after_reply` counts resets or interruptions where that
+same relay had already written data locally. A buffered writer can
+accept a reply and fail later while flushing. Check the shutdown
+result as part of relay completion. For a particular transfer, handle
+the result of its own `relay` call. Cumulative counts can span
+multiple targets and overlapping requests.
+
 Read `h3_connections`, `h3_streams_reused`, `h3_single_stream_peers`
 and `h3_idle_replacements` separately from admissions. Reuse counts
 assignments, including requests that fail later.

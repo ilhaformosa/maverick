@@ -2,7 +2,7 @@
 //! ClientConfig, log lines, private paths or errors into this report.
 use anyhow::{bail, Result};
 use maverick_client::diagnostics::{
-    ConnectionSnapshot, ListenerTcpSnapshot, ObservationTime, OpenFailure,
+    ConnectionSnapshot, ListenerTcpSnapshot, ObservationTime, OpenFailure, TcpRelayEnds,
 };
 use maverick_client::transport::{TransportKind, UdpRoute};
 use maverick_client::udp_session::UdpCarrier;
@@ -96,6 +96,8 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
         "tcp_admitted":event(activity.tcp_admitted),
         "tcp_failed":event(activity.tcp_failed),
         "tcp_first_reply":event(activity.tcp_first_reply),
+        "tcp_reset":event(activity.tcp_reset),
+        "tcp_interrupted":event(activity.tcp_interrupted),
         "tcp_idle_timeout":event(activity.tcp_idle_timeout),
         "udp_admitted":event(activity.udp_admitted),
         "udp_failed":event(activity.udp_failed),
@@ -105,6 +107,16 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
         "h3_cooldown_skip":event(activity.h3_cooldown_skip),
         "h3_udp_unsupported":event(activity.h3_udp_unsupported),
     });
+    let relay_ends = |ends: TcpRelayEnds| {
+        json!({
+            "graceful":ends.graceful,
+            "reset":ends.reset,
+            "interrupted":ends.interrupted,
+            "idle_timeouts":ends.idle_timeouts,
+            "cancelled":ends.cancelled,
+            "failures_after_reply":ends.failures_after_reply,
+        })
+    };
     let listener_tcp = |tcp: ListenerTcpSnapshot| {
         json!({
             "requests":tcp.requests,
@@ -116,6 +128,9 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
             "newest_replied_request":tcp.newest_replied_request,
             "newest_failed_request":tcp.newest_failed_request,
             "newest_failure_reason":tcp.newest_failure_reason.map(OpenFailure::as_str),
+            "newest_interrupted_request":tcp.newest_interrupted_request,
+            "unresolved_failure_request":tcp.unresolved_failure_request,
+            "relay_ends":relay_ends(tcp.relay_ends),
         })
     };
     let local = stats.local;
@@ -137,6 +152,7 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
         "websocket_admitted":stats.tcp_websocket,
         "flows_with_reply":stats.tcp_with_reply,
         "idle_timeouts":stats.tcp_idle_timeouts,
+        "relay_ends":relay_ends(stats.tcp_relay_ends),
         "open_failures":stats.tcp_open_failures,
         "last_admitted_carrier":stats.last_tcp_carrier.map(TransportKind::as_str),
         "last_setup_ms":stats.last_tcp_setup.map(|d|d.as_millis()),

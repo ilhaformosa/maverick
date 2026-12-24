@@ -278,6 +278,16 @@ async fn local_idle_expiry_is_counted_after_admission() -> Result<()> {
             serde_json::from_slice(&std::fs::read(dir.join("stats.json"))?)?;
         let tcp = &stats["tcp"];
         ensure!(tcp["h2_admitted"] == 1 && tcp["idle_timeouts"] == 1);
+        let ends = &tcp["relay_ends"];
+        ensure!(
+            ends["idle_timeouts"] == 1
+                && ends["interrupted"] == 0
+                && ends["reset"] == 0
+                && ends["cancelled"] == 0
+                && ends["failures_after_reply"] == 0
+        );
+        ensure!(stats["local"]["socks_tcp"]["relay_ends"] == *ends);
+        ensure!(stats["local"]["socks_tcp"]["newest_interrupted_request"] == 0);
         ensure!(
             tcp["flows_with_reply"] == 0
                 && tcp["open_failures"] == 0
@@ -373,6 +383,7 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             let rejected = &failed["report"]["local"]["socks_tcp"];
             ensure!(rejected["requests"] == 1 && rejected["open_failures"] == 1);
             ensure!(rejected["newest_failed_request"] == 1);
+            ensure!(rejected["unresolved_failure_request"] == 1);
             ensure!(rejected["newest_failure_reason"] == "target_connect");
             ensure!(failed["report"]["local"]["http_tcp"]["requests"] == 0);
             let target = TcpListener::bind("127.0.0.1:0").await?;
@@ -388,14 +399,27 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(connected["requests"] == 1 && connected["admitted"] == 1);
             ensure!(connected["active_relays"] == 1 && connected["newest_admitted_request"] == 1);
             ensure!(connected["newest_replied_request"] == 0);
+            ensure!(connected["relay_ends"]["graceful"] == 0);
             tokio::try_join!(echo(peer), exchange_payload(stream, b"not-in-a-report"))?;
-            tx.write_all(b"\n").await?;
-            let success = read_control(&mut lines, &fixture).await?;
+            // Local EOF can precede the final protocol status. Observe the
+            // completed relay before stopping the client.
+            let success = loop {
+                tx.write_all(b"\n").await?;
+                let status = read_control(&mut lines, &fixture).await?;
+                if status["report"]["tcp"]["active_relays"] == 0 {
+                    break status;
+                }
+            };
             let now = &success["report"]["activity"];
             ensure!(success["report"]["local"]["http_accepted"] == 1);
             ensure!(success["report"]["tcp"]["requests"] == 2);
             let answered = &success["report"]["local"]["http_tcp"];
+            let ends = &answered["relay_ends"];
+            ensure!(ends["graceful"] == 1 && ends["failures_after_reply"] == 0);
+            ensure!(success["report"]["tcp"]["relay_ends"] == *ends);
+            ensure!(now["tcp_reset"].is_null() && now["tcp_interrupted"].is_null());
             ensure!(answered["newest_replied_request"] == 1 && answered["flows_with_reply"] == 1);
+            ensure!(answered["unresolved_failure_request"] == 0);
             ensure!(answered["open_failures"] == 0 && answered["newest_failure_reason"].is_null());
             ensure!(&success["report"]["local"]["socks_tcp"] == rejected);
             ensure!(now["tcp_failed"]["sequence"] == failure);

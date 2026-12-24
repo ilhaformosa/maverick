@@ -44,7 +44,7 @@ pub use maverick_client::connector::{
 };
 pub use maverick_client::diagnostics::{
     ConnectionActivity, ConnectionSnapshot, ListenerTcpSnapshot, LocalFailure, LocalSnapshot,
-    ObservationTime, OpenFailure, SocksUdpSnapshot, StartFailure, TcpIdleTimeout,
+    ObservationTime, OpenFailure, SocksUdpSnapshot, StartFailure, TcpIdleTimeout, TcpRelayEnds,
 };
 pub use maverick_client::transport::TransportKind;
 pub use maverick_core::config::UdpPolicy;

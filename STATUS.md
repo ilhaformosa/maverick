@@ -19,6 +19,12 @@ No 24–72 hour tests are scheduled.
 
 The TCP relay now rejects an H2 response body or WebSocket connection
 that ends before TCP flow completion. A reply can precede an interruption.
+Client reports, SDK snapshots and local Menu builds distinguish normal
+completion, explicit reset, interruption, idle timeout and cancellation.
+Only a failure on the same relay counts as a failure after a reply.
+A failed final flush to the application no longer counts as a normal close.
+Older reports leave the new counts unknown.
+
 The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
 previous behavior.
 

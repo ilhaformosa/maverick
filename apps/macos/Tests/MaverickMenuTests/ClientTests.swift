@@ -949,6 +949,7 @@ extension ClientTests {
         XCTAssertEqual(try check(initial, both).udp, .sent)
         XCTAssertNil(try check(earlier, both).udp)
         try verifyListenerChecks(initial, withTraffic: both)
+        try verifyRelayEndings(initial, raw: raw)
 
         // Simulate an unavailable index using only the generated library.
         let index = fixture.library.root.appending(path: "profiles.json")
@@ -1006,6 +1007,104 @@ extension ClientTests {
         XCTAssertTrue(reopened.replySaveFailed)
     }
 
+    private func verifyRelayEndings(_ initial: Report, raw: Data) throws {
+        let sample = Date.now
+        func summary(_ report: Report) -> SessionSummary {
+            SessionSummary(report: report, sample: sample, read: sample, now: sample)
+        }
+        func reading(
+            _ event: String?, replied: Bool, retry: Bool = false, otherReply: Bool = false,
+            overlapping: Bool = false
+        ) throws -> Report {
+            var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            var local = try XCTUnwrap(fields["local"] as? [String: Any])
+            var socks = try XCTUnwrap(local["socks_tcp"] as? [String: Any])
+            var tcp = try XCTUnwrap(fields["tcp"] as? [String: Any])
+            var events: [String: Int] = ["tcp_admitted": 1]
+            if replied { events["tcp_first_reply"] = 2 }
+            if retry || otherReply || overlapping { events["tcp_first_reply"] = 4 }
+            // In overlapping runs #3 replied before #2 broke. The later
+            // reply came from #1 or HTTP, unless #4 has since replied.
+            let broken = overlapping ? 2 : 1
+            let priorReplies = overlapping ? (otherReply ? 1 : 2) : (replied ? 1 : 0)
+            let replies = priorReplies + (retry ? 1 : 0)
+            let count = (overlapping ? 3 : 1) + (retry ? 1 : 0)
+            socks["requests"] = count
+            socks["admitted"] = count
+            socks["newest_admitted_request"] = count
+            socks["flows_with_reply"] = replies
+            socks["newest_replied_request"] = retry || overlapping ? count : replies
+            if otherReply {
+                var http = try XCTUnwrap(local["http_tcp"] as? [String: Any])
+                for key in ["requests", "admitted", "newest_admitted_request", "flows_with_reply", "newest_replied_request"] {
+                    http[key] = 1
+                }
+                local["http_tcp"] = http
+            }
+            tcp["requests"] = count + (otherReply ? 1 : 0)
+            tcp["flows_with_reply"] = replies + (otherReply ? 1 : 0)
+            if let event {
+                let ends = [
+                    "graceful": 0, "reset": event == "tcp_reset" ? 1 : 0,
+                    "interrupted": event == "tcp_interrupted" ? 1 : 0, "idle_timeouts": 0,
+                    "cancelled": 0, "failures_after_reply": replied ? 1 : 0,
+                ]
+                events[event] = 3
+                socks["newest_interrupted_request"] = broken
+                socks["unresolved_failure_request"] = retry ? 0 : broken
+                socks["relay_ends"] = ends
+                tcp["relay_ends"] = ends
+            } else {
+                socks["newest_interrupted_request"] = nil
+                socks["unresolved_failure_request"] = nil
+                socks["relay_ends"] = nil
+                tcp["relay_ends"] = nil
+            }
+            fields["activity"] = events.mapValues { ["sequence": $0, "age_ms": 100] }
+            local["socks_tcp"] = socks
+            fields["local"] = local
+            fields["tcp"] = tcp
+            return try JSONDecoder.maverick.decode(Report.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+
+        let legacy = try reading(nil, replied: true)
+        XCTAssertNil(legacy.tcp.relayEnds)
+        XCTAssertNil(legacy.local.socksTcp?.relayEnds)
+        XCTAssertNil(legacy.local.socksTcp?.unresolvedFailureRequest)
+        XCTAssertFalse(summary(legacy).tcp.warning)
+        for event in ["tcp_interrupted", "tcp_reset"] {
+            let interrupted = try reading(event, replied: false)
+            XCTAssertEqual(ActivityCheck.compare(initial, interrupted, for: .socks)?.tcp, .interrupted)
+            let broken = try reading(event, replied: true)
+            XCTAssertEqual(broken.tcp.relayEnds?.failuresAfterReply, 1)
+            XCTAssertEqual(broken.activity.lastSequence, 3)
+            XCTAssertEqual(broken.latestReply?.sequence, 2)
+            XCTAssertEqual(HistoryItem.recent(broken).first?.warning, true)
+            XCTAssertTrue(summary(broken).tcp.warning)
+            XCTAssertFalse(summary(broken).supportsPreference)
+            XCTAssertEqual(ActivityCheck.compare(initial, broken, for: .socks)?.tcp, .mixed)
+            XCTAssertEqual(ActivityCheck.compare(initial, broken, for: .http)?.tcp, .waiting)
+            XCTAssertEqual(ActivityCheck.compare(legacy, broken, for: .socks)?.tcp, .waiting)
+            let other = try reading(event, replied: true, otherReply: true)
+            XCTAssertFalse(summary(other).supportsPreference)
+            XCTAssertTrue(summary(other).tcp.warning)
+            XCTAssertEqual(summary(other).failureLabel, "Check SOCKS5")
+            let recovered = try reading(event, replied: true, retry: true)
+            XCTAssertTrue(summary(recovered).supportsPreference)
+            XCTAssertEqual(ActivityCheck.compare(broken, recovered, for: .socks)?.tcp, .replied)
+            XCTAssertFalse(summary(recovered).tcp.warning)
+            for otherReply in [false, true] {
+                let late = try reading(event, replied: false, otherReply: otherReply, overlapping: true)
+                XCTAssertEqual(summary(late).waitingForReplyAfterFailure, ["SOCKS5"])
+                XCTAssertFalse(summary(late).supportsPreference)
+                XCTAssertTrue(summary(late).tcp.warning)
+            }
+            let fresh = try reading(event, replied: false, retry: true, overlapping: true)
+            XCTAssertTrue(summary(fresh).supportsPreference)
+            XCTAssertFalse(summary(fresh).tcp.warning)
+        }
+    }
+
     private func verifyListenerChecks(_ initial: Report, withTraffic base: Report) throws {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -1020,6 +1119,8 @@ extension ClientTests {
             for (field, value) in local { stats[field] = value }
             let key = http ? "http_tcp" : "socks_tcp"
             var tcp = try XCTUnwrap(stats[key] as? [String: Any])
+            // Earlier cores had only the highest request numbers.
+            tcp["unresolved_failure_request"] = nil
             for (field, value) in fields { tcp[field] = value }
             stats[key] = tcp
             if both { stats["http_tcp"] = tcp }

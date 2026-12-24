@@ -18,6 +18,17 @@ use crate::tunnel::{
     prepare_outgoing_frames, validate_negotiated_max_frame_size, ClientHandshake, ClientTunnel,
 };
 
+#[derive(Debug)]
+pub(crate) struct H3TcpReset;
+
+impl std::fmt::Display for H3TcpReset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("server reset H3 TCP flow")
+    }
+}
+
+impl std::error::Error for H3TcpReset {}
+
 pub struct H3ClientTunnel {
     udp_sessions: bool,
     sender: H3Sender,
@@ -245,7 +256,7 @@ impl H3ClientTunnel {
                     }
                     FrameType::TcpFin | FrameType::CloseFlow => {
                         let full_close = frame.frame_type == FrameType::CloseFlow;
-                        write.shutdown().await?;
+                        crate::session::finish_local_write(&mut write, idle).await?;
                         if timeout(idle, h3_channel::read_frame(&mut receiver, max))
                             .await
                             .context("H3 response completion timed out")??
@@ -255,7 +266,7 @@ impl H3ClientTunnel {
                         }
                         return Ok::<_, anyhow::Error>(full_close);
                     }
-                    FrameType::Error | FrameType::TcpReset => bail!("server reset H3 TCP flow"),
+                    FrameType::Error | FrameType::TcpReset => bail!(H3TcpReset),
                     _ => {}
                 }
             }
@@ -723,7 +734,19 @@ mod tests {
                 )
                 .await?;
             let (local, mut app) = tokio::io::duplex(1);
-            let task = tokio::spawn(tunnel.relay(local, Duration::from_secs(2)));
+            let stats = std::sync::Arc::new(crate::diagnostics::Observations::default());
+            let observed = stats.clone();
+            let task = tokio::spawn(async move {
+                crate::session::relay_observed(
+                    &observed,
+                    local,
+                    ClientTunnel::H3(Box::new(tunnel)),
+                    Duration::from_secs(2),
+                    None,
+                    Bytes::new(),
+                )
+                .await
+            });
             app.write_all(b"x").await?;
             app.write_all(b"y").await?; // x was read; its send is blocked.
             transport
@@ -747,7 +770,13 @@ mod tests {
                     Bytes::new(),
                 ))))
                 .await?;
-            assert!(task.await?.is_err());
+            assert!(task.await?.unwrap_err().is::<H3TcpReset>());
+            let counters = *stats.counters();
+            assert_eq!(counters.tcp_relay_ends.reset, 1);
+            assert_eq!(counters.tcp_relay_ends.failures_after_reply, 1);
+            assert_eq!(counters.tcp_relay_ends.interrupted, 0);
+            assert!(counters.activity.tcp_reset.is_some());
+            assert_eq!(counters.local, crate::diagnostics::LocalSnapshot::default());
             assert_eq!(
                 transport
                     .outbound

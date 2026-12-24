@@ -40,16 +40,25 @@ struct SessionSummary {
 
     var latestFailure: Event? {
         let a = report.activity
-        return [a.localFailed, a.tcpFailed, a.udpFailed].compactMap { $0 }.max { $0.sequence < $1.sequence }
+        return [a.localFailed, a.tcpFailed, a.latestRelayFailure, a.udpFailed]
+            .compactMap { $0 }.max { $0.sequence < $1.sequence }
     }
 
     // A late first reply on an older connection must not outweigh a newer
     // failed request to the same listener. Ordinals are local to each listener.
     var waitingForReplyAfterFailure: [String] {
         [ActivityCheck.Entry.socks, .http].compactMap { entry in
-            guard let tcp = entry.tcp(report.local), tcp.newestFailedRequest > tcp.newestRepliedRequest
-            else { return nil }
-            return entry.rawValue
+            guard let tcp = entry.tcp(report.local) else { return nil }
+            // An earlier high-numbered reply and a later unrelated reply
+            // cannot together establish recovery on this listener.
+            if let pending = tcp.unresolvedFailureRequest {
+                return pending == 0 ? nil : entry.rawValue
+            }
+            // Earlier cores only reported the highest numbers by outcome.
+            let broken = tcp.newestInterruptedRequest ?? 0
+            let unresolved = tcp.newestFailedRequest > tcp.newestRepliedRequest
+                || (broken > 0 && broken >= tcp.newestRepliedRequest)
+            return unresolved ? entry.rawValue : nil
         }
     }
 
@@ -70,6 +79,9 @@ struct SessionSummary {
         if failure.sequence == report.activity.tcpFailed?.sequence, !waitingForReplyAfterFailure.isEmpty {
             return "TCP request failed"
         }
+        if failure.sequence == report.activity.latestRelayFailure?.sequence, !waitingForReplyAfterFailure.isEmpty {
+            return "Check \(waitingForReplyAfterFailure.joined(separator: ", "))"
+        }
         return report.latestReply?.follows(failure) == true ? "Earlier failure" : "Recent failure"
     }
 
@@ -84,6 +96,15 @@ struct SessionSummary {
 
     var tcp: Flow {
         let a = report.activity
+        if !stale, let failure = a.latestRelayFailure, failure.follows(a.tcpFailed),
+            now.timeIntervalSince(failure.date(at: sample)) < 90,
+            a.tcpFirstReply?.follows(failure) != true || !waitingForReplyAfterFailure.isEmpty
+        {
+            let reset = failure.sequence == a.tcpReset?.sequence
+            return Flow(
+                text: "\(reset ? "Transfer reset" : "Transfer interrupted") · \(age(failure))", warning: true,
+                detail: "Check the result in your app. A first reply cannot confirm the entire transfer.")
+        }
         if !stale, let failure = a.tcpFailed, now.timeIntervalSince(failure.date(at: sample)) < 90,
             !waitingForReplyAfterFailure.isEmpty, a.tcpFirstReply?.follows(failure) == true
         {

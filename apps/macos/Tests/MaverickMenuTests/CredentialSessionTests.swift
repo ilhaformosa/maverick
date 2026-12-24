@@ -87,8 +87,8 @@ private struct TestRevision {
         guard keys.active == RevisionVault.Key(revision: id, slot: .active),
             let next = keys.next, next == RevisionVault.Key(revision: id, slot: .next)
         else { throw RevisionVault.Failure.inconsistent }
-        store.remove(next)
-        store.remove(keys.active)
+        try store.remove(next)
+        try store.remove(keys.active)
     }
 }
 
@@ -103,6 +103,7 @@ private struct HostState: Codable {
     var step = Step.save
     var pid = getpid()
     var revisions: [UUID] = []
+    var interrupted: UUID?
     var entries: [RevisionVault.Key: Data] = [:]
 
     // One small message in each direction. Half-close even though the
@@ -132,7 +133,7 @@ final class CredentialSessionTests: XCTestCase {
     // Capture the actual reviewed frame without changing SessionDocument's
     // access control or writing any additional private client document.
     private func stage(
-        _ source: URL, library: ProfileLibrary, store: MemoryVault
+        _ source: URL, library: ProfileLibrary, store: MemoryVault, revision: UUID = UUID()
     ) async throws -> TestRevision {
         let candidate = try await library.prepare(.yaml(source))
         defer { library.discard(candidate) }
@@ -152,7 +153,6 @@ final class CredentialSessionTests: XCTestCase {
         var config = try ReviewedPair(Data(frame.dropFirst(8)))
         let pair = try config.separate()
         let document = try config.encoded()
-        let revision = UUID()
         let settings = try JSONEncoder().encode(TestRevision.Settings(revision: revision, document: document))
         let refs = try RevisionVault(store: store).stage(pair, for: revision)
         let directory = library.root.appending(path: revision.uuidString)
@@ -169,8 +169,8 @@ final class CredentialSessionTests: XCTestCase {
             try writePrivate(index, to: candidate.checked.appending(path: "references.json"))
             try FileManager.default.moveItem(at: candidate.checked, to: directory)
         } catch {
-            if let next = refs.next { store.remove(next) }
-            store.remove(refs.active)
+            if let next = refs.next { try store.remove(next) }
+            try store.remove(refs.active)
             throw error
         }
         return TestRevision(directory: directory, id: revision)
@@ -303,12 +303,45 @@ final class CredentialSessionTests: XCTestCase {
             } catch MemoryVault.Failure.denied {}
             XCTAssertEqual(store.entries.count, 2)
             store.denyNextWrite = false
-            let second = try await stage(update, library: library, store: store)
+
+            // Both writes take effect, the second acknowledgement is lost,
+            // and rollback cannot remove the first. The failed revision must
+            // never become selectable. Its test-only owner survives this host.
+            let interrupted = UUID()
+            state.interrupted = interrupted
+            store.loseNextAcknowledgement = true
+            store.denyRemoval = true
+            do {
+                _ = try await stage(update, library: library, store: store, revision: interrupted)
+                XCTFail("An unconfirmed write was published")
+            } catch MemoryVault.Failure.denied {}
+            store.loseNextAcknowledgement = false
+            store.denyRemoval = false
             XCTAssertEqual(store.entries.count, 4)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: library.root.appending(path: interrupted.uuidString).path))
+            _ = try first.reopen(store)
+            let second = try await stage(update, library: library, store: store)
+            XCTAssertEqual(store.entries.count, 6)
             state.revisions.append(second.id)
         case .update:
             let first = try XCTUnwrap(revisions.first)
             let second = try XCTUnwrap(revisions.last)
+            // Only the two known synthetic keys created by the failed
+            // attempt are eligible. Compare to the reviewed replacement
+            // before the test owner authorizes cleanup.
+            let id = try XCTUnwrap(state.interrupted)
+            guard !state.revisions.contains(id) else { throw LocalIssue.preservation }
+            let abandoned = RevisionVault.Index(
+                active: .init(revision: id, slot: .active), next: .init(revision: id, slot: .next))
+            let vault = RevisionVault(store: store)
+            let pending = try vault.resolve(abandoned, for: id, scheduled: true)
+            let committed = try vault.resolve(second.index, for: second.id, scheduled: true)
+            guard pending == committed else { throw LocalIssue.preservation }
+            try store.remove(XCTUnwrap(abandoned.next))
+            try store.remove(abandoned.active)
+            state.interrupted = nil
+            XCTAssertEqual(store.entries.count, 4)
+            _ = try first.reopen(store)
             try verifyRefusals(first, second, store: store)
             try await exchange("update", revision: second, store: store, core: core, folder: folder)
             try second.retire(from: store)
@@ -410,7 +443,8 @@ final class CredentialSessionTests: XCTestCase {
             guard peer.isRunning else { throw LocalIssue.interrupted }
             let reply = try await relaunch(state)
             guard hosts.insert(reply.pid).inserted, reply.revisions.count == count,
-                reply.entries.count == 2 * count
+                (reply.interrupted != nil) == (step == .original),
+                reply.entries.count == 2 * count + (step == .original ? 2 : 0)
             else { throw LocalIssue.session }
             // The original revision survives the update and its retirement.
             if count > 0, let first = state.revisions.first {

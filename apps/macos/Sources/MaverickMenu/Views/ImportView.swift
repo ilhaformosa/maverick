@@ -46,7 +46,7 @@ struct ImportView: View {
                             }
                             .pickerStyle(.segmented)
                         } else {
-                            Label("Use Once · The damaged library stays untouched.", systemImage: "clock")
+                            Label("Use Once · Your library stays untouched.", systemImage: "clock")
                         }
                         if choice == .ports {
                             Text("Save only ports with this revision on this Mac. The credential file stays unchanged. You can restore the original ports in Profile.")

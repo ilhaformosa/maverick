@@ -34,8 +34,10 @@ final class ClientModel {
     @ObservationIgnored private(set) var latest: (report: Report, time: Date)?
     private(set) var busy = false
     private(set) var finalSample = false
-    private(set) var libraryReady = false
-    private(set) var libraryWarning: LocalIssue?
+    private var indexIssue: LocalIssue? = .library
+    var libraryReady: Bool { indexIssue == nil }
+    private(set) var libraryAccessFailed = false
+    var libraryWarning: LocalIssue? { libraryAccessFailed ? .library : indexIssue }
     private var unsavedStarts: Set<UUID> = []
     var startSaveFailed: Bool {
         guard !usingOnce, let id = catalog.selectedID else { return false }
@@ -46,6 +48,8 @@ final class ClientModel {
     private(set) var recoveryItem: RecoveryCopy?
     private(set) var practiceChecks: [PathResult] = []
     private(set) var temporary = false
+    // Offline checks can replace the message without resolving a saved profile's bind failure.
+    private var savedPortConflict = false
     private var once: (workspace: ReviewWorkspace, saved: Preview?, previousStart: Profile?)?
     @ObservationIgnored private var preferenceWorkspace: ReviewWorkspace?
     var usingOnce: Bool { once != nil }
@@ -109,14 +113,7 @@ final class ClientModel {
 
     init(library: ProfileLibrary) {
         self.library = library
-        do {
-            catalog = try library.load()
-            libraryReady = true
-            discover()
-        } catch {
-            libraryWarning = .library
-            discover()
-        }
+        discover()
     }
 
     var canImport: Bool { phase == .stopped && !busy }
@@ -124,6 +121,7 @@ final class ClientModel {
     var canStart: Bool {
         canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
     }
+    var canRetryWithFreePorts: Bool { savedPortConflict && canStart }
     var canStop: Bool { phase == .running || phase == .starting }
     var canQuitNow: Bool { !busy && session == nil && candidate == nil }
 
@@ -183,7 +181,7 @@ final class ClientModel {
         importing = false
         updating = nil
         portRevision = false
-        if libraryReady { discover() }
+        if libraryReady && phase == .stopped { discover() }
     }
 
     func checkLink(file: URL?, text: String, ready: @escaping (Data, LinkRequirements) -> Void) {
@@ -242,7 +240,7 @@ final class ClientModel {
             return true
         } catch {
             issue = error as? LocalIssue ?? .save
-            if issue == .save { discover() }
+            if issue == .save { scanCopies() }
             return false
         }
     }
@@ -258,7 +256,7 @@ final class ClientModel {
         do {
             var next = catalog
             try next.change(selected.id) { $0.localPorts = ports }
-            try library.persist(next)
+            try library.persist(next, replacing: catalog)
             catalog = next
             preview = candidate.preview
             issueBeforeImport = nil
@@ -267,7 +265,7 @@ final class ClientModel {
             notice = "Ports saved for this revision. No credential was copied."
             return true
         } catch {
-            issue = .save
+            issue = error as? LocalIssue ?? .save
             return false
         }
     }
@@ -288,7 +286,7 @@ final class ClientModel {
             issue = .confirmation
             return false
         }
-        clearSession()
+        clearSession(keepingPortConflict: true)
         phase = .starting
         do {
             try launch(
@@ -312,7 +310,7 @@ final class ClientModel {
         guard let once else { return }
         preview = once.saved
         self.once = nil
-        clearSession()
+        clearSession(keepingPortConflict: true)
         defer { pendingStart = nil }
         if problem == .addressInUse, importing, !quitting, let pendingStart {
             candidate = pendingStart
@@ -344,7 +342,7 @@ final class ClientModel {
             } else {
                 newPreview = nil
             }
-            try self.library.persist(next)
+            try self.library.persist(next, replacing: self.catalog)
             self.catalog = next
             self.preview = newPreview
             self.clearSession()
@@ -358,8 +356,9 @@ final class ClientModel {
         var next = catalog
         do {
             try next.prefer(selected, verifiedRevision: canPrefer ? runRevision : nil)
-            try library.persist(next)
+            try library.persist(next, replacing: catalog)
             catalog = next
+            if issue == .save || issue == .libraryChanged { issue = nil }
             notice = "Preferred revision updated. Earlier files remain available."
         } catch { if issue == nil { issue = error as? LocalIssue ?? .save } }
     }
@@ -381,7 +380,7 @@ final class ClientModel {
     func start() { start(ephemeralPorts: false) }
 
     func retryWithFreePorts() {
-        guard issue == .addressInUse else { return }
+        guard canRetryWithFreePorts else { return }
         start(ephemeralPorts: true)
     }
 
@@ -393,6 +392,9 @@ final class ClientModel {
         phase = .starting
         perform {
             do {
+                // A restored selection requires a new user decision. Never
+                // launch the cached profile or silently substitute another.
+                guard try self.library.load() == self.catalog else { throw LocalIssue.libraryChanged }
                 if let review = try await self.library.preparedPreferences(for: selected) {
                     self.preferenceWorkspace = review.workspace
                     self.preview = review.preview
@@ -470,6 +472,7 @@ final class ClientModel {
             if usingOnce {
                 finishOnce(problem)
             } else if let problem {
+                savedPortConflict = problem == .addressInUse
                 issue = problem
             }
         } onPendingRead: { [weak self] in
@@ -557,7 +560,8 @@ final class ClientModel {
         notice = "Saved a summary without names, addresses or credentials."
     }
 
-    private func clearSession() {
+    private func clearSession(keepingPortConflict: Bool = false) {
+        if !keepingPortConflict { savedPortConflict = false }
         listeners = nil
         report = nil
         finalSample = false
@@ -577,20 +581,61 @@ final class ClientModel {
     }
 
     func discover() {
+        guard canImport, !importing, candidate == nil else { return }
+        cancelRecovery()
+        let loaded: Catalog?
+        do {
+            loaded = try library.load()
+            if issue == .libraryChanged || issue == .missingIndex || (!libraryReady && issue == .save) {
+                issue = nil
+            }
+            indexIssue = nil
+        } catch {
+            loaded = nil
+            let problem = error as? LocalIssue
+            indexIssue = problem ?? .library
+            libraryAccessFailed = problem != .library && problem != .missingIndex
+        }
+        let current = loaded ?? Catalog()
+        if current != catalog {
+            preview = nil
+            clearSession()
+            catalog = current
+        }
+        guard libraryReady || !libraryAccessFailed else {
+            recovery = []
+            return
+        }
+        scanCopies()
+    }
+
+    private func scanCopies() {
         do {
             recovery = try library.discover(in: catalog)
-        } catch { libraryWarning = .library }
+            libraryAccessFailed = false
+            if let recoveryItem, !recovery.contains(recoveryItem) || !recoveryItem.reviewable { cancelRecovery() }
+        } catch {
+            recovery = []
+            cancelRecovery()
+            libraryAccessFailed = true
+        }
     }
 
     func repair(fromBackup: Bool) {
-        guard !busy, !libraryReady, phase == .stopped else { return }
+        guard canImport, !libraryReady, !importing, candidate == nil else { return }
+        // Access may have returned since the user opened the repair sheet.
+        discover()
+        guard !libraryAccessFailed else { return }
+        guard !libraryReady else {
+            notice = "The current index is readable again. No repair was needed."
+            return
+        }
         do {
             catalog = try library.repair(fromBackup: fromBackup)
-            libraryReady = true
-            libraryWarning = nil
-            recoveryPreview = nil
-            recoveryItem = nil
-            discover()
+            indexIssue = nil
+            if issue == .save { issue = nil }
+            cancelRecovery()
+            scanCopies()
             notice = "Index ready. Review a profile before choosing it."
         } catch { issue = .save }
     }
@@ -600,7 +645,7 @@ final class ClientModel {
         recoveryItem = item
         recoveryPreview = nil
         perform {
-            self.recoveryPreview = try await self.library.core.preview(item.file)
+            self.recoveryPreview = try await self.library.core.preview(item.file, showPins: true)
         }
     }
 
@@ -617,7 +662,7 @@ final class ClientModel {
             notice = "Registered privately. Choose the profile to use it."
             issue = nil
         } catch { issue = error as? LocalIssue ?? .save }
-        discover()
+        scanCopies()
     }
 
     func rename(_ item: Profile, to name: String) {
@@ -643,14 +688,16 @@ final class ClientModel {
             var updated = catalog
             try update(&updated)
             guard updated != catalog else { return }
-            try library.persist(updated)
+            try library.persist(updated, replacing: catalog)
             if updated.selectedID != catalog.selectedID {
                 preview = nil
                 clearSession()
             }
             catalog = updated
             // Editing a name or bookmark cannot repair a failed connection.
-            if issue == .invalidName || issue == .duplicateName || issue == .save { issue = nil }
+            if issue == .invalidName || issue == .duplicateName || issue == .save || issue == .libraryChanged {
+                issue = nil
+            }
         } catch { issue = error as? LocalIssue ?? .save }
     }
 
@@ -663,10 +710,13 @@ final class ClientModel {
                 $0.lastListeners = addresses
                 $0.lastConfiguredPorts = configured
             }
-            try library.persist(next)
+            try library.persist(next, replacing: catalog)
             catalog = next
             unsavedStarts.remove(profile.id)
-        } catch { unsavedStarts.insert(profile.id) }
+        } catch {
+            unsavedStarts.insert(profile.id)
+            if (error as? LocalIssue) == .libraryChanged { issue = .libraryChanged }
+        }
     }
 
     func rememberReply(_ report: Report, final: Bool) {
@@ -684,13 +734,17 @@ final class ClientModel {
                 if let tcp = report.activity.tcpFirstReply { item.lastTCPReply = tcp.date(at: time) }
                 if let udp = report.activity.udpFirstDelivery { item.lastUDPDelivery = udp.date(at: time) }
             }
-            try library.persist(next)
+            try library.persist(next, replacing: catalog)
             catalog = next
             savedReplySequence = event.sequence
             if let failed = replyWriteFailures.removeValue(forKey: profile.id), failed == runID {
+                if issue == .libraryChanged { issue = nil }
                 notice = "The missing reply time was saved on stop."
             }
-        } catch { replyWriteFailures[profile.id] = runID }
+        } catch {
+            replyWriteFailures[profile.id] = runID
+            if (error as? LocalIssue) == .libraryChanged { issue = .libraryChanged }
+        }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {

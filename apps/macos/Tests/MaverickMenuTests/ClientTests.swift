@@ -93,7 +93,7 @@ private func reserveLocalPort(_ fd: Int32, port requested: UInt16 = 0) throws ->
 
 @MainActor
 final class ClientTests: XCTestCase {
-    private func until(_ condition: () -> Bool) async throws {
+    @nonobjc func until(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(12)
         while !condition() {
             guard ContinuousClock.now < deadline else { throw LocalIssue.timeout }
@@ -165,17 +165,18 @@ final class ClientTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fixture.library.root.path).isEmpty)
     }
 
+    private func fits<V: View>(_ content: V, _ label: String, width: CGFloat = 430) {
+        let controller = NSHostingController(
+            rootView: content.font(.title3).dynamicTypeSize(.accessibility1))
+        let size = controller.sizeThatFits(in: CGSize(width: width, height: 490))
+        XCTAssertGreaterThan(size.height, 10, label)
+        XCTAssertLessThanOrEqual(size.width, width, label)
+        XCTAssertLessThanOrEqual(size.height, 490, label)
+    }
+
     func testNarrowViewsWithLargeText() async throws {
         let fixture = try LocalFixture()
         let model = ClientModel(library: fixture.library)
-        func fits<V: View>(_ content: V, _ label: String, width: CGFloat = 430) {
-            let controller = NSHostingController(
-                rootView: content.font(.title3).dynamicTypeSize(.accessibility1))
-            let size = controller.sizeThatFits(in: CGSize(width: width, height: 490))
-            XCTAssertGreaterThan(size.height, 10, label)
-            XCTAssertLessThanOrEqual(size.width, width, label)
-            XCTAssertLessThanOrEqual(size.height, 490, label)
-        }
         fits(Welcome(client: model), "first use")
         fits(LocalCheck(client: model), "local check")
         model.beginImport()
@@ -205,8 +206,6 @@ final class ClientTests: XCTestCase {
         fits(ScrollView { Overview(client: model) }, "live addresses", width: 305)
         fits(AppGuide(client: model), "app setup")
         await stop(model)
-        model.issue = .addressInUse
-        fits(MessageBar(client: model), "port retry")
     }
 
     func testLocalPortableQRMatchesItsCredential() async throws {
@@ -378,6 +377,18 @@ final class ClientTests: XCTestCase {
             if attempt == 2 { break }
             model.rename(try XCTUnwrap(model.catalog.selected), to: "Renamed while busy")
             XCTAssertEqual(model.issue, .addressInUse)
+            XCTAssertTrue(model.canRetryWithFreePorts)
+            fits(MessageBar(client: model), "port retry")
+            model.reviewCurrent()
+            try await until { !model.busy }
+            XCTAssertNil(model.issue)
+            XCTAssertTrue(model.canRetryWithFreePorts)
+            model.practice()
+            try await until { !model.busy }
+            XCTAssertTrue(PathResult.complete(model.practiceChecks))
+            XCTAssertFalse(model.canRetryWithFreePorts, "Wait for the local check sheet to close")
+            model.showChecks = false
+            XCTAssertTrue(model.canRetryWithFreePorts)
             model.retryWithFreePorts()
             try await until { model.issue != nil || model.phase == .running }
             XCTAssertNil(model.issue)
@@ -388,7 +399,16 @@ final class ClientTests: XCTestCase {
             XCTAssertTrue(model.portNotice?.contains("Temporary") == true)
             model.stop()
             try await until { model.phase == .stopped }
+            XCTAssertFalse(model.canRetryWithFreePorts)
         }
+        XCTAssertTrue(model.canRetryWithFreePorts)
+        let saved = try XCTUnwrap(model.catalog.selected)
+        model.select(nil)
+        try await until { !model.busy }
+        model.select(saved)
+        try await until { !model.busy }
+        XCTAssertTrue(model.canStart)
+        XCTAssertFalse(model.canRetryWithFreePorts)
         XCTAssertTrue(try Data(contentsOf: file) == initial)
         await model.shutdown()
     }
@@ -634,9 +654,13 @@ extension ClientTests {
         try FileManager.default.removeItem(at: backup)
         let missing = ClientModel(library: library)
         XCTAssertFalse(missing.libraryReady)
+        XCTAssertEqual(missing.libraryWarning, .missingIndex)
+        XCTAssertFalse(missing.libraryAccessFailed)
+        XCTAssertFalse(library.hasBackup)
         XCTAssertEqual(missing.recovery.map(\.id), [profile.id])
         XCTAssertFalse(FileManager.default.fileExists(atPath: index.path))
         missing.repair(fromBackup: false)
+        XCTAssertNil(missing.libraryWarning)
         let orphan = try XCTUnwrap(missing.recovery.first)
         missing.inspect(orphan)
         try await until { !missing.busy }
@@ -954,6 +978,7 @@ extension ClientTests {
         // Simulate an unavailable index using only the generated library.
         let index = fixture.library.root.appending(path: "profiles.json")
         let original = try Data(contentsOf: index)
+        let stale = ClientModel(library: fixture.library)
         try Data().write(to: index)
         model.rememberReply(both, final: false)
         XCTAssertTrue(model.replySaveFailed)
@@ -968,6 +993,19 @@ extension ClientTests {
         XCTAssertNotNil(saved.lastUDPDelivery)
         XCTAssertEqual(saved.lastReply, saved.lastTCPReply)
         XCTAssertTrue(model.notice?.contains("saved on stop") == true)
+
+        // A late history write must keep the restored list and its backup.
+        let backup = fixture.library.root.appending(path: "profiles.backup.json")
+        let latest = try Data(contentsOf: index)
+        let previous = try Data(contentsOf: backup)
+        stale.rememberReply(both, final: false)
+        stale.rememberReply(both, final: true)
+        XCTAssertTrue(stale.replySaveFailed)
+        XCTAssertEqual(stale.issue, .libraryChanged)
+        stale.discover()
+        XCTAssertTrue(stale.replySaveFailed, "Reloading cannot save an earlier reply")
+        XCTAssertTrue(try Data(contentsOf: index) == latest)
+        XCTAssertTrue(try Data(contentsOf: backup) == previous)
 
         // Reopen with a real previous reply record but no current run.
         let reopened = ClientModel(library: fixture.library)

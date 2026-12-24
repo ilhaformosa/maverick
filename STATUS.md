@@ -25,6 +25,11 @@ Only a failure on the same relay counts as a failure after a reply.
 A failed final flush to the application no longer counts as a normal close.
 Older reports leave the new counts unknown.
 
+Local Menu builds re-read the profile index before repair and check
+for a restored list before saving or starting a cached selection.
+A readable list can return without a write. Offline review can show the
+pins on an unlisted copy. Native credential storage remains disabled.
+
 The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
 previous behavior.
 

@@ -73,15 +73,18 @@ struct Catalog: Codable, Sendable, Equatable {
     }
     var active: [Profile] { profiles.filter { !$0.isArchived } }
 
+    // An archived revision still holds its family's place in the library.
+    private var orderedFamilies: [UUID] {
+        var seen = Set<UUID>()
+        return ((familyOrder ?? []) + profiles.map(\.group)).filter { seen.insert($0).inserted }
+    }
+
     // A trial is visible while selected. Leaving it returns this row to
     // the preferred revision, without changing the selection or starting it.
     var sidebar: [Profile] {
-        let visible = active
-        let families = Dictionary(grouping: visible, by: \.group)
-        var seen = Set<UUID>()
-        let order = (familyOrder ?? []) + visible.map(\.group)
-        return order.compactMap { group in
-            guard seen.insert(group).inserted, let family = families[group] else { return nil }
+        let families = Dictionary(grouping: active, by: \.group)
+        return orderedFamilies.compactMap { group in
+            guard let family = families[group] else { return nil }
             return family.first(where: { $0.id == selectedID })
                 ?? family.first(where: { $0.preferred == true })
                 ?? family.filter { !$0.isTrial }.max(by: { $0.number < $1.number })
@@ -164,11 +167,13 @@ struct Catalog: Codable, Sendable, Equatable {
     }
 
     mutating func move(_ item: Profile, by offset: Int) {
-        var order = sidebar.map(\.group)
-        guard !item.isArchived, let from = order.firstIndex(of: item.group),
-            order.indices.contains(from + offset)
+        var order = orderedFamilies
+        let available = Set(active.map(\.group))
+        let visible = order.indices.filter { available.contains(order[$0]) }
+        guard !item.isArchived, let from = visible.firstIndex(where: { order[$0] == item.group }),
+            visible.indices.contains(from + offset)
         else { return }
-        order.swapAt(from, from + offset)
+        order.swapAt(visible[from], visible[from + offset])
         familyOrder = order
     }
 }

@@ -1,8 +1,8 @@
 # H3 target startup and recovery
 
-These local experiments used synthetic traffic on Apple Silicon and
-the 1.11.0 release as a control. They do not establish field delivery
-or behavior on other systems. The [reproduction guide](LOCAL_VALIDATION.md#isolating-target-startup-on-a-warm-h3-connection)
+These experiments used synthetic traffic on Apple Silicon and
+hosted x86_64 Linux with the 1.11.0 release as a control. They do
+not establish field delivery or behavior on other systems. The [reproduction guide](LOCAL_VALIDATION.md#isolating-target-startup-on-a-warm-h3-connection)
 describes the retained controls. The [earlier evidence](ACCEPTANCE_1_11.md#h3-delivery-and-transfer-costs)
 includes the historical outliers.
 
@@ -92,8 +92,8 @@ reschedules the client. With the reader stopped, two bursts need
 weakest result was 316. At 208 KiB all four payload rotations fit.
 Larger bursts of 350 or 360 did not always fit.
 
-Only the macOS local SOCKS5 socket gains a conditional receive
-allowance. At the eighth simultaneous target, a native-capable
+Only the local SOCKS5 socket on macOS and Linux gains a conditional
+receive allowance. At the eighth simultaneous target, a native-capable
 association may request 80 KiB more once. The threshold offers headroom
 as new targets arrive. It is a local policy, independent of the final
 carrier when automatic fallback is allowed. Ordinary single-target
@@ -132,6 +132,38 @@ proxy CPU (+0.12%) were below identical-program absolute variation
 arrivals. Short-request gap estimates changed sign between trials.
 Identical-program gaps varied by 27.8% at the median. These observations
 do not support a small speed claim.
+
+## Linux input drops with a shared association
+
+In the [first Linux comparison](https://github.com/ilhaformosa/maverick/actions/runs/51520674562/job/159223589009),
+both 1.11.0 and the reviewed build requested 128 KiB. Four fixed H3
+windows lost 359 of 64,000 messages. Four automatic H3 windows lost 287
+of 64,000. In each window the gap before local intake matched the
+drop count on the client's SOCKS5 socket. The host receive overflow
+counter rose by the same amount. These measurements describe one loss,
+so do not add them. All 28 windows with separate inputs had complete
+delivery.
+
+The driver schedules ten messages per target every ten milliseconds.
+The mix rotates over four payload sizes. The 16 targets alternate
+between 64 and 96 large messages per 160-packet burst. Including the
+local header, those bursts carry 82,048 and 111,872 bytes before OS
+overhead. All 646 missing messages fell in 74 of the 400 larger bursts.
+No burst lost more than 12. No first burst lost a message. These are
+observed application sizes. The kernel's per-packet cost was not measured.
+
+For a shared input, Linux now uses the same one-time request as macOS.
+[Linux socket accounting](https://man7.org/linux/man-pages/man7/socket.7.html)
+can report twice the requested size. If both requests are honored,
+the limit rises from 256 to 416 KiB. This does not measure resident
+memory. The request remains subject to the [host limit](https://docs.kernel.org/admin-guide/sysctl/net.html).
+Maverick leaves the host settings unchanged.
+
+Compare the loss and the last confirmed boundary in each window. Also
+review the slowest stream, the gap between short replies and process
+CPU time per GiB. A missing reply can extend the receive tail to the
+cutoff. CPU percentage and the start time of the follow-up transfer
+can both change for this reason.
 
 ## Competition across four clients
 
@@ -212,7 +244,7 @@ intentionally holding the first consumption for over 180 ms. A missing
 reply has no measured round-trip time. A transport loss count can
 increase even when every numbered reply arrives. Retain both counts.
 
-The 34 local comparisons covered 1,620 windows, including 1,500 with
+The 34 local Mac comparisons covered 1,620 windows, including 1,500 with
 retained-stream checks. All 1,500 midpoint markers completed during load.
 Forced failures, diagnostic builds, identical programs and competing
 approaches share this count. Pooling their messages into one delivery

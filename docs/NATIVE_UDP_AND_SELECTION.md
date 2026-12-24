@@ -173,12 +173,13 @@ and other clients live. The primary path also handles setup failure of
 the optional socket, path-size errors and ordinary single packets.
 Linux and IPv6 keep the single listener.
 
-A macOS SOCKS5 association starts with a 128 KiB receive allowance.
+A macOS or Linux SOCKS5 association starts with a 128 KiB receive request.
 If it can use native H3, the relay asks once for 208 KiB on reaching
-eight simultaneous targets, including targets awaiting admission. This
-covers a local scheduling delay observed with synchronized bursts on
-a shared socket. The OS can decline the request. It affects one input
-socket and an automatic association can still fall back to H2.
+eight simultaneous targets, including targets awaiting admission.
+Only the local receive socket changes. A native-capable automatic
+association may later fall back to H2. The OS may cap or decline the
+increase. Linux includes extra space for packet accounting, so a reported
+buffer size and the requested amount can differ.
 See the [target startup study](H3_RECOVERY.md).
 
 On both platforms the SOCKS relay keeps a separate

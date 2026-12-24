@@ -81,8 +81,9 @@ For cold targets the p95 pool wait was 2.11 ms and stream assignment
 0.52 ms. Median time to the first dequeue was 6.03 ms with bulk work,
 1.38 ms without it and 6.88 ms with one local association. The largest
 observed backlog at first consumption was 19 other messages without a
-stop, or 69 under server pauses. The 192-slot queue, byte cap
-and admission controls stay unchanged.
+stop, or 69 under server pauses. These observations describe the
+earlier 192-slot limit. See the [delayed admission comparison](#when-a-native-target-opens-late)
+for the next change to the local input queue.
 
 A separate limit precedes that queue. When a single SOCKS5 association
 serves all 16 targets, consecutive bursts can arrive before macOS
@@ -95,8 +96,9 @@ Larger bursts of 350 or 360 did not always fit.
 Only the local SOCKS5 socket on macOS and Linux gains a conditional
 receive allowance. At the eighth simultaneous target, a native-capable
 association can request an increase from 128 to 208 KiB. On macOS
-16 simultaneous targets can raise the request to 320 KiB. Each step
-runs at most once. The threshold offers headroom
+16 simultaneous targets can raise the request to 768 KiB. If the OS
+refuses, the client still tries the earlier 320 KiB limit. Each size is
+requested at most once per association. The threshold offers headroom
 as new targets arrive. It is a local policy, independent of the final
 carrier when automatic fallback is allowed. Ordinary single-target
 associations, explicit H2, the SDK and the server have no such increase.
@@ -330,3 +332,111 @@ build recorded local waits, stream checkout, authentication and target
 opening on 1,536 more short requests under the sender pause. No setup
 in that follow-up exceeded 22.222 ms. Neither the isolated slow exchange
 nor the previous 799 ms observation has a confirmed cause.
+
+## Longer pauses and cold admission
+
+A controlled comparison used two builds of the 1.12.0 source differing
+only in the requested Mac receive reserve at the sixteenth destination.
+Each window included 16 duplex TCP transfers, 32 short exchanges,
+16,000 numbered UDP sends and a subsequent recovery check. Both fixed
+and automatic routes used independent application processes, aligned
+and staggered bursts and reversed program assignments. The counts are
+missing replies per role.
+
+| Workload | Sends | 320 KiB | 768 KiB |
+|---|---:|---:|---:|
+| No requested pause | 512,000 | 0 | 0 |
+| Stop only the client for about 50 ms | 512,000 | 8,839 | 0 |
+| Same stop with 224 MiB of TCP work | 256,000 | 4,223 | 0 |
+| Sender catches up after 70 ms | 512,000 | 9,957 | 0 |
+
+These differences occurred before local intake. A direct 640 versus
+768 KiB comparison still left 440 messages missing at 640 KiB during
+sender catch-up. The higher request costs up to 448 KiB more requested
+socket space than 1.12.0 per qualifying association. The kernel may
+refuse or cap it. This is separate from measured process memory.
+
+The fixed-work comparison held the CPU sampling window through the
+same tail. Median paired changes were within 0.1% for throughput,
+the slowest TCP stream and combined proxy CPU per GiB. The unpaused
+automatic case initially showed a 5.26% slowest-stream decline. Eight
+additional reversed-order blocks gave a 1.04% decline. Identical
+programs alone ranged from a 28.76% drop to a 13.12% gain. Keep all
+observations. There is no speed claim. All 5,069 late replies in the
+last row occurred in the one fully busy window with the slow TCP
+request. There is no repeatable latency conclusion from that event.
+
+A second experiment varied only the automatic target queue, keeping
+the existing byte cap. Hold the native fixture server until intake or
+use a silent UDP socket and wait for ordinary H2 fallback. Send up to
+24 messages between intake checks. Compare one, four and 16 targets,
+using 64-byte packets and the four mixed sizes. Each payload identified
+both its destination and sequence number. After draining, send a new
+marker to each target on the original association.
+
+| Packets per target | Offers per role | Rejected at 192 positions | Rejected at 256 positions |
+|---|---:|---:|---:|
+| 192 | 32,256 | 0 | 0 |
+| 250 | 116,000 | 26,912 | 0 |
+| 264 | 2,112 | 576 | 64 |
+
+At 250 all 116,000 candidate requests reached the targets and replies
+were sent to the local socket. In one saturated 16-target window 124
+were absent at the application. The separately scheduled reader
+received all 32,000 candidate replies in its own mixed-size group.
+The 184 trials, including identical-program controls, verified 1,288
+recovery markers. No missing payload was resent. On equal admitted work
+the median paired proxy CPU change was -0.48%. Carrying extra packets
+still uses extra processing and memory. A full host and the intentional
+automatic fallback delay both affect latency. Neither adjustment
+guarantees lossless UDP or changes the carrier selection policy.
+
+## When a native target opens late
+
+In [one Mac job](https://github.com/ilhaformosa/maverick/actions/runs/51659790267/job/159686038151)
+the 1.12.0 control received all local packets. One destination missed
+numbers 192 through 220. The local input queue rejected exactly 29
+messages. The first packet took about 227 ms to reach the target.
+The cause of the delay remains unknown.
+
+A separate loopback study used a warmed connection. Hold the test
+server during admission, send ten packets every ten milliseconds
+and observe the target and a separate receiving process. Compare
+fixed H3 and automatic selection requiring native UDP. The three
+client builds used the 1.12.0 source and the same local native
+libraries. They differed only in the two local queue limits. With
+221 mixed offers the older queue reproduced the same missing range.
+
+| Offers per target | Offers per role | Missing at 192 slots, 128 KiB | 256 slots, 128 KiB | 256 slots, 150 KiB |
+|---|---:|---:|---:|---:|
+| 221 mixed | 15,912 | 2,088 | 72 | 0 |
+| 250 mixed | 17,000 | 3,944 | 1,360 | 0 |
+| 250 small | 4,000 | 928 | 0 | 0 |
+
+The original role was run separately in both comparisons with the
+same counts. Small packets carried 64 bytes. The mixed cycle used 4,
+256, 1,024 and 1,100 bytes. At the new limit, 264 small offers still
+lost eight and 133 full-size offers lost five per target. In 256 trials
+with 238,080 offers, the only missing packets were those rejected on
+entry. All 1,108 subsequent recovery messages arrived. Holding the
+server delayed many replies by more than 100 ms. No accepted reply
+took over 100 ms after release. This does not predict latency without
+the deliberate pause.
+
+At equal volume, an initial four-pair comparison with one fixed H3
+target showed 24.30% more combined proxy CPU. All eight windows
+overlapped other compilation. Additional balanced comparisons kept
+the initial data. Across ten four-position blocks per case, median
+CPU changes were −1.62% for 192 mixed messages and −1.30% for 109
+maximum-size messages. Four and two blocks respectively still showed
+increases over 10%. Identical programs alone varied by up to 26.87%.
+Only one of twenty blocks had no interference flag. The cost increase
+did not recur consistently. These data do not establish a speed or
+CPU benefit.
+
+Increasing just the slot count still lost 1,432 of the 36,912 offers.
+The selected native-only limit adds up to 22 KiB of pending payload
+per target, or 1.375 MiB across 64 fully occupied targets in one
+association. Allow for queue metadata as well. The separate 192-slot
+inbound handoff in each transport is unchanged. The proxy cannot
+recover missing application reads or guarantee delivery under overload.

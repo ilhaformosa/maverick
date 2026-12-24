@@ -467,7 +467,7 @@ async fn socks_connect_observed(
     Ok((stream, reply[1]))
 }
 
-async fn http_connect(proxy: SocketAddr, target: SocketAddr) -> Result<TcpStream> {
+async fn http_response(proxy: SocketAddr, target: SocketAddr) -> Result<(TcpStream, Vec<u8>)> {
     let mut stream = TcpStream::connect(proxy).await?;
     stream
         .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
@@ -477,6 +477,11 @@ async fn http_connect(proxy: SocketAddr, target: SocketAddr) -> Result<TcpStream
         ensure!(response.len() < 1024, "oversized HTTP CONNECT response");
         response.push(stream.read_u8().await?);
     }
+    Ok((stream, response))
+}
+
+async fn http_connect(proxy: SocketAddr, target: SocketAddr) -> Result<TcpStream> {
+    let (stream, response) = http_response(proxy, target).await?;
     let status = std::str::from_utf8(&response)
         .ok()
         .and_then(|response| response.split_whitespace().nth(1))

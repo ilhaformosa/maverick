@@ -51,14 +51,19 @@ impl DiagnosticCase {
         client.ready(HTTP_READY).await?;
         let (control, local) = socks_udp(socks).await?;
         let target = UdpSocket::bind("127.0.0.1:0").await?;
-        local
-            .send(&packet(target.local_addr()?, b"synthetic upload"))
-            .await?;
+        // Both fixed H2 and an eligible fallback can carry a first packet
+        // larger than the native H3 ceiling.
+        let upload: &[u8] = if matches!(self.expected, Expected::Replies("h2_reliable")) {
+            &[7; 1201]
+        } else {
+            b"synthetic upload"
+        };
+        local.send(&packet(target.local_addr()?, upload)).await?;
         ensure!(
             next_event(&mut events).await? == self.event(1, "opening", "unknown", "not_observed"),
             "incorrect opening diagnostic"
         );
-        let mut buffer = [0; 512];
+        let mut buffer = [0; 1280];
         let carrier = match self.expected {
             Expected::Replies(carrier) | Expected::SilentTarget(carrier) => carrier,
             Expected::OpenFailed => {
@@ -78,7 +83,7 @@ impl DiagnosticCase {
             "incorrect admitted carrier"
         );
         let (size, peer) = target.recv_from(&mut buffer).await?;
-        ensure!(&buffer[..size] == b"synthetic upload");
+        ensure!(&buffer[..size] == upload);
 
         // Two overlapping fixed-target sessions: the first target stays silent
         // while the second returns an empty datagram.

@@ -519,6 +519,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn native_send_respects_both_admission_and_current_path_limits() -> Result<()> {
+        let (channel, mut transport) = h3_channel::channel();
+        let t = tunnel(channel);
+        let session = NativeUdpAssociation {
+            sender: t.sender,
+            receiver: t.receiver,
+            datagrams: t.datagrams,
+            max_payload: 1199,
+        };
+        // The peer admits less than the current path can carry.
+        transport.datagrams.available.send_replace(Some(1200));
+        assert!(!session.send(Bytes::from_static(&[1; 1200]))?);
+        assert!(session.send(Bytes::from_static(&[2; 1199]))?);
+        assert_eq!(transport.datagrams.outbound.try_recv()?[..], [2; 1199]);
+
+        // The path can shrink after admission without a new session.
+        transport.datagrams.available.send_replace(Some(1100));
+        assert!(!session.send(Bytes::from_static(&[3; 1199]))?);
+        assert!(session.send(Bytes::from_static(&[4; 1100]))?);
+        assert_eq!(transport.datagrams.outbound.try_recv()?[..], [4; 1100]);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn relay_observes_native_capacity_while_direct_sends_remain_nonblocking() -> Result<()> {
         let (channel, mut transport) = h3_channel::channel();

@@ -196,6 +196,198 @@ pub(super) fn packet(target: SocketAddr, data: &[u8]) -> Vec<u8> {
     packet
 }
 
+#[tokio::test]
+async fn native_only_oversize_first_packet_leaves_the_only_target_slot_free() -> Result<()> {
+    use maverick_core::config::UdpPolicy::{AllowReliable, NativeRequired};
+    timeout(Duration::from_secs(20), async {
+        let fixture = Fixture::new()?;
+        let server = pooled::server(&fixture, 1).await?;
+        let metrics = server.metrics_addr.context("missing server metrics")?;
+        let rejected = UdpSocket::bind("127.0.0.1:0").await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        for (index, (auto, policy)) in [
+            (false, Some(NativeRequired)),
+            (true, Some(NativeRequired)),
+            (false, Some(AllowReliable)),
+            (true, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut config =
+                selection::client_config(&fixture, server.local_addr, Fault::None, index)?;
+            config.advanced.quiche_h3 = !auto;
+            config.advanced.auto_h3 = auto;
+            config.advanced.udp_policy = policy;
+            config.advanced.max_concurrent_flows = 1;
+            let client = maverick_client::start_client(config).await?;
+            let (control, socket) = socks_udp(client.local_addr).await?;
+            let other = UdpSocket::bind("127.0.0.1:0").await?;
+            other.connect(socket.peer_addr()?).await?;
+            let oversize = packet(rejected.local_addr()?, &[9; 1201]);
+            ensure!(other.send(&oversize).await? == oversize.len());
+            while client.connection_snapshot().socks_udp.received == 0 {
+                tokio::task::yield_now().await;
+            }
+            let before = client.connection_snapshot();
+            ensure!(before.socks_udp.oversize == 1 && before.socks_udp.queued == 0);
+            ensure!(before.h3_connections == 0 && before.udp_h3_native == 0);
+            let idle = soak::metrics(metrics).await?;
+            ensure!(idle["active_flows"] == 0 && idle["authenticated_sessions"] == index);
+
+            // Only the first valid application packet binds the association.
+            // Change the target and alternate sizes at the inclusive ceiling.
+            let mut buf = [0; 1280];
+            let sizes = if auto { [1199, 1200] } else { [1200, 1199] };
+            for (i, size) in sizes.into_iter().enumerate() {
+                if i == 1 {
+                    // Wrong-source packets must not change the loss counters.
+                    ensure!(other.send(&oversize).await? == oversize.len());
+                    other.send(b"x").await?;
+                }
+                let payload = vec![5; size];
+                socket.send(&packet(target.local_addr()?, &payload)).await?;
+                let (n, peer) = target.recv_from(&mut buf).await?;
+                ensure!(buf[..n] == payload);
+                target.send_to(b"ok", peer).await?;
+                let n = socket.recv(&mut buf).await?;
+                ensure!(buf[..n] == packet(target.local_addr()?, b"ok"));
+            }
+            let active = soak::metrics(metrics).await?;
+            ensure!(active["active_flows"] == 1 && active["authenticated_sessions"] == index + 1);
+            ensure!(active["flow_limit_rejections"] == 0);
+            drop(control);
+            let stats = client.shutdown_with_snapshot().await?;
+            ensure!(stats.udp_h3_native == 1 && stats.udp_h2_reliable == 0);
+            ensure!(stats.udp_open_failures == 0 && stats.h3_connections == 1);
+            let udp = stats.socks_udp;
+            ensure!(udp.received == 3 && udp.queued == 2 && udp.oversize == 1);
+            ensure!(stats.local.udp_invalid == 0);
+            ensure!(udp.session_limit == 0 && udp.queue_full == 0 && udp.session_closed == 0);
+            ensure!(udp.target_replies == 2 && udp.delivered_to_socket == 2);
+            soak::wait_for_drained(metrics, true).await?;
+        }
+        server.shutdown().await
+    })
+    .await
+    .context("native-only first packet test timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_auto_udp_burst_accounts_for_drops_before_h2_admission() -> Result<()> {
+    use maverick_core::config::UdpPolicy;
+    const SLOTS: usize = 256;
+
+    timeout(Duration::from_secs(12), async {
+        let fixture = Fixture::for_transport(true, 8)?;
+        let mut config = selection::server_config(&fixture)?;
+        config.advanced.quiche_h3 = false;
+        let server = maverick_server::start_server(config).await?;
+        // Use the real H3 timeout. Gate only the TCP forwarding so a slow
+        // runner cannot start draining the queue before the final offer.
+        let (silent, gate) = port_guard::with_port_guard(
+            async || {
+                let socket = UdpSocket::bind("127.0.0.1:0").await?;
+                let address = socket.local_addr()?;
+                Ok((socket, address))
+            },
+            TcpListener::bind,
+            async |_| Ok(()),
+        )
+        .await?;
+        let mut config = selection::client_config(&fixture, gate.local_addr()?, Fault::None, 0)?;
+        config.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
+        let client = maverick_client::start_client(config).await?;
+        let (control, socket) = socks_udp(client.local_addr).await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = target.local_addr()?;
+        let offered = SLOTS + 8;
+        for endpoint in [&socket, &target] {
+            let options = socket2::SockRef::from(endpoint);
+            if options.recv_buffer_size()? < 256 * 1024 {
+                options.set_recv_buffer_size(256 * 1024)?;
+            }
+        }
+
+        // Wait for local intake in small groups to keep kernel drops out of
+        // this measurement. No traffic precedes the first numbered packet.
+        for seq in 0..offered {
+            let wire = packet(address, &seq.to_be_bytes());
+            ensure!(socket.send(&wire).await? == wire.len());
+            let sent = seq + 1;
+            if sent.is_multiple_of(16) || sent == 200 || sent == offered {
+                while client.connection_snapshot().socks_udp.received < sent as u64 {
+                    tokio::task::yield_now().await;
+                }
+                if sent == 200 {
+                    // The old 192-slot limit rejected the last eight.
+                    ensure!(client.connection_snapshot().socks_udp.queue_full == 0);
+                }
+            }
+        }
+        let (n, peer) = silent.recv_from(&mut [0; PROBE_BUFFER]).await?;
+        ensure!(n > 0 && peer.ip().is_loopback(), "missing H3 attempt");
+        // The receive counter advances immediately before the enqueue.
+        loop {
+            let pending = client.connection_snapshot();
+            ensure!(pending.udp_h2_reliable == 0 && pending.udp_open_failures == 0);
+            ensure!(pending.socks_udp.queued == 0);
+            if pending.socks_udp.ingress_queue_full == 8 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let (mut front, _) = gate.accept().await?;
+        let mut back = TcpStream::connect(server.local_addr).await?;
+
+        // Keep draining the target while checking replies. Only the final
+        // marker waits for the entire accepted prefix to reach the app.
+        let echo = async {
+            let mut buf = [0; 64];
+            let mut source = None;
+            for seq in (0..SLOTS).chain([offered]) {
+                let (n, peer) = target.recv_from(&mut buf).await?;
+                ensure!(*source.get_or_insert(peer) == peer && buf[..n] == seq.to_be_bytes());
+                ensure!(target.send_to(&buf[..n], peer).await? == n);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let replies = async {
+            let mut buf = [0; 64];
+            for seq in (0..SLOTS).chain([offered]) {
+                let expected = packet(address, &seq.to_be_bytes());
+                if seq == offered {
+                    ensure!(socket.send(&expected).await? == expected.len());
+                }
+                let n = socket.recv(&mut buf).await?;
+                ensure!(buf[..n] == expected);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = async { tokio::try_join!(echo, replies) } => { result?; },
+            result = tokio::io::copy_bidirectional(&mut front, &mut back) => {
+                result?;
+                bail!("H2 ended during the cold UDP burst");
+            }
+        }
+        drop(control);
+        let stats = client.shutdown_with_snapshot().await?;
+        drop((front, back));
+        ensure!(stats.h3_unavailable == 1 && stats.h3_cooldown_skips == 0);
+        ensure!(stats.udp_h2_reliable == 1 && stats.udp_h3_native == 0);
+        ensure!(stats.udp_open_failures == 0);
+        let udp = stats.socks_udp;
+        ensure!(udp.received == offered as u64 + 1);
+        ensure!(udp.ingress_queue_full == 8 && udp.queue_full == 8 && udp.session_queue_full == 0);
+        ensure!(udp.received == udp.queued + udp.ingress_queue_full);
+        ensure!(udp.queued == udp.target_replies && udp.queued == udp.delivered_to_socket);
+        server.shutdown().await
+    })
+    .await
+    .context("cold UDP fallback burst timed out")?
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_native_udp_independent_replies_limits_and_cleanup() -> Result<()> {
     timeout(Duration::from_secs(30), async {

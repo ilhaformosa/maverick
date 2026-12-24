@@ -149,3 +149,32 @@ bash -eu "$work/batch" "$work" >"$work/batch-log" 2>&1 || result=$?
   exit 1
 }
 grep -Fxq 'Release fixture failed: fail' "$work/batch-log"
+
+# The rehearsal must wait for the successful peer and reject either failure.
+mkdir -p "$work/source/scripts"
+awk '/^build_and_check\(\)/ {show=1} show {print} show && /^}/ {exit}' \
+  scripts/test-stable-release-rehearsal.sh >"$work/rehearse"
+cat >>"$work/rehearse" <<'REHEARSE'
+fixture="$1/source"
+repo_root="$1"
+record_time() { :; }
+build_and_check
+REHEARSE
+for program in build-pilot test-cyclonedx-sbom; do
+  cat >"$work/source/scripts/$program.sh" <<'TOOL'
+#!/usr/bin/env bash
+[[ "${0##*/}" != "$FAIL.sh" ]] || exit 23
+sleep 0.1
+touch "$READY"
+TOOL
+  chmod +x "$work/source/scripts/$program.sh"
+done
+for failure in build-pilot test-cyclonedx-sbom; do
+  result=0
+  FAIL="$failure" READY="$work/finished-$failure" \
+    bash -eu "$work/rehearse" "$work" >"$work/rehearsal-log" 2>&1 || result=$?
+  [[ "$result" == 23 && -f "$work/finished-$failure" ]] || {
+    echo "Rehearsal lost the $failure failure or did not wait for both jobs" >&2
+    exit 1
+  }
+done

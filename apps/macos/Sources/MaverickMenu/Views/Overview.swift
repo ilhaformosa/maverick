@@ -68,7 +68,7 @@ struct Overview: View {
                     )
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if client.report != nil {
+                if client.hasReport {
                     Label(
                         "Restore your app’s settings if you’re finished. See Activity for the last session.",
                         systemImage: "clock"
@@ -124,6 +124,18 @@ private struct RevisionChoice: View {
     let item: Profile
     @State private var confirming = false
 
+    private var guidance: String {
+        if client.phase == .running, client.report?.latestReply != nil {
+            return "Local reply in this run. Check your app before making this revision the usual choice."
+        }
+        if let earlier = item.lastLocalReply {
+            return "Earlier local reply · \(earlier.formatted()). Check a new request in your app before relying on this copy."
+        }
+        return client.phase == .running
+            ? "Send a request in your app. Look for a new reply before keeping this revision."
+            : "Start this revision and look for a reply in your app before keeping it."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
@@ -135,11 +147,7 @@ private struct RevisionChoice: View {
                 Button("Make Preferred…") { confirming = true }
                     .disabled(item.lastLocalReply == nil || client.busy || client.phase == .stopping)
             }
-            Text(item.lastLocalReply == nil
-                ? (client.phase == .running
-                    ? "Send a request in your app. Look for a new reply before keeping this revision."
-                    : "Start this revision and look for a reply in your app before keeping it.")
-                : "Local reply recorded. Check your app before making this revision the usual choice.")
+            Text(guidance)
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .confirmationDialog(

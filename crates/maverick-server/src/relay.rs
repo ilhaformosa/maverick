@@ -1659,7 +1659,9 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    // Both ends are in memory. Advance the reader's 20 ms pauses on the
+    // same clock as the write deadline, independent of host scheduling.
+    #[tokio::test(start_paused = true)]
     async fn relay_write_timeout_resets_after_each_progress() -> Result<()> {
         let payload = Bytes::from_static(b"steady-progress");
         let (mut writer, mut reader) = duplex(1);

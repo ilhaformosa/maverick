@@ -700,7 +700,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [[ -n "$PR_NUMBER" ]]; then
-            ./scripts/check-code-scanning.sh "$REVIEW_SHA" "$PR_NUMBER"
+            ./scripts/check-code-scanning.sh --wait "$REVIEW_SHA" "$PR_NUMBER"
           else
-            ./scripts/check-code-scanning.sh "$REVIEW_SHA"
+            ./scripts/check-code-scanning.sh --wait "$REVIEW_SHA"
           fi

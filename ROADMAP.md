@@ -6,23 +6,26 @@ Use [status](STATUS.md) for current capabilities, [the development guide](docs/D
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## Next delivery
+## After 1.11.0
 
-Qualify the new CLI against all published versions on both native
-platforms. Keep the [1.10.0 record](docs/ACCEPTANCE_1_10.md) as the
-comparison baseline and the original Mac profile library for recovery.
+Use the [1.11.0 acceptance record](docs/ACCEPTANCE_1_11.md) and Menu
+1.2.0 as the comparison point. Retain the [1.10.0 evidence](docs/ACCEPTANCE_1_10.md)
+and an independent copy of the earlier Mac library for recovery.
 
-1. Check certificate and credential replacement together, including
-   previous client and server executables and a separate SDK consumer.
-2. Verify mixed load, authenticated recovery, the installed programs,
-   artifact identity, software inventories and release eligibility.
-3. Check the local Mac package with a synthetic library, a copy for
-   upgrade and another independent copy for rollback. Preserve the
-   original application. Record the limits of the storage trials.
-4. Verify all published downloads and pin them for future comparisons.
+1. When maintaining the client, check the first import, one-time use,
+   a saved update and a stopped restore. Compare the application’s
+   actual reply with the socket evidence. Keep Keychain storage off
+   until the identity and recovery requirements below are met.
+2. For a new H3 incident, locate the last matching send and receive
+   counts. Preserve actual send times, per-client bursts and new
+   requests on the original connections after pressure ends.
+3. Keep every published version in both native installation checks.
+   Review first attempts, queueing and complete delivery time as normal
+   changes land. Use the [release procedure](docs/STABLE_RELEASE_TOOLING.md#preparing-a-stable-update)
+   before promoting a new baseline.
 
-There is no scheduled runtime migration, deployment, broader performance
-study or public desktop distribution.
+There is no scheduled credential migration, deployment, broader
+performance study or public desktop distribution.
 
 ## What would justify more work?
 

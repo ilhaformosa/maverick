@@ -1,13 +1,14 @@
 # Maverick for Mac
 
-Maverick Menu 1.2.0 (in development) is a local, experimental client for Apple Silicon
+Maverick Menu 1.2.0 is a local, experimental client for Apple Silicon
 and macOS 14 or later. Start a proxy for applications you choose. The
 app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
 
-Use a trusted local build. The six Stable downloads cover the two CLI
-packages, checksums and software inventories. They do not include a
-notarized desktop app. Leave system security protections on.
+Use a trusted local build. The six [1.11.0 release files](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0)
+cover the two CLI packages, checksums and software inventories. The Mac
+app is built separately and has no public download. Leave system security
+protections on.
 
 ## First use
 
@@ -176,18 +177,19 @@ Verify the local package and unpack it in a new folder. Open the new app
 without running the old copy alongside it. Check the remembered selection,
 run the local check and review the profile. Confirm a fresh reply before
 retiring the old version. To roll back, quit, keep the newer folder and
-restore a matching app and library copy. Older apps cannot preserve newer
-history and archive flags when they rewrite the index.
+restore a matching app and library copy. Never reuse a revoked or exposed
+credential. Older apps can lose newer history and archive flags when
+they rewrite the index.
 
 ## Build from a trusted source checkout
 
 Use the pinned Rust toolchain, [CLI prerequisites](../../docs/QUICKSTART.md),
-Swift 6 and the macOS SDK. From the repository root on Apple Silicon run
+Swift 6 and the macOS SDK. From the repository root on Apple Silicon,
+launch the development build and run the Mac checks.
 
 ```sh
 ./script/build_and_run.sh
 ./scripts/check.sh macos
-./script/build_and_run.sh --package
 ```
 
 Development uses a separate profile folder under `target/macos`. Use
@@ -196,12 +198,21 @@ Development uses a separate profile folder under `target/macos`. Use
 fresh absolute `MAVERICK_MAC_OUTPUT` directory. The signature is ad hoc.
 No developer identity, remote service, enrollment or upload is required.
 
-Set `MAVERICK_MAC_ARCHIVE` to a verified full Mac CLI archive from the matching
-source tag to bundle a published core. Keep the corresponding checksum
-and SBOM beside it. [Verify the download](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction).
-Use source builds for the development version. The earlier 1.10.0 archive
-requires the Menu 1.1.0 checkout. A source build
-uses the CLI in that checkout. The app and core versions are independent.
+To package both app and core from source, run `./script/build_and_run.sh --package`.
+To bundle the published core, use a trusted checkout that includes the
+Menu fixes in the [acceptance record](../../docs/ACCEPTANCE_1_11.md#mac-application).
+Keep the local Git tag `v1.11.0` and [download manifest](../../docs/releases/v1.11.0.manifest).
+The manifest was added after publication and is absent at the tag itself.
+[Verify all three Mac files](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
+and keep them together. For a sibling `downloads` directory, run
+
+```sh
+MAVERICK_MAC_ARCHIVE="$PWD/../downloads/maverick-1.11.0-pilot-aarch64-apple-darwin.tar.gz" \
+  ./script/build_and_run.sh --package
+```
+
+Menu 1.2.0 requires the private review support in core 1.11.0.
+Keep the previous 1.10.0 core with Menu 1.1.0.
 
 ## Integration and limits
 
@@ -216,5 +227,5 @@ the app's minimal child environment can differ.
 
 A [local test with synthetic items](../../docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
 found that a rebuilt probe could not read the previous build's Keychain
-items. This app does not store profiles in Keychain. Independent usability, sleep or roaming, real networks
-and public desktop distribution remain unverified.
+items. Keychain storage is disabled. Independent usability, sleep or
+roaming, real networks and public desktop distribution remain unverified.

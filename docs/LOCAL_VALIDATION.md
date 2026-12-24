@@ -9,6 +9,8 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+See the [1.11.0 acceptance record](ACCEPTANCE_1_11.md) for the published
+CLI, local Mac client, credential trial, shared H3 results and limits.
 For 1.10.0 see the [published packages](#published-1100-packages) and
 [acceptance record](ACCEPTANCE_1_10.md). For the individual checks, see
 [SDK and workflow checks](#sdk-and-workflow-checks),

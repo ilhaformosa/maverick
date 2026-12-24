@@ -12,7 +12,7 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 |---|---|
 | Try Maverick without a server | [Verify the download](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction), then run `./maverick doctor` in the extracted directory. |
 | Use a profile someone gave me | [Choose the correct files](docs/CLIENT_SETUP.md#choose-one-delivery-method) and keep credentials private. |
-| Use the native Mac client | [Install a trusted local build](apps/macos/README.md#install-and-upgrade-a-local-build). Import, start, then choose **Use in an App**. |
+| Use the native Mac client | [Install a trusted local build](apps/macos/README.md#install-and-upgrade-a-local-build). Review a profile, choose **Use Once** or **Save on This Mac**, then follow [the setup steps](apps/macos/README.md#first-use). |
 | Understand a failed request | Check the proxy type, current port and [activity](apps/macos/README.md#read-a-session). Confirm a reply in the application. |
 | Update or restore access | [Keep the previous setup](docs/CLIENT_SETUP.md#keep-the-previous-setup) or [recover a Mac revision](apps/macos/README.md#update-or-recover-a-profile). |
 | Operate a server | [Prepare a handoff](docs/OPERATOR.md), [verify the service](docs/DEPLOYMENT.md) and [plan rotation](docs/OPERATOR.md#3-prepare-a-routine-credential-rotation). |
@@ -20,20 +20,23 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 
 ## Which version do I have?
 
-[Maverick 1.10.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.10.0) is Stable and Latest.
-See the [changes](docs/releases/v1.10.0.md), [download manifest](docs/releases/v1.10.0.manifest),
-[installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt) and [acceptance record](docs/ACCEPTANCE_1_10.md).
+[Maverick 1.11.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0) is Stable and Latest.
+See the [changes](docs/releases/v1.11.0.md), [download manifest](docs/releases/v1.11.0.manifest),
+[installation guide](docs/STABLE_START_HERE.txt) and [acceptance record](docs/ACCEPTANCE_1_11.md).
 Check `./maverick version` before following any instructions.
 
-For 1.9.0 use the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.9.0.txt)
-and [manifest](docs/releases/v1.9.0.manifest).
+For 1.10.0 use the [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt)
+and [manifest](docs/releases/v1.10.0.manifest).
 
 Choose `aarch64-apple-darwin` for Apple Silicon macOS or
 `x86_64-unknown-linux-gnu` for Linux x86_64. Download the archive,
 checksum and software bill of materials for that platform. Verify them
 before extracting into a new directory. Keep the old executable and
 private files together for rollback. The six downloadable files cover
-the CLI. The local Mac app has its own version and distribution limits.
+the CLI. [Maverick Menu 1.2.0](apps/macos/README.md) is a separate local
+Mac build. It leaves system networking unchanged. **Use Once** avoids
+saving another credential copy. Explicitly saved profiles contain
+plaintext credentials in owner-only files. Keychain storage is disabled.
 
 ## Choosing a transport
 

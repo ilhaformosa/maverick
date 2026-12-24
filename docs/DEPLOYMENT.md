@@ -29,7 +29,7 @@ the Apple Silicon archive. On Linux x86_64 use
 ```
 
 Use a trusted checkout containing the manifest for the exact version.
-Look for `docs/releases/v1.11.0.manifest` in a checkout updated after
+Look for the [1.11.0 manifest](releases/v1.11.0.manifest) in a checkout updated after
 publication. The manifest is absent at the release tag itself.
 The verifier supports Apple Silicon macOS and Linux x86_64. It requires Bash, Git, jq, tar, gzip, file, strings and a SHA-256
 tool. Linux packages also require GNU `readelf` or `greadelf`. The command

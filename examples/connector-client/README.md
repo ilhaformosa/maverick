@@ -14,21 +14,27 @@ installed, run one command.
 ./scripts/test-sdk-consumer.sh
 ```
 
-To use the source and lockfile from a specific, already fetched release
-with the 1.10.0 runner, run
-`./scripts/test-sdk-consumer.sh --snapshot v1.10.0` instead. The script
-extracts the commit, moves the consumer to a sibling directory and
-updates the relative path to the SDK. It keeps the lockfile unchanged
-and checks that the only direct Maverick dependency is the SDK. Unless
-you set `CARGO_TARGET_DIR`, this mode builds outside the product cache
-and removes its temporary build on exit.
+For a source comparison with locally available, trusted tags, choose
+one of the following commands in the 1.11.0 checkout.
+
+| Command | Application source | SDK, application manifest and lock |
+|---|---|---|
+| `./scripts/test-sdk-consumer.sh --snapshot v1.11.0` | 1.11.0 | 1.11.0 |
+| `./scripts/test-sdk-consumer.sh --upgrade-from v1.10.0` | 1.10.0 | Invoking checkout |
+
+Both modes move the example outside the workspace, adjust the relative
+SDK path and keep the chosen lockfile unchanged. The script checks that
+the SDK is the only direct Maverick dependency. Unless you set
+`CARGO_TARGET_DIR`, each mode removes its temporary build on exit.
 
 The script builds the application independently in three configurations.
 Each build receives private test YAML through standard input. The driver
 uses an OS-assigned loopback port for every service. No real profile,
 system network changes or external service is required. For a manual
 integration check, pass an absolute path to a separately verified full
-server binary in `MAVERICK_CANDIDATE_CLI`. Do not supply a production profile.
+server binary in `MAVERICK_CANDIDATE_CLI`. Set `MAVERICK_BASELINE_CLI`
+to a second verified executable to repeat the cases against that server.
+Do not supply a production profile.
 
 | Build | Sessions |
 |---|---|
@@ -69,6 +75,10 @@ It completes the following tasks in order.
    release the owned session and confirm both TCP and UDP report
    `OpenFailure::Closed`. See [shutdown and credential retention](../../docs/INTEGRATION.md#close-an-application-and-retain-its-profiles).
 
+The 1.11.0 example checks that each first reply follows the corresponding
+TCP or UDP admission. The direct SDK session records the UDP reply without
+a SOCKS delivery. The second datagram leaves that first reply unchanged.
+
 An accepted send means queued. A reply might never arrive. The sample
 has a deadline and never replays application data. The maximum describes
 the negotiated session. Actual path and socket limits can be lower.
@@ -78,8 +88,11 @@ before relying on other APIs. Keep your own dependency lock when upgrading.
 
 ## Compatibility evidence
 
-The same source ran with the published 1.8.0 SDK and the development SDK
-after 1.8.0. Each build used its own lock. The six cases per SDK ran
+For the current release, see the [1.11.0 acceptance record](../../docs/ACCEPTANCE_1_11.md).
+
+An earlier version of this example ran with the published 1.8.0 SDK
+and the development SDK after 1.8.0. Each build used its own lock.
+The six cases per SDK ran
 against both the verified 1.8.0 CLI server and a locally verified candidate.
 All 24 local cases passed. The first trial exposed a small default send
 buffer at the temporary UDP echo target. The corrected fixture keeps

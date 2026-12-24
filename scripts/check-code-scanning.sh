@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Read-only. Check the specified PR head or main after CodeQL finishes.
+# Read-only. Check the specified PR head or main revision.
 set -euo pipefail
 export LC_ALL=C
 
 fail() { echo "Code scanning check failed ($1)" >&2; exit 1; }
-[[ $# == 1 || $# == 2 ]] || fail 'expected COMMIT [PR_NUMBER]'
+waits=0
+if [[ "${1-}" == --wait ]]; then waits=12; shift; fi
+[[ $# == 1 || $# == 2 ]] || fail 'expected [--wait] COMMIT [PR_NUMBER]'
 sha="$1"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail 'revision'
 repo="${GITHUB_REPOSITORY:-ilhaformosa/maverick}"
@@ -15,24 +17,37 @@ if [[ $# == 2 ]]; then
   ref="refs/pull/$2/head"
 fi
 
-# An older commit's scan can finish after the current one. Verify the
-# live reference independently before selecting analysis records by SHA.
-gh api "repos/$repo/git/ref/${ref#refs/}" |
-  jq -e --arg sha "$sha" --arg ref "$ref" '
-    .ref == $ref and .object.type == "commit" and .object.sha == $sha
-  ' >/dev/null || fail 'reference moved or unavailable'
+# Only product CI opts into the wait. A completed analysis can reach GitHub
+# after the last package job. Never retry a reported failure or an API error.
+while :; do
+  gh api "repos/$repo/git/ref/${ref#refs/}" |
+    jq -e --arg sha "$sha" --arg ref "$ref" '
+      .ref == $ref and .object.type == "commit" and .object.sha == $sha
+    ' >/dev/null || fail 'reference moved or unavailable'
 
-# Results are newest first. Check the most recent result for each language
-# at this exact revision, including failures that supersede older successes.
-gh api --method GET "repos/$repo/code-scanning/analyses" \
-  -f ref="$ref" -f tool_name=CodeQL -F per_page=100 |
-  jq -e --arg sha "$sha" --arg ref "$ref" '
-    def verified($language):
-      [.[] | select(.tool.name == "CodeQL" and .category == ("/language:" + $language)
-                    and .ref == $ref and .commit_sha == $sha)][0]
-      | .error == "";
-    type == "array" and verified("rust") and verified("actions") and verified("swift")
-  ' >/dev/null || fail 'missing, stale or unsuccessful analysis'
+  # Results are newest first. A late upload for an older SHA cannot satisfy
+  # the gate or hide a newer failure for the selected revision.
+  missing="$(
+    gh api --method GET "repos/$repo/code-scanning/analyses" \
+      -f ref="$ref" -f tool_name=CodeQL -F per_page=100 |
+      jq -er --arg sha "$sha" --arg ref "$ref" '
+        if type != "array" then error("invalid analysis list") else . end
+        | . as $reports
+        | ["rust", "actions", "swift"]
+        | map(. as $language
+            | [$reports[] | select(.tool.name == "CodeQL" and .category == ("/language:" + $language)
+                                 and .ref == $ref and .commit_sha == $sha)][0]
+            | if . == null then $language
+              elif .error == "" then empty
+              else error("unsuccessful analysis") end)
+        | join(" ")'
+  )" || fail 'unsuccessful analysis or unavailable evidence'
+  [[ -n "$missing" ]] || break
+  (( waits > 0 )) || fail "missing current analysis for $missing"
+  echo "Waiting 10 seconds for CodeQL ($missing, $waits checks left)" >&2
+  sleep 10
+  waits=$((waits - 1))
+done
 
 # Only counts and numeric IDs enter logs. Never auto-dismiss an alert.
 report="$(

@@ -254,7 +254,7 @@ alongside any connection resets.
 
 See the [historical package records](archive/history/through-1.9.0/STATUS.md)
 for the earlier main and tag runs. Measurements and limits are recorded
-for [1.10.0](ACCEPTANCE_1_10.md), [1.9.0](LOCAL_VALIDATION.md#published-190-packages),
+for [1.11.0](ACCEPTANCE_1_11.md), [1.10.0](ACCEPTANCE_1_10.md), [1.9.0](LOCAL_VALIDATION.md#published-190-packages),
 [1.8.0](LOCAL_VALIDATION.md#published-180-packages), [1.7.0](LOCAL_VALIDATION.md#published-170-packages),
 [1.6.2](LOCAL_VALIDATION.md#published-162-packages), [1.6.1](LOCAL_VALIDATION.md#published-161-packages),
 [1.6.0](LOCAL_VALIDATION.md#published-160-packages), [1.5.0](LOCAL_VALIDATION.md#native-150-release-measurements)
@@ -306,9 +306,13 @@ the actual source commit separately from its local synthetic fixture commit.
 The independent H3 fixture keeps its own 0.0.0 version. A locked offline
 metadata check rejects any mismatch before packaging.
 It builds a real full-feature binary, verifies its native H2/H3 TCP/UDP behavior,
-generates and verifies full SBOMs, runs the existing SBOM negative suite, and
-performs native Beta.4 upgrade/rollback. Both CI platforms run it after the
-ordinary candidate checks. Rehearsal files are not uploaded as release assets.
+generates and verifies full SBOMs and performs native Beta.4 upgrade
+and rollback. The inventory regression suite builds its own copies in a
+private directory while the synthetic package compiles. Both must succeed
+before native verification begins. Their elapsed times overlap. The host
+fixtures check each failure and wait for the other process. Both CI
+platforms run this rehearsal after the ordinary candidate checks.
+Rehearsal files are not uploaded as release assets.
 Local output remains available as evidence. Shared caches stay intact.
 
 ```sh

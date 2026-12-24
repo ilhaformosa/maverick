@@ -193,6 +193,12 @@ failures, product exchanges, incomplete observations and cancellations.
 Report unknown causes as unknown. Compare first attempts separately
 from final results and use wall time instead of adding parallel jobs.
 
+On macOS Bash 3.2 a bare failed `[[ ... ]]` can continue under `set -e`.
+Use `|| exit 1` or handle the result explicitly for required checks.
+Capture each background exit status and wait for all peers before
+continuing. The [host fixtures](../scripts/test-ci-coverage.sh) exercise
+both sides of the concurrent rehearsal.
+
 ### Diagnosing a stalled H3 check
 
 Both native jobs expose the same five steps. Read the last started step

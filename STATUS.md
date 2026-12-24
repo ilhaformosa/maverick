@@ -32,11 +32,11 @@ baseline list covers 24 versions and 720 cases per platform.
 
 ## Desktop client
 
-Menu 1.2.0 is the previous local build. The [1.3.0 sources](apps/macos/README.md#first-use)
-record the app and core revisions separately. Check **About Maverick**
-for the build, channel, signing method and embedded core digest. The Mac
-app is a local build with an ad hoc signature. The public macOS
-download contains the CLI. Menu is distributed locally.
+[Menu 1.3.1](apps/macos/README.md#first-use) uses the same 1.12.0 core
+as Menu 1.3.0. **About Maverick** shows the app and core revisions,
+build, channel, signing method and embedded core digest. The app is
+a local build with an ad hoc signature. The public macOS download
+contains the CLI.
 
 Review the handoff, choose **Use Once**, then start and confirm a reply
 in the application you configured. The optional 45-second check observes
@@ -48,9 +48,13 @@ A stale or earlier reply cannot promote a trial after a failed run.
 A target reply and a successful local UDP socket send have separate
 records. Neither identifies the receiving app or proves it read the data.
 
-The dashboard supports narrower windows. Cancel an import during local
-review, retry busy ports before closing the sheet and move a profile
-without changing its revision history.
+The dashboard measures the scrolling area separately to reduce work
+during status updates. The polling interval is unchanged. Each section
+opens at the top. In a narrow window an address can move below its
+copy buttons to keep the port together.
+
+Cancel an import during local review, retry busy ports before closing
+the sheet and move a profile without changing its revision history.
 
 A one-time session keeps credentials in memory. It can review an
 independent file even when the index is damaged. Local port preferences

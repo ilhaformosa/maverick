@@ -8,7 +8,7 @@ for earlier decisions.
 
 ## After 1.12.0
 
-Use the [1.12.0 record](docs/ACCEPTANCE_1_12.md) and local Menu 1.3.0
+Use the [1.12.0 record](docs/ACCEPTANCE_1_12.md) and local Menu 1.3.1
 as the baseline. Preserve a compatible app and independent library
 backup. An earlier app can ignore a newer port preference.
 

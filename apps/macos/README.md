@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.3.0 is an experimental local client for
+Maverick Menu 1.3.1 is an experimental local client for
 Apple Silicon and macOS 14 or later. Start a proxy for applications
 you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -113,6 +113,10 @@ History uses the first successful local TCP write or UDP socket send per
 flow. A target reply alone cannot establish a local delivery. Earlier
 unclassified records remain visible without a delivery claim. A failed
 history write gets one more opportunity when the final sample arrives.
+
+If an address needs more space, it appears on its own line below the
+listener name and copy buttons. **Copy Port** gives you only the number.
+Widen the window or hide the sidebar to see more at once.
 
 Use the menu bar or the **Proxy** menu for daily controls. Check the
 port reminder in the window, menu or **Use in an App** after a restart.
@@ -233,7 +237,7 @@ identity or guarantee credential access across upgrades.
 Keep the old application, zip and original private handoffs. Stop the proxy,
 quit the app and copy the entire private library to a protected backup.
 Compare the ZIP digest with the value retained by the trusted builder.
-From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.3.0.zip.sha256`.
+From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.3.1.zip.sha256`.
 The adjacent checksum alone cannot establish who supplied the files.
 Unpack into a new folder. Leave system protections enabled. Open the new app
 without running the old copy alongside it. Check the remembered selection,
@@ -264,7 +268,7 @@ reject a mismatched core, changed revisions and damaged signed resources.
 
 To package both app and core from source, run `./script/build_and_run.sh --package`
 from a clean, reviewed commit. This creates `Maverick.app`, its ZIP and a
-separate `.zip.sha256` file under `dist/Maverick-Mac-1.3.0/`. For another
+separate `.zip.sha256` file under `dist/Maverick-Mac-1.3.1/`. For another
 build use a fresh absolute `MAVERICK_MAC_OUTPUT` directory. The packager
 verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.
@@ -291,7 +295,8 @@ checkout, set `app` and `cli` to the extracted app and CLI paths.
 ```
 
 For a build entirely from source, use the Menu commit for both revisions.
-Keep the 1.12.0 core with Menu 1.3.0, 1.11.0 with Menu 1.2.0 and 1.10.0 with Menu 1.1.0.
+Menu 1.3.1 and 1.3.0 use core 1.12.0. Keep Menu 1.2.0 with core 1.11.0
+and Menu 1.1.0 with core 1.10.0.
 The [1.2.0 acceptance record](../../docs/ACCEPTANCE_1_11.md#mac-application)
 describes earlier Menu changes after the CLI tag.
 

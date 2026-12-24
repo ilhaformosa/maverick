@@ -168,12 +168,12 @@ final class ClientTests: XCTestCase {
     func testNarrowViewsWithLargeText() async throws {
         let fixture = try LocalFixture()
         let model = ClientModel(library: fixture.library)
-        func fits<V: View>(_ content: V, _ label: String) {
+        func fits<V: View>(_ content: V, _ label: String, width: CGFloat = 430) {
             let controller = NSHostingController(
                 rootView: content.font(.title3).dynamicTypeSize(.accessibility1))
-            let size = controller.sizeThatFits(in: CGSize(width: 430, height: 490))
+            let size = controller.sizeThatFits(in: CGSize(width: width, height: 490))
             XCTAssertGreaterThan(size.height, 10, label)
-            XCTAssertLessThanOrEqual(size.width, 430, label)
+            XCTAssertLessThanOrEqual(size.width, width, label)
             XCTAssertLessThanOrEqual(size.height, 490, label)
         }
         fits(Welcome(client: model), "first use")
@@ -201,6 +201,8 @@ final class ClientTests: XCTestCase {
         model.start()
         try await until { model.phase == .running || model.issue != nil }
         XCTAssertTrue(model.availableListeners != nil)
+        // At minimum width the sidebar and margins can leave about 305 points.
+        fits(ScrollView { Overview(client: model) }, "live addresses", width: 305)
         fits(AppGuide(client: model), "app setup")
         await stop(model)
         model.issue = .addressInUse

@@ -110,10 +110,9 @@ struct Overview: View {
     }
 
     private func address(_ name: String, _ address: String) -> some View {
-        HStack {
-            Text(name).fontWeight(.medium)
-            Spacer()
-            Text(address).monospaced().textSelection(.enabled)
+        let title = Text(name).fontWeight(.medium)
+        let value = Text(address).monospaced().textSelection(.enabled)
+        let actions = HStack {
             Button("Copy Port") { client.copyAddress(address, part: .port) }
                 .controlSize(.small).accessibilityLabel("Copy \(name) port")
             Button {
@@ -121,6 +120,22 @@ struct Overview: View {
             } label: {
                 Label("Copy \(name) address", systemImage: "doc.on.doc").labelStyle(.iconOnly)
             }.buttonStyle(.borderless).help("Copy \(name) address")
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                title
+                Spacer(minLength: 8)
+                value
+                actions
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    title
+                    Spacer(minLength: 8)
+                    actions
+                }
+                value
+            }
         }
     }
 }

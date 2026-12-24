@@ -23,13 +23,13 @@ struct Welcome: View {
                 if !client.importing && (client.issue != nil || client.notice != nil) {
                     MessageBar(client: client).frame(maxWidth: 470)
                 } else {
-                    Text("A local check uses temporary access on this Mac. No server or profile is needed.")
+                    Text("No profile yet? Run Local Check to try Maverick on this Mac without a server.")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 VStack(alignment: .leading, spacing: 9) {
-                    Label("Import a client file or a portable link.", systemImage: "1.circle")
-                    Label("Confirm the server details. Choose Use Once to try it.", systemImage: "2.circle")
-                    Label("Start the proxy, then choose Use in an App.", systemImage: "3.circle")
+                    Label("Import a trusted client file, link or QR code.", systemImage: "1.circle")
+                    Label("Confirm the server with the sender. Choose Use Once, then Start Once.", systemImage: "2.circle")
+                    Label("Choose Use in an App and confirm a reply in that app.", systemImage: "3.circle")
                 }
                 .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                 Spacer(minLength: 16)
@@ -47,6 +47,7 @@ struct Welcome: View {
             Label(client.libraryReady ? "Import Profile…" : "Use a File Once…", systemImage: "tray.and.arrow.down")
         }
         .buttonStyle(.borderedProminent).disabled(!client.canImport)
+        .help("Review a client file, link or QR code (⌘ I)")
         Button {
             client.practice()
         } label: {
@@ -59,5 +60,6 @@ struct Welcome: View {
                 Label("Run Local Check", systemImage: "stethoscope")
             }
         }.disabled(client.busy)
+            .help("Test with a temporary server on this Mac (⌘ K)")
     }
 }

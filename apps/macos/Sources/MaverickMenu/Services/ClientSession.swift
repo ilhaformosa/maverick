@@ -38,15 +38,18 @@ final class ClientSession {
         try source.fileHandleForWriting.prepareForChild()
         child.standardInput = source
         child.standardOutput = output
+        // waitUntilExit repeatedly wakes a waiting thread on macOS. Register
+        // before launch and retain an early exit until stdout is fully drained.
+        let (exits, completion) = AsyncStream<Bool>.makeStream()
+        child.terminationHandler = { process in
+            completion.yield(process.terminationReason == .exit && process.terminationStatus == 0)
+            completion.finish()
+        }
         try child.run()
         let writer = source.fileHandleForWriting
         if document == nil { input = writer }
         process = child
         waiting = 0
-        let termination = Task.detached { () -> Bool in
-            child.waitUntilExit()
-            return child.terminationReason == .exit && child.terminationStatus == 0
-        }
         // The startup frame may exceed pipe capacity. Keep the main actor
         // and the shutdown deadline responsive even if a child stops reading.
         let startup = document.map { document in
@@ -79,7 +82,8 @@ final class ClientSession {
                 requestStop()
             }
             if !cleanStop && !stopping { requestStop() }
-            let success = await termination.value
+            var exit = exits.makeAsyncIterator()
+            let success = await exit.next() == true
             poller?.cancel()
             grace?.cancel()
             try? input?.close()

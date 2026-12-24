@@ -3,30 +3,29 @@ import SwiftUI
 struct AppGuide: View {
     @Bindable var client: ClientModel
     @Environment(\.dismiss) private var dismiss
-    @State private var http = false
-    @State private var copied: String?
 
     var body: some View {
+        let entry = client.guideEntry
         VStack(alignment: .leading, spacing: 16) {
             Label("Use in an App", systemImage: "square.on.square").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     if let endpoints = client.listeners {
-                        if client.availableListeners != nil {
-                            Text("1. Choose a listener and copy its address").font(.headline)
+                        let address = entry == .http ? client.availableListeners?.http : client.availableListeners?.socks
+                        if let address {
+                            Text("1. Copy the \(entry.rawValue) settings").font(.headline)
                             Text(
                                 "Keep a copy of the app’s current settings. Choose a manual proxy inside that app. Leave system settings alone."
                             )
-                            if let address = endpoints.http {
-                                Picker("Proxy type", selection: $http) {
-                                    Text("SOCKS5").tag(false)
-                                    Text("HTTP CONNECT").tag(true)
+                            if endpoints.http != nil {
+                                Picker("Proxy type", selection: $client.guideEntry) {
+                                    Text("SOCKS5").tag(ActivityCheck.Entry.socks)
+                                    Text("HTTP CONNECT").tag(ActivityCheck.Entry.http)
                                 }.pickerStyle(.segmented).labelsHidden()
-                                    .onChange(of: http) { copied = nil }
-                                fields(http ? address : endpoints.socks)
                             } else {
-                                fields(endpoints.socks)
+                                Text("HTTP CONNECT is off for this profile. Use SOCKS5 in your app.")
                             }
+                            fields(address)
                             if let message = client.portNotice {
                                 Label(message, systemImage: "clock")
                                 ForEach(client.portChanges, id: \.self) { change in
@@ -34,7 +33,7 @@ struct AppGuide: View {
                                 }
                             }
                             Text("2. Set the proxy in your app").font(.headline)
-                            if http {
+                            if entry == .http {
                                 Text(
                                     "Use HTTP CONNECT for a tunnel. Plain HTTP forwarding is unavailable."
                                 )
@@ -42,9 +41,15 @@ struct AppGuide: View {
                                 Text(
                                     "Use SOCKS5 without a local login. Choose proxy DNS if available. Local lookups can bypass the proxy."
                                 )
+                                if client.report?.configured.udpAllowed == DatagramPolicy.none {
+                                    Text("This profile supports TCP only. UDP is unavailable.")
+                                }
                             }
+                            Text("3. Check for traffic").font(.headline)
+                            Text("Start the optional check, then open a new connection. Confirm the result in your app.")
+                                .fixedSize(horizontal: false, vertical: true)
                         } else {
-                            Label("Status unavailable. Wait for fresh addresses before changing your app.",
+                            Label("Status unavailable. Refresh before changing settings or starting a new check.",
                                 systemImage: "clock")
                             HStack {
                                 Button("Refresh Status") { client.refresh() }
@@ -55,14 +60,12 @@ struct AppGuide: View {
                                 Button("Stop Proxy") { client.stop() }
                             }
                         }
-                        Text("3. Send a request in your app").font(.headline)
-                        Text("Start the check, then open a new connection. Confirm that the result reaches your app.")
-                            .fixedSize(horizontal: false, vertical: true)
-                        AppTrafficCheck(client: client, entry: http ? .http : .socks).id(http)
-                        if client.availableListeners != nil {
+                        // Keep the interrupted check visible until the user starts another.
+                        AppTrafficCheck(client: client, entry: entry).id(entry)
+                        if let address {
                             DisclosureGroup("Examples for Firefox and curl") {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    if !http {
+                                    if entry == .socks {
                                         Text(
                                             "Firefox · Open Settings, then General and Network Settings. Choose manual configuration. Paste the host under SOCKS Host and the number under Port. Select SOCKS v5 and proxy DNS if available."
                                         )
@@ -74,9 +77,8 @@ struct AppGuide: View {
                                     Text(
                                         "curl · Use this option for one request to a destination you trust. Removing the option restores curl’s usual behavior."
                                     )
-                                    let address = http ? (endpoints.http ?? endpoints.socks) : endpoints.socks
                                     Text(
-                                        http
+                                        entry == .http
                                             ? "--proxy http://\(address) --proxytunnel"
                                             : "--socks5-hostname \(address)"
                                     )
@@ -86,7 +88,7 @@ struct AppGuide: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                             }
                         }
-                        Text("4. Restore your settings").font(.headline)
+                        Text("Before stopping").font(.headline)
                         Text(
                             "Restore the app’s settings before stopping Maverick to avoid losing access. Apps without their own proxy option cannot use this setup."
                         )
@@ -96,7 +98,7 @@ struct AppGuide: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(2)
             }
             HStack {
-                if let copied, client.availableListeners != nil {
+                if let copied = client.guideCopy {
                     Label("Copied \(copied)", systemImage: "checkmark").foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -109,19 +111,34 @@ struct AppGuide: View {
         GroupBox {
             VStack(spacing: 10) {
                 ForEach(AddressPart.allCases, id: \.self) { part in
+                    let field = part.field(for: client.guideEntry)
                     HStack {
                         Text(part.rawValue)
                         Spacer()
                         Text(part.value(in: address)).monospaced().textSelection(.enabled)
                         Button {
-                            if client.copyAddress(address, part: part) { copied = part.rawValue.lowercased() }
+                            if client.copyAddress(address, part: part) {
+                                AccessibilityNotification.Announcement("Copied \(field)").post()
+                            }
                         } label: {
-                            Label("Copy \(part.rawValue.lowercased())", systemImage: "doc.on.doc")
+                            Label("Copy \(field)", systemImage: "doc.on.doc")
                                 .labelStyle(.iconOnly)
-                        }.help("Copy \(part.rawValue.lowercased())")
+                        }
+                        .keyboardShortcut(KeyEquivalent(part.shortcut), modifiers: .command)
+                        .help("Copy \(field) (⌘\(String(part.shortcut)))")
                     }
                 }
             }.padding(8)
+        }
+    }
+}
+
+private extension AddressPart {
+    var shortcut: Character {
+        switch self {
+        case .host: "1"
+        case .port: "2"
+        case .full: "3"
         }
     }
 }

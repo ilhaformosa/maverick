@@ -10,15 +10,23 @@ cover the two CLI packages, checksums and software inventories. The Mac
 app is built separately and has no public download. Leave system security
 protections on.
 
+The steps describe a build from this checkout. In the earlier local
+1.3.1 build, choose the proxy type again each time you open the guide.
+It always opens on SOCKS5. Some newer recovery and activity details
+also require the matching core built from these sources.
+
 ## First use
 
-1. Choose **Run Local Check** (Command-K). The temporary services on
-   this Mac use fresh credentials. Expand the window or scroll to see
+1. To try Maverick without a profile, choose **Run Local Check**
+   (Command-K). If you already have a handoff, you can go straight
+   to step 2. The temporary services on this Mac use fresh credentials.
+   Expand the window or scroll to see
    the results. A full check covers 19 steps, including the temporary
    server refusing an incorrect credential. It also covers TCP and UDP
    replies, HTTP CONNECT and port release. The local DNS
    relay is available with H2 only. This exercise leaves your own
-   profile untouched.
+   profile untouched. A pass confirms local operation only. If a check
+   fails, follow its guidance and choose **Check Again**.
 2. Choose **Import Profile** (Command-I). Use one of these handoffs
    from a trusted operator.
    * **Client File** takes an owner-only client YAML file. Keep public
@@ -46,13 +54,19 @@ protections on.
    **Save Profile**, then **Start Proxy** (Command-Return). Saved
    credentials are plaintext in private files. Listening confirms only
    local startup.
-5. Open **Use in an App** (Command-U). The guide starts on SOCKS5.
-   For HTTP, select **HTTP CONNECT** in the guide even if you already
-   copied an HTTP address elsewhere. Record the other app's original
-   settings before changing them. Copy the host and port separately
-   or copy the whole address. Select SOCKS5 without a local login,
-   or HTTP CONNECT when offered. An app with no independent proxy
-   setting cannot be configured this way.
+5. Open **Use in an App** (Command-U). Each run starts with SOCKS5.
+   The guide remembers the proxy type you select. Using Maverick’s
+   buttons or menus to copy a proxy host, port or address also
+   selects that proxy type for the current run. Copying
+   a DNS relay address leaves the choice alone. If HTTP CONNECT is
+   off for this profile, use SOCKS5 or ask the operator for a profile
+   that offers HTTP CONNECT.
+
+   Record the other app's original settings before changing them.
+   In the guide, copy the host (Command-1), port (Command-2) or full
+   address (Command-3). Select SOCKS5 without a local login, or
+   HTTP CONNECT when offered. An app with no independent proxy setting
+   cannot be configured this way.
 6. Choose **Start 45s Check**. When the guide says it is waiting,
    open a fresh connection in your app. Confirm the result there too.
    This optional check watches local counters and sends no traffic.
@@ -96,16 +110,27 @@ The server can see destinations and plaintext. Use HTTPS.
 | Invalid request or handshake timeout | Match SOCKS5 and HTTP to their respective ports. Use CONNECT for HTTP tunnels. |
 | Local limit reached | Close unused sessions before retrying. |
 | Accepted with no newer reply | Verify the result in the app. UDP silence has several possible causes. |
-| Some requests failed | Look at the last failure category in Activity. One destination can fail while others still work. |
+| Some requests failed | Find the affected listener under **Activity → Transport details**. One destination can fail while others still work. |
+| UDP · Unavailable for this profile | This profile supports TCP only. Use a profile that allows UDP if your app needs it. |
+| UDP · No datagrams yet | The profile allows UDP. Maverick has yet to observe a datagram. |
 | No recent events | No recent TCP event or active relay. Check Activity before restarting. |
 | Replies sent locally this run | The UDP count covers the whole run. An increase means the local socket accepted more replies. Confirm them in your app. |
 | Status unavailable | Refresh (Command-R). Address copying and setup pause until a fresh reading arrives. Activity retains the previous sample. A stalled or lost core closes the client. |
 
 Activity separates the latest status read, first reply and failure.
+The event list shows the most recent event of each kind across listeners.
+Under **Transport details**, check the reason shown for each listener’s
+highest-numbered TCP request that failed to open. Requests can finish
+out of order. The guide reports an open failure only for a new request
+on the selected listener during the check.
 TCP and UDP are independent. First replies from simultaneous flows cannot
 be paired with particular requests. A local UDP send means that a socket
 accepted bytes. Some H3 counters only include finished connections.
-The app combines traffic across all applications. Other local processes
+The app combines traffic across all applications. A listener reminder
+can refer to an earlier request than the latest failure shown in Activity.
+If a restart of the same saved revision fails before a new status arrives,
+**Last session** retains the previous reading for diagnosis. It does not
+establish the outcome of the failed restart. Other local processes
 with access to a listening port can use it without an app-specific login.
 The menu distinguishes recent failures from failures followed by another
 reply. Only Activity retains older failures for the session.
@@ -118,8 +143,10 @@ If an address needs more space, it appears on its own line below the
 listener name and copy buttons. **Copy Port** gives you only the number.
 Widen the window or hide the sidebar to see more at once.
 
-Use the menu bar or the **Proxy** menu for daily controls. Check the
-port reminder in the window, menu or **Use in an App** after a restart.
+Use the menu bar or the **Proxy** menu for daily controls. In Maverick,
+use Shift-Command-C to copy the SOCKS5 address or Option-Command-C for
+HTTP CONNECT when available. Check the port reminder in the window,
+menu or **Use in an App** after a restart.
 Long menu labels keep the end of the name so revision numbers stay visible.
 Closing the window keeps the menu and active proxy running. Choose **Show Maverick**
 or open the app again to return. **Quit Maverick** (Command-Q) stops the
@@ -153,8 +180,9 @@ child too. Reopening after quit restores the selection and starts stopped.
   fresh reply in your own app. **Make Preferred** requires both a local
   reply record and your confirmation. It uses the current run or its
   clean final reading while this revision stays selected. A subsequent
-  failed start, newer failed request, stale reading or missing history
-  cannot be cleared by choosing a preference. After switching revisions
+  failed start, failed profile recheck, newer failed request, stale
+  reading or missing history prevents confirmation. After a failed
+  recheck, restore the file and confirm a new reply. After switching revisions
   or relaunching, check a new request. Earlier replies remain history
   and cannot establish current authorization. Nothing switches automatically.
   The sidebar shows one revision per profile. While a trial is selected

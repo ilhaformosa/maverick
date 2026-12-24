@@ -27,7 +27,7 @@ struct Overview: View {
                     }
                     if let dns = ports.dns {
                         Divider()
-                        address("DNS relay", dns)
+                        address("DNS relay", dns, isDNS: true)
                     }
                     if let message = client.portNotice {
                         Label(message, systemImage: "clock")
@@ -52,7 +52,7 @@ struct Overview: View {
             )
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else if client.phase == .running {
-            Label("Status unavailable. Check the current addresses before setting up an app.", systemImage: "clock")
+            Label("Status unavailable. Refresh before setting up an app.", systemImage: "clock")
             HStack {
                 Button("Refresh Status") { client.refresh() }
                 Button("View Activity") { client.showActivity = true }
@@ -109,14 +109,14 @@ struct Overview: View {
         }
     }
 
-    private func address(_ name: String, _ address: String) -> some View {
+    private func address(_ name: String, _ address: String, isDNS: Bool = false) -> some View {
         let title = Text(name).fontWeight(.medium)
         let value = Text(address).monospaced().textSelection(.enabled)
         let actions = HStack {
-            Button("Copy Port") { client.copyAddress(address, part: .port) }
+            Button("Copy Port") { client.copyAddress(address, part: .port, isDNS: isDNS) }
                 .controlSize(.small).accessibilityLabel("Copy \(name) port")
             Button {
-                client.copyAddress(address)
+                client.copyAddress(address, isDNS: isDNS)
             } label: {
                 Label("Copy \(name) address", systemImage: "doc.on.doc").labelStyle(.iconOnly)
             }.buttonStyle(.borderless).help("Copy \(name) address")
@@ -279,10 +279,10 @@ struct SessionEvidence: View {
             }
             flow("TCP", summary.tcp)
             flow("UDP", summary.udp)
-            if let label = summary.failureLabel, let failure = summary.recentFailure,
+            if let label = summary.failureLabel,
                 !summary.tcp.warning, !summary.udp.warning, summary.currentLocalIssue == nil
             {
-                Text("\(label) · \(summary.age(failure)). See Activity for details.")
+                Text("\(label). See Activity for details.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Text("Last status read · \(summary.read.formatted(date: .omitted, time: .standard))")

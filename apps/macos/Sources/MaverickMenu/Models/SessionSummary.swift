@@ -32,9 +32,7 @@ struct SessionSummary {
     var menuLines: [String] {
         guard !stale else { return [] }
         var lines = ["TCP · \(tcp.text)", "UDP · \(udp.text)"]
-        if let label = failureLabel, let event = recentFailure {
-            lines.append("\(label) · \(age(event))")
-        }
+        if let label = failureLabel { lines.append(label) }
         return lines
     }
 
@@ -77,12 +75,14 @@ struct SessionSummary {
     var failureLabel: String? {
         guard let failure = recentFailure else { return nil }
         if failure.sequence == report.activity.tcpFailed?.sequence, !waitingForReplyAfterFailure.isEmpty {
-            return "TCP request failed"
+            return "TCP request failed · \(age(failure))"
         }
         if failure.sequence == report.activity.latestRelayFailure?.sequence, !waitingForReplyAfterFailure.isEmpty {
+            // The last failure time can belong to a different listener.
             return "Check \(waitingForReplyAfterFailure.joined(separator: ", "))"
         }
-        return report.latestReply?.follows(failure) == true ? "Earlier failure" : "Recent failure"
+        let label = report.latestReply?.follows(failure) == true ? "Earlier failure" : "Recent failure"
+        return "\(label) · \(age(failure))"
     }
 
     var currentLocalIssue: LocalStats.Refusal? {
@@ -119,6 +119,9 @@ struct SessionSummary {
             empty: a.localAccepted == nil ? "Waiting for an app" : "No TCP open yet")
     }
     var udp: Flow {
+        if !stale && report.configured.udpAllowed == .none {
+            return Flow(text: "Unavailable for this profile", warning: false, detail: nil)
+        }
         let a = report.activity
         return flow(
             requested: nil, opened: a.udpAdmitted, failed: a.udpFailed,

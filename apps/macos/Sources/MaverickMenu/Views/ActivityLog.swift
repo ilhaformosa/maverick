@@ -84,7 +84,7 @@ struct ActivityLog: View {
                         systemImage: "exclamationmark.triangle")
                 }
                 Text(
-                    "Latest event of each kind, newest first. Reply times mark the first success at each step of a flow. The app may not have read them. Replies and failures can belong to different requests."
+                    "Latest event of each kind across all listeners, newest first. Reply times mark the first success at each step of a flow. The app may not have read them. Replies and failures can belong to different requests."
                 )
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -196,10 +196,19 @@ struct ActivityLog: View {
         }
     }
 
-    private func listener(_ name: String, _ tcp: ListenerTCP) -> some View {
+    @ViewBuilder private func listener(_ name: String, _ tcp: ListenerTCP) -> some View {
         DetailRow(
             name + " TCP requests / replies / open failures",
             value: "\(tcp.requests) / \(tcp.flowsWithReply) / \(tcp.openFailures)")
+        if let ends = tcp.relayEnds, ends.reset > 0 || ends.interrupted > 0 {
+            DetailRow(
+                name + " resets / interruptions / failures after reply",
+                value: "\(ends.reset) / \(ends.interrupted) / \(ends.failuresAfterReply)")
+        }
+        if tcp.newestFailedRequest > 0, let reason = tcp.newestFailureReason {
+            Text("\(name) request #\(tcp.newestFailedRequest) failed. \(reason.help)")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func time(_ event: Event?, at sample: Date) -> String {

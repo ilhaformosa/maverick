@@ -6,6 +6,10 @@ enum AddressPart: String, CaseIterable {
     case port = "Port"
     case full = "Full address"
 
+    func field(for entry: ActivityCheck.Entry) -> String {
+        "\(entry.rawValue) \(rawValue.lowercased())"
+    }
+
     func value(in address: String) -> String {
         guard let colon = address.lastIndex(of: ":") else { return address }
         switch self {
@@ -18,23 +22,36 @@ enum AddressPart: String, CaseIterable {
 
 extension ClientModel {
     func copySOCKS() {
-        if let address = availableListeners?.socks { copyAddress(address) }
+        guard let address = availableListeners?.socks else {
+            addressCopy = nil
+            return
+        }
+        copyAddress(address)
     }
 
     @discardableResult
-    func copyAddress(_ address: String, part: AddressPart = .full, to board: NSPasteboard = .general) -> Bool {
-        guard let listeners = availableListeners, [listeners.socks, listeners.http, listeners.dns].contains(address) else {
-            return false
+    func copyAddress(
+        _ address: String, part: AddressPart = .full, isDNS: Bool = false, to board: NSPasteboard = .general
+    ) -> Bool {
+        addressCopy = nil
+        guard let listeners = availableListeners else { return false }
+        // A UDP DNS relay can share the same address and port as a TCP proxy.
+        if isDNS {
+            guard address == listeners.dns else { return false }
+        } else {
+            guard address == listeners.socks || address == listeners.http else { return false }
         }
         let value = part.value(in: address)
         board.clearContents()
         guard board.setString(value, forType: .string) else { return false }
-        if !guide { notice = "Copied \(value) to the clipboard." }
+        if !isDNS { guideEntry = address == listeners.http ? .http : .socks }
+        notice = nil
+        addressCopy = (value, isDNS ? nil : part.field(for: guideEntry))
         return true
     }
 
     func saveReport() {
-        guard report != nil else { return }
+        guard canExportSummary else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.allowedContentTypes = [.json]

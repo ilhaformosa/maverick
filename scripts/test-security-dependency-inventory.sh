@@ -53,8 +53,9 @@ offline_checks="$(
     inventory_probe() {
       case "$*" in
         *--help) return 0 ;;
-        "audit --no-fetch --file "*) echo audited ;;
-        "deny --frozen "*) echo checked ;;
+        "audit --no-fetch --file "*) echo "audited $4" ;;
+        "deny --frozen check "*) echo "checked Cargo.toml" ;;
+        "deny --frozen --manifest-path "*) echo "checked $4" ;;
         *) return 1 ;;
       esac
     }
@@ -62,7 +63,12 @@ offline_checks="$(
     exec "$1" --offline
   ' _ "$repo_root/scripts/security-dependency-inventory.sh"
 )" || fail
-[[ "$(grep -cx audited <<<"$offline_checks")" == 5 ]] || fail
-[[ "$(grep -cx checked <<<"$offline_checks")" == 4 ]] || fail
+expected_locks=(Cargo.lock crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.lock
+  crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock fuzz/Cargo.lock
+  examples/connector-client/Cargo.lock)
+expected_policies=(Cargo.toml crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.toml
+  fuzz/Cargo.toml examples/connector-client/Cargo.toml)
+[[ "$(grep '^audited ' <<<"$offline_checks")" == "$(printf 'audited %s\n' "${expected_locks[@]}")" ]] || fail
+[[ "$(grep '^checked ' <<<"$offline_checks")" == "$(printf 'checked %s\n' "${expected_policies[@]}")" ]] || fail
 
 echo "security inventory focused tests OK (search outcomes and isolated fixture advisory failure)"

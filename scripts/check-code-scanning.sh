@@ -5,7 +5,7 @@ export LC_ALL=C
 
 fail() { echo "Code scanning check failed ($1)" >&2; exit 1; }
 waits=0
-if [[ "${1-}" == --wait ]]; then waits=18; shift; fi
+if [[ "${1-}" == --wait ]]; then waits=24; shift; fi
 [[ $# == 1 || $# == 2 ]] || fail 'expected [--wait] COMMIT [PR_NUMBER]'
 sha="$1"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail 'revision'
@@ -59,7 +59,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     printf 'CodeQL check started %s and observed all analyses at %s (%ss elapsed).\n\n' \
       "$started" "$(date -u +%FT%TZ)" "$SECONDS"
     jq -r '.[] | "- \(.language) recorded \(.created)"' <<<"$analyses"
-  } >>"$GITHUB_STEP_SUMMARY"
+  } | tee -a "$GITHUB_STEP_SUMMARY" >&2
 fi
 
 # Only counts and numeric IDs enter alert logs. Never auto-dismiss an alert.

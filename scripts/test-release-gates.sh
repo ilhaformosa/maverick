@@ -1055,10 +1055,9 @@ publication_case 1.2.1 "$TEST_REVISION" stable "$qualification_runs" "$qualifica
 audit_log="$test_root/logs/publication-1.2.1-stable"
 grep -Fxq "Release RustSec database revision: $audit_revision" "$audit_log" || fail_test
 expected_locks=(Cargo.lock crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.lock
-  crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock fuzz/Cargo.lock)
-for lock in "${expected_locks[@]}"; do
-  [[ "$(grep -Fxc "checked $lock" "$audit_log")" == 1 ]] || fail_test
-done
+  crates/maverick-tests/fixtures/quiche-p1-candidate/Cargo.lock fuzz/Cargo.lock
+  examples/connector-client/Cargo.lock)
+[[ "$(grep '^checked ' "$audit_log")" == "$(printf 'checked %s\n' "${expected_locks[@]}")" ]] || fail_test
 trace_test release-audit-failures-block-publication
 for failure in "${expected_locks[@]}" tool; do
   MOCK_AUDIT_FAILURE="$failure" publication_case 1.2.1 "$TEST_REVISION" unqualified \

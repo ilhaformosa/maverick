@@ -13,8 +13,13 @@ a profile without saving credentials. The downloads below cover the CLI.
 
 ## Choose the right files
 
-Open the [1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0).
-If you have an older program, follow the guide at its tag.
+For an older version, use the [matching release and guide](../README.md#which-version-do-i-have)
+or select that exact version from [all releases](https://github.com/ilhaformosa/maverick/releases).
+Some older source tags describe the preceding download. Verify the files
+against the selected release, using its own [manifest](releases/) when
+available. Follow `START_HERE.txt` inside the verified archive.
+
+For the steps below, open the [1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0).
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
 are for building from source.

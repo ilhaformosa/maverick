@@ -15,6 +15,18 @@ echo "Private evidence in $out"
 unset MAVERICK_CANDIDATE_CLI
 export MAVERICK_MIXED_SECONDS=180
 
+# A stopped pass keeps its raw samples and the last group reached. Only
+# all successful groups plus a complete summary qualify as a full pass.
+group=build
+progress() {
+  printf '%ss %s %s\n' "$SECONDS" "$group" "$1" | tee -a "$out/progress.log"
+}
+on_exit() {
+  local status=$?
+  if (( status != 0 )); then progress "incomplete exit=$status"; fi
+}
+trap on_exit EXIT
+
 # One clock includes the build and every test process. Each Rust scenario
 # has an inner deadline for orderly shutdown. The outer limit covers hangs,
 # including stopped child processes in the timeout command's process group.
@@ -26,22 +38,29 @@ bounded() {
   timeout -s KILL "$limit" "$@"
 }
 
+progress starting
 binary="$(bounded 300 cargo test --locked --release -p maverick-cli \
   --features experimental-h3 --test h3_product --no-run --message-format=json-render-diagnostics |
   jq -er 'select(.target.name=="h3_product" and .executable!=null) | .executable')"
 [[ -x "$binary" ]] || exit 1
+progress passed
 
 check() {
-  local label="$1" seconds="$2"
+  group="$1"
+  local seconds="$2"
   shift 2
-  echo "${SECONDS}s starting $label"
+  progress starting
   bounded "$seconds" "$binary" --exact --include-ignored --test-threads=1 \
-    --nocapture "$@" >"$out/$label.log"
-  grep -Fq "test result: ok. $# passed; 0 failed;" "$out/$label.log" || {
-    echo "Missing cases in $label" >&2
+    --nocapture "$@" >"$out/$group.log"
+  grep -Fq "test result: ok. $# passed; 0 failed;" "$out/$group.log" || {
+    echo "Missing cases in $group" >&2
     return 1
   }
-  echo "${SECONDS}s passed $label"
+  if [[ "$group" == load ]]; then
+    [[ "$(grep '^load_complete ' "$out/load.log")" == $'load_complete h3\nload_complete auto\nload_complete h2' ]] ||
+      { echo "Missing or repeated sustained load completion" >&2; return 1; }
+  fi
+  progress passed
 }
 
 check load 1875 soak::priority_load
@@ -55,9 +74,13 @@ done
 check idle 190 mixed_load::idle_and_reconnect
 # Compare the same load boundaries on every run. Keep host details and
 # process samples in the private logs, out of the short review summary.
-bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$out/summary.json"
+group=summary
+progress starting
+bounded 10 jq -eRn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' >"$out/summary.tmp"
   def cpu: .client.cpu_seconds + .server.cpu_seconds;
   def hundredths: . * 100 | round / 100;
+  def single(f):
+    map(select(f)) | if length == 1 then .[0] else error("missing or repeated load record") end;
   # Pair each in-load CPU sample with the pacing record just before it.
   # Omit setup, the first interval, drain and the unmatched final tick.
   def intervals($bytes):
@@ -77,12 +100,17 @@ bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$
     end;
   [inputs | capture("(?:^| )(?:soak|pacing|mixed_load) (?<row>[{].*[}])$").row | fromjson]
   | group_by(.configured // .carrier)
+  | if map(.[0] | .configured // .carrier) != ["auto","h2","h3"] then error("incomplete load routes") else . end
   | map(
-      (map(select(.phase == "baseline"))[0]) as $start
-      | (map(select(.phase == "drained-0"))[0]) as $end
-      | (map(select(.recovery == "passed"))[0]) as $load
+      single(.phase == "baseline") as $start
+      | single(.phase == "drained-0") as $end
+      | single(.recovery == "passed") as $load
       | (map(select(.writes != null))[-1]) as $ticks
-      | (map(select(.configured != null))[0]) as $udp
+      | single(.configured != null) as $udp
+      | if $load.load_seconds != ({"h3":720,"auto":600,"h2":360}[$load.carrier])
+           or $udp.sent != 180000 or $udp.sent != $udp.target_received or $udp.sent != $udp.app_received
+           or $udp.carrier != (if $load.carrier == "h2" then "h2_reliable" else "h3_native" end)
+        then error("incomplete load or mixed delivery") else . end
       | {
           carrier: $load.carrier, seconds: $load.load_seconds, short_flows: $load.short_flows,
           cpu_ms_per_mib: ((($end|cpu) - ($start|cpu)) * 1000 / ($load.long_bytes / 1048576) | hundredths),
@@ -96,4 +124,7 @@ bounded 10 jq -Rn -f /dev/stdin "$out/load.log" "$out/mixed.log" <<'JQ' | tee "$
           mixed_udp: ($udp | {carrier, sent, target_received, app_received, queue_full, h3_packet_queue_drops})
         })
 JQ
+mv "$out/summary.tmp" "$out/summary.json"
+cat "$out/summary.json"
+progress passed
 echo "Local acceptance passed in ${SECONDS}s"

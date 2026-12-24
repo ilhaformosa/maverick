@@ -129,6 +129,7 @@ jobs:
               exit 1
               ;;
           esac
+          ./scripts/test-ci-coverage.sh --guides-only
           echo "documentation-only gate OK"
 
   linux-gate:
@@ -259,6 +260,7 @@ jobs:
             --source-root .
       - name: Verify published Stable baselines, credential rollover, upgrade and restore
         env:
+          MAVERICK_STABLE_JOBS: '2'
           MAVERICK_PACKAGE_VERSION: ${{ steps.pilot.outputs.version }}
         run: |
           ./scripts/test-stable-patch-interop.sh --all-published \
@@ -525,6 +527,7 @@ jobs:
           MAVERICK_CANDIDATE_CLI="$client/maverick-pilot/maverick" ./scripts/check.sh macos
       - name: Verify published Stable baselines, credential rollover, upgrade and restore
         env:
+          MAVERICK_STABLE_JOBS: '2'
           MAVERICK_PACKAGE_VERSION: ${{ steps.pilot.outputs.version }}
         run: |
           ./scripts/test-stable-patch-interop.sh --all-published \

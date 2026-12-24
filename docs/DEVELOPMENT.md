@@ -160,13 +160,32 @@ more files or building in the same target directory. Use the build tree
 for disposable source copies. A full copy in a results folder can bring
 archived tools into the active source check.
 
-The ordinary local command runs the whole harness. In CI the Linux native
+The standalone product command runs the whole harness. The full local
+check starts the eight independent offline fixtures alongside the product,
+rustls and H3 groups. It requires both results before checking the isolated
+backend and Mac client. In CI the Linux native
 job runs the product portion (`--ci-product`) and the separate Linux
 variants host runs the eight offline delivery fixtures (`--ci-delivery`).
 Both must pass. The native release archives, SBOM, upgrade/rollback and
 CodeQL checks remain required. Linux and macOS run in parallel. Long
 performance runs are opt-in and are repeated for relevant runtime changes or
 unresolved failures, not every PR.
+
+For README or Quick Start edits, `./scripts/test-ci-coverage.sh --guides-only`
+checks the current download, extraction directory and expected version
+alongside the previous release links. This read-only check also runs in
+the documentation-only CI job.
+
+The [installed comparison](STABLE_RELEASE_TOOLING.md#installed-comparisons)
+runs two older releases at a time in each native CI job. Local checks
+default to one at a time. To compare schedules on the same native
+host, set `MAVERICK_STABLE_JOBS=2` for
+`./scripts/test-stable-patch-interop.sh --all-published "$archive"`.
+Use the same verified archives, candidate and time budget for both runs.
+Each older release gets its own directory and log. Both versions finish
+before the next pair starts, even if one fails. The latest release runs
+alone with its performance and recovery checks. Compare wall time and
+completed versions, keeping each failure and all 30 cases per version.
 
 The ordinary CLI integration suite starts separate local client/server processes:
 
@@ -244,7 +263,9 @@ a failed step in an eventually cancelled run), queue time, last native
 completion, each analysis record, first successful poll, final required
 check and final verification. Compare time to a mergeable revision and
 total worker time. A faster native job can expose a late Swift scan.
-The gate waits only for missing evidence within its five-minute job.
+The gate waits only for missing evidence (up to four minutes of polling
+intervals within its five-minute job). API errors and failed analyses stop
+the gate immediately.
 A service timestamp is not the first instant a record was readable.
 
 ### Reviewing Swift coverage
@@ -290,10 +311,13 @@ can reflect output buffering. File presence cannot establish coverage
 of every conditional branch. Keep missing paths and failed commands
 visible.
 
-This measurement runs no queries and publishes no analysis. It cannot
-establish equivalent security coverage or estimate end-to-end savings
-from one pair of hosts. Keep the default scanning configuration and
-review it independently from extraction results.
+Both builds run the default Swift queries in the pinned bundle. The job
+reports elapsed time, rule count and result count. No source, SARIF or
+analysis is uploaded. Review any nonzero result separately. Check the
+[default setup upload boundary](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/troubleshoot-sarif-uploads/default-setup-enabled)
+before considering changes to the formal scanner. Keep that scanner active
+throughout. One pair of hosts cannot establish equivalent coverage or
+end-to-end savings.
 
 ### Checking a live Mac import
 
@@ -365,6 +389,10 @@ For a full local acceptance pass on a changed runtime, run
 `./scripts/check.sh load` once. It starts with H3, checks automatic and H2
 connections, mixes TCP and UDP with curl and Python, then exercises
 interruption and idle recovery. It saves private evidence as it runs.
+Read `progress.log` to see which groups started and finished. An interruption
+can leave useful samples in the group logs. Only a successful run with
+`summary.json` covers the full plan. The summary requires a complete load
+and a mixed run for each of H3, automatic and H2.
 See the [time budget and prerequisites](LOCAL_VALIDATION.md#combined-local-acceptance).
 
 To compare two verified programs, use the

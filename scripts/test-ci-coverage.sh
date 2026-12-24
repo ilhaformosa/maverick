@@ -86,6 +86,33 @@ if grep -q '^Client SDK browser' "$work/result"; then
   exit 1
 fi
 
+# Keep the expected count but replace one result on the second server.
+# A complete candidate run must never cover for the published server.
+cat >"$work/driver" <<'DRIVER'
+#!/usr/bin/env bash
+printf 'test consumer::external_client ... '
+if [[ "$MAVERICK_CONSUMER_BUILD" == h3 ]]; then
+  echo 'independent consumer h3 h3 native_required OK'
+  echo 'independent consumer h3 auto allow_reliable OK'
+  echo 'independent consumer h3 auto native_required OK'
+  if [[ "$MAVERICK_CANDIDATE_CLI" == previous ]]; then
+    echo 'independent consumer h3 auto allow_reliable OK'
+  else
+    echo 'independent consumer h3 fallback allow_reliable OK'
+  fi
+else
+  echo "independent consumer $MAVERICK_CONSUMER_BUILD h2 allow_reliable OK"
+fi
+echo 'test result: ok. 1 passed; 0 failed;'
+DRIVER
+if PATH="$work:$PATH" MAVERICK_CONSUMER_DRIVER="$work/driver" \
+  MAVERICK_CANDIDATE_CLI=current MAVERICK_BASELINE_CLI=previous \
+  CARGO_TARGET_DIR="$work" ./scripts/test-sdk-consumer.sh >"$work/duplicate" 2>&1; then
+  echo "A repeated consumer result masked a missing fallback trial" >&2
+  exit 1
+fi
+grep -Fxq 'Incomplete SDK coverage for h3 against published' "$work/duplicate"
+
 # A selected H3 group must report a failed command, including failure
 # in either concurrent loopback suite. Wait for the other suite to exit.
 cat >"$work/cargo" <<'H3'

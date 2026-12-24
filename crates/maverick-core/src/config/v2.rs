@@ -9,10 +9,10 @@
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 
-use super::{
-    probe_config_version, with_yaml_deserializer, ClientConfig, ConfigVersion,
-    ConfigVersionFailure, Mode,
+use super::input::{
+    probe_config_version, with_yaml_deserializer, ConfigVersion, ConfigVersionFailure,
 };
+use super::{ClientConfig, Mode};
 use crate::{Error, Result};
 
 const INVALID_DOCUMENT_MESSAGE: &str = "invalid config v2 policy document";

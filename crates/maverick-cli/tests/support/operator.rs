@@ -120,6 +120,8 @@ async fn prepared_handoff_uses_only_public_roots_and_never_binds() -> Result<()>
         ensure!(
             recheck.contains("unverified") && !recheck.contains(c.server.secret.expose_secret())
         );
+        ensure!(text.contains("--use-starter-port"));
+        check_portable_handoff(&dir.join(mode), c).await?;
         run(dir, &options, false).await?;
         ensure!(
             fs::read(&server)? == original,
@@ -150,6 +152,75 @@ async fn prepared_handoff_uses_only_public_roots_and_never_binds() -> Result<()>
     fs::write(dir.join("private-test-key.pem"), new_key.serialize_pem())?;
     ensure!(run(dir, &bad, false).await?.contains("matching server TLS"));
     ensure!(!dir.join("broken").exists());
+    Ok(())
+}
+
+// The handoff starts on an OS-assigned port. V2 always imports 1080.
+// No listener is opened while checking the operator's export decision.
+async fn check_portable_handoff(dir: &Path, mut expected: ClientConfig) -> Result<()> {
+    let path = dir.join("client/client.yaml");
+    let original = fs::read(&path)?;
+    let mut args = vec![
+        "config-uri",
+        "export",
+        "--client",
+        "client/client.yaml",
+        "--portable",
+        "--credential-file",
+        "new.credential",
+        "--output",
+        "new.uri",
+    ];
+    let unchanged = || !dir.join("new.credential").exists() && !dir.join("new.uri").exists();
+    // No CA in the working directory. Do not try the other base implicitly.
+    ensure!(run(dir, &args, false).await?.contains("CA file") && unchanged());
+    args.push("--relative-to-config");
+    let refusal = run(dir, &args, false).await?;
+    ensure!(
+        refusal.contains("--use-starter-port")
+            && refusal.contains("1080")
+            && !refusal.contains(expected.server.secret.expose_secret())
+            && !refusal.contains(&expected.server.credential_id)
+            && unchanged()
+    );
+    args.push("--use-starter-port");
+    ensure!(run(dir, &args, true).await?.is_empty());
+    let link = fs::read(dir.join("new.uri"))?;
+    let text = std::str::from_utf8(&link)?;
+    ensure!(
+        text.starts_with("maverick://profile/v2?")
+            && !text.contains(expected.server.secret.expose_secret())
+            && !text.contains("server.pem")
+    );
+    expected.local.socks5.listen.set_port(1080);
+    expected.server.ca_cert = Some("client/server.pem".into());
+    let mut readers = vec![(None, "imported.yaml")];
+    if let Some(prior) = std::env::var_os("MAVERICK_BASELINE_CLI") {
+        readers.push((Some(prior), "previous-import.yaml"));
+    }
+    for (prior, file) in readers {
+        let args = [
+            "config-uri",
+            "import",
+            "--uri",
+            "-",
+            "--credential-file",
+            "new.credential",
+            "--ca-cert",
+            "client/server.pem",
+            "--output",
+            file,
+        ];
+        let imported = match prior {
+            Some(binary) => run_cli(&binary, dir, &args, Some(&link), None).await?,
+            None => cli(dir, &args, Some(&link)).await?,
+        };
+        ensure!(imported.status.success() && fs::read(&path)? == original);
+        let actual = ClientConfig::from_yaml_str(&fs::read_to_string(dir.join(file))?)
+            .map_err(|_| anyhow::anyhow!("invalid imported client"))?;
+        ensure!(expected.server.secret == actual.server.secret);
+        ensure!(serde_json::to_value(&expected)? == serde_json::to_value(actual)?);
+    }
     Ok(())
 }
 
@@ -497,6 +568,7 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
         let refusal = run(dir, &request, false).await?;
         ensure!(
             refusal.contains("also used by another account")
+                && refusal.contains("docs/OPERATOR.md")
                 && !refusal.contains(shared.as_str().unwrap())
                 && !emergency.exists(),
             "incomplete emergency retirement"

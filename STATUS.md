@@ -66,7 +66,10 @@ its library.
 
 [Offline tools](docs/OPERATOR.md) check credential windows and certificate
 lifetime, prepare private handoffs and support replacement without
-overlap. New files do not change live access. After exposure, close
+overlap. The current sources support explicit client-relative CA paths
+and a portable handoff with a deliberate change to the starter port.
+The [shared credential drill](docs/OPERATOR.md#recover-a-shared-credential)
+separates preparation, service replacement and live loopback evidence. New files do not change live access. After exposure, close
 sessions and retire the old key. The [mixed-version exercise](docs/ACCEPTANCE_1_11.md#operator-and-sdk)
 changed certificates and credentials together on loopback. No server
 was deployed.
@@ -76,7 +79,9 @@ was deployed.
 Use the [SDK with a matching source revision](docs/INTEGRATION.md#verify-from-a-separate-application).
 The independent application builds outside the checkout. A second check
 uses 1.10.0 application code with the current SDK. Direct SDK sessions
-report target replies without a SOCKS5 delivery event.
+report target replies without a SOCKS5 delivery event. The consumer
+example includes interrupted credential writes and recovery with a
+test store. It verifies each build and route combination separately.
 
 ## Shared connection checks
 

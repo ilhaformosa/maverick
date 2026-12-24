@@ -241,11 +241,20 @@ impl Policy {
     }
 }
 
-pub(super) fn export(path: &Path, qr: bool, credential_file: Option<&Path>) -> Result<String> {
+pub(super) fn export(
+    path: &Path,
+    qr: bool,
+    credential_file: Option<&Path>,
+    relative_to_config: bool,
+    use_starter_port: bool,
+) -> Result<String> {
     let yaml = check_config::read_private_yaml(path, true)?;
-    let config = ClientConfig::from_yaml_str(&yaml)
+    let mut config = ClientConfig::from_yaml_str(&yaml)
         .map_err(|_| anyhow::anyhow!("client configuration rejected. Run check-config locally"))?;
     check_config::require_cli_support(&config)?;
+    if relative_to_config {
+        config = config.with_ca_base(path.parent().context("missing client directory")?);
+    }
     let uri = encode(&config)?;
     let policy = Policy::parse(&uri)
         .map_err(|_| anyhow::anyhow!("cannot encode portable starter profile within 16 KiB"))?;
@@ -264,6 +273,12 @@ pub(super) fn export(path: &Path, qr: bool, credential_file: Option<&Path>) -> R
         "CA changed during export"
     );
     let restored = policy.client(config.server.secret.clone(), &local)?;
+    // A v2 receiver constructs the starter listeners. Compare all remaining
+    // fields before offering a port-only choice. Never change the source file.
+    let change_port = config.local.socks5.listen.port() != 1080;
+    if change_port {
+        config.local.socks5.listen.set_port(1080);
+    }
     let original = serde_json::to_value(&config)?;
     let decoded = serde_json::to_value(&restored)?;
     if original != decoded {
@@ -274,6 +289,10 @@ pub(super) fn export(path: &Path, qr: bool, credential_file: Option<&Path>) -> R
             .unwrap_or("client");
         bail!("portable export cannot preserve customized {section} settings. Use the original private YAML and any CA files");
     }
+    ensure!(
+        !change_port || use_starter_port,
+        "portable v2 uses SOCKS5 port 1080. Deliver the original private YAML with its public CA files to keep the port setting, or explicitly allow only this change with --use-starter-port"
+    );
     let output = if qr {
         render_profile_qr(&uri)?
     } else {

@@ -110,6 +110,11 @@ No remote connection, DNS resolution, port binding or deployment was attempted.
 ",
         )?;
         println!("Prepared a pinned direct pair offline. Deliver only the private client directory. Reissue for a new leaf. Live connection unverified.");
+        if self.socks_port == 1080 {
+            println!("A portable v2 link can also use this starter port. Send its matching credential separately.");
+        } else {
+            println!("Keep the private YAML for the configured port. Only if SOCKS5 port 1080 is acceptable, export with --portable --use-starter-port.");
+        }
         Ok(())
     }
 }

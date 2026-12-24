@@ -1,6 +1,6 @@
 # Use a client someone prepared for you
 
-Use these steps with the 1.11.0 CLI. For 1.10.0, use its
+These steps cover the 1.11.0 CLI and note newer options. For 1.10.0 use its
 [original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.10.0.txt).
 Maverick is experimental.
 
@@ -64,12 +64,38 @@ Each credential file pairs with one export. A match checks consistency.
 It cannot identify the sender. Never accept a server private key. For
 legacy links, see the [format limits](../CONFIG.md#portable-client-handoff).
 
+A v2 import uses the starter SOCKS5 port 1080, even if the sender
+used automatic ports before export. If you want automatic assignment,
+stage an independent private copy before starting. The new copy also
+contains the credential. Keep it private.
+
+```sh
+"$cli" doctor -c client.yaml --stage local --socks-port 0 &&
+cd local
+```
+
+Only continue in `local` if the command succeeded. To keep every original
+setting, ask for the full private YAML and matching public certificates.
+
 ## Check the client and start
 
 ```sh
 "$cli" doctor -c client.yaml &&
 "$cli" client -c client.yaml
 ```
+
+On a build that lists `--relative-to-config` in **client** help, you can
+run both commands from a parent directory. Both use the YAML directory
+for relative server and origin CA files. Absolute paths stay unchanged.
+A missing file never triggers a search in the other directory.
+
+```sh
+"$cli" doctor -c handoff/client.yaml --relative-to-config &&
+"$cli" client -c handoff/client.yaml --relative-to-config
+```
+
+In 1.11.0 only `doctor` accepts that option. Start the client in the
+handoff directory with the original commands above.
 
 Checking a file uses no network. Starting the client opens local listeners.
 Neither action establishes server access. Leave the client running. In the

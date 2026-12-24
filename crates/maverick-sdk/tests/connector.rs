@@ -63,9 +63,10 @@ impl Fixture {
             ..Default::default()
         };
         if protected {
+            std::fs::copy(&cert_path, files.path().join("origin.pem"))?;
             options.end_to_end = Some(EndToEndClientConfig {
                 server_name: "localhost".into(),
-                ca_cert: Some(cert_path.clone()),
+                ca_cert: Some("origin.pem".into()),
                 cert_pin: pin.clone(),
             });
             // Protected fronting must survive stored-profile materialization,
@@ -83,11 +84,12 @@ impl Fixture {
             .server_address(server.local_addr().context("missing server")?.to_string())
             .server_name("localhost")
             .credential("sdk-test", secret)
-            .ca_cert(cert_path)
+            .ca_cert("cert.pem")
             .cert_pin(pin)
             .auth(auth)
             .advanced(options)
-            .build()?;
+            .build()?
+            .with_ca_base(files.path());
         Ok(Self {
             _files: files,
             server,

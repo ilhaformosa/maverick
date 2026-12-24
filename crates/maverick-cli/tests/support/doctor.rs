@@ -457,6 +457,19 @@ async fn compare_private_copies_and_override_only_local_ports() -> Result<()> {
         "--relative-to-config",
         "--private-preview",
     ];
+    let report = cli(
+        dir,
+        &[
+            "doctor",
+            "-c",
+            "source/test-client.yaml",
+            "--relative-to-config",
+        ],
+        None,
+    )
+    .await?;
+    ensure!(report.status.success());
+    ensure!(String::from_utf8(report.stdout)?.contains("client -c FILE --relative-to-config"));
     let mut old = args.to_vec();
     old.extend(["--stage", "old"]);
     let first = doctor(dir, &old, None).await?;

@@ -129,7 +129,7 @@ impl Rotate {
                             schedule.previous.iter().all(|key| key.secret != old.secret)
                         })
                 }),
-                "the exposed credential is also used by another account. Keep the service stopped and replace every copy"
+                "the exposed credential is also used by another account. Keep the service stopped. Follow the shared credential recovery steps in docs/OPERATOR.md before preparing any replacement"
             );
             pair(&retirement, &replacement, from)?;
             write_replacement()?;
@@ -139,7 +139,8 @@ impl Rotate {
                 "No overlap. These files alone change no running access.
 Stop affected services and close existing sessions. Keep them stopped until safe to restart.
 Check retired.yaml with the new client from the original service working directory.
-Only install this replacement or another checked configuration excluding exposed access.
+Check that the old credential is excluded. A file or certificate error cannot prove retirement.
+Install only a checked configuration excluding exposed access. Confirm the old sessions ended.
 Never restore an exposed credential. An older executable still needs the safe configuration.
 Verify the recipient independently and deliver only the private client directory.
 Check a fresh connection and reply. If verification fails, stop and issue fresh access.

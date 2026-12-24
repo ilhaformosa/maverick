@@ -181,6 +181,32 @@ filter with `shaping::` for configured Auto/Stable padding behavior. Separate
 authenticated client tests verify frame ordering and batching with a paused
 clock. These checks have no performance thresholds and change no host networking.
 
+### Local build reuse and retention
+
+Use the normal Cargo target directory for serial product builds. Keep
+SwiftPM under `target/macos`. Use a separate target only for an independent
+workspace, incompatible features or a measurement that needs isolation.
+Record which job owns it. Reuse that directory for later compatible work
+when no other job holds it. Let explicit snapshot checks use their
+temporary target unless a separate reusable directory is warranted.
+Do not build in a directory under measurement or start a second high-load
+run on the same host.
+
+Keep verified distribution files, tool versions, exact source revisions,
+input hashes, environment summaries, raw samples (including failures)
+and decisions independent of compiler caches. Record the reproduction
+command with placeholders for private input. Keep experimental source
+outside active source checks. An uncommitted experiment needs its patch
+or source as well as its measurements. Preserve signed or otherwise
+irreproducible outputs separately.
+
+When space is tight, inventory exact paths and owners. Check for active
+compilers, locks, linked checkouts, embedded source or unique evidence.
+Start with unused, reproducible incremental caches. Review the path list
+and expected savings with the owner before historical cleanup. Keep
+installed tools and current dependency builds available. Filesystem
+sharing means directory totals and newly available space may differ.
+
 ### Reviewing elapsed time and failures
 
 Use one start time before verification. Include local setup, retries,

@@ -68,22 +68,11 @@ fn read_server(path: &Path) -> Result<(String, ServerConfig)> {
 }
 
 fn read_client(path: &Path) -> Result<(String, ClientConfig)> {
-    let (yaml, mut client) =
+    let (yaml, client) =
         doctor::read(path).map_err(|reason| anyhow!("client check failed ({reason})"))?;
     println!("Relative client CA paths use the handoff directory. Start the CLI client there.");
     let base = path.parent().context("missing client directory")?;
-    if let Some(path) = &mut client.server.ca_cert {
-        *path = base.join(&*path);
-    }
-    if let Some(path) = client
-        .advanced
-        .end_to_end
-        .as_mut()
-        .and_then(|o| o.ca_cert.as_mut())
-    {
-        *path = base.join(&*path);
-    }
-    Ok((yaml, client))
+    Ok((yaml, client.with_ca_base(base)))
 }
 
 fn unix(at: OffsetDateTime) -> Result<UnixTime> {

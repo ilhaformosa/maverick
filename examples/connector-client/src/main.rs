@@ -2,6 +2,8 @@
 
 //! A client-only Rust application. The operator starts a separate local server.
 //! Input is a temporary private client on stdin. Never print its values.
+mod recovery;
+
 use anyhow::{ensure, Context, Result};
 use maverick_sdk::{client_config_from_yaml, Bytes, OpenFailure, ProxyConnector, TargetAddr};
 use std::{
@@ -136,10 +138,14 @@ async fn shutdown(connector: &ProxyConnector) -> Result<()> {
 async fn run(stage: &mut &'static str) -> Result<()> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
-    let mut config = client_config_from_yaml(&input)?;
+    // The driver supplies both the private input and its handoff directory.
+    let config = client_config_from_yaml(&input)?.with_ca_base(&std::env::current_dir()?);
     drop(input);
     let addr: SocketAddrV4 = config.server.address.parse()?;
     ensure!(addr.ip() == &Ipv4Addr::LOCALHOST && addr.port() != 0);
+    *stage = "profile recovery";
+    let mut config = recovery::exercise(config)?;
+    *stage = "configuration";
     config.advanced.max_concurrent_flows = 1;
     let connector = ProxyConnector::new(config)?;
     *stage = "cancellation";

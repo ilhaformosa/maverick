@@ -87,8 +87,9 @@ during concurrent connections reduced some loss indicators on macOS
 but slowed the least-served client. [New controls](docs/H3_RECOVERY.md)
 check retained streams, retained UDP targets and fresh work separately.
 A macOS or Linux SOCKS5 association with many native-capable targets can
-request more local receive space once. A short stall on Mac and bursts
-containing larger packets on Linux both caused losses at this input.
+request more local receive space at eight destinations. On macOS a
+second increase at sixteen destinations addresses longer scheduling
+gaps. Bursts containing larger packets also caused Linux input drops.
 Messages can also be lost later. Selection and admission are unchanged.
 
 ## Local and profile checks

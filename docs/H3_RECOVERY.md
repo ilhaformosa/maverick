@@ -94,7 +94,9 @@ Larger bursts of 350 or 360 did not always fit.
 
 Only the local SOCKS5 socket on macOS and Linux gains a conditional
 receive allowance. At the eighth simultaneous target, a native-capable
-association may request 80 KiB more once. The threshold offers headroom
+association can request an increase from 128 to 208 KiB. On macOS
+16 simultaneous targets can raise the request to 320 KiB. Each step
+runs at most once. The threshold offers headroom
 as new targets arrive. It is a local policy, independent of the final
 carrier when automatic fallback is allowed. Ordinary single-target
 associations, explicit H2, the SDK and the server have no such increase.
@@ -133,6 +135,50 @@ arrivals. Short-request gap estimates changed sign between trials.
 Identical-program gaps varied by 27.8% at the median. These observations
 do not support a small speed claim.
 
+## A longer gap on a shared Mac input
+
+In a [hosted Mac run](https://github.com/ilhaformosa/maverick/actions/runs/51526197427/job/159241503949)
+the 208 KiB program missed 588 of 64,000 messages across four shared
+windows. All losses preceded local intake. The three affected windows
+peaked at 460–471 sends in ten milliseconds. Another with 480 sends
+lost none. Send density does not measure actual backlog.
+
+A separate local experiment compared 208 KiB with one further request
+for 320 KiB at the sixteenth destination. Without a reader, three
+160-packet bursts delivered 335–389 of 480 messages at 208 KiB.
+All eight trials at 320 KiB delivered 480, including both size orders.
+
+The full proxy comparison used optimized builds of the same source
+except for this reserve change. A test driver suspended only its client
+eight times at 100 ms intervals, beginning 198 ms into the window.
+The median suspension was about 26 ms. Independent send deadlines
+remained in force. Fixed and automatic H3 ran with reversed roles.
+The two columns below show missing messages. Sends are per role.
+
+| Condition | Sends | 208 KiB | Two steps |
+|---|---:|---:|---:|
+| Shared input, short client stops | 256,000 | 17,545 | 0 |
+| Separate inputs, short client stops | 128,000 | 0 | 0 |
+| Shared input, no stops | 256,000 | 0 | 0 |
+
+All 16 original shared windows with stops lost messages at intake,
+including 8,687 in the first order and 8,858 in the reverse. The
+paired changes under stops were −1.58% aggregate throughput, −0.66%
+for the slowest stream, +1.57% combined proxy CPU per GiB and +4.53%
+for the longest gap between short completions. The larger input did
+more work. The slowest retained TCP check finished 12.52 ms after
+pressure with the extra reserve and 3.75 ms without it.
+
+Without stops the paired changes in throughput (+0.32%) and CPU per
+GiB (−0.26%) were smaller than absolute variation in 32 identical-program
+controls (1.06% and 1.05%). Across all 112 windows, no received reply
+was over 100 ms late from send. All original TCP and UDP checks passed.
+Memory pressure stayed normal with no increase in recorded swap activity.
+The further request adds up to 112 KiB per qualifying local input and
+lasts until that association closes. Fewer active destinations later
+do not undo it. Longer gaps and losses further along the path remain
+possible.
+
 ## Linux input drops with a shared association
 
 In the [first Linux comparison](https://github.com/ilhaformosa/maverick/actions/runs/51520674562/job/159223589009),
@@ -152,7 +198,7 @@ overhead. All 646 missing messages fell in 74 of the 400 larger bursts.
 No burst lost more than 12. No first burst lost a message. These are
 observed application sizes. The kernel's per-packet cost was not measured.
 
-For a shared input, Linux now uses the same one-time request as macOS.
+For a shared input, Linux now uses the 208 KiB step.
 [Linux socket accounting](https://man7.org/linux/man-pages/man7/socket.7.html)
 can report twice the requested size. If both requests are honored,
 the limit rises from 256 to 416 KiB. This does not measure resident

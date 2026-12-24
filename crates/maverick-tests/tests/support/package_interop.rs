@@ -57,7 +57,13 @@ async fn startup_reason(mut stream: impl tokio::io::AsyncRead + Unpin) -> &'stat
     }
     let message = String::from_utf8_lossy(&prefix);
     let reason = if message.contains("Address already in use") {
-        "address in use"
+        if message.contains("bind dual TCP listener") {
+            "dual TCP address in use"
+        } else if message.contains("bind dual UDP listener") {
+            "dual UDP address in use"
+        } else {
+            "address in use"
+        }
     } else if message.contains("Permission denied") {
         "permission denied"
     } else if message.contains("No such file or directory") {
@@ -75,6 +81,14 @@ async fn startup_reason(mut stream: impl tokio::io::AsyncRead + Unpin) -> &'stat
 async fn package_startup_reports_only_fixed_reasons_and_drains_the_stream() {
     for (message, expected) in [
         ("Address already in use (os error 98)", "address in use"),
+        (
+            "bind dual TCP listener\nAddress already in use (os error 98)",
+            "dual TCP address in use",
+        ),
+        (
+            "bind dual UDP listener\nAddress already in use (os error 48)",
+            "dual UDP address in use",
+        ),
         ("Address already in use (os error 48)", "address in use"),
         ("Permission denied", "permission denied"),
         ("No such file or directory", "missing file"),
@@ -341,6 +355,58 @@ async fn reserve_udp(tcp: &mut TcpListener) -> Result<UdpSocket> {
     }
 }
 
+// A stopped server cannot hold its port while the next files are installed
+// and verified. Reclaim the same address immediately, with no reselection.
+// The silent UDP listener for auto-h2-only already spans all five states.
+async fn hold_for_restart(
+    origin: SocketAddr,
+    route: &str,
+) -> Result<(Option<TcpListener>, Option<UdpSocket>)> {
+    let tcp = if route == "direct-h3" {
+        None
+    } else {
+        Some(
+            TcpListener::bind(origin)
+                .await
+                .context("reclaim original TCP port")?,
+        )
+    };
+    let udp = if matches!(route, "direct-h3" | "auto-dual" | "auto-native") {
+        Some(
+            UdpSocket::bind(origin)
+                .await
+                .context("reclaim original UDP port")?,
+        )
+    } else {
+        None
+    };
+    Ok((tcp, udp))
+}
+
+#[tokio::test]
+async fn package_restart_holds_the_same_ports_and_rejects_contention() -> Result<()> {
+    let mut tcp = TcpListener::bind(LOOPBACK).await?;
+    let udp = reserve_udp(&mut tcp).await?;
+    let origin = tcp.local_addr()?;
+    drop(tcp);
+    let h2 = hold_for_restart(origin, "auto-h2-only").await?;
+    ensure!(h2.0.as_ref().unwrap().local_addr()? == origin && h2.1.is_none());
+    ensure!(hold_for_restart(origin, "auto-dual").await.is_err());
+    drop(h2);
+    ensure!(hold_for_restart(origin, "auto-dual").await.is_err());
+    drop(udp);
+    for _ in 0..4 {
+        let pair = hold_for_restart(origin, "auto-dual").await?;
+        ensure!(pair.0.as_ref().unwrap().local_addr()? == origin);
+        ensure!(pair.1.as_ref().unwrap().local_addr()? == origin);
+        ensure!(UdpSocket::bind(origin).await.is_err());
+        ensure!(TcpListener::bind(origin).await.is_err());
+    }
+    let h3 = hold_for_restart(origin, "direct-h3").await?;
+    ensure!(h3.0.is_none() && h3.1.as_ref().unwrap().local_addr()? == origin);
+    Ok(())
+}
+
 #[tokio::test]
 async fn package_origin_reserves_udp_before_dns() -> Result<()> {
     let mut tcp = TcpListener::bind(LOOPBACK).await?;
@@ -392,7 +458,7 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usi
         _ => (None, None),
     };
     let origin = tcp.local_addr()?;
-    let mut reservation = Some((tcp, udp));
+    let mut reservation = Some((Some(tcp), udp));
     let client = fs::read_to_string(root.join("client.generated.yaml"))?;
     let client = replace(&client, "127.0.0.1:1080", LOOPBACK)?;
     let client = replace(&client, "example.com:443", &origin.to_string())?;
@@ -494,12 +560,19 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usi
         let stopping = std::time::Instant::now();
         let observations = proxy.stop(Signal::INT).await;
         let stopped = running.stop(Signal::TERM).await;
+        let shutdown = stopping.elapsed();
+        let next =
+            if stopped.is_ok() && result.is_ok() && observations.is_ok() && phase != "restored" {
+                Some(hold_for_restart(origin, name).await)
+            } else {
+                None
+            };
         println!(
             "package elapsed_ms: route={name} phase={phase} offline={} startup={} exchange={} shutdown={}",
             verified.as_millis(),
             ready.as_millis(),
             sent.as_millis(),
-            stopping.elapsed().as_millis()
+            shutdown.as_millis()
         );
         result.with_context(|| {
             let selected = observations.as_ref().ok().map(|obs| &obs.tcp);
@@ -507,6 +580,9 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usi
         })?;
         let obs = observations?;
         stopped?;
+        reservation = next
+            .transpose()
+            .with_context(|| format!("{name} {phase} restart reservation"))?;
         if name.starts_with("auto-") {
             let expected = if name == "auto-h2-only" { "H2" } else { "H3" };
             ensure!(
@@ -561,11 +637,8 @@ async fn stable_patch_package_interop() -> Result<()> {
             .with_context(|| format!("{name} timed out"))?
             .with_context(|| format!("package route {name}"))
     };
-    // Let the intentionally silent UDP endpoint wait for the original
-    // fallback deadlines while the other installations run in sequence.
-    // Each route owns its directory, processes, listeners and five states.
-    // Join both paths even on failure, before the next archive or load test.
-    let (fallback, others) = tokio::join!(check("auto-h2-only", &[]), async {
+    let fallback = check("auto-h2-only", &[]);
+    let others = async {
         let mut passed = 0;
         for (name, flags) in [
             ("direct-h2", &["--h2"][..]),
@@ -577,7 +650,14 @@ async fn stable_patch_package_interop() -> Result<()> {
             passed += check(name, flags).await?;
         }
         Ok::<_, anyhow::Error>(passed)
-    });
+    };
+    // No other live installation should request an ephemeral port during
+    // a Linux restart. Still check both groups, including on failure.
+    let (fallback, others) = if cfg!(target_os = "linux") {
+        (fallback.await, others.await)
+    } else {
+        tokio::join!(fallback, others)
+    };
     let passed = fallback? + others?;
     ensure!(passed == 30, "incomplete package matrix: {passed}/30");
     println!("Stable patch package matrix: {passed}/30 passed");

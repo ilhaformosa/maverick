@@ -75,13 +75,25 @@ Cargo selects the installed-comparison and matrix test programs once
 for their original locked feature sets. Keep the workspace, compiler
 and dependency checks unchanged. Each baseline gets separate processes,
 independent fixtures, all route checks and both rollback directions.
-Within one version the silent UDP fallback runs alongside the five other
-routes. Its server still binds first and the original fallback deadlines
-remain in effect. Each timing line names the route and installation state.
-The default local comparison finishes both groups before the next version.
-Native CI sets `MAVERICK_STABLE_JOBS=2` in this step only. Two older versions run together,
-each with private files and its own log. Both must finish successfully
-before the next pair. The latest peer and its performance trials run alone.
+On macOS the silent UDP fallback runs while the other five routes run
+in sequence. The Mac CI job sets `MAVERICK_STABLE_JOBS=2` only for this step.
+Two older versions can share the host, each with private files and its own
+log. Both must finish successfully before the next pair. The latest peer
+and its performance trials run alone.
+
+In the [first main run after pairing](https://github.com/ilhaformosa/maverick/actions/runs/51638343684/attempts/1)
+the 1.6.0 dual server reported a busy address at its first restart on
+Linux. The original port was unreserved through file replacement and
+offline checks. The identity of the other socket is unknown. Linux CI
+now runs the live versions and their routes in sequence. Archive
+inspection remains parallel.
+
+On both hosts, reclaim the original server address after every stop that
+precedes another installation. Release it only for the next server start.
+A bind conflict fails the comparison. Never change the address, skip a state
+or retry a failed start. Keep every fallback deadline and timing record.
+The short handoff to the server still requires a free port.
+
 The default-off candidate still checks dependency isolation and the
 peer-push behavior of a separate library experiment. Its registry and
 workspace checks require a quiet build tree. Keep that gate separate

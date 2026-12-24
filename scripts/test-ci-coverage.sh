@@ -58,12 +58,13 @@ for check in quick load; do
 done
 printf 'Coverage tools: Bash %s and %s\n' "$BASH_VERSION" "$(jq --version)"
 
-# Only full native matrix steps opt into pairs. Local runs remain serial.
+# Only the Mac job overlaps live installations. Linux keeps one origin at a time.
 awk '
+  /^  [a-z-]+:$/ { job=$1 }
   /^      - / { matrix=0 }
   /^      - name: Verify published Stable baselines,/ { matrix=1 }
-  /MAVERICK_STABLE_JOBS:/ { if (!matrix || $2 != q "2" q) exit 1; count++ }
-  END { if (count != 2) exit 1 }
+  /MAVERICK_STABLE_JOBS:/ { if (job != "macos-sbom-gate:" || !matrix || $2 != q "2" q) exit 1; count++ }
+  END { if (count != 1) exit 1 }
 ' q="'" .github/workflows/ci.yml || { echo "Unexpected native matrix scheduling" >&2; exit 1; }
 
 # Reproduce either side failing. The second suite must be joined before

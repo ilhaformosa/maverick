@@ -23,6 +23,7 @@ struct MaverickMenuApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 840, height: 610)
         .commands {
+            CommandGroup(replacing: .appInfo) { AboutMenuButton() }
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Proxy") {
                 StatusMenu(client: client, inCommands: true)
@@ -38,6 +39,11 @@ struct MaverickMenuApp: App {
                     .disabled(!client.hasReport || client.importing)
             }
         }
+        Window("About Maverick", id: "about") {
+            AboutMaverick()
+        }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 550, height: 470)
         MenuBarExtra {
             StatusMenu(client: client)
         } label: {

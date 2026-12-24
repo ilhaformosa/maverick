@@ -42,3 +42,44 @@ if MAVERICK_MAC_OUTPUT="$MAVERICK_TEST_HOME" MAVERICK_MAC_ARCHIVE=wrong-version.
 fi
 grep -Fxq "Expected the Apple Silicon archive for Maverick $MAVERICK_TEST_VERSION" "$MAVERICK_TEST_HOME/result"
 swift test --package-path apps/macos --scratch-path "$scratch/swift" -Xswiftc -warnings-as-errors
+
+# Exercise the assembly and ZIP round trip without launching an app.
+MAVERICK_MAC_ARCHIVE='' ./script/build_and_run.sh --check-package
+package="$MAVERICK_TEST_HOME/package"
+bundle="$package/Maverick.app"
+field() { plutil -extract "$1" raw "$bundle/Contents/Info.plist"; }
+menu_revision="$(field MaverickMenuRevision)"
+head="$(git rev-parse HEAD)"
+[[ "$menu_revision" == "$head" || "$menu_revision" == "$head (modified)" ]] || exit 1
+[[ "$(field MaverickChannel)" == "Package rehearsal" ]] || exit 1
+[[ "$(field MaverickCoreVersion)" == "$MAVERICK_TEST_VERSION" ]] || exit 1
+menu_version="$(<apps/macos/VERSION)"
+(
+  cd "$package"
+  shasum -a 256 -c "Maverick-Mac-$menu_version.zip.sha256"
+)
+
+reject_bundle() {
+  local reason="$1"
+  shift
+  if ./script/verify_macos.sh "$bundle" "$@" >"$MAVERICK_TEST_HOME/result" 2>&1; then
+    echo "Accepted an invalid Menu package ($reason)" >&2
+    exit 1
+  fi
+  grep -Fxq "Menu verification failed ($reason)" "$MAVERICK_TEST_HOME/result" || exit 1
+}
+core_revision="$(field MaverickCoreRevision)"
+channel="Package rehearsal"
+reject_bundle "channel" "$MAVERICK_TEST_CORE" "$menu_revision" "$core_revision"
+reject_bundle "Menu revision" "$MAVERICK_TEST_CORE" invalid "$core_revision" "$channel"
+reject_bundle "core revision" "$MAVERICK_TEST_CORE" "$menu_revision" invalid "$channel"
+reject_bundle "core bytes" LICENSE "$menu_revision" "$core_revision" "$channel"
+# A fresh ad hoc signature can seal an incorrect manifest.
+plutil -replace MaverickCoreVersion -string invalid "$bundle/Contents/Info.plist"
+codesign --force --sign - --timestamp=none "$bundle"
+reject_bundle "core version" "$MAVERICK_TEST_CORE" "$menu_revision" "$core_revision" "$channel"
+printf '\nChanged for the signature check\n' >>"$bundle/Contents/Resources/LICENSE.txt"
+reject_bundle "bundle signature" "$MAVERICK_TEST_CORE" "$menu_revision" "$core_revision" "$channel"
+codesign --force --sign - --timestamp=none "$bundle"
+reject_bundle "license" "$MAVERICK_TEST_CORE" "$menu_revision" "$core_revision" "$channel"
+echo "Menu packaging, ZIP contents and mismatch checks passed"

@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-23
+Date: 2026-12-24
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -32,7 +32,11 @@ recovery matrix now covers 23 releases, or 690 cases per platform.
 
 ## Desktop client
 
-[Maverick Menu 1.2.0](apps/macos/README.md#first-use) is a local build.
+Menu 1.2.0 is the previous local build. The [1.3.0 sources](apps/macos/README.md#first-use)
+record the app and core revisions separately. Check **About Maverick**
+for the build, channel, signing method and embedded core digest. The Mac
+app is a local build with an ad hoc signature. There is no public Mac release.
+
 Review the handoff, choose **Use Once**, then start and confirm a reply
 in the application you configured. The optional 45-second check observes
 new events. It sends no probe. The menu and window mark overdue status

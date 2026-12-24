@@ -66,6 +66,8 @@ struct Dashboard: View {
                     .help("Save a private summary without names or addresses")
                     .disabled(!client.hasReport)
                 }
+            } else {
+                ToolbarItem { AboutMenuButton().help("Show the Menu build and embedded core") }
             }
             ToolbarItem {
                 Button {
@@ -222,6 +224,7 @@ struct Dashboard: View {
                         NSWorkspace.shared.open(client.library.root)
                     }
                     Divider()
+                    AboutMenuButton()
                     Button("Quit Maverick") { NSApp.terminate(nil) }
                 } label: {
                     Label("Options", systemImage: "ellipsis.circle")

@@ -7,7 +7,7 @@ routes. Maverick is experimental. A local pass says nothing about field
 connectivity or anonymity.
 
 Already have a verified client program? [Use a prepared profile](CLIENT_SETUP.md).
-[Maverick Menu 1.2.0](../apps/macos/README.md#first-use) is a separate
+[Maverick Menu](../apps/macos/README.md#first-use) is a separate
 local Mac build. It runs the same checks and offers **Use Once** to try
 a profile without saving credentials. The downloads below cover the CLI.
 

@@ -42,6 +42,7 @@ struct StatusMenu: View {
         Button("Show Maverick", action: show)
         if !inCommands {
             Divider()
+            AboutMenuButton()
             Button("Quit Maverick") { NSApp.terminate(nil) }.keyboardShortcut("q")
         }
     }

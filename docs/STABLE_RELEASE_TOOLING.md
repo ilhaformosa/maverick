@@ -149,6 +149,10 @@ version="$(awk -F'"' '/^version =/ {print $2; exit}' Cargo.toml)"
    `docs/releases/vVERSION.md`. Append the new literal version as the
    final entry in `stable_versions` and `fixture_stable`, after the
    manifest expansion in each array. Leave both manifest lists unchanged.
+   Set the README release link, Quick Start download link and archive
+   prefix for this version **before** qualification. Describe the files
+   as conditional on publication. Only add the new manifest and acceptance
+   links once the downloads have been verified. Leave old tags intact.
 3. Check that the listed versions differ from the published baselines
    only by the new workspace version. Each native job checks the candidate
    against every published baseline. Run the [offline gates](#validation-without-publication)

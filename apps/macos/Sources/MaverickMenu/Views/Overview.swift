@@ -59,8 +59,8 @@ struct Overview: View {
             }
         } else if let preview = client.preview {
             if client.phase == .stopped {
-                if client.issue == .addressInUse {
-                    Text("Try free ports once or save local port preferences.")
+                if client.canRetryWithFreePorts {
+                    Text("If the port is still busy, choose Use Free Ports Once in the Proxy menu or save local port preferences.")
                     Button("Change Ports…") {
                         if let item = client.catalog.selected {
                             client.beginImport(updating: item, ports: true)

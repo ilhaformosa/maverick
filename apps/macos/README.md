@@ -128,6 +128,8 @@ child too. Reopening after quit restores the selection and starts stopped.
 ## Update or recover a profile
 
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
+  In builds from current source, a saved profile keeps this option after
+  an offline recheck.
   A one-time import keeps the review open on a bind conflict. Choose
   **Retry with Free Ports** or cancel to discard the pending session.
   Cancelling a review does not undo a completed save.
@@ -169,8 +171,17 @@ child too. Reopening after quit restores the selection and starts stopped.
   stay in newest-first order within that family. Rename, bookmark and
   archive apply to individual revisions. Archiving removes it from the sidebar and deselects
   it if necessary. Unarchiving leaves the current selection alone.
+  Current builds keep an archived family's place when moving visible
+  profiles.
   None of these operations deletes credentials or revokes server access.
   Bookmarking a copy creates no separate backup.
+* **Restored folder or lost access.** In builds from current source, stop
+  the proxy, close any import and open **Manage Profiles** (Command-L)
+  or **Review Library**. Restore folder access and choose **Check Again**.
+  A readable list returns with its saved choices. The app leaves it on
+  disk unchanged and stays stopped. Check which revision is selected.
+  If the list changed while the app was open, reload before retrying.
+  In Menu 1.3.1, quit and reopen the app after restoring access.
 * **Missing or damaged index.** Keep a private copy of the whole folder.
   For an independent handoff choose **Use a File Once**. Review takes
   place in a fresh temporary directory. Saving and updates stay disabled.
@@ -178,7 +189,10 @@ child too. Reopening after quit restores the selection and starts stopped.
   Choose **Review Library**. Restore an available index backup or start an
   empty list. Repair retains the damaged index and starts with no selection.
   Review each unlisted installation, interrupted save or older preview
-  offline before registering it. Treat incomplete folders as private.
+  offline before registering it. In current source builds, compare the
+  certificate pins shown in the review with a trusted copy from the
+  operator. Registration does not test whether the server still accepts
+  the credential. Treat incomplete folders as private.
   If no checked client is available, import the original handoff.
   Registration cannot reconstruct earlier links or authorizations from
   the files alone. Check access and disk space before retrying saves.

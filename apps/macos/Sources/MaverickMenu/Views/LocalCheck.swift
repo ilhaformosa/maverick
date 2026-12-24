@@ -18,7 +18,8 @@ struct LocalCheck: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
                     DetailRow("Bundled core", value: client.library.core.version)
-                    DetailRow("Profile library", value: client.libraryReady ? "Available" : "Needs repair")
+                    DetailRow("Profile library", value: client.libraryAccessFailed
+                        ? "Check folder or index access" : (client.libraryReady ? "Available" : "Needs repair"))
                     if client.busy {
                         Text("Checking local paths…").foregroundStyle(.secondary)
                     } else if client.issue != nil {

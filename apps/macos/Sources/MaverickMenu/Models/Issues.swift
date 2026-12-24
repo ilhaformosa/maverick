@@ -19,7 +19,7 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
     case originCAMismatch = "origin_ca_mismatch"
     case session, unchangedPorts, onceBusy, onceFailed
     case invalidPort
-    case confirmation
+    case confirmation, libraryChanged, missingIndex
 
     var errorDescription: String? { help }
 
@@ -72,6 +72,8 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
             "Check that the link, private credential and any public CA files came from the same export."
         case .report: "Choose a new report filename in a writable folder."
         case .library: "Could not read the profile library. Check access before importing again."
+        case .missingIndex: "The profile index is missing. Open Manage Profiles and choose Check Again."
+        case .libraryChanged: "The profile list changed. While stopped, use Check Again in Manage Profiles before retrying."
         case .noQR: "Choose an image containing one clear Maverick QR code, or use a link file."
         }
     }

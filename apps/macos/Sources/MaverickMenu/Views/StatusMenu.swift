@@ -36,7 +36,7 @@ struct StatusMenu: View {
                 Button("Copy HTTP Address") { client.copyAddress(http) }
             }
         }
-        if client.issue == .addressInUse && client.canStart {
+        if client.canRetryWithFreePorts {
             Button("Use Free Ports Once") { client.retryWithFreePorts() }
         }
         if !inCommands && client.statusOverdue {

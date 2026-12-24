@@ -23,9 +23,13 @@ struct LibraryView: View {
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if !client.libraryReady {
+                    if client.libraryAccessFailed {
+                        Text("Check access to the folder and its index, then choose Check Again.")
+                            .foregroundStyle(.orange)
+                    } else if !client.libraryReady {
                         repair
-                    } else {
+                    }
+                    if client.libraryReady {
                         if !client.recovery.isEmpty { recovery }
                         if let last = client.catalog.lastSuccessful {
                             Label("Last reply · \(last.name)", systemImage: "clock.arrow.circlepath")
@@ -37,7 +41,7 @@ struct LibraryView: View {
                         }
                         entries("Available revisions", client.catalog.orderedRevisions)
                         entries("Archived", client.catalog.profiles.filter(\.isArchived))
-                        if client.catalog.profiles.isEmpty && client.recovery.isEmpty {
+                        if client.catalog.profiles.isEmpty && client.recovery.isEmpty && !client.libraryAccessFailed {
                             Text("No local copies found. Import the original handoff to start again.")
                         }
                     }
@@ -63,7 +67,7 @@ struct LibraryView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("The damaged index and private folders are kept. No profile will be selected or started.")
+                Text("Maverick keeps your private folders and any damaged index. No profile will be selected or started.")
             }
             .confirmationDialog(
                 "Use this revision?",
@@ -83,13 +87,19 @@ struct LibraryView: View {
     private var repair: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Label("The profile index needs attention", systemImage: "exclamationmark.triangle")
+                let missing = client.libraryWarning == .missingIndex
+                let hasBackup = client.library.hasBackup
+                Label(missing ? "The profile index is missing" : "The profile index is damaged",
+                    systemImage: "exclamationmark.triangle")
                     .font(.headline).foregroundStyle(.orange)
+                Text("Found \(client.recovery.count) possible copies. Keep a private backup before repairing.")
                 Text(
-                    "Found \(client.recovery.count) possible copies. Restore the last index or start an empty list, then review any unlisted folders. Keep a private backup before repairing."
+                    hasBackup
+                        ? "Restore the last index or start an empty list, then review any unlisted folders."
+                        : "No readable index backup found. Check again or start an empty list and review the unlisted folders."
                 )
                 HStack {
-                    if client.library.hasBackup {
+                    if hasBackup {
                         Button("Use Index Backup…") { restore = true }.buttonStyle(.borderedProminent)
                     }
                     Button("Start Empty List…") { restore = false }
@@ -229,14 +239,15 @@ struct LibraryNotice: View {
         }
     }
     private var message: String {
-        if !client.libraryReady { return "The profile list needs repair. You can still use a new handoff once." }
+        if client.libraryAccessFailed { return "Check access to your private folder and its index." }
+        if client.libraryWarning == .missingIndex { return "The profile index is missing. Check again before repair." }
+        if !client.libraryReady { return "The profile index is damaged. You can still use a new handoff once." }
         if client.replySaveFailed {
             return "The selected revision received a reply, but its history could not be saved. Traffic is unaffected. Check disk space and folder access."
         }
         if client.startSaveFailed {
             return "Recent history could not be saved. Check disk space and folder access."
         }
-        if client.libraryWarning != nil { return "Check access to your private folder." }
         return "Some copies are missing from the list. Review them while stopped."
     }
 }

@@ -5,15 +5,18 @@ import XCTest
 @testable import MaverickMenu
 
 final class MemoryVault: RevisionStore {
-    enum Failure: Error { case denied, locked, missing, duplicate }
+    enum Failure: Error { case denied, locked, missing, duplicate, unacknowledged }
     var failRead: Failure?
     var denyNextWrite = false
+    var loseNextAcknowledgement = false
+    var denyRemoval = false
     var entries: [RevisionVault.Key: Data] = [:]
 
     func insert(_ value: Data, at key: RevisionVault.Key) throws {
         if key.slot == .next && denyNextWrite { throw Failure.denied }
         guard entries[key] == nil else { throw Failure.duplicate }
         entries[key] = value
+        if key.slot == .next && loseNextAcknowledgement { throw Failure.unacknowledged }
     }
 
     func read(_ key: RevisionVault.Key) throws -> Data {
@@ -22,7 +25,10 @@ final class MemoryVault: RevisionStore {
         return data
     }
 
-    func remove(_ key: RevisionVault.Key) { entries[key] = nil }
+    func remove(_ key: RevisionVault.Key) throws {
+        if denyRemoval { throw Failure.denied }
+        entries[key] = nil
+    }
 }
 
 final class CredentialTests: XCTestCase {
@@ -78,9 +84,9 @@ final class CredentialTests: XCTestCase {
         }
         store.entries[next] = intact
         XCTAssertTrue(try reopened.resolve(candidate, for: second, scheduled: true) == replacement)
-        store.remove(candidate.active)
+        try store.remove(candidate.active)
         XCTAssertThrowsError(try reopened.resolve(candidate, for: second, scheduled: true))
-        store.remove(next)
+        try store.remove(next)
         XCTAssertTrue(try reopened.resolve(prior, for: first, scheduled: false) == old)
         XCTAssertEqual(store.entries.count, 1)
     }

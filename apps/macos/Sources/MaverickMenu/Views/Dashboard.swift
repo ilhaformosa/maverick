@@ -269,7 +269,7 @@ struct MessageBar: View {
                         Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
                     }.buttonStyle(.plain).foregroundStyle(.secondary)
                 }
-                if client.issue == .addressInUse && client.canStart {
+                if client.canRetryWithFreePorts {
                     Button("Use Free Ports Once") { client.retryWithFreePorts() }
                         .help("Choose fresh local ports once without changing the saved profile")
                 }

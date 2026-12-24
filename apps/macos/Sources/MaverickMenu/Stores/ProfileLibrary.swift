@@ -59,8 +59,10 @@ struct ProfileLibrary: Sendable {
     }
 
     private func readIndex(_ file: URL) throws -> Catalog {
+        // Read errors are not evidence of a malformed catalog.
+        let bytes = try Data(contentsOf: file)
         do {
-            let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: file))
+            let catalog = try JSONDecoder().decode(Catalog.self, from: bytes)
             guard Set(catalog.profiles.map(\.id)).count == catalog.profiles.count,
                 catalog.selected?.id == catalog.selectedID, catalog.previous?.id == catalog.previousID,
                 catalog.selected?.isArchived != true,
@@ -71,20 +73,25 @@ struct ProfileLibrary: Sendable {
     }
 
     func load() throws -> Catalog {
-        guard files.fileExists(atPath: index.path) else {
+        do {
+            return try readIndex(index)
+        } catch CocoaError.fileReadNoSuchFile {
             let found = try discover(in: Catalog())
             if files.fileExists(atPath: backup.path) || !found.isEmpty {
-                throw LocalIssue.library
+                throw LocalIssue.missingIndex
             }
             return Catalog()
         }
-        return try readIndex(index)
     }
 
     // Enumerating candidates does not read client files, register entries
     // or activate credentials. The user must request an offline review.
     func discover(in catalog: Catalog) throws -> [RecoveryCopy] {
-        guard files.fileExists(atPath: root.path) else { return [] }
+        // An inaccessible parent can make fileExists report a missing library.
+        guard Darwin.access(root.path, F_OK) == 0 else {
+            if errno == ENOENT { return [] }
+            throw LocalIssue.library
+        }
         let properties: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .creationDateKey]
         let directories = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(properties))
         let installed = Set(catalog.profiles.map(\.id))
@@ -118,15 +125,26 @@ struct ProfileLibrary: Sendable {
         guard rename(pending.path, file.path) == 0 else { throw LocalIssue.save }
     }
 
-    func persist(_ catalog: Catalog) throws {
+    // A valid library may have been restored since the app last read it.
+    // Check the previous catalog before rotating its backup or replacing it.
+    func persist(_ catalog: Catalog, replacing expected: Catalog) throws {
+        let previous: Catalog?
+        do {
+            previous = try readIndex(index)
+        } catch CocoaError.fileReadNoSuchFile {
+            previous = nil
+        } catch { throw LocalIssue.save }
+        if let previous {
+            guard previous == expected else { throw LocalIssue.libraryChanged }
+        } else {
+            // A first save has already moved its own directory into place.
+            guard expected == Catalog(), !files.fileExists(atPath: backup.path),
+                try discover(in: catalog).isEmpty
+            else { throw LocalIssue.libraryChanged }
+        }
         do {
             let bytes = try JSONEncoder().encode(catalog)
-            if files.fileExists(atPath: index.path) {
-                let previous = try readIndex(index)
-                try replace(backup, with: JSONEncoder().encode(previous))
-            } else if !files.fileExists(atPath: backup.path) {
-                try replace(backup, with: bytes)
-            }
+            try replace(backup, with: JSONEncoder().encode(previous ?? catalog))
             try replace(index, with: bytes)
         } catch { throw LocalIssue.save }
     }
@@ -145,7 +163,9 @@ struct ProfileLibrary: Sendable {
 
     func register(_ copy: RecoveryCopy, name: String, in catalog: Catalog) throws -> Catalog {
         var updated = catalog
-        guard !catalog.profiles.contains(where: { $0.id == copy.id }) else { throw LocalIssue.library }
+        guard copy.reviewable, !catalog.profiles.contains(where: { $0.id == copy.id }) else {
+            throw LocalIssue.library
+        }
         let profile = Profile(
             id: copy.id, name: try catalog.checkedName(name), source: .yaml, imported: copy.date ?? .now,
             recovered: true)
@@ -153,7 +173,7 @@ struct ProfileLibrary: Sendable {
         if copy.unfinished {
             try files.moveItem(at: copy.file.deletingLastPathComponent(), to: directory(for: profile))
         }
-        do { try persist(updated) } catch {
+        do { try persist(updated, replacing: catalog) } catch {
             if copy.unfinished {
                 try? files.moveItem(at: directory(for: profile), to: copy.file.deletingLastPathComponent())
             }
@@ -270,6 +290,8 @@ struct ProfileLibrary: Sendable {
         var updated = catalog
         updated.profiles.append(profile)
         try updated.select(profile.id)
+        // Refuse a stale import before writing even a temporary credential.
+        guard try load() == catalog else { throw LocalIssue.libraryChanged }
         // Only an explicit save can create a client file. Remove this new
         // file on a failed move or a successful rollback, allowing a retry.
         let client = candidate.checked.appending(path: "client.yaml")
@@ -281,7 +303,7 @@ struct ProfileLibrary: Sendable {
             throw LocalIssue.save
         }
         do {
-            try persist(updated)
+            try persist(updated, replacing: catalog)
         } catch {
             // Keep a retryable preview. A second failure leaves an unlisted
             // revision that recovery can find without deleting either copy.

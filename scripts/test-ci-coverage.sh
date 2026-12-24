@@ -398,6 +398,19 @@ done
 
 # The rehearsal must wait for the successful peer and reject either failure.
 mkdir -p "$work/source/scripts"
+# An unavailable status query must not look like a clean repository.
+awk '/^require_clean_source\(\)/ {show=1} show {print} show && /^}/ {exit}' \
+  scripts/test-stable-release-rehearsal.sh >"$work/clean-source"
+cat >>"$work/clean-source" <<'SOURCE'
+repo_root=fixture
+git() { return 42; }
+fail() { exit 23; }
+require_clean_source
+SOURCE
+result=0
+bash -eu "$work/clean-source" || result=$?
+[[ "$result" == 23 ]] || { echo "Could not confirm rehearsal source status" >&2; exit 1; }
+
 awk '/^build_and_check\(\)/ {show=1} show {print} show && /^}/ {exit}' \
   scripts/test-stable-release-rehearsal.sh >"$work/rehearse"
 cat >>"$work/rehearse" <<'REHEARSE'

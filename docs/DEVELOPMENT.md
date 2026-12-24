@@ -269,6 +269,14 @@ intervals within its five-minute job). API errors and failed analyses stop
 the gate immediately.
 A service timestamp is not the first instant a record was readable.
 
+When the Stable rehearsal fails, check its build and SBOM statuses
+separately. A focused SBOM assertion reports the test line, its caller
+and the number of completed negative cases. Match those numbers to the
+tested revision. Never paste a raw generator log or a private fixture
+into a public issue. The mutation checks change the original before and
+after the first byte comparison. Both must reject it. Keep the real
+comparison, all other rejection cases and the final verification.
+
 ### Reviewing Swift coverage
 
 After the main analysis, use a trusted checkout and a GitHub CLI session

@@ -1,87 +1,127 @@
 import Foundation
 
-/// A user-requested comparison of two readings in one running session.
-/// A delta can come from any application. Never pair overlapping flows.
-enum ActivityCheck: Equatable {
-    case waiting, contact, requested, admitted, target, tcp, udp, both, dropped, mixed, unavailable
-    case failed(String)
+/// Compare two readings in the same run. Only TCP has request-scoped evidence.
+/// UDP counters still include associations opened before the check.
+struct ActivityCheck: Equatable {
+    enum Entry: String {
+        case socks = "SOCKS5"
+        case http = "HTTP CONNECT"
 
-    static func compare(_ initial: Report, _ current: Report) -> Self {
-        let baseline = initial.activity.lastSequence ?? 0
-        let a = current.activity
-        func new(_ event: Event?) -> Bool { (event?.sequence ?? 0) > baseline }
-        guard (a.lastSequence ?? 0) >= baseline, current.tcp.requests >= initial.tcp.requests,
-            current.udp.received >= initial.udp.received,
-            current.udp.deliveredToSocket >= initial.udp.deliveredToSocket
-        else { return .unavailable }
-        let tcp = new(a.tcpFirstReply)
-        let udp = new(a.udpFirstDelivery) || current.udp.deliveredToSocket > initial.udp.deliveredToSocket
-        if let failure = [a.localFailed, a.tcpFailed, a.udpFailed].compactMap({ $0 })
-            .filter(new).max(by: { $0.sequence < $1.sequence })
-        {
-            if tcp || udp { return .mixed }
-            let help: String?
-            if a.localFailed?.sequence == failure.sequence {
-                help = current.local.lastFailure?.help
-            } else if a.tcpFailed?.sequence == failure.sequence {
-                help = current.tcp.lastFailure?.help
-            } else {
-                help = current.udp.lastFailure?.help
+        func tcp(_ local: LocalStats) -> ListenerTCP? { self == .http ? local.httpTcp : local.socksTcp }
+        func accepts(_ local: LocalStats) -> UInt64 { self == .http ? local.httpAccepted : local.socksAccepted }
+        func refusals(_ local: LocalStats) -> UInt64 { self == .http ? local.httpInvalid : local.socksInvalid }
+    }
+
+    enum TCP: Equatable {
+        case waiting, contact, requested, admitted, replied, invalid, mixed, unknown
+        case failed(OpenIssue?)
+
+        func title(finished: Bool) -> String {
+            switch self {
+            case .waiting: finished ? "No new TCP request observed" : "Waiting for a new TCP request"
+            case .contact: "Local connection only"
+            case .requested: "New TCP request received"
+            case .admitted: "New TCP request accepted"
+            case .replied: "Local reply on a new TCP request"
+            case .mixed: "Replies and failures observed"
+            case .failed: "A new TCP request failed"
+            case .invalid: "Invalid local request"
+            case .unknown: "TCP listener evidence unavailable"
             }
-            return .failed(help ?? "Open Activity to review the latest failure.")
         }
+
+        func guidance(finished: Bool) -> String {
+            switch self {
+            case .waiting where !finished: "Open a fresh connection in your app now."
+            case .waiting, .contact, .invalid:
+                "Check the app’s proxy type, host and port. Try a fresh connection."
+            case .requested, .admitted: "No local reply on a new request yet. Check your app and Activity."
+            case .replied: "Confirm the result in your app. Another app can use this same listener."
+            case .mixed: "Check your app and review the failures in Activity."
+            case .failed(let reason): reason?.help ?? "Review the failure in Activity."
+            case .unknown: "The core reports combined traffic. A reply cannot confirm the selected listener."
+            }
+        }
+    }
+
+    enum UDP: String {
+        case received = "SOCKS5 UDP traffic observed."
+        case admitted = "A SOCKS5 UDP session was accepted."
+        case target = "A UDP reply reached the proxy. Local delivery is unconfirmed."
+        case sent = "A UDP reply was sent locally."
+        case dropped = "UDP drops or failures observed. Check Activity."
+        case mixed = "UDP replies and failures observed. Check Activity."
+    }
+
+    let tcp: TCP
+    let udp: UDP?
+    let priorConnection: Bool
+    let otherTraffic: Bool
+    let unassignedFailure: Bool
+
+    static func compare(_ initial: Report, _ current: Report, for entry: Entry) -> Self? {
+        let old = initial.local
+        let next = current.local
+        let baseline = initial.activity.lastSequence ?? 0
+        guard (current.activity.lastSequence ?? 0) >= baseline, current.tcp.requests >= initial.tcp.requests,
+            current.udp.received >= initial.udp.received,
+            current.udp.deliveredToSocket >= initial.udp.deliveredToSocket,
+            entry.accepts(next) >= entry.accepts(old), entry.refusals(next) >= entry.refusals(old)
+        else { return nil }
+
+        let tcp: TCP
+        var prior = false
+        if let before = entry.tcp(old), let after = entry.tcp(next) {
+            guard after.follows(before) else { return nil }
+            // Compare with the request count at the start, never with the last reply.
+            let replied =
+                after.newestRepliedRequest > before.requests && after.flowsWithReply > before.flowsWithReply
+            let failed = after.newestFailedRequest > before.requests && after.openFailures > before.openFailures
+            let invalid = entry.refusals(next) > entry.refusals(old)
+            prior = before.activeRelays > 0 || before.requests > before.admitted + before.openFailures
+            if replied {
+                tcp = failed || invalid ? .mixed : .replied
+            } else if failed {
+                tcp = .failed(after.newestFailureReason)
+            } else if invalid {
+                tcp = .invalid
+            } else if after.newestAdmittedRequest > before.requests {
+                tcp = .admitted
+            } else if after.requests > before.requests {
+                tcp = .requested
+            } else {
+                tcp = entry.accepts(next) > entry.accepts(old) ? .contact : .waiting
+            }
+        } else {
+            tcp = .unknown
+        }
+
+        let other: Entry = entry == .socks ? .http : .socks
+        let udp = datagrams(initial, current)
+        return Self(
+            tcp: tcp, udp: entry == .socks ? udp : nil, priorConnection: prior,
+            otherTraffic: other.accepts(next) > other.accepts(old) || other.refusals(next) > other.refusals(old)
+                || other.tcp(next) != other.tcp(old) || (entry == .http && udp != nil),
+            unassignedFailure: next.handshakeTimeouts > old.handshakeTimeouts || next.capacity > old.capacity)
+    }
+
+    private static func datagrams(_ initial: Report, _ current: Report) -> UDP? {
         let old = initial.udp
         let next = current.udp
-        if next.oversize > old.oversize || next.replyOversize > old.replyOversize
-            || next.queueFull > old.queueFull || next.sessionLimit > old.sessionLimit
-            || next.sessionClosed > old.sessionClosed
-        {
-            return tcp || udp ? .mixed : .dropped
+        let sent = next.deliveredToSocket > old.deliveredToSocket
+        let failed =
+            next.openFailures > old.openFailures || next.oversize > old.oversize
+            || next.replyOversize > old.replyOversize || next.queueFull > old.queueFull
+            || next.sessionLimit > old.sessionLimit || next.sessionClosed > old.sessionClosed
+            || current.local.udpInvalid > initial.local.udpInvalid
+            || current.local.udpSendErrors > initial.local.udpSendErrors
+            || current.local.udpReceiveErrors > initial.local.udpReceiveErrors
+        if failed { return sent ? .mixed : .dropped }
+        if sent { return .sent }
+        if next.targetReplies > old.targetReplies { return .target }
+        if (current.activity.udpAdmitted?.sequence ?? 0) > (initial.activity.lastSequence ?? 0) {
+            return .admitted
         }
-        if tcp && udp { return .both }
-        if tcp { return .tcp }
-        if udp { return .udp }
-        if current.udp.targetReplies > initial.udp.targetReplies { return .target }
-        if new(a.tcpAdmitted) || new(a.udpAdmitted) { return .admitted }
-        if new(a.tcpRequested) || current.udp.received > initial.udp.received { return .requested }
-        if new(a.localAccepted) { return .contact }
-        return .waiting
-    }
-
-    var title: String {
-        switch self {
-        case .waiting: "Waiting for a new request"
-        case .contact: "Local connection only"
-        case .requested: "Request received"
-        case .admitted: "Request accepted"
-        case .target: "UDP reply reached the proxy"
-        case .tcp: "New TCP reply sent locally"
-        case .udp: "New UDP reply sent locally"
-        case .both: "TCP and UDP replies sent locally"
-        case .dropped: "UDP datagrams dropped"
-        case .mixed: "Replies and failures observed"
-        case .failed: "A request failed"
-        case .unavailable: "Status unavailable"
-        }
-    }
-
-    func guidance(finished: Bool) -> String {
-        switch self {
-        case .waiting where !finished:
-            "Open a new connection in your app now. Existing TCP streams may show no new events."
-        case .waiting, .contact:
-            "Check the app’s proxy type, host and port. Try a fresh connection."
-        case .requested, .admitted:
-            "No local reply observed yet. Check the result in your app and see Activity."
-        case .target:
-            "Local delivery is unconfirmed. Look for UDP send errors or oversized replies in Activity."
-        case .tcp, .udp, .both:
-            "Confirm the result in your app. Another request could have produced this reply."
-        case .mixed:
-            "Some traffic succeeded. Check the result in your app and review failures in Activity."
-        case .dropped: "Check datagram size and local capacity in Activity before trying again."
-        case .failed(let help): help
-        case .unavailable: "Check the local proxy in Overview before trying again."
-        }
+        return next.received > old.received ? .received : nil
     }
 }

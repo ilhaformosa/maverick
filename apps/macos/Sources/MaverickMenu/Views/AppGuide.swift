@@ -12,73 +12,88 @@ struct AppGuide: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     if let endpoints = client.listeners {
-                        Text("1. Set up one app").font(.headline)
-                        Text(
-                            "Keep a copy of the app’s current settings. Choose a manual proxy inside that app. Leave system settings alone."
-                        )
-                        if let address = endpoints.http {
-                            Picker("Proxy type", selection: $http) {
-                                Text("SOCKS5").tag(false)
-                                Text("HTTP CONNECT").tag(true)
-                            }.pickerStyle(.segmented).labelsHidden()
-                                .onChange(of: http) { copied = nil }
-                            fields(http ? address : endpoints.socks)
-                        } else {
-                            fields(endpoints.socks)
-                        }
-                        if let message = client.portNotice {
-                            Label(message, systemImage: "clock")
-                            ForEach(client.portChanges, id: \.self) { change in
-                                Text(change).font(.callout).monospacedDigit()
+                        if client.availableListeners != nil {
+                            Text("1. Set up one app").font(.headline)
+                            Text(
+                                "Keep a copy of the app’s current settings. Choose a manual proxy inside that app. Leave system settings alone."
+                            )
+                            if let address = endpoints.http {
+                                Picker("Proxy type", selection: $http) {
+                                    Text("SOCKS5").tag(false)
+                                    Text("HTTP CONNECT").tag(true)
+                                }.pickerStyle(.segmented).labelsHidden()
+                                    .onChange(of: http) { copied = nil }
+                                fields(http ? address : endpoints.socks)
+                            } else {
+                                fields(endpoints.socks)
                             }
-                        }
-                        Text("2. Check the result in your app").font(.headline)
-                        if http {
-                            Text(
-                                "Use HTTP CONNECT for a tunnel. Plain HTTP forwarding is unavailable."
-                            )
-                        } else {
-                            Text(
-                                "Use SOCKS5 without a local login. Choose proxy DNS if available. Local lookups can bypass the proxy."
-                            )
-                        }
-                        AppTrafficCheck(client: client).id(http)
-                        DisclosureGroup("Examples for Firefox and curl") {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if !http {
-                                    Text(
-                                        "Firefox · Open Settings, then General and Network Settings. Choose manual configuration. Paste the host under SOCKS Host and the number under Port. Select SOCKS v5 and proxy DNS if available."
-                                    )
-                                } else {
-                                    Text(
-                                        "For Firefox, switch this guide to SOCKS5 for separate host and port instructions."
-                                    )
+                            if let message = client.portNotice {
+                                Label(message, systemImage: "clock")
+                                ForEach(client.portChanges, id: \.self) { change in
+                                    Text(change).font(.callout).monospacedDigit()
                                 }
-                                Text(
-                                    "curl · Use this option for one request to a destination you trust. Removing the option restores curl’s usual behavior."
-                                )
-                                let address = http ? (endpoints.http ?? endpoints.socks) : endpoints.socks
-                                Text(
-                                    http
-                                        ? "--proxy http://\(address) --proxytunnel"
-                                        : "--socks5-hostname \(address)"
-                                )
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                            Text("2. Check the result in your app").font(.headline)
+                            if http {
+                                Text(
+                                    "Use HTTP CONNECT for a tunnel. Plain HTTP forwarding is unavailable."
+                                )
+                            } else {
+                                Text(
+                                    "Use SOCKS5 without a local login. Choose proxy DNS if available. Local lookups can bypass the proxy."
+                                )
+                            }
+                        } else {
+                            Label("Status unavailable. Wait for fresh addresses before changing your app.",
+                                systemImage: "clock")
+                            HStack {
+                                Button("Refresh Status") { client.refresh() }
+                                Button("View Activity") {
+                                    dismiss()
+                                    client.showActivity = true
+                                }
+                                Button("Stop Proxy") { client.stop() }
+                            }
+                        }
+                        AppTrafficCheck(client: client, entry: http ? .http : .socks).id(http)
+                        if client.availableListeners != nil {
+                            DisclosureGroup("Examples for Firefox and curl") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if !http {
+                                        Text(
+                                            "Firefox · Open Settings, then General and Network Settings. Choose manual configuration. Paste the host under SOCKS Host and the number under Port. Select SOCKS v5 and proxy DNS if available."
+                                        )
+                                    } else {
+                                        Text(
+                                            "For Firefox, switch this guide to SOCKS5 for separate host and port instructions."
+                                        )
+                                    }
+                                    Text(
+                                        "curl · Use this option for one request to a destination you trust. Removing the option restores curl’s usual behavior."
+                                    )
+                                    let address = http ? (endpoints.http ?? endpoints.socks) : endpoints.socks
+                                    Text(
+                                        http
+                                            ? "--proxy http://\(address) --proxytunnel"
+                                            : "--socks5-hostname \(address)"
+                                    )
+                                    .font(.system(.body, design: .monospaced))
+                                    .textSelection(.enabled)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                            }
                         }
                         Text("3. Restore your settings").font(.headline)
                         Text(
                             "Restore the app’s settings before stopping Maverick to avoid losing access. Apps without their own proxy option cannot use this setup."
                         )
                     } else {
-                        Text("The proxy is stopped. Start it again for the current addresses.")
+                        Text("The proxy is no longer listening. Any unfinished check was interrupted. Restore your app’s settings.")
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(2)
             }
             HStack {
-                if let copied {
+                if let copied, client.availableListeners != nil {
                     Label("Copied \(copied)", systemImage: "checkmark").foregroundStyle(.secondary)
                 }
                 Spacer()

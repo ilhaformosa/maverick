@@ -12,7 +12,7 @@ struct Overview: View {
         {
             RevisionChoice(client: client, item: item)
         }
-        if let ports = client.listeners {
+        if let ports = client.availableListeners {
             TimelineView(.periodic(from: .now, by: 4)) { _ in
                 if let summary = client.summary(at: .now) {
                     SessionEvidence(summary: summary)
@@ -40,7 +40,7 @@ struct Overview: View {
             }
             HStack {
                 Button {
-                    client.guide = true
+                    if client.availableListeners != nil { client.guide = true }
                 } label: {
                     Label("Use in an App…", systemImage: "square.on.square")
                 }.buttonStyle(.borderedProminent).help("Copy a host or port and set up one app (⌘ U)")
@@ -51,6 +51,12 @@ struct Overview: View {
                 "These ports are local to this Mac. Any app with access can use them. Restore your app’s settings before stopping."
             )
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if client.phase == .running {
+            Label("Status unavailable. Check the current addresses before setting up an app.", systemImage: "clock")
+            HStack {
+                Button("Refresh Status") { client.refresh() }
+                Button("View Activity") { client.showActivity = true }
+            }
         } else if let preview = client.preview {
             if client.phase == .stopped {
                 if client.issue == .addressInUse {
@@ -125,8 +131,13 @@ private struct RevisionChoice: View {
     @State private var confirming = false
 
     private var guidance: String {
-        if client.phase == .running, client.report?.latestReply != nil {
-            return "Local reply in this run. Check your app before making this revision the usual choice."
+        if client.canPrefer {
+            return "Reply recorded in the latest run. Confirm it worked in your app before making this revision preferred."
+        }
+        if client.statusOverdue { return "Wait for a fresh status before confirming this revision." }
+        if client.replySaveFailed { return "The reply time could not be saved. Review the history warning." }
+        if let listeners = client.summary(at: .now)?.waitingForReplyAfterFailure, !listeners.isEmpty {
+            return "A reply did not resolve every failure. Try a fresh request on \(listeners.joined(separator: ", "))."
         }
         if let earlier = item.lastLocalReply {
             return "Earlier local reply · \(earlier.formatted()). Check a new request in your app before relying on this copy."
@@ -145,7 +156,7 @@ private struct RevisionChoice: View {
                 Spacer()
                 Button("All Revisions") { client.showVersions = true }
                 Button("Make Preferred…") { confirming = true }
-                    .disabled(item.lastLocalReply == nil || client.busy || client.phase == .stopping)
+                    .disabled(!client.canPrefer)
             }
             Text(guidance)
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

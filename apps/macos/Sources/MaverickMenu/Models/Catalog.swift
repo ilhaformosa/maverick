@@ -88,9 +88,10 @@ struct Catalog: Codable, Sendable, Equatable {
             || profiles.contains { $0.group == profile.group && $0.number > profile.number }
     }
 
-    mutating func prefer(_ profile: Profile) throws {
+    // A timestamp from another run is history, not evidence for this decision.
+    mutating func prefer(_ profile: Profile, verifiedRevision: UUID?) throws {
         guard selectedID == profile.id, let selected, !selected.isArchived,
-            selected.lastLocalReply != nil
+            verifiedRevision == selected.id, selected.lastLocalReply != nil
         else { throw LocalIssue.confirmation }
         for index in profiles.indices where profiles[index].group == selected.group {
             let current = profiles[index].id == selected.id

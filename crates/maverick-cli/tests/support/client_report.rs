@@ -120,6 +120,10 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
                 .context("missing automatic TCP selection")?;
             ensure!(tcp["last_admitted_carrier"] == chosen && selection.try_recv().is_err());
             ensure!(tcp["flows_with_reply"] == 1 && tcp["open_failures"] == 0);
+            let socks = &report["local"]["socks_tcp"];
+            ensure!(socks["requests"] == 1 && socks["newest_replied_request"] == 1);
+            ensure!(socks["flows_with_reply"] == 1 && socks["open_failures"] == 0);
+            ensure!(report["local"]["http_tcp"]["requests"] == 0);
             ensure!(tcp["idle_timeouts"] == 0);
             ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });
             ensure!(udp["received"] == if h3 { 4 } else { 3 });
@@ -354,6 +358,7 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(refused["report"]["local"]["socks_accepted"] == 1);
             ensure!(refused["report"]["local"]["last_failure"] == "socks_request");
             ensure!(refused["report"]["tcp"]["requests"] == 0);
+            ensure!(refused["report"]["local"]["socks_tcp"]["requests"] == 0);
             ensure!(refused["report"]["activity"]["tcp_requested"].is_null());
             // Reserve a non-listening port for a real, failed TCP open.
             let unused = tokio::net::TcpSocket::new_v4()?;
@@ -365,6 +370,11 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
                 .as_u64()
                 .context("missing failure")?;
             ensure!(failed["report"]["tcp"]["last_failure"] == "target_connect");
+            let rejected = &failed["report"]["local"]["socks_tcp"];
+            ensure!(rejected["requests"] == 1 && rejected["open_failures"] == 1);
+            ensure!(rejected["newest_failed_request"] == 1);
+            ensure!(rejected["newest_failure_reason"] == "target_connect");
+            ensure!(failed["report"]["local"]["http_tcp"]["requests"] == 0);
             let target = TcpListener::bind("127.0.0.1:0").await?;
             let mut stream = http_connect(http, target.local_addr()?).await?;
             let mut peer = target.accept().await?.0;
@@ -374,12 +384,20 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             let active = read_control(&mut lines, &fixture).await?;
             ensure!(active["report"]["activity"]["tcp_first_reply"].is_null());
             ensure!(active["report"]["tcp"]["active_relays"] == 1);
+            let connected = &active["report"]["local"]["http_tcp"];
+            ensure!(connected["requests"] == 1 && connected["admitted"] == 1);
+            ensure!(connected["active_relays"] == 1 && connected["newest_admitted_request"] == 1);
+            ensure!(connected["newest_replied_request"] == 0);
             tokio::try_join!(echo(peer), exchange_payload(stream, b"not-in-a-report"))?;
             tx.write_all(b"\n").await?;
             let success = read_control(&mut lines, &fixture).await?;
             let now = &success["report"]["activity"];
             ensure!(success["report"]["local"]["http_accepted"] == 1);
             ensure!(success["report"]["tcp"]["requests"] == 2);
+            let answered = &success["report"]["local"]["http_tcp"];
+            ensure!(answered["newest_replied_request"] == 1 && answered["flows_with_reply"] == 1);
+            ensure!(answered["open_failures"] == 0 && answered["newest_failure_reason"].is_null());
+            ensure!(&success["report"]["local"]["socks_tcp"] == rejected);
             ensure!(now["tcp_failed"]["sequence"] == failure);
             let admission = now["tcp_admitted"]["sequence"]
                 .as_u64()
@@ -396,6 +414,7 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             let end = read_control(&mut lines, &fixture).await?;
             ensure!(end["state"] == "stopped" && end["report"]["tcp"]["active_relays"] == 0);
             ensure!(end["report"]["tcp"]["flows_with_reply"] == 1);
+            ensure!(end["report"]["local"]["http_tcp"]["active_relays"] == 0);
             ensure!(child.wait().await?.success());
             ensure!(lines.next_line().await?.is_none());
             let mut err = Vec::new();

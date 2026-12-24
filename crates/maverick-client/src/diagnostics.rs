@@ -1,4 +1,5 @@
 //! Fixed labels for local diagnostics and embedders. Raw errors stay local.
+use crate::session::ConnectReply;
 use crate::transport::TransportKind;
 use crate::udp_session::UdpCarrier;
 use std::pin::Pin;
@@ -255,6 +256,9 @@ pub struct ConnectionSnapshot {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct LocalSnapshot {
+    /// Parsed TCP CONNECT requests. UDP associations are counted separately.
+    pub socks_tcp: ListenerTcpSnapshot,
+    pub http_tcp: ListenerTcpSnapshot,
     pub socks_accepted: u64,
     pub http_accepted: u64,
     pub socks_invalid: u64,
@@ -268,6 +272,41 @@ pub struct LocalSnapshot {
     pub dns_replies: u64,
     pub dns_failures: u64,
     pub last_failure: Option<LocalFailure>,
+}
+
+/// Bounded TCP observations for one local listener in this client run.
+/// Each valid request increments `requests`. The three `newest_*_request`
+/// values are the greatest request numbers to reach those outcomes, or zero.
+/// Comparing them with an earlier `requests` count excludes late completions
+/// of older requests, even when requests finish out of order.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ListenerTcpSnapshot {
+    pub requests: u64,
+    pub admitted: u64,
+    pub flows_with_reply: u64,
+    pub open_failures: u64,
+    pub active_relays: u64,
+    pub newest_admitted_request: u64,
+    pub newest_replied_request: u64,
+    pub newest_failed_request: u64,
+    /// The reason for `newest_failed_request`, not the last failure by time.
+    pub newest_failure_reason: Option<OpenFailure>,
+}
+
+impl LocalSnapshot {
+    fn listener_tcp(&mut self, listener: ConnectReply) -> &mut ListenerTcpSnapshot {
+        match listener {
+            ConnectReply::Socks5 => &mut self.socks_tcp,
+            ConnectReply::HttpConnect => &mut self.http_tcp,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LocalTcpRequest {
+    listener: ConnectReply,
+    number: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -329,11 +368,11 @@ impl Observations {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn accepted(&self, reply: crate::session::ConnectReply) {
+    pub(crate) fn accepted(&self, reply: ConnectReply) {
         let mut stats = self.counters();
         match reply {
-            crate::session::ConnectReply::Socks5 => stats.local.socks_accepted += 1,
-            crate::session::ConnectReply::HttpConnect => stats.local.http_accepted += 1,
+            ConnectReply::Socks5 => stats.local.socks_accepted += 1,
+            ConnectReply::HttpConnect => stats.local.http_accepted += 1,
         }
         stats.activity.local_accepted = Some(stats.activity.stamp());
     }
@@ -360,7 +399,26 @@ impl Observations {
         stats.activity.local_failed = Some(stats.activity.stamp());
     }
 
-    pub(crate) fn tcp(&self, result: Result<TransportKind, &Error>, elapsed: Duration) {
+    pub(crate) fn tcp_requested(&self, listener: Option<ConnectReply>) -> Option<LocalTcpRequest> {
+        let mut stats = self.counters();
+        stats.tcp_requests += 1;
+        stats.activity.tcp_requested = Some(stats.activity.stamp());
+        listener.map(|listener| {
+            let tcp = stats.local.listener_tcp(listener);
+            tcp.requests += 1;
+            LocalTcpRequest {
+                listener,
+                number: tcp.requests,
+            }
+        })
+    }
+
+    pub(crate) fn tcp(
+        &self,
+        result: Result<TransportKind, &Error>,
+        elapsed: Duration,
+        request: Option<LocalTcpRequest>,
+    ) {
         match result {
             Ok(carrier) => {
                 tracing::debug!(target: "maverick::tcp_open",
@@ -374,6 +432,11 @@ impl Observations {
                 stats.last_tcp_carrier = Some(carrier);
                 stats.last_tcp_setup = Some(elapsed);
                 stats.activity.tcp_admitted = Some(stats.activity.stamp());
+                if let Some(request) = request {
+                    let tcp = stats.local.listener_tcp(request.listener);
+                    tcp.admitted += 1;
+                    tcp.newest_admitted_request = tcp.newest_admitted_request.max(request.number);
+                }
             }
             Err(error) => {
                 let failure = OpenFailure::classify(error);
@@ -383,6 +446,14 @@ impl Observations {
                 stats.tcp_open_failures += 1;
                 stats.last_tcp_failure = Some(failure);
                 stats.activity.tcp_failed = Some(stats.activity.stamp());
+                if let Some(request) = request {
+                    let tcp = stats.local.listener_tcp(request.listener);
+                    tcp.open_failures += 1;
+                    if request.number > tcp.newest_failed_request {
+                        tcp.newest_failed_request = request.number;
+                        tcp.newest_failure_reason = Some(failure);
+                    }
+                }
             }
         }
     }
@@ -421,11 +492,17 @@ impl Observations {
     pub(crate) fn observe_reply<S: AsyncRead + AsyncWrite + Unpin>(
         self: &Arc<Self>,
         stream: S,
+        request: Option<LocalTcpRequest>,
     ) -> impl AsyncRead + AsyncWrite + Unpin {
-        self.counters().active_tcp_relays += 1;
+        let mut stats = self.counters();
+        stats.active_tcp_relays += 1;
+        if let Some(request) = request {
+            stats.local.listener_tcp(request.listener).active_relays += 1;
+        }
         FirstReply {
             stream,
             stats: Arc::clone(self),
+            request,
             pending: true,
         }
     }
@@ -434,12 +511,17 @@ impl Observations {
 struct FirstReply<S> {
     stream: S,
     stats: Arc<Observations>,
+    request: Option<LocalTcpRequest>,
     pending: bool,
 }
 
 impl<S> Drop for FirstReply<S> {
     fn drop(&mut self) {
-        self.stats.counters().active_tcp_relays -= 1;
+        let mut stats = self.stats.counters();
+        stats.active_tcp_relays -= 1;
+        if let Some(request) = self.request {
+            stats.local.listener_tcp(request.listener).active_relays -= 1;
+        }
     }
 }
 
@@ -460,6 +542,11 @@ impl<S> FirstReply<S> {
             let mut stats = self.stats.counters();
             stats.tcp_with_reply += 1;
             stats.activity.tcp_first_reply = Some(stats.activity.stamp());
+            if let Some(request) = self.request {
+                let tcp = stats.local.listener_tcp(request.listener);
+                tcp.flows_with_reply += 1;
+                tcp.newest_replied_request = tcp.newest_replied_request.max(request.number);
+            }
         }
         result
     }
@@ -503,7 +590,9 @@ mod tests {
         use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
         let counts = Arc::new(Observations::default());
         let (local, mut peer) = duplex(5);
-        let mut stream = counts.observe_reply(local);
+        let request = counts.tcp_requested(Some(ConnectReply::HttpConnect));
+        counts.tcp(Ok(TransportKind::H2), Duration::ZERO, request);
+        let mut stream = counts.observe_reply(local, request);
         assert!(stream.is_write_vectored());
         assert_eq!(counts.counters().active_tcp_relays, 1);
         assert_eq!(stream.write_vectored(&[IoSlice::new(&[])]).await?, 0);
@@ -518,8 +607,52 @@ mod tests {
         stream.write_all(b"4").await?;
         drop(stream);
         assert_eq!(counts.counters().tcp_with_reply, 1);
-        assert_eq!(counts.counters().activity.tcp_first_reply, Some(first));
-        assert_eq!(counts.counters().active_tcp_relays, 0);
+        let stats = counts.counters();
+        assert_eq!(stats.activity.tcp_first_reply, Some(first));
+        assert_eq!(stats.active_tcp_relays, 0);
+        assert_eq!(stats.local.http_tcp.active_relays, 0);
+        assert_eq!(stats.local.http_tcp.flows_with_reply, 1);
+        assert_eq!(stats.local.http_tcp.newest_replied_request, 1);
+        assert_eq!(stats.local.socks_tcp, ListenerTcpSnapshot::default());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn late_completions_keep_the_newest_listener_request() -> std::io::Result<()> {
+        use tokio::io::{duplex, AsyncWriteExt};
+        let stats = Arc::new(Observations::default());
+        let older = stats.tcp_requested(Some(ConnectReply::Socks5));
+        let newer = stats.tcp_requested(Some(ConnectReply::Socks5));
+        let other = stats.tcp_requested(Some(ConnectReply::HttpConnect));
+        for request in [newer, other, older] {
+            stats.tcp(Ok(TransportKind::H2), Duration::ZERO, request);
+            let (local, _peer) = duplex(8);
+            let mut relay = stats.observe_reply(local, request);
+            relay.write_all(b"reply").await?;
+        }
+        let first = stats.tcp_requested(Some(ConnectReply::Socks5));
+        let second = stats.tcp_requested(Some(ConnectReply::Socks5));
+        stats.tcp(Err(&Error::new(OpenFailure::Tls)), Duration::ZERO, second);
+        stats.tcp(
+            Err(&Error::new(OpenFailure::Network)),
+            Duration::ZERO,
+            first,
+        );
+        let snapshot = *stats.counters();
+        assert_eq!(snapshot.tcp_requests, 5);
+        assert_eq!(snapshot.tcp_with_reply, 3);
+        assert_eq!(snapshot.last_tcp_failure, Some(OpenFailure::Network));
+        assert_eq!(snapshot.local.http_tcp.newest_replied_request, 1);
+        let socks = snapshot.local.socks_tcp;
+        assert_eq!(
+            (socks.requests, socks.admitted, socks.flows_with_reply),
+            (4, 2, 2)
+        );
+        assert_eq!(socks.newest_admitted_request, 2);
+        assert_eq!(socks.newest_replied_request, 2);
+        assert_eq!((socks.open_failures, socks.newest_failed_request), (2, 4));
+        assert_eq!(socks.newest_failure_reason, Some(OpenFailure::Tls));
+        assert_eq!(socks.active_relays, 0);
         Ok(())
     }
 
@@ -527,15 +660,15 @@ mod tests {
     fn events_keep_failure_order_across_recovery_without_a_clock_delay() {
         let stats = Observations::default();
         let failure = Error::new(OpenFailure::Tls);
-        stats.tcp(Err(&failure), Duration::ZERO);
+        stats.tcp(Err(&failure), Duration::ZERO, None);
         stats.udp(Ok(UdpCarrier::H2Reliable));
-        stats.tcp(Ok(TransportKind::H2), Duration::ZERO);
+        stats.tcp(Ok(TransportKind::H2), Duration::ZERO, None);
         let first = *stats.counters();
         assert_eq!(first.last_tcp_failure, Some(OpenFailure::Tls));
         assert!(first.activity.tcp_first_reply.is_none());
         let admitted = first.activity.tcp_admitted.unwrap();
         assert!(first.activity.tcp_failed.unwrap().sequence < admitted.sequence);
-        stats.tcp(Err(&failure), Duration::ZERO);
+        stats.tcp(Err(&failure), Duration::ZERO, None);
         stats.udp(Err(&failure));
         let last = *stats.counters();
         assert_eq!(last.last_tcp_carrier, Some(TransportKind::H2));

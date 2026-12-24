@@ -50,8 +50,14 @@ protections on.
 6. Choose **Start 45s Check**. When the guide says it is waiting,
    open a fresh connection in your app. Confirm the result there too.
    This optional check watches local counters and sends no traffic.
-   Other apps can contribute replies and failures. An existing TCP
-   transfer can continue without a new first reply.
+   The current source checks new TCP requests on the selected listener.
+   Other apps can use that listener. A reply to an older request cannot
+   confirm a new one. A SOCKS5 UDP send can come from an existing session.
+   The published 1.11.0 core lacks separate TCP reply counts by listener.
+   In that case the guide reports that the evidence is unavailable.
+   Wait for the final reading after 45 seconds. Stopping early, sleep or
+   a gap in status readings leaves the check incomplete. Changing proxy
+   type starts a new guide without sending a request.
 7. Restore the other app's settings before stopping the proxy with
    Command-Return.
 
@@ -86,7 +92,7 @@ The server can see destinations and plaintext. Use HTTPS.
 | Some requests failed | Look at the last failure category in Activity. One destination can fail while others still work. |
 | No recent events | No recent TCP event or active relay. Check Activity before restarting. |
 | Replies sent locally this run | The UDP count covers the whole run. An increase means the local socket accepted more replies. Confirm them in your app. |
-| Status unavailable | Refresh (Command-R). A stalled or lost core closes the client. Check the profile before restarting. |
+| Status unavailable | Refresh (Command-R). Address copying and setup pause until a fresh reading arrives. Activity retains the previous sample. A stalled or lost core closes the client. |
 
 Activity separates the latest status read, first reply and failure.
 TCP and UDP are independent. First replies from simultaneous flows cannot
@@ -123,7 +129,12 @@ child too. Reopening after quit restores the selection and starts stopped.
   a trial revision, choose **Save on This Mac**. The old files remain
   available. Start the trial and check a
   fresh reply in your own app. **Make Preferred** requires both a local
-  reply record and your confirmation. Nothing switches automatically.
+  reply record and your confirmation. It uses the current run or its
+  clean final reading while this revision stays selected. A subsequent
+  failed start, newer failed request, stale reading or missing history
+  cannot be cleared by choosing a preference. After switching revisions
+  or relaunching, check a new request. Earlier replies remain history
+  and cannot establish current authorization. Nothing switches automatically.
   The sidebar shows one revision per profile. While a trial is selected
   you see that trial. The **Profile** tab lists earlier revisions.
   Select a trial again from **Manage Profiles** after switching away.

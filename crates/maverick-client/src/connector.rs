@@ -204,7 +204,8 @@ impl TcpSession {
             _permit,
             idle_timeout,
         } = self;
-        let result = crate::session::relay_observed(&stats, stream, tunnel, idle_timeout).await?;
+        let result =
+            crate::session::relay_observed(&stats, stream, tunnel, idle_timeout, None).await?;
         anyhow::ensure!(
             result != crate::session::RelayClose::Reset,
             "remote TCP flow reset"

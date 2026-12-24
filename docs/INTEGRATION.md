@@ -392,6 +392,14 @@ Local capacity denials and cancelled futures are outside the completed
 remote open counts. The low-level configuration debug helper describes
 preference only.
 
+The current `ListenerTcpSnapshot` groups in `local.socks_tcp` and
+`local.http_tcp` distinguish parsed requests on those listeners. Direct
+`ProxyConnector` sessions leave both groups at zero. Read the
+[request numbers](../CONFIG.md#read-status-from-a-child-process)
+only across samples from the same listener and client run. Comparing
+`newest_replied_request` with the earlier `requests` total excludes
+late replies to old requests. This does not identify an application.
+
 In 1.11.0, `activity.udp_first_delivery` records the first successful local
 socket send per SOCKS5 UDP association. The most recent `udp_first_reply`
 can come from a different association. An SDK-only session receives the

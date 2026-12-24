@@ -187,7 +187,9 @@ struct LibraryView: View {
                                 TextField("Profile name", text: $renameText)
                                 Button("Save Name") {
                                     client.rename(item, to: renameText)
-                                    if client.issue == nil { renameID = nil }
+                                    if client.catalog.profiles.first(where: { $0.id == item.id })?.name
+                                        == renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    { renameID = nil }
                                 }
                                 Button("Cancel") { renameID = nil }
                             }
@@ -214,7 +216,7 @@ struct LibraryView: View {
 struct LibraryNotice: View {
     @Bindable var client: ClientModel
     var body: some View {
-        if client.libraryWarning != nil || client.replySaveFailed || !client.recovery.isEmpty {
+        if client.libraryWarning != nil || client.startSaveFailed || client.replySaveFailed || !client.recovery.isEmpty {
             HStack(alignment: .firstTextBaseline) {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout).frame(minWidth: 195, alignment: .leading)
@@ -229,9 +231,9 @@ struct LibraryNotice: View {
     private var message: String {
         if !client.libraryReady { return "The profile index is missing or unreadable. Imports are paused." }
         if client.replySaveFailed {
-            return "A reply was observed but its time couldn’t be saved. Check disk space and folder access."
+            return "The selected revision received a reply, but its history could not be saved. Traffic is unaffected. Check disk space and folder access."
         }
-        if client.libraryWarning == .save {
+        if client.startSaveFailed {
             return "Recent history could not be saved. Check disk space and folder access."
         }
         if client.libraryWarning != nil { return "Check access to your private folder." }

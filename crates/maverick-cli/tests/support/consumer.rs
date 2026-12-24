@@ -69,13 +69,27 @@ async fn exercise(
     )
     .await?;
     f.client_config("client.yaml", addr, true, Fault::None)?;
-    let mut yaml = std::fs::read_to_string(dir.join("client.yaml"))?
-        .replace("advanced:", &format!("advanced:\n  udp_policy: {policy}"));
+    let file = dir.join("client.yaml");
+    let source = std::fs::read_to_string(&file)?;
+    let mut yaml = source.replace("advanced:", &format!("advanced:\n  udp_policy: {policy}"));
     if matches!(route, "auto" | "fallback") {
         yaml = yaml.replace("quiche_h3: false", "auto_h3: true");
     }
     if variant == "minimal" {
         yaml = yaml.replace("browser_mimic", "rustls_default");
+    }
+    // Keep an independently named future slot in the selected profile.
+    // A proposed replacement must not reuse its reference or lose it on rollback.
+    let future = (variant == "browser").then(SecretString::generate);
+    if let Some(next) = &future {
+        let mut client: serde_json::Value = serde_saphyr::from_str(&yaml)?;
+        let rotation = &mut client["auth"]["rotation"];
+        rotation["next_credential_id"] = serde_json::json!("retained");
+        rotation["next"] = serde_json::json!({
+            "id": "retained", "secret": next.expose_secret(),
+            "not_before": "2100-01-01T00:00:00Z"
+        });
+        yaml = serde_json::to_string(&client)?;
     }
     let mut consumer = ChildCommand::new(app)
         .current_dir(dir)
@@ -92,8 +106,18 @@ async fn exercise(
         .await?;
     let output = consumer.wait_with_output().await?;
     server.stop("-TERM").await?;
+    ensure!(
+        std::fs::read_to_string(file)? == source,
+        "consumer changed the source configuration"
+    );
     for raw in [&output.stdout, &output.stderr] {
         let text = std::str::from_utf8(raw)?;
+        if let Some(next) = &future {
+            ensure!(
+                !text.contains(next.expose_secret()) && !text.contains("retained"),
+                "consumer exposed scheduled input"
+            );
+        }
         for private in [
             f.secret.expose_secret(),
             &f.pin,
@@ -107,10 +131,16 @@ async fn exercise(
     let reason = String::from_utf8_lossy(&output.stderr);
     let succeeded = output.status.success() && reason.is_empty();
     if !succeeded {
-        let stage = ["TCP", "UDP", "cancellation", "lifecycle"]
-            .into_iter()
-            .find(|s| reason.contains(&format!("Stage {s}")))
-            .unwrap_or("unknown");
+        let stage = [
+            "profile recovery",
+            "TCP",
+            "UDP",
+            "cancellation",
+            "lifecycle",
+        ]
+        .into_iter()
+        .find(|s| reason.contains(&format!("Stage {s}")))
+        .unwrap_or("unknown");
         let category = [
             "network",
             "unsupported",

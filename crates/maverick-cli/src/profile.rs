@@ -37,6 +37,14 @@ pub(super) enum ConfigUriCommand {
         /// Preserve starter settings in a secret-free v2 link. Preview only without --credential-file.
         #[arg(long, conflicts_with = "include_secret")]
         portable: bool,
+        /// With --portable, read server and origin CA files beside the client YAML.
+        #[arg(long, requires = "portable")]
+        relative_to_config: bool,
+        /// Allow only the SOCKS5 port to change to 1080 on import.
+        /// Requires --portable and an exporter that supports this flag.
+        /// The link remains v2. Older exporters must use the original private YAML for custom ports.
+        #[arg(long, requires = "portable")]
+        use_starter_port: bool,
         /// Write the matching plaintext credential. Transfer separately through a private channel.
         #[arg(long, requires = "portable", value_name = "NEW_FILE")]
         credential_file: Option<PathBuf>,
@@ -214,6 +222,8 @@ pub(super) fn run_config_uri_command(command: ConfigUriCommand) -> Result<()> {
             include_secret,
             qr,
             portable,
+            relative_to_config,
+            use_starter_port,
             credential_file,
             output,
         } => {
@@ -225,7 +235,13 @@ pub(super) fn run_config_uri_command(command: ConfigUriCommand) -> Result<()> {
                 );
             }
             let text = if portable {
-                portable::export(&client, qr, credential_file.as_deref())?
+                portable::export(
+                    &client,
+                    qr,
+                    credential_file.as_deref(),
+                    relative_to_config,
+                    use_starter_port,
+                )?
             } else {
                 export_config_uri(&client, include_secret, qr)?
             };

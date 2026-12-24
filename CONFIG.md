@@ -777,6 +777,13 @@ No application settings or imported credentials participate.
 For files delivered together, `doctor -c DIR/client.yaml --relative-to-config`
 uses DIR for CA files, like opening the file in Maverick Menu. Start the
 CLI from DIR or use the newly staged copy in its own directory.
+In builds that list `--relative-to-config` under `client --help`,
+`client -c DIR/client.yaml --relative-to-config` uses the same base for
+the outer and origin CA files. This flag is for the ordinary client.
+The private control mode keeps its own working directory contract.
+Absolute CA paths and the location of `--report` stay unchanged.
+There is no fallback to the other base. The 1.11.0 CLI and earlier
+require starting `client` from the intended directory.
 `--stage` accepts `--socks-port`, `--http-port` and `--dns-port`. These
 change only enabled listeners in a new independent copy. Zero requests
 an OS-assigned port. A free port at the next start is never guaranteed.
@@ -1354,7 +1361,7 @@ categories distinguish link format, credential pairing, permissions,
 missing or mismatched CA files, unsupported policy and local I/O.
 Never interpret ordinary log messages as a machine interface.
 
-Use this with **1.4.0 at both ends**. Profile URI v2 is a
+Use v2-capable programs at both ends (introduced in 1.4.0). Profile URI v2 is a
 handoff format for the four starter routes. The running configuration and
 wire protocol retain their versions. A 1.3.3 binary needs private YAML for
 these routes. The old [v1 link](#profile-uri-v1-sharing-and-parser-boundary)
@@ -1416,6 +1423,19 @@ build support before writing. No server is contacted. The resulting file
 uses starter listeners. Export rejects nonrepresentable source settings,
 including custom listeners, rotation schedules, auth v2 and nondefault
 resource limits. Use the original private YAML for those configurations.
+
+For the [operator handoff](docs/OPERATOR.md#choose-the-handoff-format),
+newer portable exporters offer two explicit options. Check `config-uri
+export --help`. Neither is available through 1.11.0. Both require
+`--portable` and leave the v2 format unchanged.
+
+- `--relative-to-config` resolves both public CA files beside the source
+  client. It never changes the base for output files.
+- `--use-starter-port` permits only the source SOCKS5 port to differ
+  from the imported starter port 1080. The listener host, other local
+  settings and every other preservation check must still match. The
+  original file is unchanged. A receiver can stage a separate copy with
+  `doctor --stage DIR --socks-port 0` and a client file.
 
 On Unix all new files are owner-only. Keep the transferred credential private
 with `chmod 600 client.credential`. Use an empty destination. Separate writes

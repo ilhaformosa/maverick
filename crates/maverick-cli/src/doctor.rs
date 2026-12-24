@@ -108,7 +108,7 @@ pub(super) fn run(options: Options) -> Result<()> {
                 println!("A separate private copy is ready. In the new directory use maverick client -c client.yaml.");
                 println!("Keep the previous directory and its credentials for recovery.");
             } else if options.relative_to_config {
-                println!("Start the client from the directory containing the checked file.");
+                println!("Start with maverick client -c FILE --relative-to-config to use the same CA paths.");
             } else {
                 println!("Start the client with maverick client -c FILE in this directory.");
             }
@@ -309,8 +309,8 @@ fn advice(reason: &str) -> &'static str {
         "comparison" => "Check the previous private client and its public CA files. No new copy was installed.",
         "listener_disabled" => "Only change ports of listeners already enabled in this profile.",
         "listener_overlap" => "Choose different TCP ports for SOCKS and HTTP, or ask the OS to assign them.",
-        "outer_ca" => "Check the server CA file from this directory. Use public PEM certificates only.",
-        "origin_ca" => "Check the origin CA file from this directory. Use public PEM certificates only.",
+        "outer_ca" => "Check the server CA file against the chosen base directory. Use public PEM certificates only.",
+        "origin_ca" => "Check the origin CA file against the chosen base directory. Use public PEM certificates only.",
         "conflict" => "Choose a new directory. The existing entry was left alone.",
         "save" => "Check the parent directory and free space. Keep any partial copy private and use the previous client.",
         "preservation" => "Cannot safely copy these settings. Keep using the original private YAML.",

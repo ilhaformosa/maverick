@@ -368,8 +368,37 @@ async fn portable_rejects_changed_or_ambiguous_profiles_and_unsafe_output() -> R
         ensure!(!dir.join("new.yaml").exists());
     }
     let source = dir.join("client.generated.yaml");
-    let custom = fs::read_to_string(&source)?
-        .replace("max_concurrent_flows: 256", "max_concurrent_flows: 64");
+    let starter = fs::read_to_string(&source)?;
+    for flag in ["--use-starter-port", "--relative-to-config"] {
+        let invalid = cli(
+            dir,
+            &[
+                "config-uri",
+                "export",
+                "--client",
+                "client.generated.yaml",
+                flag,
+            ],
+            None,
+        )
+        .await?;
+        ensure!(!invalid.status.success() && invalid.stdout.is_empty());
+    }
+    let changed_port = starter.replace("127.0.0.1:1080", "127.0.0.1:0");
+    let allow = ["--use-starter-port", "--credential-file", "new.key"];
+    for changed in [
+        changed_port.replace("127.0.0.1:18080", "127.0.0.1:0"),
+        changed_port.replace("max_concurrent_flows: 256", "max_concurrent_flows: 64"),
+    ] {
+        fs::write(&source, changed)?;
+        let result = run(&allow).await?;
+        ensure!(
+            !result.status.success() && result.stdout.is_empty() && !dir.join("new.key").exists()
+        );
+        let message = String::from_utf8(result.stderr)?;
+        ensure!(message.contains("customized") && !message.contains("127.0.0.1"));
+    }
+    let custom = starter.replace("max_concurrent_flows: 256", "max_concurrent_flows: 64");
     fs::write(source, custom)?;
     let result = run(&["--credential-file", "new.key"]).await?;
     ensure!(!result.status.success() && result.stdout.is_empty() && !dir.join("new.key").exists());

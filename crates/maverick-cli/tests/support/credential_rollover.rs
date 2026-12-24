@@ -4,6 +4,10 @@ use super::*;
 use std::fs;
 use tokio::net::UdpSocket;
 
+#[cfg(unix)]
+#[path = "shared_recovery.rs"]
+mod shared_recovery;
+
 async fn check_client(
     dir: &Path,
     client_file: &str,
@@ -387,6 +391,7 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         let old = "first/client/client.yaml";
         let new = "second/client/client.yaml";
         let mut client: Value = serde_json::from_slice(&fs::read(dir.join(old))?)?;
+        prepare_portable_copy(dir, old, &client).await?;
         client["local"]["http_connect"] = json!({"enabled":true,"listen":"127.0.0.1:0"});
         let before = serde_json::to_vec_pretty(&client)?;
         fs::write(dir.join(old), &before)?;
@@ -433,6 +438,11 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
                 .ready(METRICS_READY)
                 .await
                 .with_context(|| format!("{stage} metrics startup"))?;
+            if stage == "before" {
+                check_client(dir, "portable/client.yaml", metrics, "active", "active")
+                    .await
+                    .context("portable operator handoff")?;
+            }
             check_client(dir, old, metrics, "active", old_slot)
                 .await
                 .context("original handoff")?;
@@ -471,12 +481,88 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
                 packaged_command(dir, &["server", "-c", "server.yaml", "--report", &name]).await?;
             ensure!(!existing.status.success() && fs::read(path)? == data);
         }
+        shared_recovery::check(dir, &server, &client).await?;
         joint_cutover(dir).await?;
         ensure!(fs::read(server_file)? == original && fs::read(dir.join(old))? == before);
         Ok::<_, anyhow::Error>(())
     })
     .await
     .context("prepared credential rotation timed out")?
+}
+
+// Use the public commands end to end. Never bind the starter port on a test host.
+#[cfg(unix)]
+async fn prepare_portable_copy(
+    dir: &Path,
+    source: &str,
+    original: &serde_json::Value,
+) -> Result<()> {
+    let export = packaged_command(
+        dir,
+        &[
+            "config-uri",
+            "export",
+            "--portable",
+            "--client",
+            source,
+            "--relative-to-config",
+            "--use-starter-port",
+            "--credential-file",
+            "transfer.credential",
+            "--output",
+            "transfer.uri",
+        ],
+    )
+    .await?;
+    ensure!(export.status.success() && export.stdout.is_empty());
+    let import = tokio::process::Command::new(tested_cli())
+        .current_dir(dir)
+        .args([
+            "config-uri",
+            "import",
+            "--uri",
+            "-",
+            "--credential-file",
+            "transfer.credential",
+            "--ca-cert",
+            "first/client/server.pem",
+            "--output",
+            "imported.yaml",
+        ])
+        .stdin(fs::File::open(dir.join("transfer.uri"))?)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    ensure!(import.status.success());
+    let staged = packaged_command(
+        dir,
+        &[
+            "doctor",
+            "-c",
+            "imported.yaml",
+            "--stage",
+            "portable",
+            "--socks-port",
+            "0",
+        ],
+    )
+    .await?;
+    ensure!(staged.status.success());
+    let path = dir.join("portable/client.yaml");
+    let mut client: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    ensure!(
+        &client == original,
+        "staged handoff changed the original policy"
+    );
+    ensure!(
+        fs::read(dir.join("portable/server.pem"))?
+            == fs::read(dir.join("first/client/server.pem"))?,
+        "restaged issuer changed"
+    );
+    // Use the same local HTTP fixture as the ordinary rotation exercise.
+    client["local"]["http_connect"] = serde_json::json!({"enabled":true,"listen":"127.0.0.1:0"});
+    fs::write(path, serde_json::to_vec(&client)?)?;
+    Ok(())
 }
 
 // Preparing files cannot revoke running access. Keep one connection open

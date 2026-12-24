@@ -162,6 +162,36 @@ invoking checkout supplies its application manifest, independent lock
 and SDK. A verified `MAVERICK_BASELINE_CLI` repeats each case with the
 previous server. Neither source check proves binary compatibility.
 
+Each server and build has its own list of required route and UDP policy
+pairs. A repeated result cannot replace a missing trial. Older source
+modes exercise the application they export, including only the recovery
+steps present in that revision.
+
+### Resolve trust files beside the client YAML
+
+In the source following 1.11.0, use `ClientConfig::with_ca_base` when
+the handoff directory should supply relative CA paths. Pass the absolute
+path of the selected file and its private YAML text together.
+
+```rust
+use anyhow::{ensure, Context, Result};
+use maverick_sdk::{client_config_from_yaml, ClientConfig};
+use std::path::Path;
+
+fn parse_handoff(file: &Path, input: &str) -> Result<ClientConfig> {
+    ensure!(file.is_absolute(), "expected an absolute file path");
+    let directory = file.parent().context("missing handoff directory")?;
+    Ok(client_config_from_yaml(input)?.with_ca_base(directory))
+}
+```
+
+The helper joins relative `server.ca_cert` and
+`advanced.end_to_end.ca_cert` paths to that one directory. It leaves
+absolute and omitted paths alone. It performs no file access, search,
+path confinement or trust verification. Review the handoff and its trust
+files independently. Parsing alone leaves paths unchanged, so existing
+callers keep their working-directory behavior.
+
 Use `ClientConfig::from_yaml_private` when a UI needs fixed failure
 classes. If you need parser detail, keep the `client_config_from_yaml`
 result private.
@@ -200,6 +230,16 @@ A later, explicit retention decision can remove just those entries
 after checking that no preserved revision still references them.
 Deselecting, archiving, removing local material and revoking server
 access have four different effects. Do not reactivate a revoked key.
+
+The [standalone recovery example](../examples/connector-client/src/recovery.rs)
+fails each of the two credential writes in turn and simulates interruption
+just before publishing a replacement. An operation record survives the
+simulated restart even when the first write failed. The sample restores
+the previous selection before explicitly discarding only the entries
+created by that attempt. It then uses the restored profile for live
+loopback sessions. The store is synthetic and in memory. A real host
+must persist its own private records and handle unavailable or uncertain
+writes without guessing which entries it owns.
 
 The [failure and recovery test](../crates/maverick-sdk/tests/profile_update.rs)
 uses a memory store. The [local Mac app](../apps/macos/README.md#private-files-and-diagnostics)

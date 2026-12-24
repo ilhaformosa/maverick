@@ -54,14 +54,33 @@ run_consumer() {
     cargo test --locked -p maverick-cli --features experimental-h3 --test h3_product -- "${args[@]}"
   fi | tee "$log"
   grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"
-  # Single-threaded libtest puts the test name on the first output line.
-  local prefix='^(test consumer::external_client [.][.][.] )?independent consumer'
-  local observed
-  observed="$(grep -Ec "$prefix $MAVERICK_CONSUMER_BUILD [a-z0-9]+ [a-z_]+ OK$" "$log")" || return 1
-  [[ "$observed" == "$expected" ]] || {
+  # Require each pair exactly once for this build and this server. Single-
+  # threaded libtest puts the test name on the first line of test output.
+  if ! awk -v variant="$MAVERICK_CONSUMER_BUILD" '
+    BEGIN {
+      if (variant == "h3") {
+        need["h3 native_required"] = 1
+        need["auto allow_reliable"] = 1
+        need["auto native_required"] = 1
+        need["fallback allow_reliable"] = 1
+      } else {
+        need["h2 allow_reliable"] = 1
+      }
+    }
+    { sub(/^test consumer::external_client [.][.][.] /, "") }
+    $1 == "independent" && $2 == "consumer" {
+      pair = $4 " " $5
+      if (NF != 6 || $3 != variant || $6 != "OK" || !(pair in need)) bad = 1
+      delete need[pair]
+    }
+    END {
+      for (pair in need) exit 1
+      if (bad) exit 1
+    }
+  ' "$log"; then
     echo "Incomplete SDK coverage for $MAVERICK_CONSUMER_BUILD against $label" >&2
     return 1
-  }
+  fi
 }
 for variant in minimal browser h3; do
   flags=(--manifest-path "$app/Cargo.toml" --locked --target-dir "$output" --no-default-features)
@@ -69,8 +88,6 @@ for variant in minimal browser h3; do
   cargo build "${flags[@]}"
   export MAVERICK_CONSUMER_BIN="$output/debug/connector-client"
   export MAVERICK_CONSUMER_BUILD="$variant"
-  expected=1
-  if [[ "$variant" == h3 ]]; then expected=4; fi
   run_consumer candidate
   if [[ -n "${MAVERICK_BASELINE_CLI:-}" ]]; then
     MAVERICK_CANDIDATE_CLI="$MAVERICK_BASELINE_CLI" run_consumer published

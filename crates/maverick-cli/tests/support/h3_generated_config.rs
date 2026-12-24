@@ -167,13 +167,25 @@ async fn generated_pair_relays(flag: &str) -> Result<()> {
             "generated client test endpoints must use the loopback fixture"
         );
         std::fs::write(&client_path, client_config)?;
-        let mut client = Cli::spawn(
-            dir,
-            "client",
-            "imported.yaml",
-            &["--report", "stats.json"],
-            None,
-        )?;
+        let mut flags = vec!["--report", "stats.json"];
+        let input = if protected {
+            // The service directory holds different files with both of the
+            // staged names. Only the handoff directory has the right issuer.
+            let staged = Command::new(tested_cli())
+                .current_dir(dir)
+                .args(["doctor", "-c", "imported.yaml", "--stage", "handoff"])
+                .output()?;
+            ensure!(staged.status.success());
+            for name in ["server.pem", "origin.pem"] {
+                ensure!(dir.join("handoff").join(name).is_file());
+                std::fs::copy(dir.join("wrong-ca.pem"), dir.join(name))?;
+            }
+            flags.push("--relative-to-config");
+            "handoff/client.yaml"
+        } else {
+            "imported.yaml"
+        };
+        let mut client = Cli::spawn(dir, "client", input, &flags, None)?;
         let socks = client.ready(SOCKS_READY).await?;
         let http = client.ready(HTTP_READY).await?;
         if h3 {

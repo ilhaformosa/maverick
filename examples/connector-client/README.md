@@ -15,7 +15,7 @@ installed, run one command.
 ```
 
 For a source comparison with locally available, trusted tags, choose
-one of the following commands in the 1.11.0 checkout.
+one of the following commands in the invoking checkout.
 
 | Command | Application source | SDK, application manifest and lock |
 |---|---|---|
@@ -34,6 +34,8 @@ system network changes or external service is required. For a manual
 integration check, pass an absolute path to a separately verified full
 server binary in `MAVERICK_CANDIDATE_CLI`. Set `MAVERICK_BASELINE_CLI`
 to a second verified executable to repeat the cases against that server.
+The driver checks each route and UDP policy exactly once per build and
+server. Duplicate trials cannot compensate for a missing pair.
 Do not supply a production profile.
 
 | Build | Sessions |
@@ -59,8 +61,11 @@ See [the application](src/main.rs). The application owns the Tokio runtime.
 Its deliberately small limit of one flow makes cancellation observable.
 It completes the following tasks in order.
 
-1. Read the client with `client_config_from_yaml`. Confine the sample
-   to a numeric loopback server and create a `ProxyConnector`.
+1. Read the client with `client_config_from_yaml` and resolve trust files
+   with `with_ca_base`. The driver starts the process in the YAML directory.
+   For a file picker, [use the selected file's parent directory](../../docs/INTEGRATION.md#resolve-trust-files-beside-the-client-yaml).
+   Require a numeric loopback server, exercise profile recovery and create
+   a `ProxyConnector` from the restored selection.
 2. Open a live connection. Observe `OpenFailure::LocalCapacity` during
    a second open, cancel the relay and wait for its task to finish.
 3. Reuse that slot with `connect_tcp`. Let the caller close its write side
@@ -85,6 +90,29 @@ the negotiated session. Actual path and socket limits can be lower.
 The application uses `anyhow` for local error handling and only prints
 fixed labels. See [the supported source boundary](../../docs/INTEGRATION.md#connector-compatibility-boundary)
 before relying on other APIs. Keep your own dependency lock when upgrading.
+
+### Recover an interrupted profile update
+
+The [recovery exercise](src/recovery.rs) uses the public SDK with
+synthetic credentials and an in-memory store. It stages a replacement
+under the same display name. The selected metadata stays unchanged.
+Three interruptions leave different evidence.
+
+| Interruption | New entries recorded for this attempt |
+|---|---|
+| Active credential write fails | None, with the operation still marked pending |
+| Scheduled credential write fails | Active only |
+| Both succeed, but the new metadata is never selected | Active and scheduled |
+
+The sample drops the candidate and the temporary writer. On simulated
+restart it reads the old selection from the store and checks the pending
+record. An explicit discard checks for references still in use, removes
+only this attempt's entries and verifies their absence. It loads the
+previous profile again for real TCP and UDP exchanges. It never opens
+the system credential store. The driver checks that the original client
+file is byte-for-byte unchanged. This demonstrates a host recovery decision
+in one process. It does not test disk durability or OS crash recovery.
+Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence
 

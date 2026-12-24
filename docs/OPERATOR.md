@@ -56,6 +56,32 @@ certificate. Plan to reissue it when the leaf changes. Review the
 [trust policy by route](../CONFIG.md#which-issuers-are-trusted). An
 additional CA does not remove browser H2 default trust paths.
 
+### Choose the handoff format
+
+The private client directory preserves all settings, including automatic
+port assignment. Choose it when the recipient needs the exact profile.
+
+A portable v2 link or QR imports with SOCKS5 port 1080. It carries no
+local port setting. Keep the source file intact. If the recipient agrees
+to that port, check `maverick config-uri export --help` for **both**
+options below. The 1.11.0 and earlier exporters lack these options.
+They can still export a supported starter with its original port 1080
+from the client directory. For other ports send only `initial/client/`.
+
+```sh
+maverick config-uri export --client initial/client/client.yaml \
+  --portable --relative-to-config --use-starter-port \
+  --credential-file transfer.credential --output transfer.uri
+```
+
+Without `--use-starter-port` a different SOCKS5 port blocks export.
+Nothing else can be discarded with this option. If any other setting
+cannot be preserved, deliver the private client directory. Keep both
+outputs private. Send the matching credential separately. Include the
+required public CA files. An existing v2 reader can import the result.
+See [recipient instructions](CLIENT_SETUP.md#choose-one-delivery-method)
+for changing the local port before startup.
+
 ## 2. Check the pair
 
 ```sh
@@ -69,7 +95,8 @@ a YAML file alone does not move the resources it references.
 |---|---|
 | `server`, `server-check` or `rotate-credential` reading a server | Current working directory of the command, including TLS files and the static site |
 | `server-check --client`, `rotate-credential --client`, Mac import or `doctor --relative-to-config` | Directory containing the client YAML, for both public CA files |
-| CLI `client` or ordinary `doctor -c` | Current working directory of the command. Start in the delivered client directory |
+| `client` or `config-uri export --portable` with `--relative-to-config` when available | Directory containing the client YAML for server and origin CA files. Output paths remain relative to the working directory. |
+| CLI `client`, `doctor -c` or portable export without that flag | Current working directory of the command. Start in the delivered client directory |
 
 Absolute references still require the named files on the machine doing
 the check. A prepared handoff keeps public certificates beside the YAML
@@ -194,8 +221,8 @@ recovery notes. Originals remain intact and no overlap file is created. The chec
 with the **old** client must now fail against `emergency/retired.yaml`.
 Other users and their limits are preserved. If another account still
 contains the exposed secret, even in a previous entry, preparation stops
-before creating the directory. Replace every affected copy separately and
-keep the service stopped. A conflicting rotation, an expired identity or
+before creating the directory. Follow the [shared credential procedure](#recover-a-shared-credential).
+A conflicting rotation, an expired identity or
 a compromised service key needs separate remediation. Keep the service
 stopped if the replacement cannot be verified.
 
@@ -203,6 +230,59 @@ Install only a checked configuration that excludes the exposed credential.
 Recheck the recipient’s identity before private delivery. If reverting
 to an older executable, keep the safe replacement files and repeat the
 checks. Never restore a backup that would reauthorize exposed access.
+
+### Recover a shared credential
+
+Keep affected services stopped. If two active accounts share an
+exposed value, either one blocks an isolated replacement on the original
+server file. The same refusal applies when the value remains in a previous
+entry. Disabling a user still leaves its value in the file.
+
+Work only with authorized, owner-only copies outside the public site.
+Keep the original service working directory for relative server paths.
+The following manual drill covers active accounts A and B with matching
+original clients and no pending rotations of their own. Keep originals
+and intermediate files isolated. **Never install a draft.**
+
+1. Identify all affected active and previous entries privately. In a
+   separate copy, exclude both affected accounts and remove every affected
+   previous entry, including one on an otherwise unaffected account.
+   Preserve unaffected keys, account settings and limits. If the inventory
+   is uncertain, keep the service stopped.
+2. Make `one.yaml` from that copy. Include just A's original record
+   among the affected accounts, with its original restrictions. Run the
+   first command below. Only continue after successful preparation.
+3. Make `two.yaml` from the new `one/retired.yaml`. Include B's original
+   record, keeping A's replacement. Run the second command. Use a fresh
+   output directory for each account. Do not merge independent drafts.
+
+```sh
+maverick rotate-credential --server one.yaml --client a.yaml \
+  --prepare one --no-overlap
+```
+
+```sh
+maverick rotate-credential --server two.yaml --client b.yaml \
+  --prepare two --no-overlap
+```
+
+Only the final `two/retired.yaml` is a candidate. Check every replacement
+against it, including `one/client/client.yaml` and `two/client/client.yaml`.
+Check an unaffected client and compare its account restrictions. Confirm
+the exposed material is absent from **all** slots. A failed login at one
+time cannot exclude a future acceptance window.
+
+| Question | Evidence |
+|---|---|
+| Is the candidate ready offline? | Run `server-check -c two/retired.yaml --client FILE` for each handoff. Require success for each new client. Check each old one for the expected credential rejection. A file, policy or certificate error cannot prove retirement. |
+| Have old sessions ended? | Confirm each affected service has stopped and its existing sessions have closed. Changing files does not end a session. |
+| Is the correct service running? | Install only the reviewed final configuration when authorized. Confirm the selected service files and successful startup. |
+| Does replacement access work? | Verify each recipient before private delivery. Confirm fresh TCP and any required UDP replies through each new handoff. |
+
+Stop on any unresolved account, conflicting schedule, missing input,
+or unverified result. Do not restore exposed material. The [synthetic
+drill](../crates/maverick-cli/tests/support/shared_recovery.rs) uses
+separate local copies and fresh loopback requests.
 
 ## 6. Diagnose a failed connection
 

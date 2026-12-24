@@ -260,7 +260,6 @@ jobs:
             --source-root .
       - name: Verify published Stable baselines, credential rollover, upgrade and restore
         env:
-          MAVERICK_STABLE_JOBS: '2'
           MAVERICK_PACKAGE_VERSION: ${{ steps.pilot.outputs.version }}
         run: |
           ./scripts/test-stable-patch-interop.sh --all-published \

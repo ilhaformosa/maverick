@@ -177,9 +177,10 @@ alongside the previous release links. This read-only check also runs in
 the documentation-only CI job.
 
 The [installed comparison](STABLE_RELEASE_TOOLING.md#installed-comparisons)
-runs two older releases at a time in each native CI job. Local checks
-default to one at a time. To compare schedules on the same native
-host, set `MAVERICK_STABLE_JOBS=2` for
+runs two older releases at a time on the hosted Mac. The Linux job
+uses one live installation at a time, including the silent UDP fallback.
+Local checks default to one version at a time. To compare schedules
+on a Mac, set `MAVERICK_STABLE_JOBS=2` for
 `./scripts/test-stable-patch-interop.sh --all-published "$archive"`.
 Use the same verified archives, candidate and time budget for both runs.
 Each older release gets its own directory and log. Both versions finish

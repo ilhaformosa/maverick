@@ -503,6 +503,7 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usi
     if name == "auto-h2-only" {
         server = replace(&server, "dual_h2_h3: true", "dual_h2_h3: false")?;
     }
+    let initial_install = std::time::Instant::now();
     let client = Installation::new(root, "client", old, &client, "max_concurrent_flows: 256")?;
     let server = Installation::new(
         root,
@@ -511,6 +512,7 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usi
         &server,
         "max_concurrent_flows_per_user: 128",
     )?;
+    let installed = initial_install.elapsed();
     let marker = match name {
         "direct-h3" => "Maverick H3 server listening",
         "auto-dual" | "auto-native" => "Maverick H2/H3 server listening",
@@ -525,10 +527,14 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usi
         ("restored", false, false),
     ] {
         println!("package trial: route={name} phase={phase}");
-        if phase != "baseline" {
+        let install = if phase == "baseline" {
+            installed
+        } else {
+            let start = std::time::Instant::now();
             client.install(c.then_some(new))?;
             server.install(s.then_some(new))?;
-        }
+            start.elapsed()
+        };
         // Keep the port reservation until both offline checks pass.
         let verify = std::time::Instant::now();
         tokio::try_join!(
@@ -568,11 +574,12 @@ async fn route(old: &Path, new: &Path, name: &str, flags: &[&str]) -> Result<usi
                 None
             };
         println!(
-            "package elapsed_ms: route={name} phase={phase} offline={} startup={} exchange={} shutdown={}",
+            "package elapsed_ms: route={name} phase={phase} offline={} startup={} exchange={} shutdown={} install={}",
             verified.as_millis(),
             ready.as_millis(),
             sent.as_millis(),
-            shutdown.as_millis()
+            shutdown.as_millis(),
+            install.as_millis()
         );
         result.with_context(|| {
             let selected = observations.as_ref().ok().map(|obs| &obs.tcp);

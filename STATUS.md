@@ -60,6 +60,12 @@ published application's source with the current SDK. The two Linux
 harness steps run on the existing variants runner. Both outcomes remain
 required alongside the native packages and security analyses.
 
+The installed [H3 checks](docs/H3_RECOVERY.md) now compare a separate
+application reader and independent sender and reader processes with
+the original local driver on both platforms. Extra timings separate
+test setup from the wait for the proxy. The earlier 799 ms observation
+remains unexplained.
+
 The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
 previous behavior.
 

@@ -244,6 +244,56 @@ Slow runs do not fail a speed threshold.
 | `fixed-single`, `auto-single` | Request one Tokio worker in each child process with fixed H3 or automatic selection and a dual listener. Leave the driver unchanged. |
 | `pause`, `pause-warm`, `pause-together`, `pause-staged` | Request eight 60 ms pauses of the fixture server, starting at the first numbered burst. |
 
+#### Separate the local sending and receiving applications
+
+For a controlled comparison on a shared local socket select
+`one-local,one-reader,one-split`. With `local`, the existing process
+owns both tasks. With `reader`, a child reads the replies. With
+`split`, two children send and receive independently. All three keep
+the SOCKS5 control channel, connected UDP socket, 16 destinations,
+server and workload in place. The child modes require Unix. The
+helpers belong to the test driver. They transfer timing and CPU
+samples over a private stream and exit before recovery is assessed.
+
+Use the `auto-` prefix to exercise automatic H3 on the dual server.
+Add `-spread` to stagger the ten-packet bursts by 625 microseconds per
+target, retaining the interval and payloads. A delayed sender can still
+catch up. Neither `all` nor `compact` includes these additional controls.
+Both native package jobs follow the existing retained-path checks
+(and the Linux route controls where applicable) with
+12 windows on the same candidate using the three automatic cases
+below. They run separately from other installed versions.
+
+```sh
+MAVERICK_STARTUP_PAIR=same MAVERICK_STARTUP_BLOCKS=1 \
+  MAVERICK_STARTUP_CASES=auto-one-local,auto-one-reader,auto-one-split \
+  cargo test --locked --release -p maverick-cli --no-default-features \
+  --features experimental-h3 --test h3_product -- \
+  --exact bulk::startup_controls --ignored --nocapture --test-threads=1
+```
+
+Each window records `app_driver`. Examine these fields together.
+
+- `socks_send_bytes_1ms_10ms` and `socks_read_bytes_1ms_10ms` include
+  the SOCKS5 header and exclude recovery probes. `longest_inter_read_gap`
+  shows consecutive read times and the application sends and target
+  echoes strictly between them. A quiet target can also cause a gap.
+- Each entry in `workers` has CPU time and a clock alignment bound.
+  Keep it separate from the driver and both proxy processes. Each
+  child takes its reference inside a local round trip. Half that
+  interval bounds its alignment with the parent during setup. Combine
+  the endpoint bounds for a cross-process interval.
+- Compare `ambiguous_over_100ms`, `ambiguous_plan_over_100ms` and
+  `ambiguous_boundaries` before interpreting timing differences.
+  Preserve all delivered, missing and late counts even if clock order
+  precludes attribution. A late message is a received message.
+- In all startup comparisons, match each `short.local_setup_us` row with the same row of
+  `short.events_us`. Read the five timestamps as target listener bound,
+  connected to the local proxy, greeting received, SOCKS request written
+  and SOCKS reply read. The final interval includes waiting for the
+  proxy and the target. Neither that interval nor a host-wide socket
+  counter identifies a single cause.
+
 The first of the 16 `initial_tcp_setup_ms` samples opens the outer
 connection. The rest reuse it. These are complete local TCP setup
 times including the target. The numbered UDP workload starts later,

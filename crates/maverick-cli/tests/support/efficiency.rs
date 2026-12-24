@@ -388,8 +388,17 @@ async fn connection_memory() -> Result<()> {
 // An echo after the request FIN measures application progress through the
 // whole proxy, including setup. Give each request its own target and ID.
 pub(super) async fn timed_echo(socks: SocketAddr, id: u64, due: Instant) -> Result<[Instant; 5]> {
+    observed_echo(socks, id, due, None).await
+}
+
+pub(super) async fn observed_echo(
+    socks: SocketAddr,
+    id: u64,
+    due: Instant,
+    stages: Option<&mut [Instant; 5]>,
+) -> Result<[Instant; 5]> {
     let start = Instant::now();
-    let (mut app, mut peer) = socks_pair(socks).await?;
+    let (mut app, mut peer) = socks_pair_observed(socks, stages).await?;
     let connected = Instant::now();
     let mut data = vec![0x57; 4096];
     data[..8].copy_from_slice(&id.to_be_bytes());

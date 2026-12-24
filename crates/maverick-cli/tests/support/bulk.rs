@@ -24,6 +24,15 @@ async fn startup_controls() -> Result<()> {
     installed::startup::compare().await
 }
 
+// Only a subprocess of the opt-in single-association control runs this
+// helper. Keep its name outside the installed release test prefix.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an inherited UDP socket and private control channel"]
+async fn startup_udp_endpoint() -> Result<()> {
+    installed::startup::isolated_endpoint().await
+}
+
 const MIB: usize = 1024 * 1024;
 const BLOCK: usize = 64 * 1024;
 
@@ -64,9 +73,23 @@ where
 }
 
 async fn socks_pair(proxy: SocketAddr) -> Result<(TcpStream, TcpStream)> {
+    socks_pair_observed(proxy, None).await
+}
+
+async fn socks_pair_observed(
+    proxy: SocketAddr,
+    mut stages: Option<&mut [Instant; 5]>,
+) -> Result<(TcpStream, TcpStream)> {
     let target = TcpListener::bind("127.0.0.1:0").await?;
-    let (a, status) = socks_connect(proxy, target.local_addr()?).await?;
+    if let Some(times) = &mut stages {
+        times[0] = Instant::now();
+    }
+    let (a, status) =
+        socks_connect_observed(proxy, target.local_addr()?, stages.as_deref_mut()).await?;
     ensure!(status == 0, "local benchmark admission rejected");
+    if let Some(times) = stages {
+        times[4] = Instant::now();
+    }
     Ok((a, target.accept().await?.0))
 }
 

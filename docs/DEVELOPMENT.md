@@ -271,6 +271,13 @@ intervals within its seven-minute job). API errors and failed analyses stop
 the gate immediately.
 A service timestamp is not the first instant a record was readable.
 
+Each package route reports an `install` time in milliseconds alongside
+offline verification, startup, exchange and shutdown. The baseline includes
+creating both backups. Later steps include staging and replacing both
+executables and configurations. Compare these times within the same phase.
+Workflow log timestamps can reflect buffered output. Use the measured
+intervals for individual operations and elapsed wall time for the whole job.
+
 When the Stable rehearsal fails, check its build and SBOM statuses
 separately. A focused SBOM assertion reports the test line, its caller
 and the number of completed negative cases. Match those numbers to the

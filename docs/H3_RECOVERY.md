@@ -298,3 +298,35 @@ ratio would obscure the different experiments. Memory pressure stayed
 normal and the recorded swap counters did not grow. Other applications
 were active throughout. No long-distance network or independent device
 was involved.
+
+## Separate the application from the proxy
+
+On one shared Mac, the verified 1.12.0 program filled both test
+positions under the same loopback workload. Across
+64 windows all 1,024,000 messages arrived. No actual-send round trip
+exceeded 100 ms. The [application controls](LOCAL_VALIDATION.md#separate-the-local-sending-and-receiving-applications)
+kept the same targets and application socket but separated the local
+reader, or both reader and sender, from the parent.
+
+A private driver also paused the application reader halfway through
+16,000 replies. With a 65 ms request all messages arrived in eight
+affected windows. With a 115 ms request 4,574 messages were missing
+**after** the proxy reported a local send and 2,510 more arrived over
+100 ms after sending. The host-wide receive overflow counter rose
+by 4,574 in that series. It cannot identify the socket. A larger proxy
+input cannot recover those replies.
+
+Delaying the application sender by 70 ms had a different effect.
+Immediately resuming its original deadlines left 1,336 messages missing
+before proxy intake in one comparison. Spacing the remaining ten-packet
+bursts at least 3 ms apart removed that gap in the corresponding driver
+control. There is no application pacing or automatic replay in the proxy.
+
+The slowest short TCP exchange in the study took 643.218 ms. It used
+a shared H3 connection while the machine was fully busy at the sampled
+boundaries. Of the 635.498 ms setup interval, 619.974 ms elapsed between
+writing the SOCKS request and receiving confirmation. A separate timing
+build recorded local waits, stream checkout, authentication and target
+opening on 1,536 more short requests under the sender pause. No setup
+in that follow-up exceeded 22.222 ms. Neither the isolated slow exchange
+nor the previous 799 ms observation has a confirmed cause.

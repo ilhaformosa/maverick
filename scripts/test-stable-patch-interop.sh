@@ -100,6 +100,7 @@ candidate_sha="$(hash_file "$candidate_archive")"
 mkdir "$scratch/candidate"
 tar -xzf "$candidate_archive" -C "$scratch/candidate" maverick-pilot/maverick
 export MAVERICK_CANDIDATE_CLI="$scratch/candidate/maverick-pilot/maverick"
+candidate_cli_sha="$(hash_file "$MAVERICK_CANDIDATE_CLI")"
 
 # Global macOS socket memory can run out while process memory still looks
 # healthy. Keep just the aggregate counts outside the timed traffic.
@@ -301,6 +302,21 @@ test_baseline() {
                    and (.sample.duplex_probe.seconds | length==2 and all(.[]; type=="number" and .>0)))
       ' "$scratch/routes" >/dev/null
     fi
+
+    # Compare the same client with the original socket shared by the
+    # driver, an independent reader and separate sender and reader.
+    stage h3-app-endpoints "$baseline_version"
+    MAVERICK_BASELINE_CLI="$MAVERICK_CANDIDATE_CLI" MAVERICK_STARTUP_PAIR=same \
+      MAVERICK_STARTUP_CASES=auto-one-local,auto-one-reader,auto-one-split \
+      MAVERICK_STARTUP_BLOCKS=1 \
+      "$h3_driver" --exact bulk::startup_controls --ignored --nocapture --test-threads=1 |
+      tee "$scratch/app-endpoints"
+    grep -Fq 'test result: ok. 1 passed; 0 failed;' "$scratch/app-endpoints"
+    jq -eRn --arg executable "$candidate_cli_sha" -f scripts/check-app-window.jq \
+      "$scratch/app-endpoints" >/dev/null || {
+      echo "Incomplete H3 application evidence" >&2
+      return 1
+    }
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
     stage configuration-handoff "$baseline_version"

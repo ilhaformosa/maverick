@@ -9,6 +9,15 @@ elif ! command -v cargo >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; th
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
+# Bound the entire command once, including nested checks and process cleanup.
+# The load script reserves its own five-minute tail.
+if [[ -n "${MAVERICK_VALIDATION_DEADLINE+x}" && "${1:-all}" != load ]]; then
+  source scripts/validation-budget.sh
+  remaining=$(validation_seconds_left 3570 30)
+  printf 'Validation budget %ss before cleanup\n' "$remaining"
+  exec timeout -k 15 "$remaining" env -u MAVERICK_VALIDATION_DEADLINE ./scripts/check.sh "$@"
+fi
+
 case "${1:-all}" in
   quick)
     echo "==> development feedback only (full checks remain separate)"

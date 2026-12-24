@@ -187,7 +187,7 @@ done
 active_privacy_pattern='/U''sers/|fi''le://|ssh''-rsa|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY'
 active_privacy_status=0
 rg -q "$active_privacy_pattern" \
-  "${active_docs[@]}" deploy/maverick.service scripts/check-local-load.sh \
+  "${active_docs[@]}" deploy/maverick.service scripts/check-local-load.sh scripts/validation-budget.sh \
   scripts/test-stable-patch-interop.sh scripts/test-n-minus-one-release-drill.sh \
   scripts/linux-transport-context.sh scripts/compare-transport.sh scripts/compare-transport.jq \
   scripts/check-shared-window.jq scripts/user-smoke.sh \
@@ -196,7 +196,7 @@ rg -q "$active_privacy_pattern" \
   scripts/prepare-test-server.sh scripts/test-cyclonedx-sbom.sh \
   scripts/test-prepare-test-server.sh scripts/verify-pilot-artifact.sh \
   scripts/verify-cyclonedx-sbom.sh scripts/verify-release-tag.sh \
-  scripts/test-release-gates.sh scripts/check-code-scanning.sh scripts/test-code-scanning.sh \
+  scripts/test-release-gates.sh scripts/check-code-scanning.sh scripts/test-code-scanning.sh scripts/check-swift-coverage.sh \
   scripts/release-channel.sh scripts/release-publication-flags.sh \
   scripts/test-stable-release-rehearsal.sh \
   apps/macos script .codex/environments/environment.toml \

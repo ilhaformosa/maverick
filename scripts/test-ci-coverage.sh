@@ -5,6 +5,26 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export GITHUB_STEP_SUMMARY="$work/summary"
+(
+  source scripts/validation-budget.sh
+  unset MAVERICK_VALIDATION_DEADLINE
+  [[ "$(validation_seconds_left 90 30)" == 90 ]] || exit 1
+  date() { echo 2000000000; }
+  export MAVERICK_VALIDATION_DEADLINE=2000000040
+  [[ "$(validation_seconds_left 90 30)" == 10 ]] || exit 1
+  [[ "$(validation_seconds_left 5 30)" == 5 ]] || exit 1
+  for deadline in '' invalid 2000000030 2000000000 2000003601; do
+    if MAVERICK_VALIDATION_DEADLINE="$deadline" validation_seconds_left 90 30 >/dev/null 2>&1; then
+      echo "Invalid or exhausted budget accepted" >&2
+      exit 1
+    fi
+  done
+)
+for check in quick load; do
+  code=0
+  MAVERICK_VALIDATION_DEADLINE=1 ./scripts/check.sh "$check" >"$work/expiry" 2>&1 || code=$?
+  [[ "$code" == 124 ]] && grep -q 'No validation time left' "$work/expiry" || exit 1
+done
 printf 'Coverage tools: Bash %s and %s\n' "$BASH_VERSION" "$(jq --version)"
 awk '/name: Require all applicable checks/ { gate=1 }
      gate && /run: \|/ { body=1; next }
@@ -14,7 +34,7 @@ grep -Fq 'VARIANTS_RESULT' "$work/gate"
 grep -Fq 'RESEARCH_RESULT' "$work/gate"
 gate() {
   SCOPE_RESULT=success DOCS_ONLY="$1" LINUX_RESULT="$2" MACOS_RESULT="$3" RESEARCH_RESULT="$4" VARIANTS_RESULT="$5" DELIVERY_RESULT="${6-success}" \
-    bash "$work/gate"
+    LINUX_UPSTREAM="${7-success}" MACOS_UPSTREAM="${8-success}" bash "$work/gate"
 }
 gate true skipped skipped skipped skipped ""
 gate false success success success success
@@ -23,7 +43,9 @@ for failure in failure skipped cancelled ""; do
     gate false success "$failure" success success ||
     gate false success success "$failure" success ||
     gate false success success success "$failure" ||
-    gate false success success success success "$failure"; then
+    gate false success success success success "$failure" ||
+    gate false success success success success success "$failure" ||
+    gate false success success success success success success "$failure"; then
     echo "CI accepted incomplete native checks" >&2
     exit 1
   fi

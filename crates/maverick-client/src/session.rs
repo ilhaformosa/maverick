@@ -828,7 +828,9 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    // The peer and its deadline share a virtual clock. Keep the full payload
+    // check and require progress over more than one timeout interval.
+    #[tokio::test(start_paused = true)]
     async fn slow_local_sink_with_continuous_progress_does_not_time_out() -> Result<()> {
         let payload = Bytes::from_static(b"slow-progress");
         let (local, mut peer) = tokio::io::duplex(1);

@@ -133,13 +133,15 @@ jobs:
             def passed: .status == "completed" and .conclusion == "success";
             def passed_step($name):
               [.steps[] | select(.name == $name)] | length == 1 and all(.[]; passed);
-            [.jobs[] | select(.name == "linux-gate" or .name == "macos-sbom-gate" or .name == "linux-variants")] as $required |
+            [.jobs[] | select(.name == "linux-gate" or .name == "macos-sbom-gate" or .name == "linux-variants" or .name == "macos-quiche-candidate")] as $required |
             .total_count == (.jobs | length) and
-            ($required | map(.name) | sort) == ["linux-gate", "linux-variants", "macos-sbom-gate"] and
+            ($required | map(.name) | sort) == ["linux-gate", "linux-variants", "macos-quiche-candidate", "macos-sbom-gate"] and
             all($required[];
               .run_id == $run and .run_attempt == 1 and .head_sha == $sha and passed and
-              if .name == "linux-variants" then
-                passed_step("Check delivery and publication fixtures")
+              if .name == "linux-variants" or .name == "macos-quiche-candidate" then
+                passed_step("Verify upstream QUIC authentication, logging and local proxy") and
+                passed_step("Evaluate the default-off quiche candidate") and
+                (.name != "linux-variants" or passed_step("Check delivery and publication fixtures"))
               else
                 passed_step("Verify published Stable baselines, credential rollover, upgrade and restore") and
                 (.name != "linux-gate" or passed_step("Run the local product harness"))

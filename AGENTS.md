@@ -24,6 +24,12 @@ integration tests live under `crates/`.
 - Keep changes focused on the requested outcome. Avoid unrelated refactors
   and new coordination frameworks.
 - Make routine technical decisions within the user's existing authorization.
+- Balance quality and delivery time. Parallelize independent tasks and use
+  as many subagents as useful when that improves review or shortens delivery.
+  Keep closely coupled work together. Match the main session's model and
+  speed, and prefer the same reasoning effort unless a task warrants a change.
+  Assign clear ownership, keep performance measurements isolated and have
+  the lead review and verify the integrated result.
 - Keep `scripts/user-smoke.sh` short and readable.
 - Update `STATUS.md` when product state changes and `ROADMAP.md` when execution
   order changes. Do not routinely update archived documents.

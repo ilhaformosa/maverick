@@ -1463,7 +1463,9 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    // The peer and its deadline share a virtual clock. Keep the full payload
+    // check and require progress over more than one timeout interval.
+    #[tokio::test(start_paused = true)]
     async fn h2_send_timeout_resets_after_each_capacity_progress() -> Result<()> {
         const WINDOW_SIZE: u32 = 256;
         let (client_io, server_io) = tokio::io::duplex(16 * 1024);

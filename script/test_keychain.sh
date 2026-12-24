@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
-# Only run after approval for two synthetic, local, non-synchronizing items.
+# The native mode requires approval for two synthetic, local, non-synchronizing items.
 set -euo pipefail
 umask 077
-if [[ $# != 1 || ${1:-} != --isolated-local-items || -n ${CI+x} || -n ${GITHUB_ACTIONS+x} ||
-      "$(uname -sm)" != "Darwin arm64" || $EUID == 0 ]]; then
-  echo "Manual local test only. Requires explicit approval and --isolated-local-items." >&2
+if [[ $# != 1 || "$(uname -sm)" != "Darwin arm64" || $EUID == 0 ]]; then
+  echo "Use --check-status-map or --isolated-local-items on an Apple Silicon Mac." >&2
   exit 2
+fi
+if [[ "$1" != --check-status-map ]]; then
+  if [[ "$1" != --isolated-local-items || -n ${CI+x} || -n ${GITHUB_ACTIONS+x} ]]; then
+    echo "Native testing requires explicit approval and --isolated-local-items outside CI." >&2
+    exit 2
+  fi
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 mkdir -p target/macos
 work="$(mktemp -d "$root/target/macos/keychain-probe.XXXXXXXX")"
+if [[ "$1" == --check-status-map ]]; then
+  trap 'rm -rf -- "$work"' EXIT
+  /usr/bin/swiftc -parse-as-library -swift-version 6 -D STATUS_MAP_ONLY \
+    script/KeychainProbe.swift -o "$work/status-map"
+  "$work/status-map"
+  exit 0
+fi
+
 identifier=io.github.ilhaformosa.Maverick.KeychainProbe
 # This UUID only scopes the installation. The values are generated later,
 # in memory, by the creator process and never enter this script.

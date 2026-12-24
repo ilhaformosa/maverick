@@ -1,6 +1,6 @@
 # Maverick Roadmap
 
-Date: 2026-12-23
+Date: 2026-12-24
 
 Use [status](STATUS.md) for current capabilities, [the development guide](docs/DEVELOPMENT.md)
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
@@ -8,24 +8,24 @@ for earlier decisions.
 
 ## After 1.11.0
 
-Use the [1.11.0 acceptance record](docs/ACCEPTANCE_1_11.md) and Menu
-1.2.0 as the comparison point. Retain the [1.10.0 evidence](docs/ACCEPTANCE_1_10.md)
-and an independent copy of the earlier Mac library for recovery.
+Use the [1.11.0 acceptance record](docs/ACCEPTANCE_1_11.md) and local
+Menu 1.2.0 as the comparison point. Preserve the old app and an
+independent library copy for rollback.
 
-1. When maintaining the client, check the first import, one-time use,
-   a saved update and a stopped restore. Compare the application’s
-   actual reply with the socket evidence. Keep Keychain storage off
-   until the identity and recovery requirements below are met.
-2. For a new H3 incident, locate the last matching send and receive
-   counts. Preserve actual send times, per-client bursts and new
-   requests on the original connections after pressure ends.
-3. Keep every published version in both native installation checks.
-   Review first attempts, queueing and complete delivery time as normal
-   changes land. Use the [release procedure](docs/STABLE_RELEASE_TOOLING.md#preparing-a-stable-update)
-   before promoting a new baseline.
+1. Track complete delivery time, first failures and Swift coverage. Keep
+   the same admission, security and historical release requirements.
+2. Make desktop builds identifiable. Verify the selected local listener
+   and the observation interval. Keep new traffic separate from history.
+3. Reduce unnecessary credential reads and copies. Exercise replacement,
+   denial and rollback with synthetic storage before any native trial.
+4. Compare cold and active H3 targets, original and new sessions and
+   separate traffic drivers. Require matched evidence before changing
+   transport behavior. Keep the synchronized bursts.
+5. Check operator handoffs, rotation and SDK recovery. Qualify both
+   the CLI and the local app against the same reviewed source.
 
-There is no scheduled credential migration, deployment, broader
-performance study or public desktop distribution.
+No migration of real credentials, deployment, broad performance rewrite
+or public desktop release is scheduled.
 
 ## What would justify more work?
 

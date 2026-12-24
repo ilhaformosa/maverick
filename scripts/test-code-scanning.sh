@@ -5,6 +5,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export GITHUB_REPOSITORY=example/maverick
 export SHA=1111111111111111111111111111111111111111
 export CASE REF
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export GITHUB_STEP_SUMMARY="$work/summary"
 gh() {
   if [[ "$*" == "api repos/$GITHUB_REPOSITORY/git/ref/${REF#refs/}" ]]; then
     if [[ "$CASE" == unreadable ]]; then return 1; fi
@@ -31,6 +34,7 @@ gh() {
                    (. != "rust" or $mode != "no_rust"))
         | {ref:(if $mode == "wrong_ref" then "other" else $ref end), commit_sha:$sha,
            category:("/language:" + .), tool:{name:"CodeQL"},
+           created_at:(if . == "actions" then "PRIVATE_TEST_SENTINEL" else "2026-12-23T22:27:00Z" end),
            error:(if $mode == "failed" then "unavailable" else "" end)}) |
         if $mode == "late_upload" then [(.[1] | .commit_sha = "old")] + .
         elif $mode == "failed_while_pending" then .[0].error = "failed"
@@ -72,8 +76,6 @@ for CASE in empty low medium high critical unknown stale missing failed denied m
   esac
 done
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 export TICKS="$work/ticks"
 # Advance the mocked API without adding real time to the suite.
 sleep() {
@@ -96,9 +98,12 @@ for CASE in delayed delayed_pr never moved_during_wait failed_while_pending deni
   case "$CASE" in
     delayed | delayed_pr)
       [[ "$code" == 0 && "$ticks" -eq 1 && "$result" == *'CodeQL (swift,'* && "$result" == *'"open":[]'* ]] || fail_case ;;
-    never) [[ "$code" != 0 && "$ticks" -eq 12 ]] || fail_case ;;
+    never) [[ "$code" != 0 && "$ticks" -eq 18 ]] || fail_case ;;
     moved_during_wait) [[ "$code" != 0 && "$ticks" -eq 1 && "$result" == *'reference moved'* ]] || fail_case ;;
     failed_while_pending | denied_analysis) [[ "$code" != 0 && "$ticks" -eq 0 ]] || fail_case ;;
   esac
 done
+grep -Fxq -- '- swift recorded 2026-12-23T22:27:00Z' "$GITHUB_STEP_SUMMARY"
+grep -Fxq -- '- actions recorded unknown' "$GITHUB_STEP_SUMMARY"
+if grep -q PRIVATE_TEST_SENTINEL "$GITHUB_STEP_SUMMARY"; then exit 1; fi
 echo "Code scanning reference and severity checks passed"

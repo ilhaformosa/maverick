@@ -18,7 +18,7 @@ readonly TEST_RELEASE_NOTE_VERSION="1.2.0-beta.3"
 readonly TEST_REVISION="1111111111111111111111111111111111111111"
 readonly TEST_MARKER="SYNTH_PRIVATE_MARKER_DO_NOT_ECHO"
 readonly FEATURES_LINE="features: tls13,h2,browser-tls-default,cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke"
-readonly PILOT_RELEASE_WORKFLOW_SHA256="a78dd633ccb1f90d56a9dd3ff4dc5c627a932a61ffc6355c48b229b77f22d522"
+readonly PILOT_RELEASE_WORKFLOW_SHA256="b7d063cbc74394fa794677bcaf938d849eb7fca99f030f1d189c14011a658aa8"
 readonly LINUX_TOOL_INSTALLER_SHA256="aaa6a73ccae364fc82972a240851a7565d20d4348978cb094929f2aa7ed94b00"
 readonly PILOT_RELEASE_PUBLISH_STEP_SHA256="0e45d06ca05f55900189324ecd492ec149ed69b2f206db90d0829291476a0ae5"
 
@@ -752,10 +752,14 @@ jq -n --arg sha "$TEST_REVISION" '
   def step($name): {name:$name,status:"completed",conclusion:"success"};
   def native($name): step($name) + {run_id:101,run_attempt:1,head_sha:$sha,
     steps:[step("Verify published Stable baselines, credential rollover, upgrade and restore")]};
-  {total_count:3,jobs:[
+  def auxiliary($name): native($name) | .steps = [
+    step("Verify upstream QUIC authentication, logging and local proxy"),
+    step("Evaluate the default-off quiche candidate")];
+  {total_count:4,jobs:[
     (native("linux-gate") | .steps += [step("Run the local product harness")]),
     native("macos-sbom-gate"),
-    (native("linux-variants") | .steps = [step("Check delivery and publication fixtures")])]}
+    (auxiliary("linux-variants") | .steps += [step("Check delivery and publication fixtures")]),
+    auxiliary("macos-quiche-candidate")]}
 ' >"$qualification_jobs"
 
 qualification_artifacts="$test_root/qualification-artifacts.json"
@@ -1079,12 +1083,14 @@ bad_jobs="$test_root/qualification-ineligible-jobs.json"
 for invalid in '.jobs[0].conclusion = "skipped"' '.jobs[1].conclusion = "failure"' \
   '.jobs[0].status = "in_progress"' '.jobs[1].head_sha = "wrong"' \
   '.jobs[0].run_id = 102' '.jobs[1].run_attempt = 2' '.total_count += 1' \
-  'del(.jobs[1]) | .total_count = 2' '.jobs[1] = .jobs[0]' \
+  'del(.jobs[1]) | .total_count = 3' '.jobs[1] = .jobs[0]' \
   '.jobs[0].steps[1].conclusion = "skipped"' 'del(.jobs[0].steps[1])' \
-  '.jobs[1].steps[0].conclusion = "skipped"' 'del(.jobs[2]) | .total_count = 2' \
+  '.jobs[1].steps[0].conclusion = "skipped"' 'del(.jobs[2]) | .total_count = 3' \
   '.jobs[2].head_sha = "wrong"' '.jobs[2].run_attempt = 2' \
   '.jobs[2].steps[0].conclusion = "skipped"' '.jobs[2].steps = []' \
-  '.jobs[2].steps += .jobs[2].steps'; do
+  '.jobs[2].steps += .jobs[2].steps' 'del(.jobs[2].steps[2])' \
+  'del(.jobs[3]) | .total_count = 3' '.jobs[3].conclusion = "cancelled"' \
+  'del(.jobs[3].steps[0])' '.jobs[3].steps[1].conclusion = "failure"'; do
   jq "$invalid" "$qualification_jobs" >"$bad_jobs"
   publication_case 1.2.1 "$TEST_REVISION" unqualified "$qualification_runs" \
     "$qualification_artifacts" "$bad_jobs"

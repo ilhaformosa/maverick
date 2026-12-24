@@ -9,10 +9,11 @@ and its evidence. This guide explains the procedure.
 
 The public gate requires the native Linux and macOS jobs, the Linux
 rustls and experimental builds, and the isolated macOS research job.
-The Linux variants job also runs the isolated delivery and publication
-fixtures. The public gate checks the step outcome. Tag qualification checks
-the same named step on that first-attempt main run alongside the product
-harness and both platforms' installed program checks.
+Both auxiliary jobs verify upstream QUIC and the isolated candidate.
+The Linux variants job also runs the delivery and publication fixtures.
+The public gate requires both upstream outcomes and the delivery outcome.
+Tag qualification checks the actual named steps on the same first-attempt
+main run alongside the product harness and both installed program checks.
 The alternate Linux builds share the checkout, compiler and restore
 definitions with the native job. They run on a different machine and
 have no cache save or artifact publication step. Each required job

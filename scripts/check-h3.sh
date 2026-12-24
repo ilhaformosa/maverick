@@ -88,8 +88,8 @@ usage() {
   exit 2
 }
 
-# Local runs use the same sequence as both native jobs. A named check
-# gives the runner a visible completion boundary even if logs are lost.
+# Keep all five groups locally. CI runs upstream on each auxiliary host.
+# A named check identifies the last group even if logs are lost.
 case $# in
   0) set -- loopback sdk transport cli upstream ;;
   1) ;;

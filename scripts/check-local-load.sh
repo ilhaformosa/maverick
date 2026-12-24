@@ -4,6 +4,8 @@ set -euo pipefail
 SECONDS=0
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
+source scripts/validation-budget.sh
+budget=$(validation_seconds_left 3300 300)
 for tool in cargo jq timeout ps lsof curl python3; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done
@@ -17,7 +19,7 @@ export MAVERICK_MIXED_SECONDS=180
 # has an inner deadline for orderly shutdown. The outer limit covers hangs,
 # including stopped child processes in the timeout command's process group.
 bounded() {
-  local limit="$1" remaining=$((3300 - SECONDS))
+  local limit="$1" remaining=$((budget - SECONDS))
   shift
   if (( remaining <= 0 )); then echo "Load budget exhausted" >&2; return 1; fi
   if (( remaining < limit )); then limit="$remaining"; fi

@@ -38,6 +38,8 @@ esac
 # Subtract any time spent preparing this comparison outside the script.
 budget=${MAVERICK_COMPARE_SECONDS:-3300}
 [[ "$budget" =~ ^[1-9][0-9]{0,3}$ && "$budget" -le 3300 ]] || exit 2
+source scripts/validation-budget.sh
+budget=$(validation_seconds_left "$budget" 300)
 [[ "$blocks" =~ ^([1-9]|1[0-2])$ ]] || exit 2
 if [[ "$workload" == short ]]; then
   idle=${MAVERICK_SHORT_IDLE_MS:-500}

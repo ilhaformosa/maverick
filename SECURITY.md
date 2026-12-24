@@ -108,7 +108,7 @@ squash commit respectively.
 Check the current remote reference and the newest Rust, Swift and Actions
 analysis for that exact commit. An older commit's results can arrive later.
 A new failure for the requested commit still blocks qualification.
-The product gate uses `--wait` for up to twelve 10-second intervals when
+The product gate uses `--wait` for up to eighteen 10-second intervals when
 an analysis has not arrived. It checks the live reference again on every
 poll. A reported failure, moved reference or unavailable API stops the
 check immediately. Manual and publication checks do not wait. Review
@@ -122,6 +122,11 @@ and check the exact revision again. Dismiss a false positive or a test-only
 finding individually after tracing the data and recording why. Reopen it
 if that evidence changes. Never auto-dismiss alerts, exclude whole test
 directories or turn off a rule to reduce counts.
+
+The [Swift coverage review](docs/DEVELOPMENT.md#reviewing-swift-coverage)
+checks the exact published analysis source archive. Swift package tests
+and type-checking the separate utilities supplement the review. They
+cannot substitute for CodeQL.
 
 ## Dependency Gate
 

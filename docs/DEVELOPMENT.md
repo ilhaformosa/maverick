@@ -199,9 +199,54 @@ Capture each background exit status and wait for all peers before
 continuing. The [host fixtures](../scripts/test-ci-coverage.sh) exercise
 both sides of the concurrent rehearsal.
 
+For a series of related checks, set the absolute deadline before the
+first setup step. Keep it through review, retries, both remote revisions
+and cleanup. Never renew an expired deadline.
+
+```sh
+export MAVERICK_VALIDATION_DEADLINE=$(( $(date +%s) + 3600 ))
+```
+
+With the variable set, `./scripts/check.sh` uses GNU `timeout` and reserves
+30 seconds for cleanup. The standalone load and comparison scripts reserve
+five minutes and still respect their shorter limits. Check the remaining
+time before starting any external operation. A local timeout cannot stop
+a hosted workflow. Unset the variable after the complete task closes.
+
+For the same revision, record the creation time, first failure (including
+a failed step in an eventually cancelled run), queue time, last native
+completion, each analysis record, first successful poll, final required
+check and final verification. Compare time to a mergeable revision and
+total worker time. A faster native job can expose a late Swift scan.
+The gate waits only for missing evidence within its five-minute job.
+A service timestamp is not the first instant a record was readable.
+
+### Reviewing Swift coverage
+
+After the main analysis, use a trusted checkout and a GitHub CLI session
+with read access. Supply the full main SHA.
+
+```sh
+./scripts/check-swift-coverage.sh "$(git rev-parse origin/main)"
+```
+
+The check compares paths with the Swift database source archive and
+reports every tracked Swift file outside it. Missing application sources
+or the package manifest fail the review. File inclusion alone cannot
+establish which lines were analyzed. At 9ce034e the archive contained
+all 29 application files and the package manifest, matching the scanner's
+30 of 37 files. The four Swift test files run through SwiftPM. The
+separate development, icon and Keychain probe tools receive compiler
+type checks. The probe is never run by CI. Review uncovered utilities
+when they change, especially private input and diagnostics. Keep all
+languages, query coverage and required checks when evaluating build time.
+
 ### Diagnosing a stalled H3 check
 
-Both native jobs expose the same five steps. Read the last started step
+Each platform runs four H3 groups in its native job. The independent
+`upstream` group runs in `linux-variants` or `macos-quiche-candidate`,
+before the isolated candidate experiment. The native jobs fetch its
+locked packages for the offline rehearsal. Read the last started step
 and its conclusion even when the job archive is unavailable. Use
 `./scripts/check.sh h3 GROUP` to isolate that group locally.
 

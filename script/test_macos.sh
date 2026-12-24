@@ -23,6 +23,16 @@ mkdir -p "$scratch"
 MAVERICK_TEST_HOME="$(mktemp -d "$scratch/menu-tests.XXXXXX")"
 export MAVERICK_TEST_HOME
 trap 'rm -rf "$MAVERICK_TEST_HOME"' EXIT
+# The Swift package tests cover the test target. Type-check the separate
+# utilities too, including both probe builds, without signing or running them.
+swiftc -typecheck script/DevelopmentApp.swift
+swiftc -typecheck -parse-as-library apps/macos/Sources/MaverickMenu/Views/BrandMark.swift script/RenderIcon.swift
+printf 'import Foundation\nlet runID = UUID()\n' >"$MAVERICK_TEST_HOME/Run.swift"
+for role in ORIGINAL REBUILT; do
+  swiftc -typecheck -swift-version 6 -parse-as-library -D "$role" \
+    "$MAVERICK_TEST_HOME/Run.swift" apps/macos/Tests/MaverickMenuTests/RevisionVault.swift script/KeychainProbe.swift
+done
+echo "Standalone Swift tools type-checked"
 # On macOS Bash 3.2 a bare failed [[ ... ]] can continue under set -e.
 # Reject a mismatched filename before attempting verification or execution.
 if MAVERICK_MAC_OUTPUT="$MAVERICK_TEST_HOME" MAVERICK_MAC_ARCHIVE=wrong-version.tar.gz \

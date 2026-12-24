@@ -207,10 +207,9 @@ jobs:
         name: Check H3 configuration, startup and runtime integration
         timeout-minutes: 12
         run: ./scripts/check.sh h3 cli
-      - &h3-upstream
-        name: Verify upstream QUIC authentication, logging and local proxy
-        timeout-minutes: 12
-        run: ./scripts/check.sh h3 upstream
+      - &fixture-fetch
+        name: Fetch locked packages for the offline rehearsal
+        run: cargo fetch --locked --manifest-path crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.toml
       - name: Run the local product harness
         run: ./scripts/local-harness.sh --ci-product
       - name: Build the exact-head GNU/Linux pilot archive
@@ -375,6 +374,7 @@ jobs:
     timeout-minutes: 35
     outputs:
       delivery: ${{ steps.delivery.outcome }}
+      upstream: ${{ steps.upstream.outcome }}
     env:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -392,36 +392,16 @@ jobs:
         id: delivery
         timeout-minutes: 12
         run: ./scripts/local-harness.sh --ci-delivery
+      - &h3-upstream
+        name: Verify upstream QUIC authentication, logging and local proxy
+        id: upstream
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 upstream
       - name: Check the supported rustls build and relay matrix
         run: ./scripts/check.sh rustls
       - name: Evaluate the default-off quiche candidate
         run: ./scripts/check.sh quiche-candidate
       - *linux-compare
-
-  # The candidate builds its own private, immutable historical fixture.
-  # Keep it off the host timing the native program and require both jobs.
-  macos-quiche-candidate:
-    needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
-    runs-on: macos-15
-    timeout-minutes: 20
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
-        with:
-          toolchain: 1.100.0
-      - name: Evaluate the default-off quiche candidate
-        run: |
-          set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
-          ./scripts/check.sh quiche-candidate
 
   macos-sbom-gate:
     needs: scope
@@ -445,17 +425,20 @@ jobs:
           fetch-depth: 0
       - name: Check package evidence filters with the host tools
         run: ./scripts/test-ci-coverage.sh
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
+      - &mac-toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0
-      - name: Identify Rust compiler for dependency cache
+      - &mac-compiler
+        name: Identify Rust compiler for dependency cache
         id: compiler
         run: |
           set -euo pipefail
           compiler="$(rustc -vV | shasum -a 256 | cut -d ' ' -f 1)"
           inputs="$(./scripts/inspect-project-cache.sh key)"
           printf 'key=%s\ninputs=%s\n' "$compiler" "$inputs" >>"$GITHUB_OUTPUT"
-      - name: Restore Rust dependencies and build tools
+      - &mac-restore
+        name: Restore Rust dependencies and build tools
         id: rust-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -476,9 +459,11 @@ jobs:
           restore-keys: |
             product-v3-dev0-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-
             product-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.key }}-cyclonedx0510-
-      - name: Inventory restored project outputs
+      - &mac-inventory
+        name: Inventory restored project outputs
         run: ./scripts/inspect-project-cache.sh capture "$RUNNER_TEMP/project-cache-before.json"
-      - name: Exclude old debug artifacts when migrating the hosted cache
+      - &mac-migrate
+        name: Exclude old debug artifacts when migrating the hosted cache
         if: startsWith(steps.rust-cache.outputs.cache-matched-key, 'product-v2-')
         run: |
           set -euo pipefail
@@ -494,7 +479,7 @@ jobs:
       - *h3-sdk
       - *h3-transport
       - *h3-cli
-      - *h3-upstream
+      - *fixture-fetch
       - name: Build and verify exact-head macOS candidate artifacts
         id: pilot
         run: |
@@ -585,7 +570,8 @@ jobs:
             dist/maverick-${{ steps.pilot.outputs.version }}-pilot-aarch64-apple-darwin.cdx.json
           if-no-files-found: error
           retention-days: 7
-      - name: Compare project outputs after all checks
+      - &mac-compare
+        name: Compare project outputs after all checks
         run: |
           ./scripts/inspect-project-cache.sh capture "$RUNNER_TEMP/project-cache-after.json"
           ./scripts/inspect-project-cache.sh compare \
@@ -645,6 +631,37 @@ jobs:
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
 
+  # Both fixture groups run off the host measuring the product. Reuse the
+  # native dependency cache read-only and never publish these outputs.
+  macos-quiche-candidate:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: macos-15
+    timeout-minutes: 20
+    outputs:
+      upstream: ${{ steps.upstream.outcome }}
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - *mac-toolchain
+      - name: Verify fixture revision
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+      - *mac-compiler
+      - *mac-restore
+      - *mac-inventory
+      - *mac-migrate
+      - *h3-upstream
+      - name: Evaluate the default-off quiche candidate
+        run: ./scripts/check.sh quiche-candidate
+      - *mac-compare
+
   public-pr-gate:
     if: always()
     needs: [scope, linux-gate, linux-variants, macos-sbom-gate, macos-quiche-candidate]
@@ -658,6 +675,8 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          LINUX_UPSTREAM: ${{ needs.linux-variants.outputs.upstream }}
+          MACOS_UPSTREAM: ${{ needs.macos-quiche-candidate.outputs.upstream }}
           DELIVERY_RESULT: ${{ needs.linux-variants.outputs.delivery }}
           VARIANTS_RESULT: ${{ needs.linux-variants.result }}
           LINUX_RESULT: ${{ needs.linux-gate.result }}
@@ -671,6 +690,7 @@ jobs:
               [[ "$LINUX_RESULT" == skipped && "$VARIANTS_RESULT" == skipped && "$MACOS_RESULT" == skipped && "$RESEARCH_RESULT" == skipped ]] || exit 1
               ;;
             false)
+              [[ "$LINUX_UPSTREAM" == success && "$MACOS_UPSTREAM" == success ]] || exit 1
               [[ "$DELIVERY_RESULT" == success ]] || exit 1
               [[ "$LINUX_RESULT" == success && "$VARIANTS_RESULT" == success && "$MACOS_RESULT" == success && "$RESEARCH_RESULT" == success ]] || exit 1
               ;;
@@ -678,8 +698,7 @@ jobs:
           esac
           printf 'Scope %s | Linux %s | Linux variants %s | macOS %s | macOS research %s\n' \
             "$SCOPE_RESULT" "$LINUX_RESULT" "$VARIANTS_RESULT" "$MACOS_RESULT" "$RESEARCH_RESULT" >>"$GITHUB_STEP_SUMMARY"
-      # Run after native qualification, when CodeQL has analyzed the same
-      # revision. A fork's code must never receive alert-reading credentials.
+      # A fork's code must never receive alert-reading credentials.
       - name: Check out the scanning check for trusted code changes
         if: >-
           success() && needs.scope.outputs.docs_only == 'false' &&

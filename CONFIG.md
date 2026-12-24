@@ -490,7 +490,10 @@ The H2 carrier uses gRPC message envelopes for Maverick frames. A complete
 response ends with a `grpc-status: 0` trailer; a reset, incomplete message, or
 transport failure must not be presented as a successful gRPC response. The
 client drains and validates that trailer while remaining compatible with
-Alpha.3 servers that ended terminal DATA without trailers.
+Alpha.3 servers that ended terminal DATA without trailers. A TCP response
+ending after data alone is incomplete even if the HTTP body ends cleanly
+and the gRPC status indicates success. An early WebSocket close likewise
+interrupts the TCP relay. A normal response FIN still permits uploads.
 
 ## Origin-pinned end-to-end H2
 

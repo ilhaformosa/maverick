@@ -944,6 +944,67 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn websocket_close_after_data_does_not_complete_tcp() -> Result<()> {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use tokio::io::AsyncReadExt;
+
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let tls = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![identity.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
+            )?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let ca = tempfile::NamedTempFile::new()?;
+        std::fs::write(ca.path(), identity.cert.pem())?;
+        let mut config = client_config(SecretString::generate());
+        config.server.address = listener.local_addr()?.to_string();
+        config.server.server_name = "localhost".into();
+        config.server.ca_cert = Some(ca.path().to_owned());
+        let peer = async {
+            let (socket, _) = listener.accept().await?;
+            let stream = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls))
+                .accept(socket)
+                .await?;
+            let mut ws = tokio_tungstenite::accept_async(stream).await?;
+            let frame = Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"prefix"));
+            ws.send(Message::Binary(frame.encode(DEFAULT_MAX_FRAME_SIZE)?))
+                .await?;
+            ws.close(None).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let client = async {
+            let tunnel = ClientTunnel::CloudflareWs(Box::new(WsClientTunnel {
+                stream: crate::ws_transport::connect(&config).await?.stream,
+                recv_buf: BytesMut::new(),
+                max_frame_size: DEFAULT_MAX_FRAME_SIZE,
+                padding: RuntimePadding::disabled(),
+                cover_traffic: RuntimeCoverTraffic::disabled(),
+                batcher: RuntimeBatcher::disabled(),
+            }));
+            let (local, mut app) = tokio::io::duplex(64);
+            let error =
+                crate::session::relay_stream_and_tunnel(local, tunnel, Duration::from_secs(2))
+                    .await
+                    .expect_err("WebSocket close cannot substitute for TCP FIN");
+            assert_eq!(
+                error.to_string(),
+                "WebSocket closed before TCP relay completion"
+            );
+            let mut delivered = Vec::new();
+            app.read_to_end(&mut delivered).await?;
+            assert_eq!(delivered, b"prefix");
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::try_join!(peer, client)
+        })
+        .await??;
+        Ok(())
+    }
+
     async fn test_h2_tunnel(
         first_message: Bytes,
         trailing_padding: bool,

@@ -15,6 +15,13 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## In development
+
+The TCP relay now rejects an H2 response body or WebSocket connection
+that ends before TCP flow completion. A reply can precede an interruption.
+The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
+previous behavior.
+
 ## Maverick 1.12.0
 
 [Maverick 1.12.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0) is Stable and Latest.

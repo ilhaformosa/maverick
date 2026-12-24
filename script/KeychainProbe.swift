@@ -1,4 +1,4 @@
-// Manual experiment. This file is outside the app, SwiftPM and CI targets.
+// The store is only for an approved manual experiment. CI runs the offline status map.
 // The run UUID is compiled into both test builds. Never accept a service,
 // account, profile, secret, keychain path or executable from the caller.
 import Darwin
@@ -6,19 +6,53 @@ import Foundation
 import Security
 
 private enum ResultCode: Int32, Error {
-    case verified = 0, interaction = 10, denied, missing, invalid, failed, incompleteCleanup
+    case verified = 0, interaction = 10, authenticationFailed = 11, missing = 12, invalid = 13
+    case failed = 14, incompleteCleanup = 15, userCanceled = 16, missingEntitlement = 17
 
     static func check(_ status: OSStatus) throws {
         switch status {
         case errSecSuccess: return
         case errSecInteractionNotAllowed, errSecInteractionRequired: throw Self.interaction
-        case errSecAuthFailed, errSecUserCanceled, errSecMissingEntitlement: throw Self.denied
+        case errSecAuthFailed: throw Self.authenticationFailed
+        case errSecUserCanceled: throw Self.userCanceled
+        case errSecMissingEntitlement: throw Self.missingEntitlement
         case errSecItemNotFound: throw Self.missing
         default: throw Self.failed
         }
     }
 }
 
+#if STATUS_MAP_ONLY
+// This build contains no store, generated identity, receipts or probe entry point.
+@main private enum StatusMapCheck {
+    static func main() {
+        let cases: [(OSStatus, ResultCode, Int32)] = [
+            (errSecSuccess, .verified, 0),
+            (errSecInteractionNotAllowed, .interaction, 10),
+            (errSecInteractionRequired, .interaction, 10),
+            (errSecAuthFailed, .authenticationFailed, 11),
+            (errSecItemNotFound, .missing, 12),
+            (errSecParam, .failed, 14),
+            (errSecUserCanceled, .userCanceled, 16),
+            (errSecMissingEntitlement, .missingEntitlement, 17),
+        ]
+        for (status, expected, number) in cases {
+            let result: ResultCode
+            do {
+                try ResultCode.check(status)
+                result = .verified
+            } catch let code as ResultCode {
+                result = code
+            } catch { exit(1) }
+            guard result == expected, result.rawValue == number else { exit(1) }
+        }
+        guard ResultCode.invalid.rawValue == 13, ResultCode.incompleteCleanup.rawValue == 15 else {
+            exit(1)
+        }
+        print("Offline probe status mapping OK")
+    }
+}
+#else
 private final class ProbeStore: RevisionStore {
     typealias Key = RevisionVault.Key
     let root = Bundle.main.bundleURL.deletingLastPathComponent()
@@ -138,16 +172,14 @@ private final class ProbeStore: RevisionStore {
         else { return .invalid }
         // Legacy file-based ACL requests need this process-local switch.
         // An LAContext alone cannot suppress the legacy unlock prompt.
-        var prior: DarwinBoolean = true
-        guard SecKeychainGetUserInteractionAllowed(&prior) == errSecSuccess,
-            SecKeychainSetUserInteractionAllowed(false) == errSecSuccess
-        else { return .failed }
-        defer { _ = SecKeychainSetUserInteractionAllowed(prior.boolValue) }
-        var enabled: DarwinBoolean = true
-        guard SecKeychainGetUserInteractionAllowed(&enabled) == errSecSuccess, !enabled.boolValue else {
-            return .failed
-        }
         do {
+            var prior: DarwinBoolean = true
+            try ResultCode.check(SecKeychainGetUserInteractionAllowed(&prior))
+            try ResultCode.check(SecKeychainSetUserInteractionAllowed(false))
+            defer { _ = SecKeychainSetUserInteractionAllowed(prior.boolValue) }
+            var enabled: DarwinBoolean = true
+            try ResultCode.check(SecKeychainGetUserInteractionAllowed(&enabled))
+            guard !enabled.boolValue else { return .failed }
             let store = try ProbeStore()
             let vault = RevisionVault(store: store)
             let index = RevisionVault.Index(
@@ -189,3 +221,4 @@ private final class ProbeStore: RevisionStore {
         }
     }
 }
+#endif

@@ -4,7 +4,7 @@ import XCTest
 
 @testable import MaverickMenu
 
-private final class MemoryVault: RevisionStore {
+final class MemoryVault: RevisionStore {
     enum Failure: Error { case denied, locked, missing, duplicate }
     var failRead: Failure?
     var denyNextWrite = false

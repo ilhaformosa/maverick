@@ -41,7 +41,25 @@ if MAVERICK_MAC_OUTPUT="$MAVERICK_TEST_HOME" MAVERICK_MAC_ARCHIVE=wrong-version.
   exit 1
 fi
 grep -Fxq "Expected the Apple Silicon archive for Maverick $MAVERICK_TEST_VERSION" "$MAVERICK_TEST_HOME/result"
+./script/test_keychain.sh --check-status-map
+# Reuse the loopback suite's isolated server, certificate and payload checks.
+# A direct SwiftPM invocation without the fixture may skip this case. The
+# full Mac checks require an actual successful exchange and shutdown.
+MAVERICK_REVISION_DRIVER="$(
+  cargo test --locked -p maverick-cli --features experimental-h3 --test h3_product \
+    --no-run --message-format=json-render-diagnostics |
+    jq -ers '
+      [.[] | select(.reason=="compiler-artifact" and .target.name=="h3_product"
+        and .target.kind==["test"] and .profile.test and .executable!=null) | .executable]
+      | if length==1 then .[0] else error("missing or ambiguous revision driver") end'
+)"
+[[ -x "$MAVERICK_REVISION_DRIVER" ]] || exit 1
+export MAVERICK_REVISION_DRIVER
 swift test --package-path apps/macos --scratch-path "$scratch/swift" -Xswiftc -warnings-as-errors
+if ! grep -Fxq passed "$MAVERICK_TEST_HOME/revision.result" 2>/dev/null; then
+  echo "Missing the private revision exchange result" >&2
+  exit 1
+fi
 
 # Exercise the assembly and ZIP round trip without launching an app.
 MAVERICK_MAC_ARCHIVE='' ./script/build_and_run.sh --check-package

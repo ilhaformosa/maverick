@@ -341,8 +341,23 @@ session does not alter existing profiles or revoke access.
 
 The test-only revision store has separate active and scheduled slots.
 Its memory implementation covers denial, a locked store, missing or
-inconsistent entries, failed writes and rollback. The optional native
-probe lives outside the application, Swift package and routine checks.
+inconsistent entries, failed writes and rollback. The Mac checks also
+import two synthetic handoffs with different activation times. They
+exercise the reviewed frame, store the two slots separately, persist
+only the settings, public CA and references, reopen them and require
+TCP and UDP through the real bundled-client protocol. The original
+and restored handoffs require the first slot. The update requires the
+scheduled slot. Two peers each accept only one account. The test checks
+each peer's authentication count after each pair of flows. Swapped
+settings, missing material and a denied read block opening. Mismatched
+references prevent removal. Four separate Swift test hosts exit in turn.
+The parent holds the synthetic store in memory between launches. Durable storage
+and signed application upgrades need independent native verification.
+
+The optional native probe lives outside the application and Swift
+package. Routine checks compile its two modes and run only a separate
+offline status test.
+
 Only run `./script/test_keychain.sh --isolated-local-items` with explicit
 permission for two new synthetic items and their cleanup. It uses the
 local user file keychain, non-synchronizing requests and no interaction.
@@ -350,15 +365,66 @@ It reports only stages and outcomes. If cleanup is unconfirmed, retain the
 specific original probe and its receipts. Resolve access with the owner
 before considering its scoped `--cleanup` operation.
 
+Run `./script/test_keychain.sh --check-status-map` to check the exit codes
+offline. This mode builds only the status mapper and synthetic cases.
+It has no access path to the probe store. It does not check a real
+application identity or establish access after an upgrade.
+
+| Code | Probe outcome |
+|---|---|
+| 0 | The requested check succeeded. |
+| 2 | The launcher rejected its arguments, environment or build comparison. |
+| 10 | Interaction was required or unavailable. |
+| 11 | Authentication failed. Older probes also used 11 for cancellation and a missing entitlement. |
+| 12 | The item was not found. |
+| 13 | The request or stored material was invalid. |
+| 14 | Another operation failed. |
+| 15 | Cleanup was not confirmed. Keep the creator and receipts. |
+| 16 | The system reported user cancellation. |
+| 17 | A required entitlement was missing. |
+
+The native mode still targets only the file keychain. A future data
+protection trial requires separate approval, a stable signed identity
+and a verified access group. It must select that store explicitly for
+every operation, including cleanup, and stop on refusal without retrying
+against another store.
+
 In a local ad hoc signing trial the creator, a relaunch and an identical
 copy read both items. A distinct build with the same identifier was
-denied. The probe stopped before rollback. The creator removed its two
+denied. The original code 11 did not identify which of the three
+statuses occurred. The probe stopped before rollback. The creator removed both
 items and verified their absence. No actual keychain lock, existing
 credential, migration or developer identity was involved. The application
 still offers one-time use and explicit owner-only plaintext saves. Do not
 enable persistent Keychain storage without a stable identity and verified
 upgrade, denial, recovery and rollback. See [Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
 and [TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/).
+
+### Choosing an application identity
+
+Keep the application build, the code signer and authorization to read a
+credential separate. Reusing the bundle identifier alone is insufficient.
+
+| Option | Evidence required before relying on it |
+|---|---|
+| Current ad hoc build | Verify the exact local bundle and CLI. No durable credential access is assumed. |
+| Local signing identity | A dedicated key, continuity and recovery plan, and verified file-keychain access across changed builds. It confers no Apple team membership. |
+| Apple Development | With approval, check the signed application identifier, provisioning profile and actual access group. Recheck after reprovisioning. |
+| Developer ID | Verify team continuity, entitlements and the upgrade path. Treat distribution and notarization as separate decisions. |
+
+Prefer the [data protection keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+for a new store. Verify [access groups](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps)
+and [provisioning](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
+on the actual app before testing with synthetic items. Never enable a
+second backend on failure. Confirm readback, reopening, an independent
+build, a rejected reader, rollback, cleanup and recovery of the previous
+selection before allowing new protected saves. Migration is separate.
+
+Today the local bundle preserves the verified CLI bytes. If a future
+distribution needs a newly signed helper, preserve the original digest,
+record the authorized transformation and verify the final helper,
+outer bundle and archive separately. Repeat runtime checks with the
+actual signed package. Follow Apple's [signing order](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac).
 
 ## Local trust and listener checks
 

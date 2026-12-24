@@ -613,6 +613,8 @@ async fn rejected_before_target(socks: SocketAddr) -> Result<()> {
 
 #[path = "support/credential_rollover.rs"]
 mod credential_rollover;
+#[path = "support/credential_session.rs"]
+mod credential_session;
 #[path = "support/native_udp.rs"]
 mod native_udp;
 #[path = "support/selection.rs"]

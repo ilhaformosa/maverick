@@ -9,6 +9,12 @@ negative_checks=0
 
 fail() {
   echo "CycloneDX SBOM focused tests failed" >&2
+  # Report only call sites and progress. A fixture captures the exact
+  # redacted error in a subshell. Never forward a tool's output here.
+  if (( BASH_SUBSHELL == 0 )); then
+    printf 'SBOM assertion at line %d (caller %d), negative cases completed: %d\n' \
+      "${BASH_LINENO[0]:-0}" "${BASH_LINENO[1]:-0}" "$negative_checks" >&2
+  fi
   exit 1
 }
 
@@ -465,6 +471,7 @@ real_git="$(command -v git)"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'for argument in "$@"; do' \
+  '  if [[ "$argument" == *:scripts/generate-cyclonedx-sbom.sh ]]; then exit 42; fi' \
   '  if [[ "$argument" == "rev-list" ]]; then' \
   '    printf "%s\n" "${MOCK_REVISION:?}"' \
   '    printf "%s\n" "/U""sers/example/private" >&2' \
@@ -482,6 +489,9 @@ if PATH="$mock_git_dir:$PATH" \
 fi
 [[ -s "$mock_revision_list" ]] || fail
 negative_checks=$((negative_checks + 1))
+
+expect_generator_failure source-tool verification-source-tool \
+  "PATH=$mock_git_dir:$PATH" "REAL_GIT=$real_git"
 
 revision_list="$private_tmp/revision-list"
 write_revision_list "$revision_list" || fail
@@ -811,18 +821,19 @@ expect_generator_failure verification-tool-error verification-input \
 real_cmp="$(command -v cmp)" || fail
 mock_verification_closure_dir="$private_tmp/mock-verification-closure"
 mkdir -m 0700 "$mock_verification_closure_dir"
-# These single quotes deliberately preserve variables for the generated mock.
-# shellcheck disable=SC2016
-printf '%s\n' \
-  '#!/usr/bin/env bash' \
-  'case "${2:-} ${3:-}" in' \
-  '  *"/expected-components /"*"/actual-components") exit 1 ;;' \
-  'esac' \
-  'exec "${REAL_CMP:?}" "$@"' >"$mock_verification_closure_dir/cmp"
+cat >"$mock_verification_closure_dir/cmp" <<'CMP'
+#!/usr/bin/env bash
+case "${CHECK:?} ${2:-} ${3:-}" in
+  "closure "*"/expected-components /"*"/actual-components") exit 1 ;;
+  "graph-closure "*"/expected-graph.json /"*"/actual-graph.json") exit 1 ;;
+esac
+exec "${REAL_CMP:?}" "$@"
+CMP
 chmod 0700 "$mock_verification_closure_dir/cmp"
-expect_generator_failure verification-closure verification-closure \
-  "PATH=$mock_verification_closure_dir:$PATH" \
-  "REAL_CMP=$real_cmp"
+for check in closure graph-closure; do
+  expect_generator_failure "verification-$check" "verification-$check" \
+    "PATH=$mock_verification_closure_dir:$PATH" "CHECK=$check" "REAL_CMP=$real_cmp"
+done
 
 mock_verification_malformed_dir="$private_tmp/mock-verification-malformed"
 mkdir -m 0700 "$mock_verification_malformed_dir"
@@ -895,6 +906,9 @@ printf '%s\n' \
   '    missing | classifier-error)' \
   '      filter=".dependencies = .dependencies[:-1]"' \
   '      ;;' \
+  '    component-identity)' \
+  '      filter=".components[0].name += \"-changed\""' \
+  '      ;;' \
   '    structure-type)' \
   '      filter=".dependencies = {}"' \
   '      ;;' \
@@ -922,6 +936,11 @@ printf '%s\n' \
   'fi' \
   'exec "${REAL_JQ:?}" "$@"' >"$mock_graph_ref_dir/jq"
 chmod 0700 "$mock_graph_ref_dir/jq"
+expect_generator_failure component-identity verification-component-identity \
+  "PATH=$mock_graph_ref_dir:$PATH" \
+  "REAL_JQ=$real_jq" \
+  "MOCK_GRAPH_REF_TMP=$private_tmp" \
+  "MOCK_GRAPH_REF_MODE=component-identity"
 expect_generator_failure graph-ref-missing verification-graph-ref-missing \
   "PATH=$mock_graph_ref_dir:$PATH" \
   "REAL_JQ=$real_jq" \
@@ -1042,33 +1061,40 @@ expect_failure oversized "$oversized_dir/$linux_name"
 mutation_dir="$private_tmp/fixture-mutation"
 mkdir -m 0700 "$mutation_dir"
 mutation_file="$mutation_dir/$linux_name"
+# Schedule a real change to the original at the initial byte comparison.
+# A background writer may run entirely before or after the verifier.
+# The wrapper always returns the real comparison result.
+cat >"$mutation_dir/cmp" <<'CMP'
+#!/usr/bin/env bash
+set -eu
+mutate() {
+  printf ' ' >>"$ORIGINAL"
+  touch "$MARKER"
+}
+if [[ "${1:-}" == -s && "${2:-}" == "$ORIGINAL" && "${3:-}" == */input.cdx.json && ! -e "$MARKER" ]]; then
+  if [[ "$WHEN" == before ]]; then mutate; fi
+  "$REAL_CMP" "$@" || exit $?
+  if [[ "$WHEN" == after ]]; then mutate; fi
+  exit 0
+fi
+exec "$REAL_CMP" "$@"
+CMP
+chmod 0700 "$mutation_dir/cmp"
 cp "$linux_first" "$mutation_file"
 dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr '\000' ' ' \
   >>"$mutation_file"
-mutation_output="$private_tmp/mutation-output"
-"$verifier" \
-  --sbom "$mutation_file" \
-  --expected-version "$version" \
-  --expected-revision "$revision" \
-  --expected-target "$linux_target" \
-  --verification-level full \
-  --source-root "$repo_root" >"$mutation_output" 2>&1 &
-verify_pid=$!
-while kill -0 "$verify_pid" 2>/dev/null; do
-  printf ' ' >>"$mutation_file"
-  sleep 0.02
+for when in before after; do
+  marker="$mutation_dir/$when"
+  PATH="$mutation_dir:$PATH" ORIGINAL="$mutation_file" MARKER="$marker" \
+    WHEN="$when" REAL_CMP="$real_cmp" expect_failure mutation "$mutation_file" full
+  [[ -f "$marker" ]] || fail
 done
-mutation_status=0
-wait "$verify_pid" || mutation_status=$?
-[[ "$mutation_status" -ne 0 ]] || fail
-[[ "$(cat "$mutation_output")" == "sbom verification failed: mutation" ]] || fail
-negative_checks=$((negative_checks + 1))
 
-[[ "$negative_checks" -eq 61 ]] || fail
+[[ "$negative_checks" -eq 65 ]] || fail
 linux_bytes="$(measure_test_file "$linux_first")" || fail
 mac_bytes="$(measure_test_file "$mac_first")" || fail
 [[ "$linux_bytes" =~ ^[0-9]+$ && "$mac_bytes" =~ ^[0-9]+$ ]] || fail
 [[ "$linux_bytes" -le "$max_sbom_bytes" ]] || fail
 [[ "$mac_bytes" -le "$max_sbom_bytes" ]] || fail
 
-echo "CycloneDX SBOM focused tests OK (2 targets, 61 negative checks)"
+echo "CycloneDX SBOM focused tests OK (2 targets, $negative_checks negative checks)"

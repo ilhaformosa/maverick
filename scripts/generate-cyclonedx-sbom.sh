@@ -23,12 +23,12 @@ fail() {
     verification-*)
       case "${public_stage#verification-}" in
         ambiguous-identity | arguments | basename | cargo-version | closure | \
-          document-count | duplicate-ref | graph-dependency | graph-ref | \
+          component-identity | document-count | duplicate-ref | graph-closure | graph-dependency | graph-ref | \
           graph-ref-duplicate | graph-ref-extra | graph-ref-inconsistent | \
           graph-ref-missing | graph-ref-mixed | graph-ref-ref-type | \
           graph-ref-structure | identity | input | json | metadata | \
           metadata-root | mutation | oversized | privacy | root | serial | \
-          source | source-version | target | timestamp | tool | \
+          source | source-tool | source-version | target | timestamp | tool | \
           tool-identity | vcs) ;;
         *) public_stage=internal ;;
       esac
@@ -427,9 +427,9 @@ chmod 0600 "$verification_log" >/dev/null 2>&1 || fail
 if [[ "$verification_status" -ne 0 ]]; then
   verification_expected="$private_tmp/verification.expected"
   verification_codes=(
-    ambiguous-identity arguments basename cargo-version closure document-count
-    duplicate-ref graph-dependency graph-ref identity input json metadata
-    metadata-root mutation oversized privacy root serial source source-version
+    ambiguous-identity arguments basename cargo-version closure component-identity document-count
+    duplicate-ref graph-closure graph-dependency graph-ref identity input json metadata
+    metadata-root mutation oversized privacy root serial source source-tool source-version
     target timestamp tool tool-identity vcs
   )
   for verification_code in "${verification_codes[@]}"; do

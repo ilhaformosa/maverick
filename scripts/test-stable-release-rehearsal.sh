@@ -23,7 +23,12 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -d "$previous_dir" && -n "$output" && ! -e "$output" && ! -L "$output" ]] || fail
 previous_dir="$(cd "$previous_dir" && pwd)"
-[[ -z "$(git -C "$repo_root" status --porcelain=v1 --untracked-files=normal)" ]] || fail
+require_clean_source() {
+  local state
+  state="$(git -C "$repo_root" status --porcelain=v1 --untracked-files=normal 2>/dev/null)" || fail
+  [[ -z "$state" ]] || fail
+}
+require_clean_source
 source_revision="$(git -C "$repo_root" rev-parse HEAD)"
 source_version="$(awk -F'"' '/^version =/ {print $2; exit}' "$repo_root/Cargo.toml")"
 "$repo_root/scripts/release-channel.sh" "$source_version" >/dev/null
@@ -120,5 +125,5 @@ record_time "SBOM generation and verification"
   --candidate-version 1.2.0 --candidate-revision "$fixture_revision"
 record_time "fixture rollback"
 [[ "$(git -C "$repo_root" rev-parse HEAD)" == "$source_revision" ]] || fail
-[[ -z "$(git -C "$repo_root" status --porcelain=v1 --untracked-files=normal)" ]] || fail
+require_clean_source
 echo "Stable format native/SBOM/Beta.4 rollback rehearsal OK: $target; source $source_revision; fixture $fixture_revision"

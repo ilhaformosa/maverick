@@ -156,12 +156,11 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-requires the unsigned manifest for the matching release. Check out a
-revision containing the 1.12.0 manifest after the downloads are verified.
-For 1.11.0, use its [manifest](docs/releases/v1.11.0.manifest) and
-[acceptance record](docs/ACCEPTANCE_1_11.md).
+uses the unsigned [1.12.0 manifest](docs/releases/v1.12.0.manifest).
+See the [acceptance record](docs/ACCEPTANCE_1_12.md) for release evidence.
 
-Earlier unsigned [1.10.0](docs/releases/v1.10.0.manifest),
+Earlier unsigned [1.11.0](docs/releases/v1.11.0.manifest),
+[1.10.0](docs/releases/v1.10.0.manifest),
 [1.9.0](docs/releases/v1.9.0.manifest),
 [1.8.0](docs/releases/v1.8.0.manifest),
 [1.7.0](docs/releases/v1.7.0.manifest),

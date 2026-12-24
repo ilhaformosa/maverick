@@ -9,7 +9,7 @@ environment.
 ## Select and verify the build
 
 Download the archive, checksum and matching `.cdx.json` software bill of
-materials from [the 1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0) once published.
+materials from [the 1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0).
 Select `aarch64-apple-darwin` for Apple Silicon macOS or
 `x86_64-unknown-linux-gnu` for Linux x86_64. The `pilot` segment in the
 filename is retained for compatibility.
@@ -29,7 +29,7 @@ the Apple Silicon archive. On Linux x86_64 use
 ```
 
 Use a trusted checkout containing the manifest for the exact version.
-Look for the 1.12.0 manifest (`docs/releases/v1.12.0.manifest`) in a checkout updated after
+Look for the [1.12.0 manifest](releases/v1.12.0.manifest) in a checkout updated after
 publication. The manifest is absent at the release tag itself.
 The verifier supports Apple Silicon macOS and Linux x86_64. It requires Bash, Git, jq, tar, gzip, file, strings and a SHA-256
 tool. Linux packages also require GNU `readelf` or `greadelf`. The command

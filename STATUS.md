@@ -46,8 +46,16 @@ The check sends no probe. Overdue status disables address actions.
 A stale or earlier reply cannot promote a trial after a failed run. A target reply and a successful local UDP socket send have separate
 records. Neither identifies the receiving app or proves it read the data.
 
-A one-time session keeps credentials in memory. Explicitly saving creates
-an owner-only plaintext file. A [rebuilt test app](docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
+The dashboard supports narrower windows. Cancel an import during local
+review, retry busy ports before closing the sheet and move a profile
+without changing its revision history.
+
+A one-time session keeps credentials in memory. It can review an
+independent file even when the index is damaged. Local port preferences
+are per revision. Applying them leaves the saved client file unchanged.
+The private review shows scheduled credentials as a local estimate.
+An explicit full save creates an owner-only plaintext file.
+A [rebuilt test app](docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
 could not access synthetic Keychain items from the first build. Native
 storage stays disabled. Compare trust and local addresses on updates.
 A trial keeps prior revisions available. Review an authorized copy before

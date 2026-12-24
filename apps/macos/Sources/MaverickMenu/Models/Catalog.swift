@@ -27,6 +27,9 @@ struct Profile: Codable, Identifiable, Sendable, Equatable {
     var trial: Bool?
     var preferred: Bool?
     var recovered: Bool?
+    var localPorts: Ports?
+    var lastListeners: Listeners?
+    var lastConfiguredPorts: Ports?
 
     var isTrial: Bool { trial == true }
 
@@ -58,6 +61,8 @@ struct Catalog: Codable, Sendable, Equatable {
     var profiles: [Profile] = []
     var selectedID: Profile.ID?
     var previousID: Profile.ID?
+    // Only an explicit move records an order. Older catalogs use insertion order.
+    var familyOrder: [UUID]?
 
     var selected: Profile? { profiles.first { $0.id == selectedID } }
     var previous: Profile? { profiles.first { $0.id == previousID } }
@@ -74,13 +79,19 @@ struct Catalog: Codable, Sendable, Equatable {
         let visible = active
         let families = Dictionary(grouping: visible, by: \.group)
         var seen = Set<UUID>()
-        return visible.compactMap { item in
-            guard seen.insert(item.group).inserted, let family = families[item.group] else { return nil }
+        let order = (familyOrder ?? []) + visible.map(\.group)
+        return order.compactMap { group in
+            guard seen.insert(group).inserted, let family = families[group] else { return nil }
             return family.first(where: { $0.id == selectedID })
                 ?? family.first(where: { $0.preferred == true })
                 ?? family.filter { !$0.isTrial }.max(by: { $0.number < $1.number })
                 ?? family.max(by: { $0.number < $1.number })
         }
+    }
+
+    var orderedRevisions: [Profile] {
+        let available = Dictionary(grouping: active, by: \.group)
+        return sidebar.flatMap { (available[$0.group] ?? []).sorted { $0.number > $1.number } }
     }
 
     func needsReview(_ profile: Profile) -> Bool {
@@ -104,10 +115,10 @@ struct Catalog: Codable, Sendable, Equatable {
         profiles.filter { $0.group == item.group }.sorted { $0.number > $1.number }
     }
 
-    func recentPorts(for item: Profile) -> Ports? {
+    func lastStart(in item: Profile) -> Profile? {
         profiles.filter { $0.group == item.group && $0.lastPorts != nil }.max {
             ($0.lastStarted ?? .distantPast) < ($1.lastStarted ?? .distantPast)
-        }?.lastPorts
+        }
     }
 
     func nextName(for item: Profile) -> String {
@@ -153,13 +164,12 @@ struct Catalog: Codable, Sendable, Equatable {
     }
 
     mutating func move(_ item: Profile, by offset: Int) {
-        let visible = active
-        guard let from = visible.firstIndex(where: { $0.id == item.id }),
-            visible.indices.contains(from + offset),
-            let i = profiles.firstIndex(where: { $0.id == item.id }),
-            let j = profiles.firstIndex(where: { $0.id == visible[from + offset].id })
+        var order = sidebar.map(\.group)
+        guard !item.isArchived, let from = order.firstIndex(of: item.group),
+            order.indices.contains(from + offset)
         else { return }
-        profiles.swapAt(i, j)
+        order.swapAt(from, from + offset)
+        familyOrder = order
     }
 }
 

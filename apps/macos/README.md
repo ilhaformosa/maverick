@@ -36,6 +36,10 @@ protections on.
    [Trust sources differ by route](../../CONFIG.md#which-issuers-are-trusted).
    A custom CA on browser H2 adds trust. On H3 and rustls H2 it supplies
    the only roots. A pin is an additional requirement. Cancel if unsure.
+   If a second credential is included, compare the scheduled time and
+   automatic switch with the operator. The local clock determines the
+   estimate at review. New authentication can use a different slot after
+   activation. Existing connections do not prove later authorization.
 4. Choose **Use Once** and **Start Once** for a temporary session.
    You can request automatic ports if the suggested ones are busy.
    For repeat use, choose **Save on This Mac**, name the copy, choose
@@ -117,11 +121,17 @@ child too. Reopening after quit restores the selection and starts stopped.
 ## Update or recover a profile
 
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
+  A one-time import keeps the review open on a bind conflict. Choose
+  **Retry with Free Ports** or cancel to discard the pending session.
   A session reminder stays visible. Compare the previous and new ports
   across revisions and use **Copy Port** for the number alone. To keep a new port, stop and choose
-  **Profile → Change Ports**. Use 0 for automatic assignment. Try changes
-  with **Use Once** to avoid another credential copy, or explicitly save
-  a separate revision. Update your other app after an address change.
+  **Profile → Change Ports**. Use 0 for automatic assignment. Choose
+  **Ports Only** and **Save Ports** to keep that preference on this Mac
+  for this revision. **Use Original Ports** removes it. A separate
+  revision does not inherit it. **Use Once** tries the change without
+  saving. **Full Copy** creates another file with plaintext credentials.
+  Check the host, port and automatic assignment after starting, including
+  when opening a library from an earlier release with unknown hosts.
 * **New handoff.** Stop and choose **Profile → Import Update**. Compare
   the earlier and proposed settings. Verify any change to trust, pins,
   credentials or intermediary protection independently before confirming.
@@ -144,12 +154,17 @@ child too. Reopening after quit restores the selection and starts stopped.
   listener alone never qualifies as a reply. Confirm the older revision remains
   authorized. Recheck and select it, start it and look for a new reply.
   Never activate an exposed or revoked credential.
-* **Organize.** Use the menu beside a name to rename, move, bookmark or
-  archive an entry. Archiving removes it from the sidebar and deselects
+* **Organize.** In **Manage Profiles**, **Move Profile Up** and
+  **Move Profile Down** change the family’s sidebar position. Revisions
+  stay in newest-first order within that family. Rename, bookmark and
+  archive apply to individual revisions. Archiving removes it from the sidebar and deselects
   it if necessary. Unarchiving leaves the current selection alone.
   None of these operations deletes credentials or revokes server access.
   Bookmarking a copy creates no separate backup.
 * **Missing or damaged index.** Keep a private copy of the whole folder.
+  For an independent handoff choose **Use a File Once**. Review takes
+  place in a fresh temporary directory. Saving and updates stay disabled.
+  If the temporary directory cannot be created, the proxy stays stopped.
   Choose **Review Library**. Restore an available index backup or start an
   empty list. Repair retains the damaged index and starts with no selection.
   Review each unlisted installation, interrupted save or older preview
@@ -159,6 +174,11 @@ child too. Reopening after quit restores the selection and starts stopped.
   the files alone. Check access and disk space before retrying saves.
 
 ## Private files and diagnostics
+
+Opening the window or browsing the library does not read the installed
+client files. **Recheck Profile**, starting, recovery review and comparing
+an update read the corresponding file. Only choosing to save a full copy
+checks active files for exact duplicates. There is no saved fingerprint.
 
 Review, comparison and one-time use keep the checked credentials in memory.
 Only public CA copies go into the private review folder. Cancel, stop or quit
@@ -171,7 +191,7 @@ The private library is in **Application Support → Maverick Menu**.
 Use **Options → Show Profiles in Finder** to locate it. Each revision
 contains owner-only plaintext credentials in its client configuration and
 any public certificates. The index and its backup contain names, revision
-relationships, local ports and recent times. Protect the account, original
+relationships, local addresses, port preferences and recent times. Protect the account, original
 files and backups. No automatic pruning or Keychain migration runs.
 
 **Export Summary** (Shift-Command-E) creates an owner-only JSON file.

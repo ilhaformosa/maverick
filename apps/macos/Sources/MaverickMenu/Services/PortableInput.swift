@@ -5,12 +5,14 @@ import Vision
 enum PortableInput {
     /// Decode locally. Only portable v2 links are accepted in this dialog.
     static func read(_ url: URL) async throws -> Data {
-        try await Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
             let file = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard file.isRegularFile == true, let bytes = file.fileSize, bytes <= 16 * 1024 * 1024 else {
                 throw LocalIssue.input
             }
             let data = try Data(contentsOf: url)
+            try Task.checkCancellation()
             if data.starts(with: Data("maverick://".utf8)) { return data }
             let image: CIImage
             if let text = String(data: data, encoding: .utf8) {
@@ -22,12 +24,17 @@ enum PortableInput {
             }
             let request = VNDetectBarcodesRequest()
             request.symbologies = [.qr]
+            try Task.checkCancellation()
             try VNImageRequestHandler(ciImage: image).perform([request])
+            try Task.checkCancellation()
             guard let codes = request.results, codes.count == 1,
                 let link = codes[0].payloadStringValue, link.hasPrefix("maverick://profile/v2?")
             else { throw LocalIssue.noQR }
             return Data(link.utf8)
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: { worker.cancel() }
     }
 
     /// The CLI renders two vertical modules per character with a quiet zone.

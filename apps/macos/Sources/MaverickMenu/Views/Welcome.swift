@@ -16,45 +16,48 @@ struct Welcome: View {
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .font(.title3).lineSpacing(3)
                 }
-                HStack(spacing: 12) {
-                    Button {
-                        client.beginImport()
-                    } label: {
-                        Label("Import Profile…", systemImage: "tray.and.arrow.down")
-                    }
-                    .buttonStyle(.borderedProminent).disabled(!client.canManage)
-                    Button {
-                        client.practice()
-                    } label: {
-                        if client.busy && !client.importing {
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Text("Checking…")
-                            }
-                        } else {
-                            Label("Run Local Check", systemImage: "stethoscope")
-                        }
-                    }.disabled(client.busy)
-                }
+                // Keep a single set of buttons in the keyboard focus loop
+                // while a sheet changes their enabled state.
+                VStack(spacing: 10) { actions }
                 .controlSize(.large)
                 if !client.importing && (client.issue != nil || client.notice != nil) {
                     MessageBar(client: client).frame(maxWidth: 470)
                 } else {
-                    Text("No profile yet? Try the local check with temporary access on this Mac.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text("A local check uses temporary access on this Mac. No server or profile is needed.")
+                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Import a private file or a link and its matching credential.", systemImage: "1.circle")
-                    Label("Check the server with your provider, then start the proxy.", systemImage: "2.circle")
-                    Label(
-                        "Choose Use in an App to copy the port and check for a reply.",
-                        systemImage: "3.circle")
-                }.foregroundStyle(.secondary)
-                Spacer(minLength: 20)
+                VStack(alignment: .leading, spacing: 9) {
+                    Label("Import a client file or a portable link.", systemImage: "1.circle")
+                    Label("Confirm the server details. Choose Use Once to try it.", systemImage: "2.circle")
+                    Label("Start the proxy, then choose Use in an App.", systemImage: "3.circle")
+                }
+                .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                Spacer(minLength: 16)
                 Text("Experimental  ·  Core \(client.library.core.version)  ·  Available from the menu bar")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button {
+            client.beginImport()
+        } label: {
+            Label(client.libraryReady ? "Import Profile…" : "Use a File Once…", systemImage: "tray.and.arrow.down")
+        }
+        .buttonStyle(.borderedProminent).disabled(!client.canImport)
+        Button {
+            client.practice()
+        } label: {
+            if client.busy && !client.importing {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking…")
+                }
+            } else {
+                Label("Run Local Check", systemImage: "stethoscope")
+            }
+        }.disabled(client.busy)
     }
 }

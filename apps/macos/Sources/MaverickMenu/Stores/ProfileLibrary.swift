@@ -17,10 +17,10 @@ struct Candidate: Sendable {
     let workspace: ReviewWorkspace
     var checked: URL { workspace.checked }
     let document: SessionDocument
-    fileprivate let id: UUID
+    let id: UUID
     let source: Profile.Source
     let preview: Preview
-    let duplicateName: String?
+    let localPorts: Ports?
     let updating: Profile?
     let previous: Preview?
 }
@@ -46,7 +46,17 @@ struct ProfileLibrary: Sendable {
     func directory(for profile: Profile) -> URL {
         root.appending(path: profile.id.uuidString, directoryHint: .isDirectory)
     }
-    func client(for profile: Profile) -> URL { directory(for: profile).appending(path: "client.yaml") }
+    #if DEBUG
+        // Tests can also catch an attempted lookup that returns no data.
+        var observeClientLookup: (@Sendable (UUID) -> Void)?
+    #endif
+
+    func client(for profile: Profile) -> URL {
+        #if DEBUG
+            observeClientLookup?(profile.id)
+        #endif
+        return directory(for: profile).appending(path: "client.yaml")
+    }
 
     private func readIndex(_ file: URL) throws -> Catalog {
         do {
@@ -152,60 +162,94 @@ struct ProfileLibrary: Sendable {
         return updated
     }
 
-    func prepare(_ input: ImportSource, comparing profiles: [Profile] = [], updating: Profile? = nil)
-        async throws -> Candidate
+    func prepare(
+        _ input: ImportSource, updating: Profile? = nil, applyingPreferences: Bool = false,
+        progress: (@MainActor @Sendable (String) -> Void)? = nil
+    ) async throws -> Candidate
     {
         let id = UUID()
         let workspace = root.appending(path: ".review-" + id.uuidString, directoryHint: .isDirectory)
         let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         do {
-            try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: permissions)
+            if !files.fileExists(atPath: root.path) {
+                try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: permissions)
+            }
             try files.createDirectory(
                 at: workspace, withIntermediateDirectories: false, attributes: permissions)
         } catch { throw LocalIssue.library }
         do {
             let source: Profile.Source
+            var localPorts: Ports?
             switch input {
-            case .ports(let original, _):
+            case .ports(let original, let ports):
+                localPorts = ports
                 guard original.id == updating?.id else { throw LocalIssue.comparison }
                 source = original.source
             case .yaml: source = .yaml
             case .link: source = .portable
             }
             var previous: Preview?
-            if let updating {
+            if let updating, !applyingPreferences {
+                await progress?("Checking the selected revision…")
+                try Task.checkCancellation()
                 do {
-                    previous = try await core.preview(client(for: updating), showPins: true)
+                    previous = try await preview(updating, showPins: true)
                 } catch is CancellationError { throw CancellationError() } catch { throw LocalIssue.comparison }
             }
             if case .ports(_, let ports) = input, let previous, Ports(previous.identity.listeners) == ports {
                 throw LocalIssue.unchangedPorts
             }
+            await progress?(updating == nil ? "Checking the handoff…" : "Comparing the proposed settings…")
+            try Task.checkCancellation()
             let checked = workspace.appending(path: "checked")
             let (preview, document) = try await core.prepare(
-                input, stage: checked, previous: updating.map(client(for:)))
-            try Task.checkCancellation()
-            // Match exact bytes locally without retaining a credential-derived ID.
-            let match = profiles.first { profile in
-                let installed = directory(for: profile)
-                guard !profile.isArchived, document.matches(client(for: profile)) else { return false }
-                var names = [String]()
-                if preview.trust.outerCa { names.append("server.pem") }
-                if preview.trust.originCa { names.append("origin.pem") }
-                return names.allSatisfy { name in
-                    files.contentsEqual(
-                        atPath: checked.appending(path: name).path,
-                        andPath: installed.appending(path: name).path)
-                }
+                input, stage: checked, previous: updating.map(client(for:)), compare: !applyingPreferences)
+            if let localPorts, Ports(preview.identity.listeners) != localPorts {
+                throw LocalIssue.comparison
             }
+            try Task.checkCancellation()
             return Candidate(
                 workspace: ReviewWorkspace(root: workspace), document: document, id: id, source: source,
                 preview: preview,
-                duplicateName: match?.name, updating: updating, previous: previous)
+                localPorts: localPorts, updating: updating, previous: previous)
         } catch {
             try? files.removeItem(at: workspace)
             throw error
         }
+    }
+
+    // A preference is applied by the core to a private frame for this run.
+    // The installed handoff stays byte-for-byte unchanged.
+    func preparedPreferences(for profile: Profile) async throws -> Candidate? {
+        guard let ports = profile.localPorts else { return nil }
+        return try await prepare(.ports(profile, ports), updating: profile, applyingPreferences: true)
+    }
+
+    func preview(_ profile: Profile, showPins: Bool = false) async throws -> Preview {
+        if let review = try await preparedPreferences(for: profile) {
+            defer { discard(review) }
+            return review.preview
+        }
+        return try await core.preview(client(for: profile), showPins: showPins)
+    }
+
+    // Compare only after selection of a full file save. Neither ordinary
+    // preview nor one-time use takes a catalog or scans installed documents.
+    func duplicateName(for candidate: Candidate, in catalog: Catalog) async -> String? {
+        for profile in catalog.active {
+            if Task.isCancelled { break }
+            guard candidate.document.matches(client(for: profile)) else { continue }
+            let installed = directory(for: profile)
+            var names = [String]()
+            if candidate.preview.trust.outerCa { names.append("server.pem") }
+            if candidate.preview.trust.originCa { names.append("origin.pem") }
+            if names.allSatisfy({ name in
+                files.contentsEqual(
+                    atPath: candidate.checked.appending(path: name).path,
+                    andPath: installed.appending(path: name).path)
+            }) { return profile.name }
+        }
+        return nil
     }
 
     func discard(_ candidate: Candidate) {

@@ -25,12 +25,34 @@ final class ContractTests: XCTestCase {
         let catalog = Catalog(profiles: [original, update, other])
         XCTAssertNil(catalog.lastSuccessful, "Earlier unclassified history cannot prove local delivery")
         XCTAssertNotNil(original.lastReply)
-        XCTAssertEqual(catalog.recentPorts(for: update), original.lastPorts)
+        XCTAssertEqual(catalog.lastStart(in: update)?.lastPorts, original.lastPorts)
         let current = Ports(socks: 3, http: nil, dns: 4)
         XCTAssertEqual(try current.changes(from: XCTUnwrap(original.lastPorts)), [
             "SOCKS5  1 → 3", "HTTP  2 → Off", "DNS  Off → 4",
         ])
         XCTAssertTrue(current.changes(from: current).isEmpty)
+    }
+
+    func testMovingAProfilePreservesHistoryAndVisibleOrder() throws {
+        let first = Profile(id: UUID(), name: "Original", source: .yaml, imported: .now)
+        let other = Profile(id: UUID(), name: "Other", source: .yaml, imported: .now)
+        let latest = Profile(
+            id: UUID(), name: "Updated", source: .yaml, imported: .now,
+            family: first.id, revision: 2, trial: true)
+        let original = [first, other, latest]
+        var catalog = Catalog(profiles: original, selectedID: latest.id)
+        catalog.move(first, by: 1)
+        XCTAssertEqual(catalog.profiles, original)
+        XCTAssertEqual(catalog.sidebar, [other, latest])
+        XCTAssertEqual(catalog.orderedRevisions, [other, latest, first])
+        let persisted = try JSONEncoder().encode(catalog)
+        catalog = try JSONDecoder().decode(Catalog.self, from: persisted)
+        try catalog.select(other.id)
+        XCTAssertEqual(catalog.sidebar, [other, first])
+        catalog.move(latest, by: -1)
+        XCTAssertEqual(catalog.sidebar, [first, other])
+        XCTAssertEqual(catalog.revisions(of: latest), [latest, first])
+        XCTAssertEqual(catalog.selected, other)
     }
 
     func testTrialSelectionIsSeparateFromThePreferredRevision() throws {

@@ -46,7 +46,8 @@ final class ClientModel {
     private(set) var recoveryItem: RecoveryCopy?
     private(set) var practiceChecks: [PathResult] = []
     private(set) var temporary = false
-    private var once: (workspace: ReviewWorkspace, saved: Preview?, previousPorts: Ports?)?
+    private var once: (workspace: ReviewWorkspace, saved: Preview?, previousStart: Profile?)?
+    @ObservationIgnored private var preferenceWorkspace: ReviewWorkspace?
     var usingOnce: Bool { once != nil }
     @ObservationIgnored private var startedFromImport = false
     private(set) var portChanges: [String] = []
@@ -99,6 +100,8 @@ final class ClientModel {
         return reason
     }
     var importing = false
+    private(set) var reviewProgress: String?
+    @ObservationIgnored private var pendingStart: Candidate?
     @ObservationIgnored private var issueBeforeImport: LocalIssue?
     @ObservationIgnored private var session: ClientSession?
     @ObservationIgnored private var operation: Task<Void, Never>?
@@ -116,7 +119,8 @@ final class ClientModel {
         }
     }
 
-    var canManage: Bool { phase == .stopped && !busy && libraryReady }
+    var canImport: Bool { phase == .stopped && !busy }
+    var canManage: Bool { canImport && libraryReady }
     var canStart: Bool {
         canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
     }
@@ -127,7 +131,7 @@ final class ClientModel {
         guard canManage, let selected = catalog.selected else { return }
         preview = nil
         perform {
-            self.preview = try await self.library.core.preview(self.library.client(for: selected), showPins: announce)
+            self.preview = try await self.library.preview(selected, showPins: announce)
             if announce { self.notice = "Profile checked offline. The server has not been contacted." }
         }
     }
@@ -145,7 +149,9 @@ final class ClientModel {
     }
 
     func beginImport(updating original: Profile? = nil, ports: Bool = false) {
-        guard canManage, !importing, !showLibrary, !showChecks else { return }
+        guard canImport, !importing, !showLibrary, !showChecks,
+            original == nil || (libraryReady && original?.id == catalog.selectedID)
+        else { return }
         updating = original
         portRevision = ports
         issueBeforeImport = issue
@@ -153,9 +159,23 @@ final class ClientModel {
         issue = nil
         notice = nil
         importing = true
+        if ports, preview == nil { reviewCurrent(announce: false) }
+    }
+
+    func cancelImport() async {
+        guard importing else { return }
+        operation?.cancel()
+        await operation?.value
+        if usingOnce {
+            pendingStart = nil
+            stop()
+            await session?.stop()
+        }
+        discard()
     }
 
     func endImport() {
+        pendingStart = nil
         discard()
         if !startedFromImport { issue = issueBeforeImport }
         issueBeforeImport = nil
@@ -163,15 +183,41 @@ final class ClientModel {
         importing = false
         updating = nil
         portRevision = false
-        discover()
+        if libraryReady { discover() }
+    }
+
+    func checkLink(file: URL?, text: String, ready: @escaping (Data, LinkRequirements) -> Void) {
+        guard importing, !busy, !usingOnce, file != nil || !text.isEmpty else { return }
+        perform {
+            self.reviewProgress = "Checking the portable link…"
+            defer { self.reviewProgress = nil }
+            try Task.checkCancellation()
+            let data: Data
+            if let file { data = try await PortableInput.read(file) } else { data = Data(text.utf8) }
+            try Task.checkCancellation()
+            let needed = try await self.library.core.linkRequirements(data)
+            try Task.checkCancellation()
+            if self.importing { ready(data, needed) }
+        }
     }
 
     func prepare(_ source: ImportSource) {
-        guard canManage else { return }
+        guard canImport, libraryReady || updating == nil else { return }
         discard()
+        // Never stage an emergency review inside a damaged library.
+        let review = libraryReady
+            ? library
+            : ProfileLibrary(root: FileManager.default.temporaryDirectory, core: library.core)
         perform {
-            self.candidate = try await self.library.prepare(
-                source, comparing: self.catalog.profiles, updating: self.updating)
+            defer { self.reviewProgress = nil }
+            let candidate = try await review.prepare(source, updating: self.updating) {
+                self.reviewProgress = $0
+            }
+            if Task.isCancelled {
+                self.library.discard(candidate)
+                return
+            }
+            self.candidate = candidate
         }
     }
 
@@ -201,8 +247,43 @@ final class ClientModel {
         }
     }
 
+    func savePorts(confirmed: Bool) -> Bool {
+        guard canManage, let candidate, let ports = candidate.localPorts,
+            let selected = catalog.selected, candidate.updating?.id == selected.id
+        else { return false }
+        guard confirmed else {
+            issue = .confirmation
+            return false
+        }
+        do {
+            var next = catalog
+            try next.change(selected.id) { $0.localPorts = ports }
+            try library.persist(next)
+            catalog = next
+            preview = candidate.preview
+            issueBeforeImport = nil
+            discard()
+            clearSession()
+            notice = "Ports saved for this revision. No credential was copied."
+            return true
+        } catch {
+            issue = .save
+            return false
+        }
+    }
+
+    func resetPorts() {
+        guard canManage, !importing, let item = catalog.selected, item.localPorts != nil else { return }
+        edit { try $0.change(item.id) { $0.localPorts = nil } }
+        if catalog.selected?.localPorts == nil {
+            clearSession()
+            preview = nil
+            notice = "Original ports restored. Check the addresses after starting."
+        }
+    }
+
     func useOnce(confirmed: Bool = false, freePorts: Bool = false) -> Bool {
-        guard canManage, let candidate else { return false }
+        guard canImport, let candidate else { return false }
         if candidate.updating != nil && !confirmed {
             issue = .confirmation
             return false
@@ -217,8 +298,11 @@ final class ClientModel {
             issue = error as? LocalIssue ?? .session
             return false
         }
-        once = (candidate.workspace, preview, candidate.updating.flatMap(catalog.recentPorts(for:)))
+        once = (candidate.workspace, preview, candidate.updating.flatMap(catalog.lastStart(in:)))
         preview = candidate.preview
+        // The still-visible sheet may retry a bind error without reimporting.
+        // Release its reference on readiness, dismissal or any other exit.
+        pendingStart = importing ? candidate : nil
         self.candidate = nil
         startedFromImport = true
         return true
@@ -226,10 +310,17 @@ final class ClientModel {
 
     private func finishOnce(_ problem: LocalIssue?) {
         guard let once else { return }
-        once.workspace.discard()
         preview = once.saved
         self.once = nil
         clearSession()
+        defer { pendingStart = nil }
+        if problem == .addressInUse, importing, !quitting, let pendingStart {
+            candidate = pendingStart
+            startedFromImport = false
+            issue = .addressInUse
+            return
+        }
+        once.workspace.discard()
         if let problem {
             onceFailure = problem
             issue = problem == .addressInUse ? .onceBusy : .onceFailed
@@ -248,8 +339,8 @@ final class ClientModel {
             var next = self.catalog
             try next.select(profile?.id)
             let newPreview: Preview?
-            if let profile {
-                newPreview = try await self.library.core.preview(self.library.client(for: profile))
+            if let profile, confirmed {
+                newPreview = try await self.library.preview(profile)
             } else {
                 newPreview = nil
             }
@@ -276,7 +367,7 @@ final class ClientModel {
     var portNotice: String? {
         guard listeners != nil else { return nil }
         if temporary { return "Temporary ports for this start only" }
-        if changedPorts { return "Ports changed. Update your app’s settings." }
+        if changedPorts { return "Check the local addresses and update your app’s proxy settings if needed." }
         if let preview, Ports(preview.identity.listeners).automatic {
             return "Automatic ports can change on restart"
         }
@@ -302,15 +393,28 @@ final class ClientModel {
         phase = .starting
         perform {
             do {
-                let file = self.library.client(for: selected)
-                self.preview = try await self.library.core.preview(file)
-                try Task.checkCancellation()
-                try self.launch(in: file.deletingLastPathComponent(), ephemeralPorts: ephemeralPorts)
+                if let review = try await self.library.preparedPreferences(for: selected) {
+                    self.preferenceWorkspace = review.workspace
+                    self.preview = review.preview
+                    try Task.checkCancellation()
+                    try self.launch(in: review.checked, ephemeralPorts: ephemeralPorts, document: review.document)
+                } else {
+                    let file = self.library.client(for: selected)
+                    self.preview = try await self.library.core.preview(file)
+                    try Task.checkCancellation()
+                    try self.launch(in: file.deletingLastPathComponent(), ephemeralPorts: ephemeralPorts)
+                }
             } catch {
+                self.finishPreferences()
                 self.phase = .stopped
                 throw error
             }
         }
+    }
+
+    private func finishPreferences() {
+        preferenceWorkspace?.discard()
+        preferenceWorkspace = nil
     }
 
     private func launch(in directory: URL, ephemeralPorts: Bool, document: SessionDocument? = nil) throws {
@@ -321,6 +425,7 @@ final class ClientModel {
             defer { updateMenu(at: .now) }
             switch event {
             case .listening(let addresses, let observation):
+                pendingStart = nil
                 latest = (observation, .now)
                 if !refreshPending, listeners == addresses, let report, observation.sameActivity(as: report) {
                     return
@@ -328,12 +433,14 @@ final class ClientModel {
                 refreshPending = false
                 if listeners == nil {
                     temporary = ephemeralPorts
-                    let ports = Ports(addresses)
+                    let configured = ephemeralPorts
+                        ? Ports(socks: 0, http: addresses.http.map { _ in 0 }, dns: addresses.dns.map { _ in 0 })
+                        : Ports(preview?.identity.listeners ?? addresses)
                     if let once {
-                        portChanges = once.previousPorts.map { ports.changes(from: $0) } ?? []
+                        portChanges = addresses.changes(since: once.previousStart, configured: configured)
                     } else if let selected = catalog.selected {
-                        portChanges = catalog.recentPorts(for: selected).map { ports.changes(from: $0) } ?? []
-                        rememberStart(selected, ports: ports)
+                        portChanges = addresses.changes(since: catalog.lastStart(in: selected), configured: configured)
+                        rememberStart(selected, addresses: addresses, configured: configured)
                     }
                     if ephemeralPorts {
                         notice = "Using temporary ports. Your saved settings are unchanged."
@@ -358,6 +465,7 @@ final class ClientModel {
             phase = .stopped
             endedCleanly = problem == nil && finalSample
             session = nil
+            finishPreferences()
             updateMenu(at: .now)
             if usingOnce {
                 finishOnce(problem)
@@ -546,12 +654,14 @@ final class ClientModel {
         } catch { issue = error as? LocalIssue ?? .save }
     }
 
-    private func rememberStart(_ profile: Profile, ports: Ports) {
+    private func rememberStart(_ profile: Profile, addresses: Listeners, configured: Ports) {
         do {
             var next = catalog
             try next.change(profile.id) {
                 $0.lastStarted = .now
-                $0.lastPorts = ports
+                $0.lastPorts = Ports(addresses)
+                $0.lastListeners = addresses
+                $0.lastConfiguredPorts = configured
             }
             try library.persist(next)
             catalog = next

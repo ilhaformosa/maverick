@@ -10,17 +10,17 @@ struct ProfileDetail: View {
             Text("No profile or history will be saved. Review your original files again to keep a copy.")
             if let preview = client.preview { ProfileSummary(preview: preview) }
         } else if let item = client.catalog.selected {
-            HStack {
-                Button("Import Update…") { client.beginImport(updating: item) }
-                    .disabled(!client.canManage)
-                Button("Change Ports…") { client.beginImport(updating: item, ports: true) }
-                    .disabled(!client.canManage || client.preview == nil)
-                Spacer()
-                Button("Recheck") { client.reviewCurrent() }.disabled(!client.canManage)
+            VStack(alignment: .leading) { profileActions(item) }
+            if item.localPorts != nil {
+                Label("Local ports override this revision’s file.", systemImage: "slider.horizontal.3")
+                Button("Use Original Ports") { client.resetPorts() }.disabled(!client.canManage)
             }
+            Text("Saved with plaintext credentials. Use Once tries a handoff without a new copy.")
+                .font(.callout).foregroundStyle(.secondary)
             if let preview = client.preview {
                 ProfileSummary(preview: preview)
-                Text("Saved with plaintext credentials. Use Once tries changes without saving another copy.")
+            } else {
+                Text("Opening the library leaves credentials unread. Choose Recheck Profile to inspect this revision.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Text("Revision history").font(.headline)
@@ -71,6 +71,12 @@ struct ProfileDetail: View {
         Button("Manage Profiles…") { client.showLibrary = true }.disabled(!client.canManage)
     }
 
+    @ViewBuilder private func profileActions(_ item: Profile) -> some View {
+        Button("Import Update…") { client.beginImport(updating: item) }.disabled(!client.canManage)
+        Button("Change Ports…") { client.beginImport(updating: item, ports: true) }
+            .disabled(!client.canManage)
+        Button("Recheck Profile") { client.reviewCurrent() }.disabled(!client.canManage)
+    }
 }
 
 struct PortFields: View {
@@ -89,7 +95,7 @@ struct PortFields: View {
             if current.http != nil { port("HTTP CONNECT", $http) }
             if current.dns != nil { port("DNS relay", $dns) }
         }
-        Text("Only Maverick’s listener ports change. Update your app after switching revisions.")
+        Text("Only local ports change. Check the addresses in your app after starting.")
             .foregroundStyle(.secondary)
     }
 

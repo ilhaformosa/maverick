@@ -260,7 +260,29 @@ fn inspect(
     out["configured"] = settings["configured"].clone();
     out["port_availability"] = json!("unverified");
     if options.private_preview {
+        // Show the choice for a new authentication at review time. Never
+        // serialize the selected identity, material or an operator's epoch.
+        use maverick_core::config::{select_client_credential, ClientCredentialSelection};
+        use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+        let now = OffsetDateTime::now_utc();
+        let rotation = &config.auth.rotation;
+        let choice = select_client_credential(server, rotation, now).map_err(|_| "credential")?;
+        let next_at = rotation
+            .next
+            .as_ref()
+            .map(|next| OffsetDateTime::parse(&next.not_before, &Rfc3339))
+            .transpose()
+            .map_err(|_| "credential")?
+            .map(OffsetDateTime::unix_timestamp);
         out["private"] = json!({"address":server.address, "name":server.server_name,
+            "credential_schedule": {
+                "checked_at": now.unix_timestamp(),
+                "automatic": rotation.auto_switch,
+                "next_at": next_at,
+                "next_referenced": rotation.next_credential_id.is_some(),
+                "using_next": choice.selection == ClientCredentialSelection::Next
+            },
             "origin":origin.map(|o|&o.server_name), "listeners":review::listeners(&config),
             "key_exchange":config.advanced.tls_key_exchange.as_str(),
             "binding_enabled":config.auth.channel_binding.enabled,

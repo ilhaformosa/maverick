@@ -754,6 +754,14 @@ a client source and `--json`, and adds the private server address and certificat
 names. Keep the entire preview local. An argument or process failure
 can yield no record. Do not share stderr.
 
+When present, `private.credential_schedule` gives the review time
+(`checked_at`) and the inclusive activation time of supplied material
+(`next_at`) in Unix seconds. `next_referenced` alone does not mean
+another credential is installed. `automatic` describes the policy and
+`using_next` reports the local choice for a new authentication at review.
+The record omits credential IDs, material and operator epoch labels.
+Offline selection cannot establish current server acceptance.
+
 ### Check local paths and compare revisions
 
 In the 1.10.0 CLI, `doctor --json` includes an ordered `paths` list.

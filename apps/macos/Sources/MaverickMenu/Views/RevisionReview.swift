@@ -30,7 +30,7 @@ struct RevisionReview: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                if changes.isEmpty {
+                if changes.allSatisfy({ $0 == .listeners }) && previous.identity.listeners == proposed.identity.listeners {
                     Label("Same reviewed settings", systemImage: "equal.circle")
                 }
                 if let caution = proposed.protectionWarning(from: previous) {
@@ -45,7 +45,7 @@ struct RevisionReview: View {
                     ])
                 forGroup("Identity and access", [.address, .name, .origin, .tunnel, .credential])
                 forGroup("Connection and settings", [.transport, .settings])
-                if changes.contains(.listeners) {
+                if previous.identity.listeners != proposed.identity.listeners {
                     Text("Local addresses").font(.headline)
                     let old = previous.identity.listeners
                     let new = proposed.identity.listeners

@@ -10,9 +10,11 @@ struct StatusMenu: View {
         if let name = client.menuProfileName { Text(name) }
         if !client.libraryReady { Text("Check profile library") }
         if let listeners = client.availableListeners {
+            if client.replySaveFailed || client.startSaveFailed { Text("Check unsaved history in Maverick") }
             if client.temporary { Text("Temporary ports in use") }
-            if client.changedPorts { Text("Update the app’s ports") }
+            if client.changedPorts { Text("Check the app’s local addresses") }
             Text("SOCKS5 · \(listeners.socks)")
+            if let http = listeners.http { Text("HTTP CONNECT · \(http)") }
             ForEach(client.menuLines, id: \.self) { line in Text(line) }
         } else if let issue = client.issue {
             Text(issue == .addressInUse ? "Local port in use" : "Check details in Maverick")
@@ -33,6 +35,9 @@ struct StatusMenu: View {
             if let http = listeners.http {
                 Button("Copy HTTP Address") { client.copyAddress(http) }
             }
+        }
+        if client.issue == .addressInUse && client.canStart {
+            Button("Use Free Ports Once") { client.retryWithFreePorts() }
         }
         if !inCommands && client.statusOverdue {
             Button("Refresh Status") { client.refresh() }

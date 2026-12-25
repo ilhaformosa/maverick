@@ -431,6 +431,48 @@ impl Fixture {
     }
 }
 
+// A TCP listener does not reserve its UDP port. An automatic client
+// probing an H2-only fixture must not reach a different test's H3 server.
+async fn start_test_server(
+    dir: &Path,
+    ready: &'static str,
+    silent_udp: bool,
+) -> Result<(Cli, SocketAddr, Option<tokio::net::UdpSocket>)> {
+    let ((server, address), guard) = port_guard::with_port_guard(
+        async || {
+            let mut server = Cli::start(dir, "server", "server.yaml")?;
+            let addr = server.ready(ready).await?;
+            Ok(((server, addr), addr))
+        },
+        async |address| {
+            if silent_udp {
+                tokio::net::UdpSocket::bind(address).await.map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+        async |(mut server, _)| server.stop("-TERM").await,
+    )
+    .await?;
+    Ok((server, address, guard))
+}
+
+async fn reserve_test_pair() -> Result<(TcpListener, tokio::net::UdpSocket)> {
+    port_guard::with_port_guard(
+        async || {
+            let tcp = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = tcp.local_addr()?;
+            Ok((tcp, addr))
+        },
+        tokio::net::UdpSocket::bind,
+        async |tcp| {
+            drop(tcp);
+            Ok(())
+        },
+    )
+    .await
+}
+
 async fn socks_connect(proxy: SocketAddr, target: SocketAddr) -> Result<(TcpStream, u8)> {
     socks_connect_observed(proxy, target, None).await
 }

@@ -115,22 +115,7 @@ async fn exercise(
         }
         _ => H2_SERVER_READY,
     };
-    let ((mut server, addr), _silent) = port_guard::with_port_guard(
-        async || {
-            let mut server = Cli::start(dir, "server", "server.yaml")?;
-            let addr = server.ready(ready).await?;
-            Ok(((server, addr), addr))
-        },
-        async |addr| {
-            if route == "fallback" {
-                tokio::net::UdpSocket::bind(addr).await.map(Some)
-            } else {
-                Ok(None)
-            }
-        },
-        async |(mut server, _)| server.stop("-TERM").await,
-    )
-    .await?;
+    let (mut server, addr, _silent) = start_test_server(dir, ready, route == "fallback").await?;
     f.client_config("client.yaml", addr, true, Fault::None)?;
     let file = dir.join("client.yaml");
     let source = std::fs::read_to_string(&file)?;

@@ -697,6 +697,26 @@ Two hosted failures mattered to this release.
 Neither revision served as the release candidate. The published
 revision passed its own first run on main.
 
+### Keeping automatic fallback isolated
+
+While adding 1.13.0 to the installed baselines, a local TLS test received
+a SOCKS refusal with status 1. The original observation lacked the route
+and cause. Its H2-only test server held a TCP port but left the same UDP
+port available. With no competing peer all five combinations passed.
+An independent test H3 server with a different identity on that UDP port
+reproduced the same refusal in automatic mode. The four fixed cases
+still passed. An identity error must stop fallback. This experiment
+shows one way to reproduce the symptom. It does not identify a process
+in the original failure.
+
+The two automatic TLS checks now reserve the matching UDP port without
+replying. Both must observe an actual probe, including the case where
+the subsequent H2 handshake must be refused. A shared fixture holds
+the companion port before any client exchange. Only a bind conflict
+during setup can lead to another port selection. The test never retries
+a rejected connection. These changes affect the tests after publication.
+The CLI and the tag are unchanged.
+
 ### Swift coverage
 
 [An independent query comparison](https://github.com/ilhaformosa/maverick/actions/runs/51665468926)

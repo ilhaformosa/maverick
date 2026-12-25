@@ -402,19 +402,7 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         fs::create_dir(dir.join("public"))?;
         private_file(dir, "public/index.html", "Welcome")?;
         // The default server needs both transports on the same assigned port.
-        let reserved = port_guard::with_port_guard(
-            async || {
-                let tcp = TcpListener::bind("127.0.0.1:0").await?;
-                let addr = tcp.local_addr()?;
-                Ok((tcp, addr))
-            },
-            UdpSocket::bind,
-            async |tcp| {
-                drop(tcp);
-                Ok(())
-            },
-        )
-        .await?;
+        let reserved = reserve_test_pair().await?;
         let addr = reserved.0.local_addr()?;
         let address = addr.to_string();
         let mut args = vec![

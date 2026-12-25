@@ -1,12 +1,14 @@
 # Use a client someone prepared for you
 
-Use these steps with the 1.12.0 CLI. For 1.11.0, use its
-[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.11.0.txt).
+Use these steps with the 1.13.0 CLI. For 1.12.0, use its
+[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.12.0.txt).
 Maverick is experimental.
 
 Using the separate [Maverick Menu 1.3.1 local build](../apps/macos/README.md#first-use)?
-After reviewing the handoff, choose **Use Once** and **Start Once** to
-try it without saving a profile. Keep the original files. For repeat use,
+Installing this CLI leaves the app and its bundled 1.12.0 core unchanged.
+Keep them together. Review the handoff, then choose **Use Once** and
+**Start Once** to try it without saving a profile. Keep the original
+files. For repeat use,
 **Save on This Mac** and **Save Profile** create an owner-only copy with
 plaintext credentials. The app does not use Keychain. The remaining steps
 use the CLI.
@@ -130,8 +132,10 @@ option, this workflow cannot route it. Leave system network settings alone.
 
 For examples, see [Firefox and curl](../apps/macos/README.md#two-application-examples).
 Try a destination you are authorized to use. Look for a reply in that app.
-A first reply confirms data on a flow. It does not cover every app or
-destination. Server access can later fail. For UDP, sending a packet does
+An early reply can precede an interruption. For a file, verify its size
+and expected digest in your application. With a private client report,
+check [how the relay ended](QUICKSTART.md#diagnose-an-authorized-connection).
+Server access can later fail. For UDP, sending a packet does
 not guarantee delivery. See [troubleshooting](QUICKSTART.md#diagnose-an-authorized-connection).
 
 Only connections sent to the proxy can use it. Where supported, ask the

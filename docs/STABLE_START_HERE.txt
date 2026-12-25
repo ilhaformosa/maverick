@@ -1,4 +1,4 @@
-Maverick 1.12.0
+Maverick 1.13.0
 
 This Stable release provides the command-line program (CLI) for Apple
 Silicon macOS and Linux x86_64. The archives contain no desktop app.
@@ -10,7 +10,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.12.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.13.0 Git tag from a trusted checkout.
 Checksums detect changes. Use the trusted checkout and matching manifest
 for download verification. For optional GitHub release verification,
 see docs/DEPLOYMENT.md.
@@ -33,7 +33,9 @@ login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
 The local DNS relay runs on H2. No system network setting changes.
 The check cannot tell you whether an external server will accept requests.
 
-Maverick Menu 1.3.0 is a separate local Mac build. If you have that app,
+The earlier local build of Maverick Menu 1.3.1 includes the 1.12.0 core.
+Installing this CLI leaves that app unchanged. Keep the app together
+with its bundled program. To try a profile in Menu,
 choose "Import Profile" and review the server and trust settings with your
 operator. Choose "Use Once", then "Start Once". The app keeps the checked
 credentials in memory for that session and leaves your originals untouched.
@@ -89,7 +91,10 @@ The example endpoints and certificate paths need replacement before any
 authorized deployment. A successful offline check does not prove reachability.
 The link and QR code omit the credential secret but include identifying
 information. Keep both private and deliver the matching plaintext credential
-file separately. Custom CA files need separate verification and transfer.
+file separately. Send only public certificate files in PEM format.
+The CLI checks the expected file bytes and certificate contents. Confirm
+the trust source independently before use. A portable profile has no
+HTTP CONNECT listener. Ask for a private client file if you need one.
 For custom settings, keep the original private YAML. A portable v2
 profile imports with SOCKS5 port 1080. If the source uses a different
 port, add --use-starter-port only when the recipient accepts this change.
@@ -126,7 +131,13 @@ When working from a different directory, use the actual path. For example,
 replace -c client.yaml with -c handoff/client.yaml --relative-to-config
 in both doctor and client. Only relative CA paths resolve beside the client
 file. Relative report paths still start in your working directory.
-Choose a fresh report filename for every run.
+Choose a fresh report filename for every run. In a private terminal, use
+the following command to review the identity. Keep the output local.
+
+./maverick doctor -c client.yaml --json --private-preview --show-certificate-pins
+
+Confirm the address, certificate name and pins with the operator through
+a trusted channel. Continue only if the results match.
 
 ./maverick doctor -c client.yaml &&
 ./maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
@@ -143,7 +154,14 @@ handshake failures. Within one client run, use local.socks_tcp for
 SOCKS5 or local.http_tcp for HTTP CONNECT. Compare requests and
 flows_with_reply on the chosen listener. A reply to an older request can
 arrive after a newer request fails. Compare newest_replied_request and
-newest_failed_request to tell them apart.
+newest_failed_request to tell them apart. Check unresolved_failure_request
+for an outstanding warning on that listener. Zero means none is pending.
+An older core may omit the field.
+
+A first reply can be followed by a reset or interruption. Check
+tcp.relay_ends including failures_after_reply. An H2 response that ends
+before the TCP flow finishes is incomplete. A graceful relay close cannot
+confirm that the receiving application read or saved all of the data.
 
 For SOCKS5 UDP, activity.udp_first_reply records a first reply from a
 target. The separate activity.udp_first_delivery records a first successful
@@ -177,14 +195,21 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Before upgrading, save the 1.11.0 client and server executables, their
+Before upgrading, save the 1.12.0 client and server executables, their
 original private YAML and the matching TLS materials. Stop both programs
 before switching binaries. On macOS stage a fresh file and rename it
-into place. Use the 1.11.0 guide with that CLI.
+into place. Use the 1.12.0 guide with that CLI.
 
 Restore a matching set only if it is still authorized and valid. Never
 restore revoked or exposed access. After emergency replacement, keep the
 safe replacement files even if you return to an earlier executable.
+For emergency replacement without overlap, use the 1.13.0 CLI to check
+that the candidate omits the old client's credentials.
+
+./maverick check-retired --server retired.yaml --client old-client.yaml
+
+The check compares credential slots in the supplied files only. A running
+service or an open connection may still retain access.
 Recheck the pair before restart, then confirm a fresh TCP response and
 UDP reply. For the separate Mac app, restore the matching app and private
 library backup together only while their credentials remain authorized.

@@ -21,7 +21,7 @@ command. Keep the latest trusted release as the application baseline.
 
 | Command | Application source | SDK, application manifest and lock |
 |---|---|---|
-| `./scripts/test-sdk-consumer.sh --snapshot v1.12.0` | 1.12.0 | 1.12.0 |
+| `./scripts/test-sdk-consumer.sh --snapshot v1.13.0` | 1.13.0 | 1.13.0 |
 | `./scripts/test-sdk-consumer.sh --upgrade-from v1.12.0` | 1.12.0 | Invoking checkout |
 
 Both modes move the example outside the workspace, adjust the relative
@@ -139,7 +139,7 @@ Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence
 
-For the current release, see the [1.12.0 acceptance record](../../docs/ACCEPTANCE_1_12.md).
+For the previous release, see the [1.12.0 acceptance record](../../docs/ACCEPTANCE_1_12.md).
 
 An earlier version of this example ran with the published 1.8.0 SDK
 and the development SDK after 1.8.0. Each build used its own lock.

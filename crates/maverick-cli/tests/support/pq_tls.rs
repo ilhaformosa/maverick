@@ -26,6 +26,15 @@ async fn echo_flow(socks: SocketAddr) -> Result<()> {
     .await?
 }
 
+async fn check_auto_probe(socket: &tokio::net::UdpSocket) -> Result<()> {
+    // Confirm the automatic client actually tried UDP before using H2.
+    let n = timeout(Duration::from_secs(1), socket.recv(&mut [0; PROBE_BUFFER]))
+        .await
+        .context("missing automatic UDP probe")??;
+    ensure!(n > 0, "empty automatic UDP probe");
+    Ok(())
+}
+
 #[tokio::test]
 async fn pq_tls_reports_direct_groups_and_auto_fallback() -> Result<()> {
     for (h3, automatic, strict, leg) in [
@@ -41,10 +50,8 @@ async fn pq_tls_reports_direct_groups_and_auto_fallback() -> Result<()> {
         if strict {
             require_hybrid(&dir.join("server.yaml"))?;
         }
-        let mut server = Cli::start(dir, "server", "server.yaml")?;
-        let addr = server
-            .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
-            .await?;
+        let ready = if h3 { SERVER_READY } else { H2_SERVER_READY };
+        let (_server, addr, silent) = start_test_server(dir, ready, automatic).await?;
         f.client_config("client.yaml", addr, false, Fault::None)?;
         if automatic {
             let file = dir.join("client.yaml");
@@ -64,7 +71,12 @@ async fn pq_tls_reports_direct_groups_and_auto_fallback() -> Result<()> {
         )?;
         let socks = client.ready(SOCKS_READY).await?;
         client.ready(HTTP_READY).await?;
-        echo_flow(socks).await?;
+        echo_flow(socks).await.with_context(|| {
+            format!("TLS exchange on {leg}, automatic={automatic}, strict={strict}")
+        })?;
+        if automatic {
+            check_auto_probe(silent.as_ref().context("missing UDP guard")?).await?;
+        }
         let event = timeout(Duration::from_secs(3), recv.recv())
             .await?
             .context("missing TLS observation")?;
@@ -270,7 +282,7 @@ async fn pq_tls_private_ml_dsa_h2_transfer() -> Result<()> {
 async fn pq_tls_auto_fallback_refuses_classical_h2() -> Result<()> {
     let f = Fixture::for_transport(false, 4)?;
     let dir = f.directory.path();
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (listener, silent) = reserve_test_pair().await?;
     f.client_config("client.yaml", listener.local_addr()?, false, Fault::None)?;
     let path = dir.join("client.yaml");
     require_hybrid(&path)?;
@@ -290,6 +302,7 @@ async fn pq_tls_auto_fallback_refuses_classical_h2() -> Result<()> {
         tokio::try_join!(socks_connect(socks, target.local_addr()?), peer)
     })
     .await??;
+    check_auto_probe(&silent).await?;
     ensure!(
         status != 0 && rejected,
         "automatic H2 fallback admitted a classical peer"

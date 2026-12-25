@@ -15,13 +15,21 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Qualifying Maverick 1.13.0
+## Maverick 1.13.0
 
-This checkout prepares the [1.13.0 CLI](docs/releases/v1.13.0.md)
-for both supported platforms. Check the [release page](https://github.com/ilhaformosa/maverick/releases/latest)
-before choosing files. The release tag will not contain the manifest
-for its own downloads. Keep local Menu builds with their own helpers.
-This release has no desktop download.
+[Maverick 1.13.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0) is Stable and Latest.
+It covers the CLI for Apple Silicon and x86-64 Linux. There is no
+public desktop download. See the [release notes](docs/releases/v1.13.0.md),
+[manifest](docs/releases/v1.13.0.manifest) and
+[acceptance record](docs/ACCEPTANCE_1_13.md).
+
+The [main check](https://github.com/ilhaformosa/maverick/actions/runs/51721433623) qualified
+[d345c27](https://github.com/ilhaformosa/maverick/commit/d345c27c4199abf5bb8544a570a0befe60a4dc64) against 24 earlier releases.
+Each native platform checked 720 cases. The
+[publication job](https://github.com/ilhaformosa/maverick/actions/runs/51723866800) reused those two builds.
+All six downloads matched the qualified files and verified release
+statement. The one-commit approval was retired. Including 1.13.0,
+the baseline list now covers 25 versions and 750 cases per platform.
 
 The TCP relay now rejects an H2 response body or WebSocket connection
 that ends before TCP flow completion. A reply can precede an interruption.
@@ -85,21 +93,6 @@ consume the setup time of simultaneous requests.
 
 The earlier 1.12.0 programs and local Menu 1.3.1 retain their previous behavior.
 
-## Maverick 1.12.0
-
-[Maverick 1.12.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0) is the previous Stable baseline.
-The [main run](https://github.com/ilhaformosa/maverick/actions/runs/51562585367)
-qualified [e9438d5](https://github.com/ilhaformosa/maverick/commit/e9438d54533076cc4e5f3cc10650f9b5a3c5b809)
-against 23 earlier Stable releases. Each native platform ran 690
-installation, interoperability, upgrade and recovery cases.
-The [publication job](https://github.com/ilhaformosa/maverick/actions/runs/51566168540)
-reused those files. All six downloads matched the authorized outputs
-and verified release statement. The one-commit approval was retired.
-
-Read the [release notes](docs/releases/v1.12.0.md), [unsigned manifest](docs/releases/v1.12.0.manifest)
-and [acceptance record](docs/ACCEPTANCE_1_12.md). Including 1.12.0, the
-baseline list covers 24 versions and 720 cases per platform.
-
 ## Desktop client
 
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
@@ -142,13 +135,14 @@ its library.
 
 [Offline tools](docs/OPERATOR.md) check credential windows and certificate
 lifetime, prepare private handoffs and support replacement without
-overlap. The 1.12.0 CLI supports explicit client-relative CA paths
+overlap. The CLI supports explicit client-relative CA paths
 and a portable handoff with a deliberate change to the starter port.
 The [shared credential drill](docs/OPERATOR.md#recover-a-shared-credential)
 separates preparation, service replacement and live loopback evidence.
-New files do not change live access. After exposure, close
-sessions and retire the old key. The [mixed-version exercise](docs/ACCEPTANCE_1_11.md#operator-and-sdk)
-changed certificates and credentials together on loopback. No server
+New files do not change live access. After exposure, close sessions
+and retire the old key. The [automatic policy exercise](docs/ACCEPTANCE_1_13.md#replacement-and-rollback)
+changed certificates and credentials and checked both generations of
+the server with a safe configuration. No server
 was deployed.
 
 ## Independent SDK checks
@@ -161,6 +155,14 @@ example includes interrupted credential writes and recovery with a
 test store. It verifies each build and route combination separately.
 
 ## Shared connection checks
+
+The [1.13.0 package checks](docs/ACCEPTANCE_1_13.md#native-package-results)
+found gaps on a Mac in a four-client upload and during repeated service
+pauses. Three separate stages contributed to the latter. All follow-up
+exchanges passed. In a [local sustained run](docs/ACCEPTANCE_1_13.md#sustained-load-and-recovery)
+the receiving applications got all 540,000 mixed-load UDP replies. Those
+results describe different conditions. Short stalls, long delays
+and lost replies remain possible.
 
 [Matched tests](docs/ACCEPTANCE_1_11.md#h3-delivery-and-transfer-costs)
 localized missing UDP messages at more than one delivery step. Long
@@ -193,9 +195,9 @@ rustls H2 and H3.
 
 ## Previous release
 
-[1.11.0](docs/releases/v1.11.0.md) remains available with its
-[manifest](docs/releases/v1.11.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.11.0.txt)
-and [qualification evidence](docs/ACCEPTANCE_1_11.md).
+[1.12.0](docs/releases/v1.12.0.md) remains available with its
+[manifest](docs/releases/v1.12.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.12.0.txt)
+and [qualification evidence](docs/ACCEPTANCE_1_12.md).
 Keep the original private files. Never restore a revoked credential.
 
 ## Supported surface

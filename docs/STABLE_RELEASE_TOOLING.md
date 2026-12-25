@@ -281,7 +281,7 @@ alongside any connection resets.
 
 See the [historical package records](archive/history/through-1.9.0/STATUS.md)
 for the earlier main and tag runs. Measurements and limits are recorded
-for [1.12.0](ACCEPTANCE_1_12.md), [1.11.0](ACCEPTANCE_1_11.md), [1.10.0](ACCEPTANCE_1_10.md), [1.9.0](LOCAL_VALIDATION.md#published-190-packages),
+for [1.13.0](ACCEPTANCE_1_13.md), [1.12.0](ACCEPTANCE_1_12.md), [1.11.0](ACCEPTANCE_1_11.md), [1.10.0](ACCEPTANCE_1_10.md), [1.9.0](LOCAL_VALIDATION.md#published-190-packages),
 [1.8.0](LOCAL_VALIDATION.md#published-180-packages), [1.7.0](LOCAL_VALIDATION.md#published-170-packages),
 [1.6.2](LOCAL_VALIDATION.md#published-162-packages), [1.6.1](LOCAL_VALIDATION.md#published-161-packages),
 [1.6.0](LOCAL_VALIDATION.md#published-160-packages), [1.5.0](LOCAL_VALIDATION.md#native-150-release-measurements)

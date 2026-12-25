@@ -9,24 +9,8 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             let fixture = Fixture::for_transport(h3, 8)?;
             fixture.server_config(true)?;
             let dir = fixture.directory.path();
-            let ((mut server, address), _silent) = port_guard::with_port_guard(
-                async || {
-                    let mut server = Cli::start(dir, "server", "server.yaml")?;
-                    let addr = server
-                        .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
-                        .await?;
-                    Ok(((server, addr), addr))
-                },
-                async |address| {
-                    if h3 {
-                        Ok(None)
-                    } else {
-                        UdpSocket::bind(address).await.map(Some)
-                    }
-                },
-                async |(mut server, _)| server.stop("-TERM").await,
-            )
-            .await?;
+            let ready = if h3 { SERVER_READY } else { H2_SERVER_READY };
+            let (mut server, address, _silent) = start_test_server(dir, ready, !h3).await?;
             fixture.client_config("client.yaml", address, true, Fault::None)?;
             let path = dir.join("client.yaml");
             let input = std::fs::read_to_string(&path)?;

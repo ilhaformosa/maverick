@@ -6,17 +6,29 @@ Use [status](STATUS.md) for current capabilities, [the development guide](docs/D
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## 1.13.0 qualification
+## After 1.13.0
 
-Verify the [candidate](docs/releases/v1.13.0.md) with both native packages
-and all 24 earlier Stable versions. Include the independent Rust client,
-credential replacement, service rollback, signed release statement and
-six file comparisons. Each package must match the bytes checked on main.
-Use the published files only after the release checks succeed.
+Use the [1.13.0 evidence](docs/ACCEPTANCE_1_13.md) for the CLI and the
+[Mac guide](apps/macos/README.md) for the separate local app. Distinguish
+a build made from current source from the earlier Menu 1.3.1 with the
+1.12.0 helper. Retain matching backups, including revision history.
 
-Keep local Menu 1.3.1 with its 1.12.0 helper. A source build has newer
-recovery and listener checks. Keep separate compatible profile backups.
-There is no public desktop release.
+1. Retain the interrupted-transfer, final-write and recovery tests.
+   Check incoming reports against relay ends, per-listener results and
+   user-confirmed delivery. Treat missing fields as unknown.
+2. Prioritize verified first-use and update failures in Menu. Keep
+   temporary use available. Require an authorized identity, upgrade
+   and rollback trial before enabling native credential storage.
+3. Use the [H3 controls](docs/H3_RECOVERY.md) to resolve slow setup,
+   delayed replies or new queue losses when they recur. Preserve the
+   [concurrent failure case](docs/ACCEPTANCE_1_13.md#what-happens-when-an-existing-connection-falls-silent)
+   before reconsidering the automatic policy. Never replay application traffic.
+4. Track first-attempt delivery times, worker time and time awaiting
+   code analysis as the published matrix grows. Preserve the required
+   checks, all historical versions and a single validation deadline.
+
+No deployment, new routing mode, large performance rewrite or public
+desktop release is scheduled.
 
 ## What would justify more work?
 

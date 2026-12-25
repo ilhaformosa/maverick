@@ -156,10 +156,8 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-uses an unsigned manifest added after release verification. For 1.13.0
-look for `docs/releases/v1.13.0.manifest` in a trusted checkout updated
-after publication. See the [1.12.0 acceptance record](docs/ACCEPTANCE_1_12.md)
-for earlier release evidence.
+uses the unsigned [1.13.0 manifest](docs/releases/v1.13.0.manifest).
+See the [acceptance record](docs/ACCEPTANCE_1_13.md) for release evidence.
 
 Earlier unsigned [1.12.0](docs/releases/v1.12.0.manifest),
 [1.11.0](docs/releases/v1.11.0.manifest),

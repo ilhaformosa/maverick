@@ -139,7 +139,8 @@ Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence
 
-For the previous release, see the [1.12.0 acceptance record](../../docs/ACCEPTANCE_1_12.md).
+Compare the [1.13.0 application and older source](../../docs/ACCEPTANCE_1_13.md#independent-client)
+with the [1.12.0 record](../../docs/ACCEPTANCE_1_12.md).
 
 An earlier version of this example ran with the published 1.8.0 SDK
 and the development SDK after 1.8.0. Each build used its own lock.

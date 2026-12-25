@@ -9,9 +9,9 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
-See the [1.12.0 acceptance record](ACCEPTANCE_1_12.md) for the release
+See the [1.13.0 acceptance record](ACCEPTANCE_1_13.md) for the release
 and [H3 recovery measurements](H3_RECOVERY.md) for the controlled tests.
-The [1.11.0 record](ACCEPTANCE_1_11.md) gives the prior baseline.
+Compare the [1.12.0](ACCEPTANCE_1_12.md) and [1.11.0](ACCEPTANCE_1_11.md) baselines.
 For 1.10.0 see the [published packages](#published-1100-packages) and
 [acceptance record](ACCEPTANCE_1_10.md). For the individual checks, see
 [SDK and workflow checks](#sdk-and-workflow-checks),

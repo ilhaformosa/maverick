@@ -19,7 +19,7 @@ Some older source tags describe the preceding download. Verify the files
 against the selected release, using its own [manifest](releases/) when
 available. Follow `START_HERE.txt` inside the verified archive.
 
-After publication, open the [1.13.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0).
+For the steps below, open the [1.13.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0).
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
 are for building from source.
@@ -53,7 +53,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-unsigned manifest `docs/releases/v1.13.0.manifest` added after publication to
+[1.13.0 manifest](releases/v1.13.0.manifest) to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -207,4 +207,4 @@ write the report.
 Keep reports and logs private. Share only the failing step and redacted
 error category. See the [release notes](releases/v1.13.0.md),
 [macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
-and the [1.12.0 acceptance record](ACCEPTANCE_1_12.md) for the earlier baseline.
+and [acceptance record](ACCEPTANCE_1_13.md).

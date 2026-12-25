@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-24
+Date: 2026-12-25
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -15,7 +15,13 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## In development
+## Qualifying Maverick 1.13.0
+
+This checkout prepares the [1.13.0 CLI](docs/releases/v1.13.0.md)
+for both supported platforms. Check the [release page](https://github.com/ilhaformosa/maverick/releases/latest)
+before choosing files. The release tag will not contain the manifest
+for its own downloads. Keep local Menu builds with their own helpers.
+This release has no desktop download.
 
 The TCP relay now rejects an H2 response body or WebSocket connection
 that ends before TCP flow completion. A reply can precede an interruption.
@@ -30,7 +36,7 @@ for a restored list before saving or starting a cached selection.
 A readable list can return without a write. Offline review can show the
 pins on an unlisted copy. Native credential storage remains disabled.
 
-The in-development guide follows the chosen SOCKS5 or HTTP CONNECT
+In source builds the guide follows the chosen SOCKS5 or HTTP CONNECT
 listener. It explains mixed traffic, interruptions and unavailable UDP.
 A failed profile recheck invalidates the prior trial for preference.
 A new launch of the same saved revision keeps its previous diagnosis
@@ -44,15 +50,11 @@ scheduled secret is still present in a server configuration with
 Review [the handoff](docs/OPERATOR.md) and the
 [service-account preflight](docs/DEPLOYMENT.md#check-an-upgrade-before-stopping-the-service).
 
-After a failed profile check and a failed restart of the same revision,
-the previous activity report remains available. An earlier reply still
-cannot make the revision preferred. The setup guide moves the selected
-listener's check into view when the user starts it.
-
-When a comparison cannot read the selected profile, cancelling the
-update or port review keeps its report and prevents promotion until a
-new run gets a reply. A failed index read on start directs the user to
-the profile library.
+If the installed copy becomes unreadable, cancelling an update or port
+review keeps the warning and the earlier session. **Check Again** can
+reload the profile list without starting the proxy. The setup guide
+shows the selected listener's result when a check starts. An offline
+check cannot establish that the server accepts new credentials.
 
 The independent SDK client checks overlapping traffic, a released slot
 and interrupted credential writes. Product CI also builds the earlier
@@ -81,12 +83,11 @@ changes preserve route selection and never resend a missed datagram.
 A silent reused H3 connection and an unavailable replacement can still
 consume the setup time of simultaneous requests.
 
-The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
-previous behavior.
+The earlier 1.12.0 programs and local Menu 1.3.1 retain their previous behavior.
 
 ## Maverick 1.12.0
 
-[Maverick 1.12.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0) is Stable and Latest.
+[Maverick 1.12.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0) is the previous Stable baseline.
 The [main run](https://github.com/ilhaformosa/maverick/actions/runs/51562585367)
 qualified [e9438d5](https://github.com/ilhaformosa/maverick/commit/e9438d54533076cc4e5f3cc10650f9b5a3c5b809)
 against 23 earlier Stable releases. Each native platform ran 690
@@ -101,8 +102,8 @@ baseline list covers 24 versions and 720 cases per platform.
 
 ## Desktop client
 
-[Menu 1.3.1](apps/macos/README.md#first-use) uses the same 1.12.0 core
-as Menu 1.3.0. **About Maverick** shows the app and core revisions,
+The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
+the same 1.12.0 core as Menu 1.3.0. **About Maverick** shows the app and core revisions,
 build, channel, signing method and embedded core digest. The app is
 a local build with an ad hoc signature. The public macOS download
 contains the CLI.
@@ -171,7 +172,9 @@ A macOS or Linux SOCKS5 association with many native-capable targets can
 request more local receive space at eight destinations. On macOS a
 second increase at sixteen destinations addresses longer scheduling
 gaps. Bursts containing larger packets also caused Linux input drops.
-Messages can also be lost later. Selection and admission are unchanged.
+An application can still miss a reply after a successful local send.
+The startup queue limits have changed. Transport selection and the
+requirement to authorize every target are unchanged.
 
 A [Mac qualification window](docs/ACCEPTANCE_1_12.md#a-delayed-automatic-connection-on-macos)
 with one destination per association recorded a 799 ms gap in short

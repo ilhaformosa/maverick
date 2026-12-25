@@ -19,7 +19,7 @@ Some older source tags describe the preceding download. Verify the files
 against the selected release, using its own [manifest](releases/) when
 available. Follow `START_HERE.txt` inside the verified archive.
 
-For the steps below, open the [1.12.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0).
+After publication, open the [1.13.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0).
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
 are for building from source.
@@ -38,7 +38,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.12.0-pilot-$target"
+  base="maverick-1.13.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -53,7 +53,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-[1.12.0 manifest](releases/v1.12.0.manifest) to
+unsigned manifest `docs/releases/v1.13.0.manifest` added after publication to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -61,13 +61,13 @@ private configuration for recovery. If the OS blocks execution, stop and
 keep its protections in place.
 
 ```sh
-mkdir -m 700 maverick-1.12.0 &&
-tar -xzf "$base.tar.gz" -C maverick-1.12.0 &&
-cd maverick-1.12.0/maverick-pilot &&
+mkdir -m 700 maverick-1.13.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.13.0 &&
+cd maverick-1.13.0/maverick-pilot &&
 ./maverick version
 ```
 
-Expect `maverick 1.12.0` on the first line. From that directory, save
+Expect `maverick 1.13.0` on the first line. From that directory, save
 the executable path for the next steps in this terminal.
 
 ```sh
@@ -196,6 +196,8 @@ write the report.
 | `h3_pool.single_stream_peers` increases | A legacy peer needs one connection per target. |
 | `h3_pool.idle_replacements` increases | The client tried to replace an unresponsive connection within the original deadline. Sent application data is never automatically replayed. |
 | `tcp.*_admitted` increases | A target was reached. Look for `flows_with_reply` when a reply is expected. |
+| A TCP reply arrived but the transfer stopped early | Check `tcp.relay_ends.failures_after_reply`. Compare the `interrupted`, `reset` and `idle_timeouts` counts in the same section. For an incomplete file verify its expected size and digest in the receiving application. |
+| An HTTP request still fails after a SOCKS reply | Check the current HTTP CONNECT address and the listener’s `unresolved_failure_request` field. A successful request on the other listener cannot settle this one. |
 | UDP queued without replies | Compare `ingress_queue_full` and `session_queue_full`, then `oversize`, `session_limit`, `target_replies` and `delivered_to_socket`. |
 | `activity.udp_first_reply` appears without a new `activity.udp_first_delivery` | The proxy saw a target reply. Check for oversized replies and local send errors. Overlapping sessions can contribute different events. Confirm receipt in the app. |
 | Local UDP sends succeed but the app misses replies | Compare the app's own message count with `udp.delivered_to_socket` for the same run. Check whether the app keeps reading during bursts and whether its receiving socket reports drops. A successful send cannot confirm receipt. |
@@ -203,6 +205,6 @@ write the report.
 | Upgrade fails | Restore a previous setup only if still authorized. Keep revoked credentials retired. Recheck the pair and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
-error category. See the [release notes](releases/v1.12.0.md),
+error category. See the [release notes](releases/v1.13.0.md),
 [macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
-and [acceptance record](ACCEPTANCE_1_12.md).
+and the [1.12.0 acceptance record](ACCEPTANCE_1_12.md) for the earlier baseline.

@@ -1,6 +1,7 @@
 # Prepare a server and hand off access
 
-Use 1.12.0 for client-relative CA paths and an explicit portable starter
+Use 1.13.0 to check a candidate for retired credentials.
+Since 1.12.0 the CLI supports client-relative CA paths and a portable starter
 port choice. Credential windows and certificate lifetime checks have
 been available since 1.10.0. Version 1.11.0 distinguishes scheduled
 credentials from those due for activation and adds
@@ -108,7 +109,7 @@ Nothing else can be discarded with this option. If any other setting
 cannot be preserved, deliver the private client directory. Keep both
 outputs private. Send the matching credential separately. Include the
 required public CA files. Use PEM files containing public certificates
-only. Current sources check their contents and exact bytes on export and
+only. Version 1.13.0 checks their contents and exact bytes on export and
 paired import. Older tools can match the bytes of an unusable file.
 Run `doctor` on the delivered client before starting. Confirm the expected
 address, certificate names and any pins with the recipient independently.
@@ -154,9 +155,10 @@ checks the inner origin only. An unprotected intermediary cannot establish
 an endpoint's public TLS identity from the server files.
 
 Read the listener policy separately. An operator may check a pair that
-explicitly permits non-loopback listeners. Such a pair can pass
-`server-check` even though `doctor` and Maverick Menu reject it. For
-ordinary recipients use a loopback-only handoff and review the
+explicitly permits non-loopback listeners. In 1.13.0, stop a normal
+handoff if `server-check` prints **operator-only listener policy**.
+A pair can pass that check even though `doctor` and Maverick Menu reject
+it. For ordinary recipients use a loopback-only handoff and review the
 [identity on the receiving machine](CLIENT_SETUP.md#check-the-client-and-start).
 
 Check the deployment copy again after any path changes. A static pass
@@ -268,8 +270,9 @@ stopped if the replacement cannot be verified.
 
 ### Check a candidate for old credential material
 
-With a build listing `check-retired` in its help, run the following
-offline check on the **old** client. The 1.12.0 release lacks this command.
+Use the 1.13.0 CLI for this offline check. Supply the **old** client
+file and the proposed **new** server file. The 1.12.0 release lacks
+this command.
 
 ```sh
 maverick check-retired --server emergency/retired.yaml --client initial/client/client.yaml
@@ -345,9 +348,8 @@ Check an unaffected client and compare its account restrictions. Confirm
 the exposed material is absent from **all** slots. A failed login at one
 time cannot exclude a future acceptance window.
 
-With a build supporting [the offline retirement check](#check-a-candidate-for-old-credential-material),
-repeat the check on the final file, including any separate old handoff
-for a previous credential.
+Use the [offline retirement check](#check-a-candidate-for-old-credential-material)
+on the final file. Include any separate handoff for a previous credential.
 
 ```sh
 maverick check-retired --server two/retired.yaml --client a.yaml &&

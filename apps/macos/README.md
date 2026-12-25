@@ -70,7 +70,7 @@ also require the matching core built from these sources.
 6. Choose **Start 45s Check**. When the guide says it is waiting,
    open a fresh connection in your app. Confirm the result there too.
    This optional check watches local counters and sends no traffic.
-   With core 1.12.0 the check tracks new requests on the chosen TCP listener.
+   Since core 1.12.0 the check tracks new requests on the chosen TCP listener.
    Other apps can use that listener. A reply to an older request cannot
    confirm a new one. A SOCKS5 UDP send can come from an existing session.
    Core 1.11.0 lacks separate TCP reply counts by listener.
@@ -341,7 +341,9 @@ checkout, set `app` and `cli` to the extracted app and CLI paths.
 ```
 
 For a build entirely from source, use the Menu commit for both revisions.
-Menu 1.3.1 and 1.3.0 use core 1.12.0. Keep Menu 1.2.0 with core 1.11.0
+The earlier local builds of Menu 1.3.1 and 1.3.0 use core 1.12.0.
+Check **About Maverick** to distinguish a source build with a newer
+core. Keep Menu 1.2.0 with core 1.11.0
 and Menu 1.1.0 with core 1.10.0.
 The [1.2.0 acceptance record](../../docs/ACCEPTANCE_1_11.md#mac-application)
 describes earlier Menu changes after the CLI tag.

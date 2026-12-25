@@ -1,32 +1,22 @@
 # Maverick Roadmap
 
-Date: 2026-12-24
+Date: 2026-12-25
 
 Use [status](STATUS.md) for current capabilities, [the development guide](docs/DEVELOPMENT.md)
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## After 1.12.0
+## 1.13.0 qualification
 
-Use the [1.12.0 record](docs/ACCEPTANCE_1_12.md) and local Menu 1.3.1
-as the baseline. Preserve a compatible app and independent library
-backup. An earlier app can ignore a newer port preference.
+Verify the [candidate](docs/releases/v1.13.0.md) with both native packages
+and all 24 earlier Stable versions. Include the independent Rust client,
+credential replacement, service rollback, signed release statement and
+six file comparisons. Each package must match the bytes checked on main.
+Use the published files only after the release checks succeed.
 
-1. Check TCP completion independently of first reply. Report abnormal
-   endings, cancellation and the listener affected by a failed request.
-2. Recover readable profile indexes before offering a repair. Preserve
-   history and port preferences. Keep temporary use available and
-   keep native storage disabled pending an authorized identity trial.
-3. Align handoff checks and verify replacement, retirement and rollback
-   with the default automatic policy and an independent SDK application.
-4. Trace shared UDP loss at the sending and receiving applications,
-   measure connection delays and check recovery when a replacement
-   connection also fails. Keep the [H3 controls](docs/H3_RECOVERY.md).
-5. Measure end-to-end delivery and Swift source coverage throughout.
-   Preserve all required analyses and historical versions.
-
-No new routing mode, real credential migration, deployment, broad
-performance rewrite or public desktop distribution is scheduled.
+Keep local Menu 1.3.1 with its 1.12.0 helper. A source build has newer
+recovery and listener checks. Keep separate compatible profile backups.
+There is no public desktop release.
 
 ## What would justify more work?
 

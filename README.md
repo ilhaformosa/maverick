@@ -20,10 +20,14 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 
 ## Which version do I have?
 
-[Maverick 1.12.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0) is Stable and Latest.
-See the [release notes](docs/releases/v1.12.0.md), [download manifest](docs/releases/v1.12.0.manifest),
-[installation guide](docs/STABLE_START_HERE.txt) and [acceptance record](docs/ACCEPTANCE_1_12.md).
-Check `./maverick version` before following the instructions.
+After publication, use [Maverick 1.13.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0),
+[release notes](docs/releases/v1.13.0.md) and [installation guide](docs/STABLE_START_HERE.txt).
+Until then, use the latest published release. Check `./maverick version`
+before following instructions for a specific version.
+
+For 1.12.0 use its [release](https://github.com/ilhaformosa/maverick/releases/tag/v1.12.0),
+[original guide](crates/maverick-tests/fixtures/release/START_HERE.1.12.0.txt),
+[manifest](docs/releases/v1.12.0.manifest) and [acceptance record](docs/ACCEPTANCE_1_12.md).
 
 For 1.11.0 use its [release](https://github.com/ilhaformosa/maverick/releases/tag/v1.11.0),
 [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.11.0.txt),

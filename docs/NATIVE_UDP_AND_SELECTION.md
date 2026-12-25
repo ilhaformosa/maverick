@@ -176,10 +176,11 @@ Linux and IPv6 keep the single listener.
 A macOS or Linux SOCKS5 association starts with a 128 KiB receive request.
 If it can use native H3, the relay asks once for 208 KiB on reaching
 eight simultaneous targets, including targets awaiting admission.
-On macOS, 16 simultaneous targets can trigger a request for 768 KiB.
-Only if that request fails does the client try 320 KiB. Each size
-is requested at most once, even if targets come
-and go. These requests affect only the local input. A native-capable automatic
+On macOS, 16 simultaneous targets can trigger a request for 1 MiB.
+If the OS refuses, the client tries 768 KiB and then 320 KiB, stopping
+at the first success. Each size is requested at most once, even if
+targets come and go. This [local input allowance](H3_RECOVERY.md#when-a-shared-input-stalls-during-transfer)
+lasts until the association closes. A native-capable automatic
 association may later fall back to H2. The OS may cap or decline the
 increase. Linux includes extra space for packet accounting, so a reported
 buffer size and the requested amount can differ.

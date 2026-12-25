@@ -456,9 +456,9 @@ fn reserve_shared_udp_input(
         }
         #[cfg(target_os = "macos")]
         16 => {
-            // Catch-up bursts after a short scheduling gap can fill 320 KiB.
-            // Keep the earlier request available on hosts with lower limits.
-            if reserve(768 * 1024).is_err() {
+            // A late burst for 16 targets can fill 768 KiB before the next read.
+            // Keep both smaller requests for hosts that refuse a larger one.
+            if reserve(1024 * 1024).is_err() && reserve(768 * 1024).is_err() {
                 let _ = reserve(320 * 1024);
             }
         }
@@ -714,7 +714,12 @@ mod tests {
                 #[cfg(target_os = "macos")]
                 assert_eq!(
                     requests,
-                    [(8, 208 * 1024), (16, 768 * 1024), (16, 320 * 1024)]
+                    [
+                        (8, 208 * 1024),
+                        (16, 1024 * 1024),
+                        (16, 768 * 1024),
+                        (16, 320 * 1024)
+                    ]
                 );
                 #[cfg(not(target_os = "macos"))]
                 assert_eq!(requests, [(8, 208 * 1024)]);
@@ -726,16 +731,26 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn successful_shared_input_reserve_stays_at_the_larger_size() {
-        let mut highest = 0;
-        let mut requests = Vec::new();
-        for targets in [7, 8, 15, 16, 17, 8, 16, 64] {
-            reserve_shared_udp_input(UdpRoute::H3Native, targets, &mut highest, |size| {
-                requests.push(size);
-                Ok(())
-            });
+    fn shared_input_reserve_stops_at_the_first_accepted_size() {
+        for (maximum_kib, expected_kib) in [
+            (1024, &[208usize, 1024][..]),
+            (768, &[208, 1024, 768]),
+            (320, &[208, 1024, 768, 320]),
+        ] {
+            let mut highest = 0;
+            let mut requests = Vec::new();
+            for targets in [7, 8, 15, 16, 17, 8, 16, 64] {
+                reserve_shared_udp_input(UdpRoute::H3Native, targets, &mut highest, |size| {
+                    assert_eq!(size % 1024, 0);
+                    requests.push(size / 1024);
+                    if size > maximum_kib * 1024 {
+                        return Err(std::io::ErrorKind::PermissionDenied.into());
+                    }
+                    Ok(())
+                });
+            }
+            assert_eq!(requests, expected_kib);
         }
-        assert_eq!(requests, [208 * 1024, 768 * 1024]);
     }
 
     #[test]

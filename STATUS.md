@@ -74,11 +74,12 @@ See the [return traffic study](docs/H3_RECOVERY.md#return-traffic-on-a-busy-mac-
 Native-only UDP drops oversized first messages before target admission.
 Both H3-capable queues can hold 256 small messages per target.
 Native-only inputs allow up to 150 KiB of payload. Automatic selection
-with reliable fallback keeps its previous byte cap. With 16 destinations sharing
-an eligible input on macOS, the client can request 768 KiB and still
-try 320 KiB on refusal. Neither change resends a missed datagram or
-alters route selection. A silent reused H3 connection and an unavailable
-replacement can still consume the setup time of simultaneous requests.
+with reliable fallback keeps its previous byte cap. With 16 destinations
+sharing an eligible [Mac input](docs/H3_RECOVERY.md#when-a-shared-input-stalls-during-transfer),
+the client can request 1 MiB, with smaller requests on refusal. These
+changes preserve route selection and never resend a missed datagram.
+A silent reused H3 connection and an unavailable replacement can still
+consume the setup time of simultaneous requests.
 
 The downloaded 1.12.0 programs and local Menu 1.3.1 still use the
 previous behavior.

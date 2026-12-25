@@ -96,8 +96,8 @@ Larger bursts of 350 or 360 did not always fit.
 Only the local SOCKS5 socket on macOS and Linux gains a conditional
 receive allowance. At the eighth simultaneous target, a native-capable
 association can request an increase from 128 to 208 KiB. On macOS
-16 simultaneous targets can raise the request to 768 KiB. If the OS
-refuses, the client still tries the earlier 320 KiB limit. Each size is
+16 simultaneous targets can raise the request to [1 MiB](#when-a-shared-input-stalls-during-transfer).
+If refused, it tries 768 KiB and then 320 KiB until one succeeds. Each size is
 requested at most once per association. The threshold offers headroom
 as new targets arrive. It is a local policy, independent of the final
 carrier when automatic fallback is allowed. Ordinary single-target
@@ -352,7 +352,7 @@ missing replies per role.
 
 These differences occurred before local intake. A direct 640 versus
 768 KiB comparison still left 440 messages missing at 640 KiB during
-sender catch-up. The higher request costs up to 448 KiB more requested
+sender catch-up. The 768 KiB experiment requested up to 448 KiB more
 socket space than 1.12.0 per qualifying association. The kernel may
 refuse or cap it. This is separate from measured process memory.
 
@@ -525,3 +525,113 @@ window recovered on the same connection. All measured gaps were on
 the return segment. This supports the smaller conditional request.
 It does not establish which individual socket overflowed on the hosted
 machine, guarantee UDP delivery, or justify resending application data.
+
+## When a shared input stalls during transfer
+
+After the first intake change, the [Mac PR](https://github.com/ilhaformosa/maverick/actions/runs/51690051608/job/159786099776)
+and [main](https://github.com/ilhaformosa/maverick/actions/runs/51692419214/job/159794017466)
+checks each had a gap in a control using the same program in both
+positions. One missed 13 of 16,000 with separate sender and reader
+processes. The other missed 280 with a separate reader. All were
+after the first 250 messages per target and before local proxy intake.
+The machine-wide UDP receive overflow count increased by 13 and 280,
+respectively. During a 92.234 ms interval between application reads
+in the second case, the driver sent 857,728 bytes including local
+headers. These counters cannot locate a specific socket or determine
+why the processes did not make progress together.
+
+A local comparison kept the integrated source, automatic policy,
+16 targets on one input, 16 duplex TCP streams, 32 short requests and
+16,000 numbered datagrams per window. Only the local socket request
+varied between builds. In the client-stop cases, the test paused only
+its own client about 938 ms into the window, after the initial
+exchanges. The pause lasted about 92 ms unless otherwise specified.
+Independent sender and reader processes could keep working during the
+pause. A separate case delayed the sender for 70 ms and then let it
+catch up to the original schedule. This could
+put earlier work inside the later stop. The test used a matched
+observation interval even when delayed traffic needed a longer drain.
+
+First, each case ran in two blocks of four with the same program.
+Each alternative used eight blocks per case, reversing the assignment
+of the outside two positions. The table shows end-to-end missing replies
+per 256,000 offers in each column and row. Read the first two columns
+together, then the last two. Each alternative has its own 768 KiB control.
+
+| Traffic | First control (768 KiB) | 896 KiB | Second control (768 KiB) | 1 MiB |
+|---|---:|---:|---:|---:|
+| Independent reader | 0 | 0 | 0 | 0 |
+| Independent sender and reader | 0 | 0 | 0 | 0 |
+| 70 ms sender delay | 0 | 0 | 251 | 0 |
+| Late client stop | 4,492 | 1,197 | 4,602 | 0 |
+| Late stop with staggered input | 4,485 | 1,076 | 4,345 | 0 |
+| Late stop with fixed TCP traffic | 5,520 | 2,211 | 5,461 | 0 |
+| Sender delay and late client stop | 15,738 | 12,235 | 15,777 | 9,076 |
+| 120 ms client stop | 11,674 | 7,885 | 11,502 | 4,521 |
+
+In the three matching late-stop cases without an extra sender delay,
+the two positions each received 768,000 offers. Increasing the request
+from 768 to 896 KiB cut misses from 14,497 to 4,484. Going from 768 KiB
+to 1 MiB in a separate comparison cut misses from 14,408 to zero.
+The smaller socket missed input in all 48 of its windows. In the three
+paired blocks without interference flags it missed 1,576 and the larger
+one missed none. These were local input gaps. The host overflow count
+matched the missing count in 41 of the 48 affected windows. No case
+showed displacement to a later handoff.
+
+The stops in that comparison lasted 92.454 to 95.789 ms. During them
+the test handed 857,728 to 969,600 local bytes to the OS, according
+to the application clocks. Samples of the proxy socket showed median
+peak queued bytes of 786,388 and 898,504. The corresponding medians
+of peak kernel memory charged to the queue were 3,641,856 and 4,162,048
+bytes. The kernel's separate accounting ceiling rose from 6 to 8 MiB
+on this system. Limits, sampled use and process memory are different.
+Across the matched blocks the paired difference in the client's sampled
+peak resident memory was +0.508 MiB at the median. Activity between
+samples could be missed.
+
+A larger local allowance cannot repair an arbitrary stall. Including
+the extra sender delay in the late-stop group changes the comparison
+to 30,185 versus 9,076 missing out of 1,024,000 per role. Across
+**all eight conditions** it was 41,938 versus 13,597 out of 2,048,000.
+Every remaining gap in the larger position was in one of the two
+deliberately overloaded cases. Replies over 100 ms from send grew
+from 12,797 to 13,221. The three matched stops saw 2,491
+versus 2,571, with 26 and 13 classifications close enough to depend
+on clock uncertainty. A packet that never arrives cannot count as
+late. No decrease in late delivery is established.
+
+All 576 initial windows had 16,000 sends during the load interval,
+a verified retained TCP connection and fresh TCP and UDP recovery.
+Each used one H3 connection with 116 stream reuses. All 18,432 short
+requests completed. The system reported other compilation, high load
+or another interference indicator around 512 of these windows. Across
+the three matched stops the median paired differences for 1 MiB were
+−0.02% in combined TCP rate, −0.06% on the slowest stream, +1.13% in
+proxy CPU per GiB and +0.208 ms in the 95th percentile of short-request
+time. These timing estimates have substantial same-program variation.
+
+Two initial slowest-stream changes warranted a second comparison.
+Staggered input fell 5.42%. With both the sender delay and the late
+stop, the slowest stream fell 5.77% and total throughput fell 5.26%.
+Four of eight blocks crossed the 5% slowest-stream threshold in each
+case. Under the same deadline, the test reversed the paired positions
+for eight more blocks per case. It also ran four blocks per case with
+each program in both positions. The extra 128 windows recovered successfully.
+All had interference indicators.
+
+Over the combined 16 paired blocks per case, the slowest stream was
+1.22% slower with staggered input and 4.86% slower with both delays.
+In the latter case overall throughput was 4.60% lower and CPU per GiB
+3.61% higher. The result depended on program order. Changes in the
+slowest stream ranged from −27.33% to +47.92% with identical programs
+in that case. A performance cost under heavy pressure remains possible.
+
+The client now asks once for 1 MiB at 16 simultaneous targets on a
+native-capable Mac SOCKS5 association. If declined, it tries 768 KiB
+and then 320 KiB until one succeeds. The maximum request is 256 KiB
+above the first integrated comparison and 704 KiB above 1.12.0 for
+that socket. The allowance lasts until closure. The reason for the
+change is the reduction in reproducible intake losses. No application
+data is replayed. There is no new listener, larger per-target queue
+or system-wide change from this adjustment.

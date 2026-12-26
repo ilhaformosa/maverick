@@ -364,6 +364,55 @@ async fn tcp_relay_roundtrip() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn socks_rejections_end_at_the_failing_stage_and_release_the_slot() -> Result<()> {
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        client_max_concurrent_flows: Some(1),
+        metrics: true,
+        ..HarnessOptions::default()
+    })
+    .await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let addr = fixture.client.local_addr;
+    timeout(Duration::from_secs(5), async {
+        for (packet, code) in [
+            (&[4, 1][..], 0xff),                     // Wrong greeting version.
+            (&[5, 1, 0, 4, 1, 0, 1], 0x01),          // Wrong command version.
+            (&[5, 1, 2][..], 0xff),                  // No acceptable method.
+            (&[5, 1, 0, 5, 2, 0, 1], 0x07),          // BIND is unsupported.
+            (&[5, 1, 0, 5, 1, 1, 1], 0x01),          // Nonzero reserved byte.
+            (&[5, 1, 0, 5, 1, 0, 9], 0x08),          // Unknown address type.
+            (&[5, 1, 0, 5, 1, 0, 3, 0], 0x04),       // Empty domain.
+            (&[5, 1, 0, 5, 1, 0, 3, 1, 0xff], 0x04), // Invalid UTF-8.
+        ] {
+            let mut stream = TcpStream::connect(addr).await?;
+            stream.write_all(packet).await?;
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).await?;
+            if code == 0xff {
+                assert_eq!(reply, [5, 0xff]);
+            } else {
+                assert_eq!(reply, [5, 0, 5, code, 0, 1, 0, 0, 0, 0, 0, 0]);
+            }
+        }
+        let snapshot = fixture.client.connection_snapshot();
+        assert_eq!(snapshot.local.socks_invalid, 8);
+        assert_eq!(snapshot.tcp_requests, 0);
+        assert_eq!(
+            metric_value(&fetch_metrics(metrics).await?, "authenticated_sessions")?,
+            0
+        );
+        let mut stream = socks_connect(addr, start_echo_server().await?).await?;
+        stream.write_all(b"ok").await?;
+        let mut echo = [0; 2];
+        stream.read_exact(&mut echo).await?;
+        assert_eq!(&echo, b"ok");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    fixture.shutdown().await
+}
+
 async fn fixture_tls(
     fixture: &MaverickHarness,
     alpn: &[u8],
@@ -383,6 +432,254 @@ async fn fixture_tls(
     let tcp = TcpStream::connect(fixture.server.local_addr).await?;
     let server_name = ServerName::try_from("localhost".to_owned())?;
     Ok(connector.connect(server_name, tcp).await?)
+}
+
+#[test]
+fn h2_reset_cancels_resolution_and_releases_the_only_user_slot() -> Result<()> {
+    on_private_resolver_runtime(cancel_pending_h2_open())
+}
+
+fn on_private_resolver_runtime(case: impl std::future::Future<Output = Result<()>>) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()?
+        .block_on(async { timeout(Duration::from_secs(8), case).await? })
+}
+
+// Keep the localhost lookup pending on this runtime only. Dropping
+// release also unblocks the worker if the test fails or times out.
+async fn hold_resolver() -> Result<(std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>)> {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, blocked) = oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        let _ = entered.send(());
+        let _ = released.recv();
+    });
+    blocked.await?;
+    Ok((release, worker))
+}
+
+async fn cancel_pending_h2_open() -> Result<()> {
+    use maverick_core::frame::{OpenTcpPayload, TargetAddr};
+
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        user_max_concurrent_flows: Some(1),
+        metrics: true,
+        ..HarnessOptions::default()
+    })
+    .await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let config = fixture.client_config();
+    let (mut sender, driver) = h2::client::handshake(fixture_tls(&fixture, b"h2").await?).await?;
+    let driver = tokio::spawn(driver);
+    let cancelled = TcpListener::bind("127.0.0.1:0").await?;
+    let next = TcpListener::bind("127.0.0.1:0").await?;
+
+    let (release, worker) = hold_resolver().await?;
+    for (host, listener) in [
+        (TargetAddr::Domain("localhost".into()), &cancelled),
+        (TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST), &next),
+    ] {
+        let request = Request::post(config.server.tunnel_path.as_str())
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .body(())?;
+        let hello = ClientHello::new(
+            config.server.credential_id.clone(),
+            &config.server.secret,
+            &config.server.tunnel_path,
+            config.mode,
+            0,
+        )?;
+        sender = sender.ready().await?;
+        let (response, mut tx) = sender.send_request(request, false)?;
+        let encode = |frame| encode_grpc_frame(frame, 65_536);
+        tx.send_data(
+            encode(Frame::new(FrameType::ClientHello, 0, 0, hello.encode()))?,
+            false,
+        )?;
+        let mut body = response.await?.into_body();
+        let pending = matches!(host, TargetAddr::Domain(_));
+        let open = OpenTcpPayload::new(host, listener.local_addr()?.port());
+        tx.send_data(
+            encode(Frame::new(FrameType::OpenTcp, 0, 1, open.encode()?))?,
+            false,
+        )?;
+        if pending {
+            wait_for_metric_value(metrics, "active_flows", 1).await?;
+            tx.send_reset(h2::Reason::CANCEL);
+            let after = wait_for_metric_value(metrics, "active_flows", 0).await?;
+            assert_eq!(metric_value(&after, "h2_stream_resets")?, 1);
+            assert_eq!(
+                metric_value(&after, "target_resolution_duration_ms_count")?,
+                0
+            );
+            assert_eq!(metric_value(&after, "tcp_flows")?, 0);
+            continue;
+        }
+        // A half-close during the next open on this connection must
+        // preserve the response, even while the old resolver is blocked.
+        tx.send_data(
+            encode(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))?,
+            true,
+        )?;
+        let (mut target, _) = listener.accept().await?;
+        assert_eq!(target.read(&mut [0]).await?, 0);
+        target.write_all(b"ok").await?;
+        target.shutdown().await?;
+        let (mut frames, trailers) = collect_h2_response(&mut body).await?;
+        assert_grpc_status_ok(&trailers);
+        let mut received = Vec::new();
+        let mut ended = false;
+        while let Some(frame) = decode_grpc_frame_from(&mut frames, 65_536)? {
+            assert!(!ended, "message after TCP FIN");
+            if frame.frame_type == FrameType::TcpData {
+                received.extend_from_slice(&frame.payload);
+            }
+            ended = frame.frame_type == FrameType::TcpFin;
+        }
+        assert!(ended && frames.is_empty());
+        assert_eq!(received, b"ok");
+    }
+    release.send(())?;
+    worker.await?;
+    tokio::task::spawn_blocking(|| ()).await?;
+    assert!(futures_util::poll!(Box::pin(cancelled.accept()).as_mut()).is_pending());
+    let after = wait_for_metric_value(metrics, "active_flows", 0).await?;
+    assert_eq!(
+        metric_value(&after, "target_resolution_duration_ms_count")?,
+        1
+    );
+    assert_eq!(metric_value(&after, "tcp_flows")?, 1);
+    assert_eq!(metric_value(&after, "flow_limit_rejections")?, 0);
+    drop(sender);
+    driver.await??;
+    fixture.shutdown().await
+}
+
+#[test]
+fn local_tcp_reset_cancels_pending_socks_and_http_but_fin_preserves_eager_bytes() -> Result<()> {
+    on_private_resolver_runtime(async {
+        check_local_reset(false).await?;
+        check_local_reset(true).await
+    })
+}
+
+async fn begin_local_request(
+    listener: SocketAddr,
+    http: bool,
+    host: &str,
+    port: u16,
+    eager: &[u8],
+) -> Result<TcpStream> {
+    let mut app = TcpStream::connect(listener).await?;
+    let mut request = if http {
+        format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").into_bytes()
+    } else {
+        app.write_all(&[5, 1, 0]).await?;
+        let mut method = [0; 2];
+        app.read_exact(&mut method).await?;
+        assert_eq!(method, [5, 0]);
+        let mut data = vec![5, 1, 0, 3, u8::try_from(host.len())?];
+        data.extend_from_slice(host.as_bytes());
+        data.extend_from_slice(&port.to_be_bytes());
+        data
+    };
+    request.extend_from_slice(eager);
+    app.write_all(&request).await?;
+    Ok(app)
+}
+
+async fn check_local_reset(http: bool) -> Result<()> {
+    use maverick_client::diagnostics::OpenFailure;
+
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        user_max_concurrent_flows: Some(1),
+        client_max_concurrent_flows: Some(1),
+        client_tls_fingerprint: Some(TlsFingerprintMode::RustlsDefault),
+        http_connect: http,
+        metrics: true,
+        ..HarnessOptions::default()
+    })
+    .await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let client = &fixture.client;
+    let listener = if http {
+        client.http_connect_addr.context("HTTP CONNECT")?
+    } else {
+        client.local_addr
+    };
+    let cancelled = TcpListener::bind("127.0.0.1:0").await?;
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let (release, worker) = hold_resolver().await?;
+    let app = begin_local_request(
+        listener,
+        http,
+        "localhost",
+        cancelled.local_addr()?.port(),
+        &[],
+    )
+    .await?;
+    wait_for_metric_value(metrics, "active_flows", 1).await?;
+    app.set_zero_linger()?;
+    drop(app);
+    let after = wait_for_metric_value(metrics, "active_flows", 0).await?;
+    assert_eq!(metric_value(&after, "h2_stream_resets")?, 1);
+    assert_eq!(metric_value(&after, "tcp_flows")?, 0);
+    let stats = client.connection_snapshot();
+    assert_eq!((stats.tcp_requests, stats.tcp_open_failures), (1, 1));
+    assert_eq!(stats.last_tcp_failure, Some(OpenFailure::Closed));
+    assert_eq!(stats.tcp_h2, 0);
+
+    // Reuse the only slot while the cancelled lookup is still blocked.
+    // Send more than one HTTP header read and half-close before admission.
+    let eager: Vec<_> = (0..2048).map(|i| (i % 251) as u8).collect();
+    let mut app = begin_local_request(
+        listener,
+        http,
+        "127.0.0.1",
+        target.local_addr()?.port(),
+        &eager,
+    )
+    .await?;
+    app.shutdown().await?;
+    let (mut peer, _) = target.accept().await?;
+    let mut upload = Vec::new();
+    peer.read_to_end(&mut upload).await?;
+    assert!(upload == eager, "early application data changed");
+    peer.write_all(b"answer").await?;
+    peer.shutdown().await?;
+    let mut received = Vec::new();
+    app.read_to_end(&mut received).await?;
+    if http {
+        assert_eq!(
+            received,
+            b"HTTP/1.1 200 Connection Established\r\n\r\nanswer"
+        );
+    } else {
+        assert_eq!(received, b"\x05\0\0\x01\0\0\0\0\0\0answer");
+    }
+    let pool = wait_for_pool_snapshot(client, |pool| pool.active_streams == 0).await?;
+    assert_eq!((pool.connections_created, pool.streams_opened), (1, 2));
+    let stats = client.connection_snapshot();
+    let tcp = if http {
+        stats.local.http_tcp
+    } else {
+        stats.local.socks_tcp
+    };
+    assert_eq!((tcp.requests, tcp.open_failures, tcp.admitted), (2, 1, 1));
+    assert_eq!(tcp.newest_failure_reason, Some(OpenFailure::Closed));
+    assert_eq!(tcp.unresolved_failure_request, 0);
+    assert_eq!(tcp.relay_ends.graceful, 1);
+    release.send(())?;
+    worker.await?;
+    tokio::task::spawn_blocking(|| ()).await?;
+    assert!(futures_util::poll!(Box::pin(cancelled.accept()).as_mut()).is_pending());
+    let after = wait_for_metric_value(metrics, "active_flows", 0).await?;
+    assert_eq!(metric_value(&after, "tcp_flows")?, 1);
+    assert_eq!(metric_value(&after, "flow_limit_rejections")?, 0);
+    fixture.shutdown().await
 }
 
 // Read the peer's actual per-stream credit on a fresh request. Reserving
@@ -515,41 +812,99 @@ async fn tcp_relay_large_roundtrip_exceeds_h2_window() -> Result<()> {
 async fn check_open_tcp_initial_data(options: HarnessOptions) -> Result<()> {
     use maverick_core::frame::{OpenTcpPayload, TargetAddr};
 
-    let fixture = MaverickHarness::start_with_options(options).await?;
-    timeout(Duration::from_secs(5), async {
-        let target = TcpListener::bind("127.0.0.1:0").await?;
-        let open = OpenTcpPayload {
-            target: TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
-            port: target.local_addr()?.port(),
-            initial_data: Bytes::from_static(b"first"),
-        };
-        let mut tunnel = maverick_client::tunnel::open(&fixture.client_config()).await?;
-        tunnel
-            .send_frame(Frame::new(FrameType::OpenTcp, 0, 1, open.encode()?), false)
-            .await?;
-        let admitted = tunnel
-            .read_next_frame()
-            .await?
-            .context("missing TCP admission")?;
-        assert_eq!(admitted.frame_type, FrameType::WindowUpdate);
-        assert_eq!(admitted.flow_id, 1);
-        let (mut target, _) = target.accept().await?;
-        tunnel
-            .send_frame(
-                Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b" second")),
-                false,
-            )
-            .await?;
-        tunnel
-            .send_frame(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()), true)
-            .await?;
-        let mut received = Vec::new();
-        target.read_to_end(&mut received).await?;
-        assert_eq!(received, b"first second");
-        Ok::<_, anyhow::Error>(())
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        metrics: true,
+        ..options
     })
-    .await
-    .context("initial TCP upload stalled")??;
+    .await?;
+    let metrics = fixture
+        .server
+        .metrics_addr
+        .context("missing control metrics")?;
+    for terminal in [
+        FrameType::TcpFin,
+        FrameType::CloseFlow,
+        FrameType::Error,
+        FrameType::TcpReset,
+    ] {
+        timeout(Duration::from_secs(5), async {
+            let target = TcpListener::bind("127.0.0.1:0").await?;
+            let open = OpenTcpPayload {
+                target: TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+                port: target.local_addr()?.port(),
+                initial_data: Bytes::from_static(b"first"),
+            };
+            let mut tunnel = maverick_client::tunnel::open(&fixture.client_config()).await?;
+            tunnel
+                .send_frame(Frame::new(FrameType::OpenTcp, 0, 1, open.encode()?), false)
+                .await?;
+            let admitted = tunnel
+                .read_next_frame()
+                .await?
+                .context("missing TCP admission")?;
+            assert_eq!(admitted.frame_type, FrameType::WindowUpdate);
+            assert_eq!(admitted.flow_id, 1);
+            let (mut target, _) = target.accept().await?;
+            tunnel
+                .send_frame(
+                    Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b" second")),
+                    false,
+                )
+                .await?;
+            let payload = if terminal == FrameType::Error {
+                maverick_core::frame::ErrorCode::ProtocolError.encode()
+            } else {
+                Bytes::new()
+            };
+            tunnel
+                .send_frame(Frame::new(terminal, 0, 1, payload), true)
+                .await?;
+            let mut received = Vec::new();
+            target.read_to_end(&mut received).await?;
+            assert_eq!(received, b"first second");
+            match terminal {
+                FrameType::TcpFin => {
+                    // A half-close must still allow a new response.
+                    target.write_all(b"x").await?;
+                    target.shutdown().await?;
+                    let data = tunnel
+                        .read_next_frame()
+                        .await?
+                        .context("missing reply after FIN")?;
+                    assert_eq!(data.frame_type, FrameType::TcpData);
+                    assert_eq!(&data.payload[..], b"x");
+                    let fin = tunnel
+                        .read_next_frame()
+                        .await?
+                        .context("missing reply FIN")?;
+                    assert_eq!((fin.flow_id, fin.frame_type), (1, FrameType::TcpFin));
+                }
+                FrameType::CloseFlow => {
+                    // Keep the target's response half open. An acknowledgement
+                    // must not depend on this application closing the socket.
+                    let close = tunnel
+                        .read_next_frame()
+                        .await?
+                        .context("missing full close")?;
+                    assert_eq!((close.flow_id, close.frame_type), (1, terminal));
+                    assert!(close.payload.is_empty());
+                }
+                _ => {
+                    // A reset or protocol error cannot become a successful close.
+                    if let Ok(Some(frame)) = tunnel.read_next_frame().await {
+                        assert!(matches!(
+                            frame.frame_type,
+                            FrameType::TcpReset | FrameType::Error
+                        ));
+                    }
+                }
+            }
+            wait_for_metric_value(metrics, "active_flows", 0).await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .with_context(|| format!("initial TCP upload or {terminal:?} stalled"))??;
+    }
     fixture.shutdown().await
 }
 

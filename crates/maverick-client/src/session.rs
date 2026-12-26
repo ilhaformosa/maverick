@@ -39,20 +39,31 @@ pub(crate) async fn handle_socks_connection_with_pool(
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
     let read_timeout = Duration::from_millis(tunnel_pool.config().advanced.connect_timeout_ms);
-    let request = match timeout(read_timeout, socks5::read_request(&mut local)).await {
+    let mut method_selected = false;
+    let handshake = async {
+        socks5::negotiate_method(&mut local).await?;
+        method_selected = true;
+        socks5::read_command(&mut local).await
+    };
+    let request = match timeout(read_timeout, handshake).await {
         Ok(Ok(req)) => req,
         Ok(Err(err)) => {
             tunnel_pool
                 .stats
                 .local_failure(crate::diagnostics::LocalFailure::SocksRequest);
-            let _ = socks5::write_failure(&mut local).await;
+            // The parser owns method and request rejections. Appending a
+            // target refusal would report a connection we never attempted.
             return Err(err);
         }
         Err(_) => {
             tunnel_pool
                 .stats
                 .local_failure(crate::diagnostics::LocalFailure::HandshakeTimeout);
-            let _ = socks5::write_failure(&mut local).await;
+            if method_selected {
+                let _ = socks5::write_reply(&mut local, 0x01).await;
+            } else {
+                let _ = local.write_all(&[5, 0xff]).await;
+            }
             bail!("SOCKS request timed out");
         }
     };
@@ -95,8 +106,14 @@ pub(crate) async fn handle_local_connect(
     _flow_permit: OwnedSemaphorePermit,
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let (tunnel, request) = match open_tcp_from(&tunnel_pool, target, port, Some(reply)).await {
+    let (tunnel, request) = match open_tcp_from(&tunnel_pool, target, port, Some((reply, &local)))
+        .await
+    {
         Ok(opened) => opened,
+        Err(err) if err.downcast_ref::<OpenFailure>() == Some(&OpenFailure::Closed) => {
+            // The application socket itself failed. There is no refusal to send.
+            return Err(err);
+        }
         Err(err) => {
             let _ = write_connect_failure(&mut local, &reply, OpenFailure::classify(&err)).await;
             return Err(err);
@@ -127,21 +144,43 @@ pub(crate) async fn open_tcp_tunnel(
         .map(|(tunnel, _)| tunnel)
 }
 
+// A readable socket may hold eager application bytes or a legitimate
+// half-close. Only a confirmed socket error can cancel a pending open.
+async fn local_socket_error(local: &TcpStream) -> Option<std::io::Error> {
+    let ready = local.ready(tokio::io::Interest::ERROR).await.ok()?;
+    if !ready.is_error() {
+        return None;
+    }
+    local.take_error().ok().flatten()
+}
+
 async fn open_tcp_from(
     tunnel_pool: &ClientTunnelPool,
     target: maverick_core::frame::TargetAddr,
     port: u16,
-    listener: Option<ConnectReply>,
+    listener: Option<(ConnectReply, &TcpStream)>,
 ) -> Result<(ClientTunnel, Option<LocalTcpRequest>)> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
     let started = tokio::time::Instant::now();
     let deadline = tunnel_pool.setup_deadline();
-    let request = tunnel_pool.stats.tcp_requested(listener);
-    let result = async {
+    let request = tunnel_pool
+        .stats
+        .tcp_requested(listener.map(|(reply, _)| reply));
+    let opening = async {
         let tunnel = tunnel_pool.open_until(deadline).await?;
         open_tcp_on_tunnel(tunnel, target, port, deadline).await
-    }
-    .await;
+    };
+    let result = if let Some((_, local)) = listener {
+        // A false readiness indication disables only that branch. Continue
+        // the same open under its original deadline without polling in a loop.
+        tokio::select! {
+            biased;
+            Some(_) = local_socket_error(local) => Err(OpenFailure::Closed.into()),
+            result = opening => result,
+        }
+    } else {
+        opening.await
+    };
     tunnel_pool.stats.tcp(
         result.as_ref().map(ClientTunnel::carrier),
         started.elapsed(),
@@ -259,12 +298,16 @@ where
         // An HTTP CONNECT read can include the first application bytes.
         // They are part of the relay even if this first send fails.
         if !initial_data.is_empty() {
-            tunnel
-                .send_frame(
-                    Frame::new(FrameType::TcpData, 0, FLOW_ID, initial_data),
-                    false,
-                )
-                .await?;
+            let frame = Frame::new(FrameType::TcpData, 0, FLOW_ID, initial_data);
+            let websocket = matches!(tunnel, ClientTunnel::CloudflareWs(_));
+            let send = tunnel.send_frame(frame, false);
+            if websocket {
+                timeout(idle_timeout, send)
+                    .await
+                    .context("WebSocket relay write timed out")??;
+            } else {
+                send.await?;
+            }
         }
         relay_stream_and_tunnel(&mut relay, tunnel, idle_timeout).await
     }
@@ -310,24 +353,15 @@ where
             }
             local_read_result = local_read.read(&mut local_buf), if !local_eof => {
                 let n = local_read_result?;
-                if n == 0 {
-                    tunnel
-                        .send_frame(Frame::new(FrameType::TcpFin, 0, FLOW_ID, Bytes::new()), true)
-                        .await?;
-                    local_eof = true;
+                local_eof = n == 0;
+                let frame = if local_eof {
+                    Frame::new(FrameType::TcpFin, 0, FLOW_ID, Bytes::new())
                 } else {
-                    tunnel
-                        .send_frame(
-                            Frame::new(
-                                FrameType::TcpData,
-                                0,
-                                FLOW_ID,
-                                Bytes::copy_from_slice(&local_buf[..n]),
-                            ),
-                            false,
-                        )
-                        .await?;
-                }
+                    Frame::new(FrameType::TcpData, 0, FLOW_ID, Bytes::copy_from_slice(&local_buf[..n]))
+                };
+                timeout(idle_timeout, tunnel.send_frame(frame, local_eof))
+                    .await
+                    .context("WebSocket relay write timed out")??;
             }
             remote_frame = tunnel.read_next_frame() => {
                 match remote_frame? {

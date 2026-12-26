@@ -426,6 +426,8 @@ where
     // Only one write can own the target at a time. Keep its future in
     // the relay so a partial write survives a turn in the other direction.
     let mut pending_target_write = std::pin::pin!(None);
+    let limiter = policy.rate_limiter.as_deref();
+    let mut response_delay = std::pin::pin!(None);
     let paced = policy.padding.is_enabled() || policy.rate_limiter.is_some();
     let unshaped = !paced && !policy.cover_traffic.is_enabled();
     let mut deferred = None;
@@ -444,6 +446,7 @@ where
     let mut target_eof = false;
     let mut response_ended = false;
     let mut pending_send: Option<PendingH2Send> = None;
+    let mut send_deadline = None;
 
     loop {
         if client_eof && response_ended {
@@ -453,14 +456,30 @@ where
             .as_ref()
             .map(|pending| pending.prefix.front().unwrap_or(&pending.data))
             .map_or(0, Bytes::len);
-        let sending = pending_send.is_some();
+        let sending = pending_send.is_some() && response_delay.is_none();
         let receive_paused = client_eof || pending_target_write.is_some();
+        // While response data is waiting for credit, progress on the
+        // upload must not renew its deadline. A quiet response with no
+        // waiting data still shares the ordinary bidirectional idle timer.
+        let idle =
+            send_deadline.map_or_else(|| tokio::time::sleep(policy.idle_timeout), sleep_until);
+        if sending {
+            send_deadline = Some(idle.deadline());
+        }
         tokio::select! {
-            _ = tokio::time::sleep(policy.idle_timeout), if pending_target_write.is_none() => {
-                if pending_send.is_some() {
+            _ = idle, if sending || (pending_target_write.is_none() && response_delay.is_none()) => {
+                if sending {
                     return Err(H2SendStall.into());
                 }
                 break;
+            }
+
+            // Rate waits belong to their direction. Keep a single reservation
+            // across other events and watch for resets throughout the wait.
+            _ = async {
+                response_delay.as_mut().as_pin_mut().expect("pending response delay").await
+            }, if response_delay.is_some() => {
+                response_delay.set(None);
             }
 
             written = async {
@@ -493,6 +512,7 @@ where
                 // larger frames can now receive a whole message at once.
                 let chunk = front.split_to(capacity.min(front.len()));
                 send_stream.send_data(chunk, false)?;
+                send_deadline = None;
                 if front.is_empty() && !pending.prefix.is_empty() {
                     pending.prefix.pop_front();
                 }
@@ -517,8 +537,8 @@ where
                 let (data, n) = target_read_result?;
                 if n == 0 {
                     target_eof = true;
-                } else if let Some(limiter) = &policy.rate_limiter {
-                    limiter.throttle(n).await;
+                } else if let Some(limiter) = limiter {
+                    response_delay.set(Some(limiter.throttle(n)));
                 }
                 pending_send = Some(prepare_frame_with_padding(
                     data, n, max_frame_size,
@@ -542,9 +562,6 @@ where
                     Some(frame) if frame.flow_id == flow_id => {
                         match frame.frame_type {
                             FrameType::TcpData => {
-                                if let Some(limiter) = &policy.rate_limiter {
-                                    limiter.throttle(frame.payload.len()).await;
-                                }
                                 let mut writer = target_write.take().expect("available target writer");
                                 let idle_timeout = policy.idle_timeout;
                                 let batch = TcpWriteBatch::collect(
@@ -562,15 +579,34 @@ where
                                     }
                                 }
                                 pending_target_write.set(Some(async move {
+                                    if let Some(limiter) = limiter {
+                                        limiter.throttle(batch.payload_bytes()).await;
+                                    }
                                     batch.write_all(&mut writer, idle_timeout, "target relay write timed out", None).await?;
                                     Ok::<_, io::Error>(writer)
                                 }));
                             }
-                            FrameType::TcpFin | FrameType::CloseFlow => {
-                                let _ = target_write.as_mut().expect("available target writer").shutdown().await;
+                            FrameType::TcpFin => {
+                                target_write.as_mut().expect("available target writer").shutdown().await?;
                                 client_eof = true;
                             }
-                            FrameType::TcpReset => {
+                            FrameType::CloseFlow => {
+                                target_write.as_mut().expect("available target writer").shutdown().await?;
+                                // Never splice a terminal frame into a possibly
+                                // partial DATA message or send trailers twice.
+                                if !response_ended && !sending {
+                                    let emission = send_frame_with_padding(
+                                        &mut send_stream,
+                                        Frame::new(FrameType::CloseFlow, 0, flow_id, Bytes::new()),
+                                        max_frame_size, false, policy.idle_timeout,
+                                        &policy.padding, &policy.cover_traffic,
+                                    ).await?;
+                                    policy.record_padding(emission);
+                                    send_grpc_ok_trailers(&mut send_stream)?;
+                                }
+                                break;
+                            }
+                            FrameType::Error | FrameType::TcpReset => {
                                 let _ = target_write.as_mut().expect("available target writer").shutdown().await;
                                 break;
                             }
@@ -628,7 +664,7 @@ pub(super) async fn forward_h2_writes(
     }
 }
 
-async fn write_all_with_idle_timeout<W>(
+pub(super) async fn write_all_with_idle_timeout<W>(
     writer: &mut W,
     mut bytes: &[u8],
     idle_timeout: Duration,
@@ -2215,6 +2251,165 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn h2_response_stall_times_out_despite_upload_progress() -> Result<()> {
+        h2_partial_response(ResponseCase::ActiveUpload).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h2_full_close_cannot_complete_a_partial_response() -> Result<()> {
+        h2_partial_response(ResponseCase::Close).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h2_rate_waits_do_not_hide_response_stalls_or_peer_resets() -> Result<()> {
+        h2_partial_response(ResponseCase::ThrottledUpload).await?;
+        h2_partial_response(ResponseCase::ThrottledDownload).await
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ResponseCase {
+        ActiveUpload,
+        Close,
+        ThrottledUpload,
+        ThrottledDownload,
+    }
+
+    async fn h2_partial_response(case: ResponseCase) -> Result<()> {
+        let limiter = match case {
+            ResponseCase::ThrottledUpload => Some(Arc::new(RateLimiter::new(1024))),
+            ResponseCase::ThrottledDownload => Some(Arc::new(RateLimiter::new(1))),
+            _ => None,
+        };
+        let (target, mut peer) = duplex(64);
+        let (client_io, server_io) = duplex(16 * 1024);
+        let (accepted, stream) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut h2 = h2::server::handshake(server_io).await.unwrap();
+            let (request, mut respond) = h2.accept().await.unwrap().unwrap();
+            let send = respond
+                .send_response(http::Response::new(()), false)
+                .unwrap();
+            // The connection driver outlives each request. Do not keep
+            // another stream handle alive after the relay drops its half.
+            drop(respond);
+            let _ = accepted.send((request.into_body(), send));
+            while h2.accept().await.is_some() {}
+        });
+        let (client, driver) = h2::client::Builder::new()
+            .initial_window_size(1)
+            .handshake::<_, Bytes>(client_io)
+            .await?;
+        tokio::spawn(driver);
+        let (response, mut request) = client
+            .ready()
+            .await?
+            .send_request(http::Request::post("/").body(())?, false)?;
+        let (stream, send) = stream.await?;
+        let mut response = response.await?.into_body();
+        let task = tokio::spawn(super::relay_halves_and_tunnel(
+            tokio::io::split(target),
+            send,
+            super::H2Upload {
+                stream,
+                buffered: BytesMut::new(),
+                demand: None,
+            },
+            65_536,
+            super::TcpFlow {
+                id: 1,
+                initial_data: Bytes::new(),
+            },
+            TunnelRelayPolicy {
+                idle_timeout: Duration::from_secs(5),
+                rate_limiter: limiter.clone(),
+                padding: RuntimePadding::disabled(),
+                cover_traffic: RuntimeCoverTraffic::disabled(),
+                shaping_metrics: None,
+            },
+        ));
+        peer.write_all(b"response").await?;
+        if case == ResponseCase::ThrottledDownload {
+            // The response takes eight seconds of shared credit. Stop the
+            // request once the rate wait has actually started.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let rate = limiter.unwrap();
+            assert!(*rate.next_available.lock().await > tokio::time::Instant::now());
+            request.send_reset(h2::Reason::CANCEL);
+            let error = timeout(Duration::from_millis(10), task)
+                .await??
+                .expect_err("reset must interrupt response rate wait");
+            let metrics = crate::runtime_metrics::ServerRuntimeMetrics::default();
+            metrics.record_h2_request_error(&error);
+            assert!(metrics.json_snapshot().contains("\"h2_stream_resets\":1"));
+            return Ok(());
+        }
+        // Never return this single byte of response credit.
+        assert_eq!(
+            timeout(Duration::from_secs(1), response.data())
+                .await?
+                .expect("first response byte")?
+                .len(),
+            1
+        );
+        if case == ResponseCase::Close {
+            request.send_data(
+                encode_grpc_frame(Frame::new(FrameType::CloseFlow, 0, 1, Bytes::new()), 65_536)?,
+                true,
+            )?;
+            timeout(Duration::from_secs(1), task)
+                .await
+                .expect("CloseFlow must stop a partially sent response")??;
+            assert!(matches!(
+                timeout(Duration::from_secs(1), response.data())
+                    .await
+                    .expect("the peer must observe a reset after a partial response"),
+                Some(Err(_))
+            ));
+            return Ok(());
+        }
+        if case == ResponseCase::ThrottledUpload {
+            request.send_data(
+                encode_grpc_frame(
+                    Frame::new(FrameType::TcpData, 0, 1, Bytes::from(vec![0; 8192])),
+                    65_536,
+                )?,
+                false,
+            )?;
+            // Response credit has been exhausted. The five-second stall
+            // deadline must cut off the eight-second upload rate wait.
+            let error = timeout(Duration::from_millis(5_100), task)
+                .await??
+                .expect_err("rate wait must not extend the response deadline");
+            assert!(error.is::<H2SendStall>());
+            let rate = limiter.unwrap();
+            assert!(*rate.next_available.lock().await > tokio::time::Instant::now());
+            return Ok(());
+        }
+        // The upload must keep moving without renewing the stalled
+        // response's original deadline.
+        for _ in 0..5 {
+            request.send_data(
+                encode_grpc_frame(
+                    Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"x")),
+                    65_536,
+                )?,
+                false,
+            )?;
+            assert_eq!(
+                timeout(Duration::from_secs(1), peer.read_u8()).await??,
+                b'x'
+            );
+            advance(Duration::from_secs(1)).await;
+        }
+        let error = timeout(Duration::from_millis(10), task)
+            .await
+            .expect("upload must not renew a blocked response's deadline")?
+            .expect_err("exhausted response credit must report a stall");
+        assert!(error.is::<H2SendStall>());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn h2_target_write_stall_times_out_despite_download_progress() -> Result<()> {
         h2_target_write_stall(false).await
     }
@@ -2339,6 +2534,16 @@ mod tests {
 
     #[tokio::test]
     async fn h2_tcp_reset_releases_target_without_waiting_for_idle_timeout() -> Result<()> {
+        h2_tcp_terminal(FrameType::TcpReset).await
+    }
+
+    #[tokio::test]
+    async fn h2_close_and_error_end_both_tcp_directions() -> Result<()> {
+        h2_tcp_terminal(FrameType::CloseFlow).await?;
+        h2_tcp_terminal(FrameType::Error).await
+    }
+
+    async fn h2_tcp_terminal(kind: FrameType) -> Result<()> {
         let target_listener = TcpListener::bind("127.0.0.1:0").await?;
         let target = TcpStream::connect(target_listener.local_addr()?).await?;
         let (_held_target_peer, _) = target_listener.accept().await?;
@@ -2382,13 +2587,30 @@ mod tests {
         let (response, mut request_body) = client.send_request(request, false)?;
         let mut response_body = response.await?.into_body();
         request_body.send_data(
-            encode_grpc_frame(Frame::new(FrameType::TcpReset, 0, 1, Bytes::new()), 65_536)?,
+            encode_grpc_frame(Frame::new(kind, 0, 1, Bytes::new()), 65_536)?,
             true,
         )?;
 
         timeout(Duration::from_secs(1), relay_completed_rx)
             .await
-            .expect("TCP reset must release the relay promptly")??;
+            .expect("a terminal request must release the relay promptly")??;
+        if kind == FrameType::CloseFlow {
+            let mut buf = BytesMut::new();
+            let frame = timeout(
+                Duration::from_secs(1),
+                super::read_next_frame(&mut response_body, &mut buf, 65_536),
+            )
+            .await??
+            .expect("missing close acknowledgement");
+            assert_eq!(frame.frame_type, FrameType::CloseFlow);
+            assert_eq!(frame.flow_id, 1);
+            assert!(buf.is_empty());
+            return timeout(
+                Duration::from_secs(1),
+                assert_grpc_ok_trailers(&mut response_body),
+            )
+            .await?;
+        }
         let response_end = timeout(Duration::from_secs(1), response_body.data())
             .await
             .expect("TCP reset response should end promptly");

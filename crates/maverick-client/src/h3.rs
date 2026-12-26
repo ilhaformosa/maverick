@@ -254,18 +254,11 @@ impl H3ClientTunnel {
                             activity.mark();
                         }
                     }
-                    FrameType::TcpFin | FrameType::CloseFlow => {
-                        let full_close = frame.frame_type == FrameType::CloseFlow;
-                        crate::session::finish_local_write(&mut write, idle).await?;
-                        if timeout(idle, h3_channel::read_frame(&mut receiver, max))
-                            .await
-                            .context("H3 response completion timed out")??
-                            .is_some()
-                        {
-                            bail!("unexpected H3 frame after flow completion");
-                        }
-                        return Ok::<_, anyhow::Error>(full_close);
+                    FrameType::TcpFin => {
+                        finish_tcp_download(&mut write, &mut receiver, max, idle).await?;
+                        return Ok::<_, anyhow::Error>(false);
                     }
+                    FrameType::CloseFlow => return Ok(true),
                     FrameType::Error | FrameType::TcpReset => bail!(H3TcpReset),
                     _ => {}
                 }
@@ -276,19 +269,43 @@ impl H3ClientTunnel {
         let relay = async {
             tokio::pin!(upload, download);
             tokio::select! {
-                sent = &mut upload => { sent?; download.await?; }
+                sent = &mut upload => { sent?; download.await }
                 received = &mut download => {
-                    if !received? { upload.await?; }
+                    let full_close = received?;
+                    if !full_close { upload.await?; }
+                    Ok(full_close)
                 }
             }
-            Ok(crate::session::RelayClose::Graceful)
         };
-        activity
+        let full_close = activity
             .run(idle, relay)
             .await
             .ok_or(crate::diagnostics::TcpIdleTimeout)
-            .context("H3 relay idle timeout")?
+            .context("H3 relay idle timeout")??;
+        if full_close {
+            // Drop the upload before exposing local EOF or waiting for
+            // the transport's final event. No late data may follow CloseFlow.
+            finish_tcp_download(&mut write, &mut receiver, max, idle).await?;
+        }
+        Ok(crate::session::RelayClose::Graceful)
     }
+}
+
+async fn finish_tcp_download(
+    write: &mut (impl AsyncWrite + Unpin),
+    receiver: &mut FrameReceiver,
+    max: usize,
+    idle: Duration,
+) -> Result<()> {
+    crate::session::finish_local_write(write, idle).await?;
+    if timeout(idle, h3_channel::read_frame(receiver, max))
+        .await
+        .context("H3 response completion timed out")??
+        .is_some()
+    {
+        bail!("unexpected H3 frame after flow completion");
+    }
+    Ok(())
 }
 
 impl H3Sender {
@@ -568,6 +585,88 @@ mod tests {
         );
         drop(room.await?);
         assert!(session.send(Bytes::from_static(b"b"))?);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn full_close_stops_h3_upload_before_response_eof() -> Result<()> {
+        let (channel, transport) = h3_channel::channel();
+        let (local, mut app) = tokio::io::duplex(8);
+        let mut relay = Box::pin(tunnel(channel).relay(local, Duration::from_secs(2)));
+        transport
+            .inbound
+            .try_send(Ok(Some(Frame::new(
+                FrameType::CloseFlow,
+                0,
+                1,
+                Bytes::new(),
+            ))))
+            .map_err(|_| anyhow::anyhow!("cannot queue full close"))?;
+        assert!(poll!(relay.as_mut()).is_pending());
+        let limit = Duration::from_millis(10);
+        assert_eq!(timeout(limit, app.read(&mut [0])).await??, 0);
+        timeout(limit, app.write_all(b"late")).await??;
+        assert!(poll!(relay.as_mut()).is_pending());
+        assert!(
+            transport.outbound.is_empty(),
+            "forwarded data after CloseFlow"
+        );
+        transport
+            .inbound
+            .try_send(Ok(None))
+            .map_err(|_| anyhow::anyhow!("cannot queue response EOF"))?;
+        assert_eq!(
+            timeout(limit, relay).await??,
+            crate::session::RelayClose::Graceful
+        );
+        assert!(transport.outbound.is_closed() && transport.outbound.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h3_full_close_still_requires_clean_response_eof() -> Result<()> {
+        for trailing in [false, true] {
+            let (channel, transport) = h3_channel::channel();
+            let (local, _app) = tokio::io::duplex(8);
+            let mut relay = Box::pin(tunnel(channel).relay(local, Duration::from_secs(2)));
+            transport
+                .inbound
+                .try_send(Ok(Some(Frame::new(
+                    FrameType::CloseFlow,
+                    0,
+                    1,
+                    Bytes::new(),
+                ))))
+                .map_err(|_| anyhow::anyhow!("cannot queue full close"))?;
+            assert!(poll!(relay.as_mut()).is_pending());
+            if trailing {
+                transport
+                    .inbound
+                    .try_send(Ok(Some(Frame::new(
+                        FrameType::TcpData,
+                        0,
+                        1,
+                        Bytes::from_static(b"late"),
+                    ))))
+                    .map_err(|_| anyhow::anyhow!("cannot queue trailing data"))?;
+            } else {
+                drop(transport.inbound);
+            }
+            let error = timeout(Duration::from_millis(10), relay)
+                .await?
+                .expect_err("invalid H3 response completion treated as success");
+            if trailing {
+                assert_eq!(
+                    error.to_string(),
+                    "unexpected H3 frame after flow completion"
+                );
+            } else {
+                assert!(matches!(
+                    error.downcast_ref::<maverick_core::Error>(),
+                    Some(maverick_core::Error::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof
+                ));
+            }
+        }
         Ok(())
     }
 

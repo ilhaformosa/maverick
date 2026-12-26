@@ -484,7 +484,7 @@ parsing or sharing error strings. The enum is non-exhaustive.
 |---|---|
 | `config`, `unsupported` | Check local policy and compiled or authenticated peer capabilities. |
 | `local_capacity`, `remote_capacity` | Local slots are occupied or the peer reported its flow limit. |
-| `closed` | The connector has stopped accepting new opens. Existing sessions remain caller-owned. |
+| `closed` | For an SDK connector, new opens have stopped and existing sessions remain caller-owned. For SOCKS5 or HTTP CONNECT, the local app socket reported an error during setup. A normal upload half-close still allows a response. |
 | `network`, `tls`, `handshake` | Transport failed, TLS setup or verification failed, or the proxy handshake did not complete. A handshake failure alone does not identify a bad password. |
 | `proxy_timeout` | The client exhausted the TCP setup budget while selecting or acquiring the transport. |
 | `handshake_timeout` | The transport was available but opening and authenticating the tunnel did not finish in time. This can include waiting for stream capacity. |
@@ -593,6 +593,13 @@ octets, or `0x03` + `length:u16` + UTF-8 domain; then `port:u16`,
 data. If a client includes initial data, the server forwards it after target
 admission and before subsequent `TcpData` bytes. TCP admission has an empty
 WindowUpdate payload.
+
+A reset can also cancel H2 admission while the destination is still being
+resolved or connected. A request FIN alone leaves the response path open.
+After a complete TCP message, a peer may use `CloseFlow` to stop both
+directions. Do not wait for a second terminal after response FIN. An H2
+response blocked partway through a message cannot carry a new terminal
+in the middle of that message. Treat the resulting abort as an interruption.
 
 Native UDP uses the same address payload with empty initial data. Its admission
 is flags 1 with a two-byte maximum payload, positive and at most 1200. QUIC

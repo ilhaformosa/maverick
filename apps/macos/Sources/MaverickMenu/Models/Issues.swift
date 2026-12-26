@@ -102,7 +102,7 @@ enum OpenIssue: String, Codable, Sendable {
         case .localCapacity, .remoteCapacity: "A connection limit was reached. Close unused sessions."
         case .config, .unsupported: "Check profile support and the operator’s settings."
         case .protocolError: "The peers could not complete the exchange. Check both versions."
-        case .closed: "The session closed. Check the latest activity after restart."
+        case .closed: "The app’s connection closed during setup. Retry the request in that app."
         case .other: "The request failed. Try local practice and review the profile."
         }
     }

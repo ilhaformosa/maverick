@@ -7,7 +7,7 @@ use crate::diagnostics::LocalFailure;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use maverick_core::frame::{TargetAddr, UdpPacketPayload};
 use maverick_core::ClientConfig;
@@ -46,9 +46,17 @@ pub async fn read_request<S>(stream: &mut S) -> Result<SocksRequest>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    negotiate_method(stream).await?;
+    read_command(stream).await
+}
+
+pub(super) async fn negotiate_method<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+) -> Result<()> {
     let mut header = [0u8; 2];
     stream.read_exact(&mut header).await?;
     if header[0] != 0x05 {
+        stream.write_all(&[0x05, 0xFF]).await?;
         bail!("unsupported SOCKS version");
     }
     let mut methods = vec![0u8; header[1] as usize];
@@ -58,10 +66,16 @@ where
         bail!("SOCKS no-auth method not offered");
     }
     stream.write_all(&[0x05, 0x00]).await?;
+    Ok(())
+}
 
+pub(super) async fn read_command<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+) -> Result<SocksRequest> {
     let mut req = [0u8; 4];
     stream.read_exact(&mut req).await?;
     if req[0] != 0x05 {
+        write_reply(stream, 0x01).await?;
         bail!("unsupported SOCKS request version");
     }
     let command = match req[1] {
@@ -91,7 +105,11 @@ where
             }
             let mut domain = vec![0u8; len];
             stream.read_exact(&mut domain).await?;
-            TargetAddr::Domain(String::from_utf8(domain).map_err(|_| anyhow!("invalid domain"))?)
+            let Ok(name) = String::from_utf8(domain) else {
+                write_reply(stream, 0x04).await?;
+                bail!("invalid domain");
+            };
+            TargetAddr::Domain(name)
         }
         0x04 => {
             let mut octets = [0u8; 16];

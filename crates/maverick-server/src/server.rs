@@ -1487,14 +1487,21 @@ async fn handle_tunnel(
     };
 
     let target_metrics = state.metrics.target_open_sinks();
-    let target = match relay::open_target_with_metrics(
-        &open,
-        state.config.advanced.tcp_connect_timeout_ms,
-        &state.config.advanced.egress,
-        &target_metrics,
-    )
-    .await
-    {
+    // A request FIN leaves the response open. Only a transport reset
+    // cancels pending resolution/connect and releases the user's slot.
+    let target = tokio::select! {
+        biased;
+        reset = std::future::poll_fn(|cx| send_stream.poll_reset(cx)) => {
+            return Err(anyhow::Error::new(h2::Error::from(reset?)).context(relay::H2PeerReset));
+        }
+        result = relay::open_target_with_metrics(
+            &open,
+            state.config.advanced.tcp_connect_timeout_ms,
+            &state.config.advanced.egress,
+            &target_metrics,
+        ) => result,
+    };
+    let target = match target {
         Ok(target) => target,
         Err(_) => {
             send_h2_server_frame(
@@ -1811,6 +1818,16 @@ where
     }
 }
 
+async fn ws_relay_write<W>(ws: &mut W, message: Message, idle: Duration) -> Result<()>
+where
+    W: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    timeout(idle, ws.send(message))
+        .await
+        .context("WebSocket relay write timed out")??;
+    Ok(())
+}
+
 async fn ws_send_frame_with_policy<W>(
     ws: &mut W,
     frame: Frame,
@@ -1821,6 +1838,14 @@ where
     W: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
     let mut emission = relay::PaddingEmission::default();
+    let mut send = async |frame: Frame| {
+        ws_relay_write(
+            ws,
+            Message::Binary(frame.encode(max_frame_size)?),
+            policy.idle_timeout,
+        )
+        .await
+    };
     if let Some(padding_frame) =
         policy
             .padding
@@ -1828,8 +1853,7 @@ where
     {
         emission.padding_frames += 1;
         emission.padding_bytes += padding_frame.payload.len();
-        ws.send(Message::Binary(padding_frame.encode(max_frame_size)?))
-            .await?;
+        send(padding_frame).await?;
     }
     for cover_frame in
         policy
@@ -1838,11 +1862,9 @@ where
     {
         emission.cover_traffic_padding_frames += 1;
         emission.cover_traffic_padding_bytes += cover_frame.payload.len();
-        ws.send(Message::Binary(cover_frame.encode(max_frame_size)?))
-            .await?;
+        send(cover_frame).await?;
     }
-    ws.send(Message::Binary(frame.encode(max_frame_size)?))
-        .await?;
+    send(frame).await?;
     policy.record_padding(emission);
     Ok(())
 }
@@ -1908,19 +1930,36 @@ where
             } => {
                 match input? {
                     Either::Right(Some(Message::Binary(bytes))) => recv_buf.extend_from_slice(&bytes),
-                    Either::Right(Some(Message::Ping(payload))) => sink.send(Message::Pong(payload)).await?,
+                    Either::Right(Some(Message::Ping(payload))) => {
+                        ws_relay_write(&mut sink, Message::Pong(payload), policy.idle_timeout).await?;
+                    }
                     Either::Left(frame) if frame.flow_id == flow_id => match frame.frame_type {
                         FrameType::TcpData => {
                             if let Some(limiter) = &policy.rate_limiter {
                                 limiter.throttle(frame.payload.len()).await;
                             }
-                            target_write.write_all(&frame.payload).await?;
+                            relay::write_all_with_idle_timeout(
+                                &mut target_write, &frame.payload,
+                                policy.idle_timeout, "target relay write timed out",
+                            ).await?;
                         }
                         FrameType::TcpFin => {
-                            let _ = target_write.shutdown().await;
+                            target_write.shutdown().await?;
                             client_eof = true;
                         }
-                        FrameType::CloseFlow | FrameType::TcpReset => {
+                        FrameType::CloseFlow => {
+                            target_write.shutdown().await?;
+                            if !target_eof {
+                                ws_send_frame_with_policy(
+                                    &mut sink,
+                                    Frame::new(FrameType::CloseFlow, 0, flow_id, Bytes::new()),
+                                    max_frame_size,
+                                    &policy,
+                                ).await?;
+                            }
+                            break;
+                        }
+                        FrameType::Error | FrameType::TcpReset => {
                             let _ = target_write.shutdown().await;
                             break;
                         }
@@ -2452,6 +2491,36 @@ async fn handle_metrics_connection(
             .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .await?;
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn websocket_blocked_relay_write_respects_idle_budget() -> Result<()> {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    let (stream, _held_peer) = tokio::io::duplex(1);
+    let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+    let idle = Duration::from_secs(2);
+    let error = timeout(
+        idle * 2,
+        ws_send_frame_with_policy(
+            &mut ws,
+            Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"blocked")),
+            65_536,
+            &relay::TunnelRelayPolicy {
+                idle_timeout: idle,
+                rate_limiter: None,
+                padding: RuntimePadding::disabled(),
+                cover_traffic: RuntimeCoverTraffic::disabled(),
+                shaping_metrics: None,
+            },
+        ),
+    )
+    .await
+    .context("stalled WebSocket write outlived its budget")?
+    .expect_err("stalled WebSocket write should time out");
+    assert_eq!(error.to_string(), "WebSocket relay write timed out");
     Ok(())
 }
 

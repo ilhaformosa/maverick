@@ -1621,6 +1621,19 @@ extension ClientTests {
         var first: [String: Any] = ["requests": 1]
         let pending = try reading(first)
         XCTAssertEqual(try check(pending).tcp, .requested)
+        // A reset during setup is a completed local failure. It must not
+        // leave an earlier connection pending in the next app check.
+        let reset = try reading(
+            [
+                "requests": 1, "open_failures": 1, "newest_failed_request": 1,
+                "newest_failure_reason": "closed", "unresolved_failure_request": 1,
+            ], both: true)
+        for entry in [ActivityCheck.Entry.http, .socks] {
+            let result = try check(reset, for: entry)
+            XCTAssertEqual(result.tcp, .failed(.closed))
+            XCTAssertEqual(result.tcp.guidance(finished: true), OpenIssue.closed.help)
+            XCTAssertFalse(try check(reset, from: reset, for: entry).priorConnection)
+        }
         first["admitted"] = 1
         first["newest_admitted_request"] = 1
         first["active_relays"] = 1

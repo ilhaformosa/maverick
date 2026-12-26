@@ -93,6 +93,15 @@ consume the setup time of simultaneous requests.
 
 The earlier 1.12.0 programs and local Menu 1.3.1 retain their previous behavior.
 
+## TCP relay changes in source builds
+
+A reset during H2 target lookup or connection releases the request slot.
+An upload cannot keep a blocked H2 response alive indefinitely. The
+compatibility WebSocket path bounds relay writes. A SOCKS negotiation
+failure no longer produces an extra target refusal. TCP half-close,
+full close and error handling are exercised with live local peers
+on H2, H3 and WebSocket.
+
 ## Desktop client
 
 The local Menu 1.4.0 sources bind update confirmation to the reviewed

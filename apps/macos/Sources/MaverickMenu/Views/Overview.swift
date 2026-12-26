@@ -4,6 +4,10 @@ struct Overview: View {
     let client: ClientModel
 
     var body: some View {
+        if let warning = client.earlierSessionWarning {
+            Label(warning, systemImage: "clock.badge.exclamationmark")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         if client.usingOnce {
             Label("One session only. Stopping discards this profile and its activity.", systemImage: "clock")
                 .font(.callout)
@@ -17,6 +21,10 @@ struct Overview: View {
                 if let summary = client.summary(at: .now) {
                     SessionEvidence(summary: summary)
                 }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { liveActions }.fixedSize()
+                VStack(alignment: .leading, spacing: 8) { liveActions }
             }
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
@@ -37,15 +45,6 @@ struct Overview: View {
                         }
                     }
                 }.padding(8)
-            }
-            HStack {
-                Button {
-                    if client.availableListeners != nil { client.guide = true }
-                } label: {
-                    Label("Use in an App…", systemImage: "square.on.square")
-                }.buttonStyle(.borderedProminent).help("Copy a host or port and set up one app (⌘ U)")
-                Spacer()
-                Button("View Activity") { client.showActivity = true }
             }
             Text(
                 "These ports are local to this Mac. Any app with access can use them. Restore your app’s settings before stopping."
@@ -74,7 +73,7 @@ struct Overview: View {
                     )
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if client.hasReport {
+                if client.hasReport && !client.reportFromEarlierSession {
                     Label(
                         "Restore your app’s settings if you’re finished. See Activity for the last session.",
                         systemImage: "clock"
@@ -107,6 +106,15 @@ struct Overview: View {
                 description: Text(
                     "Select a saved profile or import a new one. Deselecting keeps its files and credentials."))
         }
+    }
+
+    @ViewBuilder private var liveActions: some View {
+        Button {
+            if client.availableListeners != nil { client.guide = true }
+        } label: {
+            Label("Use in an App…", systemImage: "square.on.square")
+        }.buttonStyle(.borderedProminent).help("Copy a host or port and set up one app (⌘ U)")
+        Button("View Activity") { client.showActivity = true }
     }
 
     private func address(_ name: String, _ address: String, isDNS: Bool = false) -> some View {
@@ -168,15 +176,24 @@ private struct RevisionChoice: View {
     }
 
     var body: some View {
+        let title = Label(item.isTrial ? "Trial revision \(item.number)" : "Selected revision \(item.number)",
+            systemImage: "clock.badge.questionmark").font(.headline)
+        let actions = HStack {
+            Button("All Revisions") { client.showVersions = true }
+            Button("Make Preferred…") { confirming = true }
+                .disabled(!client.canPrefer)
+        }
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Label(item.isTrial ? "Trial revision \(item.number)" : "Selected revision \(item.number)",
-                    systemImage: "clock.badge.questionmark")
-                    .font(.headline)
-                Spacer()
-                Button("All Revisions") { client.showVersions = true }
-                Button("Make Preferred…") { confirming = true }
-                    .disabled(!client.canPrefer)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    title
+                    Spacer()
+                    actions
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    title
+                    actions
+                }
             }
             Text(guidance)
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -282,8 +299,16 @@ struct SessionEvidence: View {
             {
                 Text("A local app connected. No TCP destination request or UDP datagram has been observed.")
             }
-            flow("TCP", summary.tcp)
-            flow("UDP", summary.udp)
+            if summary.waitingForFirstApp {
+                Label("Waiting for your first request", systemImage: "arrow.up.right.square")
+                    .font(.headline)
+                Text("Choose Use in an App to check the proxy address and port. Then open a new connection in that app.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                if summary.report.configured.udpAllowed == .none { flow("UDP", summary.udp) }
+            } else {
+                flow("TCP", summary.tcp)
+                flow("UDP", summary.udp)
+            }
             if let label = summary.failureLabel,
                 !summary.tcp.warning, !summary.udp.warning, summary.currentLocalIssue == nil
             {

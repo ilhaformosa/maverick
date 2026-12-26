@@ -201,7 +201,13 @@ clock. These checks have no performance thresholds and change no host networking
 ### Local build reuse and retention
 
 Use the normal Cargo target directory for serial product builds. Keep
-SwiftPM under `target/macos`. Use a separate target only for an independent
+SwiftPM under `target/macos`. To limit local compilation, set
+`CARGO_BUILD_JOBS=1` and `MAVERICK_SWIFT_JOBS=1` for the invoking command.
+The Mac build and test scripts pass the latter to SwiftPM. Neither setting
+changes the proxy runtime or the test matrix. When checking a supplied CLI,
+the Mac revision peer uses the installed matrix's Cargo features. Local
+source builds keep the ordinary H3 test feature set.
+Use a separate target only for an independent
 workspace, incompatible features or a measurement that needs isolation.
 Record which job owns it. Reuse that directory for later compatible work
 when no other job holds it. Let explicit snapshot checks use their

@@ -10,6 +10,7 @@ struct Welcome: View {
                 BrandMark().frame(width: 92, height: 92).accessibilityHidden(true)
                 VStack(spacing: 8) {
                     Text("Maverick").font(.system(size: 34, weight: .semibold, design: .rounded))
+                        .accessibilityAddTraits(.isHeader)
                     Text(
                         "Set up one app at a time.\nYour Mac’s network settings stay as they are."
                     )
@@ -27,14 +28,13 @@ struct Welcome: View {
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 VStack(alignment: .leading, spacing: 9) {
-                    Label("Import a trusted client file, link or QR code.", systemImage: "1.circle")
-                    Label("Confirm the server with the sender. Choose Use Once, then Start Once.", systemImage: "2.circle")
-                    Label("Choose Use in an App and confirm a reply in that app.", systemImage: "3.circle")
+                    Label("Import a trusted client file or a link with its credential.", systemImage: "1.circle")
+                    Label("Check the server, then choose Start Once (⌘ Return).", systemImage: "2.circle")
+                    Label("Choose Use in an App (⌘ U) and confirm a reply there.", systemImage: "3.circle")
                 }
                 .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                 Spacer(minLength: 16)
-                Text("Experimental  ·  Core \(client.library.core.version)  ·  Available from the menu bar")
-                    .font(.caption).foregroundStyle(.secondary)
+                BuildLabel(core: client.library.core.version)
             }
             .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -46,7 +46,7 @@ struct Welcome: View {
         } label: {
             Label(client.libraryReady ? "Import Profile…" : "Use a File Once…", systemImage: "tray.and.arrow.down")
         }
-        .buttonStyle(.borderedProminent).disabled(!client.canImport)
+        .buttonStyle(.borderedProminent).disabled(!client.canOpenProfileSheet)
         .help("Review a client file, link or QR code (⌘ I)")
         Button {
             client.practice()

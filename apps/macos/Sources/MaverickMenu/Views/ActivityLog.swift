@@ -56,7 +56,8 @@ struct ActivityLog: View {
             let items = HistoryItem.recent(report)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(client.phase == .running ? "This session" : "Last session").font(.headline)
+                    Text(client.phase == .running ? "This session" : "Last session")
+                        .font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
                     if client.phase == .running {
                         Button {
@@ -66,6 +67,10 @@ struct ActivityLog: View {
                         }
                         .help("Read status from the local core (⌘ R)")
                     }
+                }
+                if let warning = client.earlierSessionWarning {
+                    Label(warning, systemImage: "clock.badge.exclamationmark")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 TimelineView(.periodic(from: .now, by: 4)) { _ in
                     if client.phase == .running, client.summary(at: .now)?.stale == true {
@@ -111,7 +116,7 @@ struct ActivityLog: View {
             }.accessibilityElement(children: .contain)
             Divider()
             VStack(alignment: .leading, spacing: 7) {
-                Text("Local requests").font(.headline)
+                Text("Local requests").font(.headline).accessibilityAddTraits(.isHeader)
                 DetailRow("SOCKS5 connections", value: String(report.local.socksAccepted))
                 DetailRow("HTTP connections", value: String(report.local.httpAccepted))
                 DetailRow(
@@ -131,7 +136,7 @@ struct ActivityLog: View {
                     )
                 }
                 Divider()
-                Text("Transport details").font(.headline)
+                Text("Transport details").font(.headline).accessibilityAddTraits(.isHeader)
                 if let socks = report.local.socksTcp, let http = report.local.httpTcp {
                     listener("SOCKS5", socks)
                     listener("HTTP CONNECT", http)

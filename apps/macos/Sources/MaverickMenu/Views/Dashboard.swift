@@ -64,7 +64,7 @@ struct Dashboard: View {
                         Label("Export Summary", systemImage: "square.and.arrow.up")
                     }
                     .help("Save a private summary without names or addresses")
-                    .disabled(!client.hasReport)
+                    .disabled(!client.canExportSummary)
                 }
             } else {
                 ToolbarItem { AboutMenuButton().help("Show the Menu build and embedded core") }
@@ -75,9 +75,8 @@ struct Dashboard: View {
                 } label: {
                     Label("Import Profile", systemImage: "plus")
                 }
-                .keyboardShortcut("i", modifiers: .command)
-                .disabled(!client.canImport)
-                .help("Import a client file or portable link")
+                .disabled(!client.canOpenProfileSheet)
+                .help("Import a client file or portable link (⌘ I)")
             }
         }
         .sheet(isPresented: $client.importing) {
@@ -144,8 +143,8 @@ struct Dashboard: View {
                     client.showLibrary = true
                 } label: {
                     Label("Manage Profiles…", systemImage: "folder")
-                }.buttonStyle(.link).disabled(!client.canManage)
-                    .keyboardShortcut("l", modifiers: .command)
+                }.buttonStyle(.link).disabled(!client.canOpenProfileSheet)
+                    .help("Manage profiles and revisions (⌘ L)")
                 if let successful = client.catalog.lastSuccessful, successful.id != client.catalog.selectedID {
                     Button {
                         client.showLibrary = true
@@ -159,8 +158,7 @@ struct Dashboard: View {
                     Text("Stop the proxy to switch profiles.").font(.caption).foregroundStyle(.secondary).frame(
                         minWidth: 120, alignment: .leading)
                 }
-                Text("Core \(client.library.core.version) · Experimental")
-                    .font(.caption).foregroundStyle(.secondary)
+                BuildLabel(core: client.library.core.version)
             }.padding(14)
         }
     }

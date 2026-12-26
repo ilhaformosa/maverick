@@ -21,7 +21,7 @@ struct StatusMenu: View {
         }
         Divider()
         Button(client.canStop ? "Stop Proxy" : "Start Proxy", action: client.toggleProxy)
-            .keyboardShortcut(inCommands ? KeyboardShortcut(.return, modifiers: .command) : nil)
+            .keyboardShortcut(inCommands && !client.importing ? KeyboardShortcut(.return, modifiers: .command) : nil)
             .disabled(!client.canStop && !client.canStart)
         if let listeners = client.availableListeners {
             Button("Use in an App…") {
@@ -51,6 +51,21 @@ struct StatusMenu: View {
                 client.showActivity = true
             }
             .disabled(!client.canShowActivity)
+        }
+        if inCommands {
+            Divider()
+            Button("Import Profile…") {
+                show()
+                client.beginImport()
+            }
+            .keyboardShortcut("i", modifiers: .command)
+            .disabled(!client.canOpenProfileSheet)
+            Button("Manage Profiles…") {
+                show()
+                client.showLibrary = true
+            }
+            .keyboardShortcut("l", modifiers: .command)
+            .disabled(!client.canOpenProfileSheet)
         }
         Button("Show Maverick", action: show)
         if !inCommands {

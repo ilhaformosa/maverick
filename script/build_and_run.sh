@@ -122,6 +122,10 @@ fi
   exit 1
 }
 swift_args=(--package-path "$pkg" --scratch-path "$scratch" -c "$config" -Xswiftc -warnings-as-errors)
+if [[ -n "${MAVERICK_SWIFT_JOBS:-}" ]]; then
+  [[ "$MAVERICK_SWIFT_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive Swift job count" >&2; exit 2; }
+  swift_args+=(--jobs "$MAVERICK_SWIFT_JOBS")
+fi
 swift build "${swift_args[@]}"
 binary="$(swift build "${swift_args[@]}" --show-bin-path)/MaverickMenu"
 mkdir -p "$tmp/Maverick.app/Contents/"{MacOS,Helpers,Resources}

@@ -4,9 +4,10 @@ Use these steps with the 1.13.0 CLI. For 1.12.0, use its
 [original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.12.0.txt).
 Maverick is experimental.
 
-Using the separate [Maverick Menu 1.3.1 local build](../apps/macos/README.md#first-use)?
-Installing this CLI leaves the app and its bundled 1.12.0 core unchanged.
-Keep them together. Review the handoff, then choose **Use Once** and
+Using a separate [local Menu build](../apps/macos/README.md#first-use)?
+Installing the CLI leaves the app and its bundled core unchanged. Check
+both versions in **About Maverick**. The earlier Menu 1.3.1 uses core
+1.12.0. Keep each app and its own helper together. Review the handoff, then choose **Use Once** and
 **Start Once** to try it without saving a profile. Keep the original
 files. For repeat use,
 **Save on This Mac** and **Save Profile** create an owner-only copy with

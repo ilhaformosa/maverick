@@ -6,9 +6,14 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 [[ "$(uname -sm)" == "Darwin arm64" ]] || { echo "Requires an Apple Silicon Mac" >&2; exit 1; }
 core="${MAVERICK_CANDIDATE_CLI:-}"
+driver_features=(--features experimental-h3)
 if [[ -z "$core" ]]; then
   cargo build --locked -p maverick-cli --features experimental-h3
   core="${CARGO_TARGET_DIR:-$root/target}/debug/maverick"
+else
+  # Match the installed matrix. Reuse its driver build without changing
+  # which verified executable the Mac test actually launches.
+  driver_features=(--no-default-features --features experimental-h3)
 fi
 [[ -x "$core" ]] || { echo "Missing the candidate CLI" >&2; exit 1; }
 MAVERICK_TEST_CORE="$(cd "$(dirname "$core")" && pwd)/$(basename "$core")"
@@ -46,7 +51,7 @@ grep -Fxq "Expected the Apple Silicon archive for Maverick $MAVERICK_TEST_VERSIO
 # A direct SwiftPM invocation without the fixture may skip this case. The
 # full Mac checks require an actual successful exchange and shutdown.
 MAVERICK_REVISION_DRIVER="$(
-  cargo test --locked -p maverick-cli --features experimental-h3 --test h3_product \
+  cargo test --locked -p maverick-cli "${driver_features[@]}" --test h3_product \
     --no-run --message-format=json-render-diagnostics |
     jq -ers '
       [.[] | select(.reason=="compiler-artifact" and .target.name=="h3_product"
@@ -55,7 +60,12 @@ MAVERICK_REVISION_DRIVER="$(
 )"
 [[ -x "$MAVERICK_REVISION_DRIVER" ]] || exit 1
 export MAVERICK_REVISION_DRIVER
-swift test --package-path apps/macos --scratch-path "$scratch/swift" -Xswiftc -warnings-as-errors
+swift_args=(--package-path apps/macos --scratch-path "$scratch/swift" -Xswiftc -warnings-as-errors)
+if [[ -n "${MAVERICK_SWIFT_JOBS:-}" ]]; then
+  [[ "$MAVERICK_SWIFT_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive Swift job count" >&2; exit 2; }
+  swift_args+=(--jobs "$MAVERICK_SWIFT_JOBS")
+fi
+swift test "${swift_args[@]}"
 if ! grep -Fxq passed "$MAVERICK_TEST_HOME/revision.result" 2>/dev/null; then
   echo "Missing the private revision exchange result" >&2
   exit 1

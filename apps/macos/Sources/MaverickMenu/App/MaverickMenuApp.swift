@@ -31,9 +31,13 @@ struct MaverickMenuApp: App {
                 Button("Refresh Status") { client.refresh() }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(client.phase != .running)
-                Button("Run Local Check") { client.practice() }
-                    .keyboardShortcut("k", modifiers: .command)
-                    .disabled(client.phase != .stopped || client.busy || client.importing || client.showLibrary)
+                Button("Run Local Check") {
+                    openWindow(id: "dashboard")
+                    NSApp.activate(ignoringOtherApps: true)
+                    client.practice()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(!client.canOpenProfileSheet)
                 Button("Export Summary…") { client.saveReport() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(!client.canExportSummary)

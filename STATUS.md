@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-25
+Date: 2026-12-26
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -94,6 +94,13 @@ consume the setup time of simultaneous requests.
 The earlier 1.12.0 programs and local Menu 1.3.1 retain their previous behavior.
 
 ## Desktop client
+
+The local Menu 1.4.0 sources bind update confirmation to the reviewed
+candidate. A busy-port retry can retain the same candidate. A new one
+requires another review. The import sheet rechecks the selected input
+when the source changes. Export describes and freezes one reading,
+including a warning when only a previous session is available. The
+summary format stays unchanged. There is no public desktop release.
 
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
 the same 1.12.0 core as Menu 1.3.0. **About Maverick** shows the app and core revisions,

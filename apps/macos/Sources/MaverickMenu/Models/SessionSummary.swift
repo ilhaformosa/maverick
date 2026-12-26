@@ -36,6 +36,14 @@ struct SessionSummary {
         return lines
     }
 
+    // Listening alone says nothing about whether the selected app has
+    // used the proxy. Keep local checks and earlier activity distinct.
+    var waitingForFirstApp: Bool {
+        !stale && report.activity.lastSequence == nil && report.local.socksAccepted == 0
+            && report.local.httpAccepted == 0 && report.local.dnsRequests == 0
+            && report.tcp.requests == 0 && report.udp.received == 0
+    }
+
     var latestFailure: Event? {
         let a = report.activity
         return [a.localFailed, a.tcpFailed, a.latestRelayFailure, a.udpFailed]

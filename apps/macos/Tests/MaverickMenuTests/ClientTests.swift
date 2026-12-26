@@ -234,6 +234,86 @@ final class ClientTests: XCTestCase {
         XCTAssertTrue(try fixture.library.load().profiles.isEmpty)
     }
 
+    func testSelectingAndClearingALinkFileRechecksTheActiveSource() async throws {
+        let fixture = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        model.beginImport()
+        defer { model.endImport() }
+        let original = fixture.folder.appending(path: "link")
+        let file = fixture.folder.appending(path: "selected")
+        try FileManager.default.copyItem(at: original, to: file)
+        let credential = fixture.folder.appending(path: "credential")
+        var choice = PortableSelection()
+        func check() async throws {
+            let id = choice.revision
+            model.checkLink(file: choice.file, text: choice.text) { data, requirements in
+                choice.accept(data, needs: requirements, for: id)
+            }
+            try await until { !model.busy }
+        }
+
+        XCTAssertNil(choice.sourceTitle)
+        choice.text = try String(contentsOf: original, encoding: .utf8)
+        XCTAssertEqual(choice.sourceTitle, "Pasted link")
+        let pasted = choice.revision
+        try await check()
+        XCTAssertNil(model.issue)
+        XCTAssertNil(choice.source)
+        choice.credential = credential
+        XCTAssertNotNil(choice.source)
+        choice.file = file
+        XCTAssertEqual(choice.sourceTitle, "Selected file")
+        XCTAssertNotEqual(choice.revision, pasted)
+        XCTAssertNil(choice.credential)
+        XCTAssertNil(choice.requirements)
+        try await check()
+        choice.credential = credential
+        XCTAssertNotNil(choice.source)
+        let read = choice.revision
+        try Data("invalid".utf8).write(to: file)
+        choice.file = file
+        XCTAssertNotEqual(choice.revision, read)
+        choice.accept(Data(), needs: .init(outer: false, origin: false), for: read)
+        XCTAssertNil(choice.requirements, "A late result belongs to the old selection")
+        try await check()
+        XCTAssertEqual(model.issue, .noQR)
+        XCTAssertNil(choice.source)
+        // Correct the file in place while valid pasted text is also present.
+        let failed = choice.revision
+        try Data(contentsOf: original).write(to: file)
+        choice.recheck()
+        XCTAssertNotEqual(choice.revision, failed)
+        XCTAssertEqual(choice.file, file)
+        XCTAssertEqual(choice.sourceTitle, "Selected file")
+        try await check()
+        XCTAssertNil(model.issue)
+        XCTAssertNotNil(choice.requirements)
+        XCTAssertNil(choice.source)
+        choice.credential = credential
+        XCTAssertNotNil(choice.source)
+        choice.file = nil
+        XCTAssertEqual(choice.sourceTitle, "Pasted link")
+        XCTAssertNotEqual(choice.revision, pasted)
+        try await check()
+        XCTAssertNil(model.issue)
+        XCTAssertNil(choice.credential)
+        choice.credential = credential
+        let beforeRetry = choice.revision
+        choice.recheck()
+        XCTAssertNotEqual(choice.revision, beforeRetry)
+        XCTAssertEqual(choice.sourceTitle, "Pasted link")
+        XCTAssertNil(choice.requirements)
+        XCTAssertNil(choice.credential)
+        try await check()
+        XCTAssertNil(model.issue)
+        XCTAssertNil(choice.source)
+        choice.credential = credential
+        model.prepare(try XCTUnwrap(choice.source))
+        try await until { !model.busy }
+        XCTAssertEqual(model.candidate?.source, .portable)
+        XCTAssertTrue(model.catalog.profiles.isEmpty)
+    }
+
     func testPortablePortChangesNeverConsumeTheInstalledClient() async throws {
         let fixture = try LocalFixture()
         let library = fixture.library
@@ -337,6 +417,7 @@ final class ClientTests: XCTestCase {
         await stop(model)
         let last = try XCTUnwrap(model.sample)
         XCTAssertTrue(model.finalSample)
+        XCTAssertNil(model.earlierSessionWarning)
 
         let held = fixture.folder.appending(path: "held.yaml")
         try FileManager.default.moveItem(at: file, to: held)
@@ -355,6 +436,10 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(model.sample, last)
         XCTAssertTrue(model.finalSample)
         XCTAssertTrue(model.canExportSummary)
+        let earlier = try model.prepareExport()
+        XCTAssertTrue(earlier.description.contains("previous session"))
+        XCTAssertTrue(earlier.description.contains(last.formatted(date: .abbreviated, time: .standard)))
+        fits(ScrollView { ActivityLog(client: model) }, "earlier activity", width: 305)
 
         try FileManager.default.moveItem(at: held, to: file)
         model.reviewCurrent()
@@ -362,8 +447,94 @@ final class ClientTests: XCTestCase {
         XCTAssertNotNil(model.preview)
         XCTAssertFalse(model.canPrefer)
         XCTAssertEqual(model.sample, last)
-        try model.export(to: fixture.folder.appending(path: "prior.json"))
+        XCTAssertNotNil(model.earlierSessionWarning)
+        model.start()
+        try await until { model.phase == .running || model.issue != nil }
+        XCTAssertEqual(model.phase, .running)
+        XCTAssertNil(model.earlierSessionWarning)
+        XCTAssertFalse(try model.prepareExport().description.contains("previous session"))
+        let destination = fixture.folder.appending(path: "prior.json")
+        try model.export(to: destination, snapshot: earlier)
+        let fields = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: destination)) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["menu_schema", "final_sample", "report"])
+        XCTAssertEqual(fields["final_sample"] as? Bool, true, "Keep the reading shown when the panel opened")
         await model.shutdown()
+    }
+
+    func testFirstPortPreviewFailureSurvivesCancelAndClearsOnRecheck() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let initial = try await library.prepare(.yaml(fixture.yaml))
+        let saved = try library.save(initial, name: "Home", in: Catalog())
+        let profile = try XCTUnwrap(saved.selected)
+        let model = ClientModel(library: library)
+        let file = library.client(for: profile)
+        let held = fixture.folder.appending(path: "unavailable")
+        try FileManager.default.moveItem(at: file, to: held)
+        XCTAssertNil(model.preview)
+        XCTAssertTrue(model.canOpenProfileSheet)
+        model.beginImport(updating: profile, ports: true)
+        XCTAssertFalse(model.canOpenProfileSheet)
+        try await until { !model.busy }
+        XCTAssertNotNil(model.issue)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertEqual(model.issue, .comparison)
+        XCTAssertNil(model.preview)
+        model.beginImport(updating: profile, ports: true)
+        try await until { !model.busy }
+        XCTAssertNotNil(model.issue)
+        try FileManager.default.moveItem(at: held, to: file)
+        model.reviewCurrent(announce: false)
+        try await until { !model.busy }
+        XCTAssertNotNil(model.preview)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(try library.load(), saved)
+    }
+
+    func testFailedOneTimeUpdateCannotConfirmAnotherReview() async throws {
+        let fixture = try LocalFixture()
+        let files = FileManager.default
+        let alias = fixture.folder.appending(path: "fixture-helper")
+        try files.createSymbolicLink(at: alias, withDestinationURL: fixture.core.executable)
+        let library = ProfileLibrary(
+            root: fixture.library.root, core: CoreProgram(executable: alias, version: fixture.core.version))
+        let initial = try await library.prepare(.yaml(fixture.yaml))
+        let saved = try library.save(initial, name: "Original", in: Catalog())
+        let profile = try XCTUnwrap(saved.selected)
+        let model = ClientModel(library: library)
+        model.beginImport(updating: profile)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        let firstID = try XCTUnwrap(model.candidate?.id)
+
+        // Exit before the first status, without relying on a timing race.
+        // Only the fixture's link is changed. The bundled core stays intact.
+        try files.removeItem(at: alias)
+        try files.createSymbolicLink(at: alias, withDestinationURL: URL(fileURLWithPath: "/usr/bin/false"))
+        XCTAssertTrue(model.useOnce(confirmedID: firstID))
+        try await until { model.phase == .stopped }
+        XCTAssertEqual(model.issue, .onceFailed)
+        XCTAssertTrue(model.importing)
+        XCTAssertNil(model.candidate)
+        try files.removeItem(at: alias)
+        try files.createSymbolicLink(at: alias, withDestinationURL: fixture.core.executable)
+
+        model.prepare(try fixture.portable())
+        try await until { !model.busy }
+        let secondID = try XCTUnwrap(model.candidate?.id)
+        XCTAssertNotEqual(secondID, firstID)
+        XCTAssertFalse(model.useOnce(confirmedID: firstID))
+        XCTAssertEqual(model.issue, .confirmation)
+        XCTAssertFalse(model.save(name: "Replacement", confirmedID: firstID))
+        XCTAssertEqual(model.issue, .confirmation)
+        XCTAssertEqual(try library.load(), saved)
+        XCTAssertTrue(model.save(name: "Replacement", confirmedID: secondID))
+        model.endImport()
+        XCTAssertTrue(model.catalog.selected?.isTrial == true)
     }
 
     func testFailedSelectionChecksDuringUpdateAndStartup() async throws {
@@ -540,6 +711,45 @@ final class ClientTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testConfirmedPortsSurviveOnlyTheSameBusyPortRetry() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let original = try await library.prepare(.yaml(fixture.yaml))
+        let saved = try library.save(original, name: "Saved", in: Catalog())
+        let selected = try XCTUnwrap(saved.selected)
+        let model = ClientModel(library: library)
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard socket >= 0 else { throw LocalIssue.localIO }
+        defer { Darwin.close(socket) }
+        let busy = try reserveLocalPort(socket)
+        XCTAssertEqual(Darwin.listen(socket, 1), 0)
+        model.beginImport(updating: selected, ports: true)
+        try await until { !model.busy }
+        let proposal = ImportSource.ports(selected, Ports(socks: busy, http: 0, dns: nil))
+        model.prepare(proposal)
+        try await until { !model.busy }
+        let previous = try XCTUnwrap(model.candidate?.id)
+        model.discard()
+        model.prepare(proposal)
+        try await until { !model.busy }
+        let current = try XCTUnwrap(model.candidate?.id)
+        XCTAssertNotEqual(current, previous)
+        XCTAssertFalse(model.savePorts(confirmedID: previous))
+        XCTAssertEqual(model.issue, .confirmation)
+        XCTAssertTrue(model.useOnce(confirmedID: current))
+        try await until { model.phase == .stopped }
+        XCTAssertTrue(model.oncePortConflict)
+        XCTAssertEqual(model.candidate?.id, current)
+        XCTAssertTrue(model.useOnce(confirmedID: current, freePorts: true))
+        try await until { model.phase == .running || model.phase == .stopped }
+        XCTAssertEqual(model.phase, .running)
+        XCTAssertFalse(model.canOpenProfileSheet)
+        model.endImport()
+        await stop(model)
+        XCTAssertTrue(model.canOpenProfileSheet)
+        XCTAssertEqual(try library.load(), saved)
+    }
+
     func testListeningAndStopAreLocalAndReleaseBothAddresses() async throws {
         let fixture = try LocalFixture()
         let model = ClientModel(library: fixture.library)
@@ -620,10 +830,13 @@ final class ClientTests: XCTestCase {
             let first = try XCTUnwrap(model.sample)
             let lines = model.menuLines
             XCTAssertEqual(lines, ["TCP · Waiting for an app", "UDP · No datagrams yet"])
+            XCTAssertTrue(try XCTUnwrap(model.summary(at: .now)).waitingForFirstApp)
             let read = try XCTUnwrap(model.latest?.time)
             model.updateMenu(at: read.addingTimeInterval(7))
             XCTAssertTrue(model.menuLines.isEmpty)
             XCTAssertEqual(model.statusTitle, "Status unavailable")
+            XCTAssertTrue(try model.prepareExport().description.contains("overdue"))
+            XCTAssertFalse(try XCTUnwrap(model.summary(at: read.addingTimeInterval(7))).waitingForFirstApp)
             XCTAssertEqual(model.menuIcon, "exclamationmark.circle")
             XCTAssertNil(model.availableListeners)
             XCTAssertNil(model.addressCopy, "Do not revive the old confirmation when status returns")
@@ -641,6 +854,7 @@ final class ClientTests: XCTestCase {
             model.guide = false
             XCTAssertEqual(model.sample, first, "an idle poll must not redraw the session")
             XCTAssertEqual(model.statusTitle, "Listening")
+            XCTAssertFalse(try model.prepareExport().description.contains("overdue"))
             XCTAssertEqual(model.menuLines, lines)
             let beforeCheck = model.latest?.time
             let fresh = await model.readingForCheck()
@@ -917,6 +1131,8 @@ extension ClientTests {
             return SessionSummary(
                 report: observation, sample: sample, read: now.addingTimeInterval(-delay), now: now)
         }
+        XCTAssertFalse(state(reply, age: 12).waitingForFirstApp)
+        XCTAssertFalse(state(reply, age: 100).waitingForFirstApp)
         XCTAssertEqual(state(reply, age: 12).tcp.text, "Reply observed 13s ago")
         XCTAssertEqual(state(reply, age: 12).menuLines.first, "TCP · Reply observed 13s ago")
         XCTAssertEqual(state(reply, age: 90).menuLines.first, "TCP · No recent events")
@@ -953,8 +1169,9 @@ extension ClientTests {
             let next = model.catalog.nextName(for: old)
             XCTAssertFalse(model.save(name: next))
             XCTAssertEqual(model.issue, .confirmation)
-            XCTAssertTrue(model.save(name: next, confirmed: true))
+            XCTAssertTrue(model.save(name: next, confirmedID: staged.id))
             model.endImport()
+            fits(ScrollView { Overview(client: model) }, "trial actions", width: 305)
             XCTAssertEqual(model.catalog.selected?.number, number)
             XCTAssertEqual(model.catalog.selected?.group, original.id)
             XCTAssertEqual(model.catalog.sidebar.count, 1)
@@ -1440,6 +1657,8 @@ extension ClientTests {
             Report.self, from: JSONSerialization.data(withJSONObject: combined))
         XCTAssertEqual(try check(parallel).mixedOpenFailure, .tls)
         XCTAssertEqual(try check(parallel, for: .http).mixedOpenFailure, .targetTimeout)
+        XCTAssertNotEqual(OpenIssue.targetTimeout.help, OpenIssue.targetConnect.help)
+        XCTAssertNotEqual(OpenIssue.targetTimeout.help, OpenIssue.proxyTimeout.help)
         let lateSummary = SessionSummary(report: mixed, sample: .now, read: .now, now: .now)
         XCTAssertFalse(lateSummary.supportsPreference)
         XCTAssertTrue(lateSummary.tcp.warning)
@@ -1563,14 +1782,15 @@ extension ClientTests {
         let preferences = Ports(socks: port, http: 0, dns: nil)
         model.prepare(.ports(profile, preferences))
         try await until { !model.busy }
-        XCTAssertFalse(model.savePorts(confirmed: false))
+        let checkedID = try XCTUnwrap(model.candidate?.id)
+        XCTAssertFalse(model.savePorts(confirmedID: nil))
         let intact = try Data(contentsOf: index)
         try Data().write(to: index)
-        XCTAssertFalse(model.savePorts(confirmed: true))
+        XCTAssertFalse(model.savePorts(confirmedID: checkedID))
         XCTAssertNil(model.catalog.selected?.localPorts)
         XCTAssertNotNil(model.candidate)
         try intact.write(to: index)
-        XCTAssertTrue(model.savePorts(confirmed: true))
+        XCTAssertTrue(model.savePorts(confirmedID: checkedID))
         model.endImport()
         let reopened = ClientModel(library: f.library)
         XCTAssertEqual(reopened.catalog.profiles.count, 1)
@@ -1713,7 +1933,7 @@ extension ClientTests {
         try await until { !model.busy }
         XCTAssertFalse(model.useOnce())
         XCTAssertEqual(model.issue, .confirmation)
-        XCTAssertTrue(model.useOnce(confirmed: true, freePorts: true))
+        XCTAssertTrue(model.useOnce(confirmedID: model.candidate?.id, freePorts: true))
         model.endImport()
         try await until { model.phase == .running || model.issue != nil }
         XCTAssertNil(model.issue)

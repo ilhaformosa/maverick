@@ -27,11 +27,13 @@ final class ClientModel {
     }
     private(set) var report: Report? {
         didSet {
+            if reportFromEarlierSession { reportFromEarlierSession = false }
             // Commands and toolbars only need to update when a report appears or clears.
             if hasReport != (report != nil) { hasReport = report != nil }
         }
     }
     private(set) var hasReport = false
+    private(set) var reportFromEarlierSession = false
     private(set) var sample: Date?
     private(set) var menuLines: [String] = []
     private(set) var statusOverdue = false
@@ -143,6 +145,7 @@ final class ClientModel {
     }
 
     var canImport: Bool { phase == .stopped && !busy }
+    var canOpenProfileSheet: Bool { canImport && !importing && !showLibrary && !showChecks && !guide }
     var canManage: Bool { canImport && libraryReady }
     var canStart: Bool {
         canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
@@ -162,7 +165,21 @@ final class ClientModel {
             // Keep the report tied to its revision even if starting it
             // again fails to produce a new reading.
             defer { if self.preview == nil { self.stoppedRunEligible = false } }
-            self.preview = try await self.library.preview(selected, showPins: announce)
+            do {
+                let checked = try await self.library.preview(selected, showPins: announce)
+                try Task.checkCancellation()
+                self.preview = checked
+            } catch {
+                // Change Ports can open before this launch's first preview.
+                // Keep the warning about the saved copy after the sheet closes.
+                if self.importing, self.updating?.id == selected.id, !Task.isCancelled {
+                    self.issueBeforeImport = .comparison
+                }
+                throw error
+            }
+            if self.importing, self.updating?.id == selected.id, self.issueBeforeImport == .comparison {
+                self.issueBeforeImport = nil
+            }
             if announce { self.notice = "Profile checked offline. The server has not been contacted." }
         }
     }
@@ -180,7 +197,7 @@ final class ClientModel {
     }
 
     func beginImport(updating original: Profile? = nil, ports: Bool = false) {
-        guard canImport, !importing, !showLibrary, !showChecks,
+        guard canOpenProfileSheet,
             original == nil || (libraryReady && original?.id == catalog.selectedID)
         else { return }
         updating = original
@@ -270,10 +287,12 @@ final class ClientModel {
         candidate = nil
     }
 
-    func save(name: String, confirmed: Bool = false) -> Bool {
+    // Each offline review produces a fresh ID for an immutable document
+    // and its comparison. Retrying that review on free ports keeps its ID.
+    func save(name: String, confirmedID: UUID? = nil) -> Bool {
         guard canManage, let candidate else { return false }
         do {
-            if candidate.updating != nil && !confirmed { throw LocalIssue.confirmation }
+            if candidate.updating != nil && confirmedID != candidate.id { throw LocalIssue.confirmation }
             catalog = try library.save(candidate, name: name, in: catalog)
             preview = candidate.preview
             self.candidate = nil
@@ -291,11 +310,11 @@ final class ClientModel {
         }
     }
 
-    func savePorts(confirmed: Bool) -> Bool {
+    func savePorts(confirmedID: UUID?) -> Bool {
         guard canManage, let candidate, let ports = candidate.localPorts,
             let selected = catalog.selected, candidate.updating?.id == selected.id
         else { return false }
-        guard confirmed else {
+        guard confirmedID == candidate.id else {
             issue = .confirmation
             return false
         }
@@ -326,9 +345,9 @@ final class ClientModel {
         }
     }
 
-    func useOnce(confirmed: Bool = false, freePorts: Bool = false) -> Bool {
+    func useOnce(confirmedID: UUID? = nil, freePorts: Bool = false) -> Bool {
         guard canImport, let candidate else { return false }
-        if candidate.updating != nil && !confirmed {
+        if candidate.updating != nil && confirmedID != candidate.id {
             issue = .confirmation
             return false
         }
@@ -612,10 +631,40 @@ final class ClientModel {
         await session?.stop()
     }
 
-    func export(to file: URL) throws {
-        guard let report = latest?.report else { throw LocalIssue.report }
-        let data = try report.summary(version: library.core.version, final: finalSample)
-        do { try writePrivate(data, to: file) } catch { throw LocalIssue.report }
+    var earlierSessionWarning: String? {
+        guard reportFromEarlierSession else { return nil }
+        return phase == .starting
+            ? "Waiting for status. Activity still shows the previous session."
+            : "The latest start produced no status. Activity shows the previous session."
+    }
+
+    struct SummaryExport {
+        fileprivate let data: Data
+        let description: String
+    }
+
+    // Freeze the reading described by the save panel, even if a status
+    // arrives while the user chooses a destination. Keep dates in the UI.
+    func prepareExport() throws -> SummaryExport {
+        guard let latest else { throw LocalIssue.report }
+        let source: String
+        if let earlierSessionWarning {
+            source = earlierSessionWarning
+        } else if phase == .running {
+            source = statusOverdue || SessionSummary.stale(read: latest.time, at: .now)
+                ? "Status is overdue. Exporting the last available reading."
+                : "Current session."
+        } else {
+            source = finalSample ? "Final session totals." : "Last available reading. Final totals are missing."
+        }
+        return SummaryExport(
+            data: try latest.report.summary(version: library.core.version, final: finalSample),
+            description: "\(source) Read \(latest.time.formatted(date: .abbreviated, time: .standard)).")
+    }
+
+    func export(to file: URL, snapshot: SummaryExport? = nil) throws {
+        let summary = try snapshot ?? prepareExport()
+        do { try writePrivate(summary.data, to: file) } catch { throw LocalIssue.report }
         if issue == .report { issue = nil }
         notice = "Saved a summary without names, addresses or credentials."
     }
@@ -623,6 +672,7 @@ final class ClientModel {
     private func clearSession(keepingPortConflict: Bool = false, keepingReport: Bool = false) {
         if !keepingPortConflict { savedPortConflict = false }
         listeners = nil
+        reportFromEarlierSession = keepingReport && hasReport
         if !keepingReport {
             report = nil
             finalSample = false

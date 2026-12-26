@@ -1409,6 +1409,8 @@ validate the pair. Only a successful write to a new destination sets
 `written`. Check the exit status, interface, version and `ok`. Error
 categories distinguish link format, credential pairing, permissions,
 missing or mismatched CA files, unsupported policy and local I/O.
+Current source builds also report `endpoint` when a paired link has
+an invalid remote address, port or certificate name.
 Never interpret ordinary log messages as a machine interface.
 
 Use v2-capable programs at both ends (introduced in 1.4.0). Profile URI v2 is a
@@ -1510,10 +1512,16 @@ maverick migrate-config --kind client -c client.yaml
 maverick migrate-config --kind server -c server.yaml
 ```
 
-`check-config` is offline parsing and configuration-rule validation. An `OK`
-result does not establish that certificate files exist, a remote server is
-reachable, authentication succeeds, or traffic can be forwarded. The local
-`user-smoke` command checks its own temporary configuration, not these files.
+`check-config` validates configuration rules offline. Current source
+builds use the same remote address and certificate name checks for
+client validation, `doctor`, pair checks, portable export, paired v2 import
+and client startup. Local port zero requests an OS-assigned port.
+The remote server port must be between 1 and 65535. Previewing a link
+without its credential checks syntax only.
+
+An `OK` result does not establish that certificate files exist, a remote
+server is reachable, authentication succeeds or traffic can be forwarded.
+The local `user-smoke` command checks its own temporary configuration.
 
 Maverick 1.2.1 supports an optional offline summary for both roles:
 
@@ -2377,6 +2385,10 @@ authentication and trust settings cannot be represented by v1; silently dropping
 them could make a working configuration fail or change its requested policy.
 The error identifies only the unsupported field and asks for YAML; it does not
 print that field's value or a partial URI, including with `--include-secret`.
+
+In source builds, v1 export and import with an output path require
+a valid server address, nonzero remote port and usable certificate name.
+A syntax-only preview still makes no claim about the remote service.
 
 Supported v1 links retain their format and defaults. Local listeners, logging,
 flow/time limits and shaping are still local settings and are not transferred;

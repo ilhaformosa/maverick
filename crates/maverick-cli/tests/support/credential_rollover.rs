@@ -578,7 +578,29 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         if !automatic {
             shared_recovery::check(dir, &server, &client).await?;
         }
-        joint_cutover(dir, automatic).await?;
+        joint_cutover(dir, automatic, "emergency", None).await?;
+        // Start another rotation with the completed pair. Rolling back a
+        // binary must never bring either of the revoked credentials back.
+        let previous = "emergency/client/client.yaml";
+        let prepared = packaged_command(
+            dir,
+            &[
+                "rotate-credential",
+                "--server",
+                "emergency/retired.yaml",
+                "--client",
+                previous,
+                "--prepare",
+                "successor",
+                "--no-overlap",
+            ],
+        )
+        .await?;
+        ensure!(
+            prepared.status.success() && !dir.join("successor/overlap.yaml").exists(),
+            "prepare a second replacement without overlap"
+        );
+        joint_cutover(dir, automatic, "successor", Some(previous)).await?;
         ensure!(fs::read(server_file)? == original && fs::read(dir.join(old))? == before);
         Ok(())
     };
@@ -726,21 +748,27 @@ async fn prepare_without_overlap(dir: &Path, server: &mut Cli, automatic: bool) 
 // the new public root so issuer errors cannot mask a pin mismatch. Test
 // binary rollback exclusively with the replacement service configuration.
 #[cfg(unix)]
-async fn joint_cutover(original: &Path, automatic: bool) -> Result<()> {
+async fn joint_cutover(
+    original: &Path,
+    automatic: bool,
+    handoff: &str,
+    previous: Option<&str>,
+) -> Result<()> {
     use serde_json::{json, Value};
     let fresh = Fixture::for_transport(automatic, 16)?;
     let dir = fresh.directory.path();
     let load = |file: &str| -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(original.join(file))?)?)
     };
-    let mut server = load("emergency/retired.yaml")?;
+    let mut server = load(&format!("{handoff}/retired.yaml"))?;
     ensure!(server["advanced"]["dual_h2_h3"] == automatic);
     server["tls"]["cert_path"] = json!("cert.pem");
     server["tls"]["key_path"] = json!("key.pem");
     server["listen"] = json!("127.0.0.1:0");
     private_file(dir, "server.yaml", serde_json::to_vec(&server)?)?;
     let old = load("first/client/client.yaml")?;
-    let replacement = load("emergency/client/client.yaml")?;
+    let replacement = load(&format!("{handoff}/client/client.yaml"))?;
+    let previous = previous.map(load).transpose()?;
     ensure!(
         old["server"]["cert_pin"] == replacement["server"]["cert_pin"],
         "unexpected early pin change"
@@ -767,12 +795,16 @@ async fn joint_cutover(original: &Path, automatic: bool) -> Result<()> {
             .ready(METRICS_READY)
             .await
             .context("joint cutover metrics startup")?;
-        for (case, credential, pin_matches, slot) in [
+        let mut cases = vec![
             ("old", &old, false, "none"),
             ("stale-pin", &replacement, false, "active"),
             ("revoked", &old, true, "none"),
             ("renewed", &replacement, true, "active"),
-        ] {
+        ];
+        if let Some(ref earlier) = previous {
+            cases.push(("prior-revoked", earlier, true, "none"));
+        }
+        for (case, credential, pin_matches, slot) in cases {
             let mut client = credential.clone();
             client["server"]["address"] = json!(address);
             client["server"]["ca_cert"] = json!("ca.pem");
@@ -795,7 +827,7 @@ async fn joint_cutover(original: &Path, automatic: bool) -> Result<()> {
             );
             if case == "stale-pin" {
                 ensure!(String::from_utf8_lossy(&checked.stderr).contains("leaf pin mismatch"));
-            } else if case == "revoked" {
+            } else if matches!(case, "revoked" | "prior-revoked") {
                 ensure!(String::from_utf8_lossy(&checked.stdout).contains(
                     "selected credential: no enabled credential in its acceptance window"
                 ));
@@ -810,7 +842,9 @@ async fn joint_cutover(original: &Path, automatic: bool) -> Result<()> {
                 check_with_program(program, dir, &file, metrics, "active", slot, Some(evidence))
                     .await
                     .with_context(|| {
-                        format!("joint cutover {case}, server {index}, client {client_index}")
+                        format!(
+                            "joint cutover {handoff}/{case}, server {index}, client {client_index}"
+                        )
                     })?;
             }
         }

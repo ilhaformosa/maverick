@@ -46,7 +46,7 @@ The full build defaults to automatic TCP with native UDP preferred and
 reliable H2 fallback permitted under the existing rules. Use `--transport
 h2` for H2 only, `--transport h3` for fixed H3, or `--udp-policy
 native_required` to prohibit reliable UDP. Keep the default restrictions
-on private destinations. This recipe adds no DNS or HTTP listener.
+on private destinations. By default this recipe adds no DNS or HTTP listener.
 SOCKS5 uses a fresh local port per start unless you set `--socks-port`.
 
 | Output | Who needs it |
@@ -62,10 +62,19 @@ additional CA does not remove browser H2 default trust paths.
 
 ### When the recipient needs HTTP CONNECT
 
-The starter and the portable link provide SOCKS5. If an application
-requires HTTP CONNECT, agree on that extra local listener with the
-recipient. Make a separate private copy of the generated `initial/client/`
-directory, including its issuer file if present. The generated
+Agree on the extra local listener with the recipient first. If
+`maverick prepare-pair --help` lists `--http-port`, add `--http-port 0`
+to the preparation command above. This enables HTTP CONNECT on loopback
+and requests a fresh port on each start. For a fixed port, choose one
+different from the SOCKS5 port. Keep the whole private `initial/client/`
+directory. Run [the pair check](#2-check-the-pair) and
+`maverick doctor -c initial/client/client.yaml --relative-to-config`.
+Use the actual HTTP CONNECT address printed when the client starts.
+A portable link cannot preserve this listener, even with `--use-starter-port`.
+
+For an existing handoff or a tool without that option, make a separate
+private copy of the generated `initial/client/` directory, including
+its issuer file if present. The generated
 `client.yaml` uses JSON syntax. In the copy, under `local`, replace the
 existing `http_connect` value with this object. Leave SOCKS5 unchanged.
 
@@ -81,9 +90,7 @@ maverick server-check -c initial/server.yaml --client client-http/client.yaml &&
 maverick doctor -c client-http/client.yaml --relative-to-config
 ```
 
-Deliver that private directory. A portable link cannot preserve the
-additional listener. Port zero requests a free loopback port on each
-start. Use the actual HTTP CONNECT port in the recipient’s application.
+After both checks pass, deliver only the private client directory.
 Neither offline check opens a listener.
 
 ### Choose the handoff format
@@ -213,6 +220,10 @@ schedule inspection. Keep its output private.
    replies. The old secret is absent from this new handoff.
 4. Retire the old key using `retired.yaml`. Restart the service to close
    sessions established earlier. Expiry alone affects new authentication.
+   For the next rotation, start from the verified `retired.yaml` and
+   `update/client/client.yaml`. An expired entry in `overlap.yaml` still
+   blocks a new plan. For a manually scheduled client, follow the
+   [manual completion steps](DEPLOYMENT.md#rotate-and-restore-a-user-credential).
 5. To undo a routine change, stop, restore the working original pair and
    its original TLS material, then recheck. Never restore revoked or
    exposed material. A compromised key requires fresh access.

@@ -47,6 +47,7 @@ fn start(path: Option<&Path>, ephemeral_ports: bool) -> Result<()> {
     }
     // Classify an unsupported carrier before rendering the policy summary.
     maverick_client::check_runtime_support(&config)?;
+    super::check_config::check_client_endpoint(&config).map_err(|_| StartFailure::Config)?;
     if ephemeral_ports {
         // Keep validation on the original profile. A temporary port must
         // not hide a conflicting listener or change its address family.

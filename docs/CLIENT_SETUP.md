@@ -128,7 +128,11 @@ An ordinary generated pair or portable link leaves HTTP CONNECT off.
 Ask the operator for [a private directory with HTTP CONNECT](OPERATOR.md#when-the-recipient-needs-http-connect)
 if that address is absent. The SOCKS5 port cannot serve HTTP CONNECT.
 For `127.0.0.1:1080` the host is `127.0.0.1` and the port is `1080`.
-Use the actual port shown at startup. If the app has no explicit proxy
+Use the actual port shown at startup. It may change the next time you
+start the client. Current source builds announce each loopback listener
+once even with quiet logging. In older versions, a log filter can hide
+the address. Check your log settings privately if it is missing. A printed
+address confirms a local listener only. If the app has no explicit proxy
 option, this workflow cannot route it. Leave system network settings alone.
 
 For examples, see [Firefox and curl](../apps/macos/README.md#two-application-examples).

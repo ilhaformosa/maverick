@@ -98,6 +98,7 @@ pub(super) fn run(options: Options) -> Result<()> {
     client.validate().map_err(|_| {
         anyhow::anyhow!("generated client policy is incompatible with the selected transport")
     })?;
+    crate::check_config::check_client_endpoint(&client)?;
     let server = server_yaml(&client);
     ServerConfig::from_yaml_str(&server)
         .map_err(|_| anyhow::anyhow!("generated server configuration is invalid"))?;
@@ -154,6 +155,11 @@ pub(super) fn policy_name(policy: UdpPolicy) -> &'static str {
 pub(super) fn client_yaml(config: &ClientConfig) -> Result<String> {
     let server = &config.server;
     let advanced = &config.advanced;
+    let http = config
+        .local
+        .http_connect
+        .as_ref()
+        .context("missing starter HTTP settings")?;
     let policy = policy_name(
         advanced
             .udp_policy
@@ -165,10 +171,10 @@ mode: {}
 
 local:
   socks5:
-    listen: "127.0.0.1:1080"
+    listen: "{}"
   http_connect:
-    enabled: false
-    listen: "127.0.0.1:18080"
+    enabled: {}
+    listen: "{}"
 
 # Keep this file private. Edit the address and certificate name together.
 server:
@@ -181,6 +187,9 @@ server:
   cert_pin: {}
 "#,
         mode_name(config.mode),
+        config.local.socks5.listen,
+        http.enabled,
+        http.listen.context("missing starter HTTP address")?,
         quote(&server.address),
         quote(&server.server_name),
         quote(&server.tunnel_path),

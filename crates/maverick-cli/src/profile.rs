@@ -150,6 +150,7 @@ fn export_config_uri(path: &Path, include_secret: bool, qr: bool) -> Result<Stri
         serde_json::to_value(&defaults)? == serde_json::to_value(&cfg.advanced)?,
         "profile URI v1 cannot preserve customized advanced settings. Use private YAML"
     );
+    super::check_config::check_client_endpoint(&cfg)?;
     let profile = ProfileUri {
         server: cfg.server.address,
         server_name: cfg.server.server_name,
@@ -494,6 +495,7 @@ fn import_config_uri(uri: &str, dry_run: bool, output: Option<&Path>) -> Result<
 
     check_destination(output)?;
     let cfg = profile.to_client_config()?;
+    super::check_config::check_client_endpoint(&cfg)?;
     if dry_run {
         print_config_uri_import_summary(&profile, Some(output));
         return Ok(());

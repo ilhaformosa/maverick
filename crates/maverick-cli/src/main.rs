@@ -102,10 +102,13 @@ enum Commands {
         #[arg(long)]
         client: PathBuf,
     },
-    /// Generate a high-entropy user credential.
+    /// Generate a high-entropy user credential. Without --output, stdout contains the secret.
     GenUser {
         #[arg(long, default_value = "user")]
         name: String,
+        /// Write the plaintext user YAML to a new private file instead of stdout.
+        #[arg(long, value_name = "NEW_FILE")]
+        output: Option<PathBuf>,
     },
     /// Compute a client cert_pin value from the first PEM certificate in a file.
     PinCert {
@@ -257,6 +260,7 @@ fn main() -> Result<()> {
                 cfg
             };
             check_config::require_cli_support(&cfg)?;
+            check_config::check_client_endpoint(&cfg)?;
             init_tracing(&cfg.log.level, diagnose_udp, diagnose_tls, diagnose_tcp);
             let summary = report
                 .as_ref()
@@ -298,12 +302,21 @@ fn main() -> Result<()> {
         Commands::PreparePair(options) => options.run(),
         Commands::ServerCheck(options) => options.run(),
         Commands::CheckRetired { server, client } => operator::check_retired(&server, &client),
-        Commands::GenUser { name } => {
+        Commands::GenUser { name, output } => {
             let secret = SecretString::generate();
             let id = format!("u_{}", random_id());
-            println!("id: {id}");
-            println!("name: {}", yaml_double_quoted(&name));
-            println!("secret: {}", secret.expose_secret());
+            let yaml = format!(
+                "id: {id}\nname: {}\nsecret: {}\n",
+                yaml_double_quoted(&name),
+                secret.expose_secret()
+            );
+            if let Some(path) = output {
+                write_private_file(path, yaml).map_err(|_| {
+                    anyhow::anyhow!("cannot write private user YAML. Choose a new file in a writable private directory")
+                })?;
+            } else {
+                print!("{yaml}");
+            }
             Ok(())
         }
         Commands::PinCert { cert } => {
@@ -434,31 +447,31 @@ fn parse_rotation_timestamp(value: &str) -> Result<OffsetDateTime> {
     OffsetDateTime::parse(value, &Rfc3339).context("parse RFC3339 rotation timestamp")
 }
 
-fn check_output_parent(output: &Path) -> Result<()> {
-    let parent = output
+fn output_parent(output: &Path) -> &Path {
+    output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .unwrap_or(Path::new("."))
+}
+
+fn check_output_parent(output: &Path) -> Result<()> {
     anyhow::ensure!(
-        parent.is_dir(),
+        output_parent(output).is_dir(),
         "output parent must be an existing directory"
     );
     Ok(())
 }
 
+// Publish one complete owner-only file. A short write (e.g. a full disk)
+// must not leave a partial credential or profile at the requested name.
 fn write_private_file(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> Result<()> {
     let path = path.as_ref();
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("write {}", path.display()))?;
-    file.write_all(contents.as_ref())
+    let mut pending = tempfile::NamedTempFile::new_in(output_parent(path))?;
+    pending.write_all(contents.as_ref())?;
+    pending.as_file().sync_all()?;
+    pending
+        .persist_noclobber(path)
+        .map_err(|err| err.error)
         .with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }
@@ -688,6 +701,13 @@ fn init_tracing(level: &str, diagnose_udp: bool, diagnose_tls: bool, diagnose_tc
     let filter = EnvFilter::try_from_default_env()
         .or_else(|_| EnvFilter::try_new(level))
         .unwrap_or_else(|_| EnvFilter::new("info"));
+    // Announce the actual loopback ports once even with quiet diagnostics.
+    // Control mode returns before tracing is initialized.
+    let filter = filter.add_directive(
+        "maverick::local_listener=info"
+            .parse()
+            .expect("listener directive"),
+    );
     let tcp_filter = if diagnose_tcp {
         "maverick::tcp_open=debug"
     } else {

@@ -5,7 +5,6 @@ use super::{
 };
 use anyhow::{bail, Result};
 use maverick_core::ClientConfig;
-use rustls::pki_types::ServerName;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -157,15 +156,6 @@ fn practice(paths: &mut Vec<Value>) -> Check<()> {
     })
 }
 
-pub(super) fn endpoint_ok(address: &str) -> bool {
-    if let Ok(addr) = address.parse::<std::net::SocketAddr>() {
-        return addr.port() != 0;
-    }
-    address.rsplit_once(':').is_some_and(|(host, port)| {
-        ServerName::try_from(host).is_ok() && port.parse::<u16>().is_ok_and(|p| p != 0)
-    })
-}
-
 pub(super) fn read(path: &Path) -> Check<(String, ClientConfig)> {
     if !path.is_file() {
         return Err("local_io");
@@ -204,12 +194,7 @@ fn inspect(
     }
     let server = &config.server;
     let origin = config.advanced.end_to_end.as_ref();
-    if !endpoint_ok(&server.address)
-        || ServerName::try_from(server.server_name.as_str()).is_err()
-        || origin.is_some_and(|o| ServerName::try_from(o.server_name.as_str()).is_err())
-    {
-        return Err("endpoint");
-    }
+    check_config::check_client_endpoint(&config).map_err(|_| "endpoint")?;
     let settings = client_report::settings(&config).map_err(|_| "unsupported")?;
     let base = if options.relative_to_config {
         options

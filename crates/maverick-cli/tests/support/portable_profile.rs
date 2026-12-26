@@ -289,6 +289,81 @@ async fn portable_requires_matching_ca_and_preserves_strict_tls_policy() -> Resu
 }
 
 #[tokio::test]
+async fn portable_rejects_an_invalid_endpoint_before_writing_either_handoff() -> Result<()> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+
+    let tmp = generate(&["--h2"]).await?;
+    let dir = tmp.path();
+    let path = dir.join("client.generated.yaml");
+    let yaml = fs::read_to_string(&path)?;
+    let link = String::from_utf8(export(dir, "good.key").await?)?;
+    let config = client(dir, "client.generated.yaml")?;
+    let bad = yaml.replace("example.com:443", "example.com:0");
+    ensure!(bad != yaml);
+    fs::write(&path, bad)?;
+    expect_check_error(
+        dir,
+        &[
+            "check-pair",
+            "--client",
+            "client.generated.yaml",
+            "--server",
+            "server.generated.yaml",
+        ],
+        "client endpoint or certificate name is invalid",
+    )
+    .await?;
+    let failed = cli(
+        dir,
+        &[
+            "config-uri",
+            "export",
+            "--portable",
+            "--client",
+            "client.generated.yaml",
+            "--credential-file",
+            "bad.key",
+            "--output",
+            "bad.uri",
+        ],
+        None,
+    )
+    .await?;
+    ensure!(!failed.status.success() && failed.stdout.is_empty());
+    ensure!(!dir.join("bad.key").exists() && !dir.join("bad.uri").exists());
+    ensure!(String::from_utf8(failed.stderr)?.contains("endpoint"));
+
+    // Older senders could encode a syntactically valid link with port zero.
+    let old = link.trim().replace("example.com%3A443", "example.com%3A0");
+    ensure!(old != link.trim());
+    let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(old.as_bytes()));
+    private_file(
+        &dir.join("old.key"),
+        &format!(
+            "sha256/{digest}\n{}\n",
+            config.server.secret.expose_secret()
+        ),
+    )?;
+    let preview = import(dir, old.as_bytes(), &["--dry-run"]).await?;
+    ensure!(preview.status.success() && String::from_utf8(preview.stdout)?.contains("unverified"));
+    let mut args = vec!["--credential-file", "old.key", "--output", "client.yaml"];
+    let plain = import(dir, old.as_bytes(), &args).await?;
+    ensure!(!plain.status.success() && plain.stdout.is_empty());
+    args.push("--json");
+    let structured = import(dir, old.as_bytes(), &args).await?;
+    let report: serde_json::Value = serde_json::from_slice(&structured.stdout)?;
+    ensure!(!structured.status.success() && report["reason"] == "endpoint");
+    ensure!(report["written"] == false && report["paired"] == false);
+    ensure!(!dir.join("client.yaml").exists());
+    for bytes in [plain.stderr, structured.stdout, structured.stderr] {
+        let text = std::str::from_utf8(&bytes)?;
+        ensure!(!text.contains(SecretString::PREFIX) && !text.contains("example.com"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn portable_rejects_invalid_ca_even_with_a_matching_digest() -> Result<()> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use sha2::{Digest, Sha256};

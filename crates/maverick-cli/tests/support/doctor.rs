@@ -97,6 +97,9 @@ async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
         ("config", format!("{input}advanced:\n  connect_timeout_ms: 30\n  connect_timeout_ms: 50\n")),
         ("credential", input.replace(SecretString::PREFIX,"invalid-")),
         ("endpoint", input.replace("invalid:443","invalid:0")),
+        ("endpoint", input.replace("invalid:443","invalid")),
+        ("endpoint", input.replace("server_name: private.example.invalid","server_name: bad..example")),
+        ("endpoint", format!("{input}advanced:\n  end_to_end:\n    server_name: bad..origin\n    cert_pin: sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n")),
         ("listener_scope", format!("{input}advanced:\n  allow_non_loopback_listeners: true\n")),
         ("listener_overlap", input.replace("127.0.0.1:0'\n", "127.0.0.1:1081'\n  http_connect:\n    enabled: true\n    listen: '127.0.0.1:1081'\n")),
         ("outer_ca", format!("{input}  ca_cert: absent.pem\n")),
@@ -116,7 +119,15 @@ async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
         )
         .await?;
         ensure!(!d.join("unused").exists());
-        if reason == "unsupported" {
+        if reason == "endpoint" {
+            let message = "client endpoint or certificate name is invalid";
+            let mut check = vec!["check-config", "--kind", "client", "-c", "test-client.yaml"];
+            expect_check_error(d, &check, message).await?;
+            check.extend(["--explain", "--check-local"]);
+            expect_check_error(d, &check, message).await?;
+            expect_check_error(d, &["client", "-c", "test-client.yaml"], message).await?;
+        }
+        if matches!(reason, "unsupported" | "endpoint") {
             let control = cli(
                 d,
                 &["client", "-c", "test-client.yaml", "--control-stdio"],
@@ -124,7 +135,12 @@ async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
             )
             .await?;
             let event: Value = serde_json::from_slice(&control.stdout)?;
-            ensure!(!control.status.success() && event["reason"] == "unsupported");
+            let expected = if reason == "endpoint" {
+                "config"
+            } else {
+                reason
+            };
+            ensure!(!control.status.success() && event["reason"] == expected);
         }
     }
     #[cfg(unix)]
@@ -323,6 +339,65 @@ async fn private_session_uses_only_the_inherited_channel() -> Result<()> {
         ensure!(cli(dir, invalid, None).await?.status.code() == Some(2));
     }
     ensure!(fs::read_to_string(file)? == input);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_quiet_client_announces_only_actual_loopback_listeners() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let tmp = TempDir::new()?;
+    let dir = tmp.path();
+    let yaml = client_yaml(&SecretString::generate()).replace(
+        "127.0.0.1:0'\n",
+        "127.0.0.1:0'\n  http_connect:\n    enabled: true\n    listen: '127.0.0.1:0'\n  dns:\n    enabled: true\n    listen: '127.0.0.1:0'\n",
+    );
+    private_file(
+        &dir.join("client.yaml"),
+        &format!("{yaml}log:\n  level: warn\n"),
+    )?;
+    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
+    for quiet_env in [false, true] {
+        let mut program = Command::new(&binary);
+        if quiet_env {
+            program.env("RUST_LOG", "off");
+        } else {
+            program.env_remove("RUST_LOG");
+        }
+        let mut child = program
+            .args(["client", "-c", "client.yaml"])
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut lines =
+            BufReader::new(child.stdout.take().context("missing client output")?).lines();
+        let result = timeout(Duration::from_secs(10), async {
+            let mut ports = Vec::new();
+            for label in ["SOCKS5 client", "DNS relay", "HTTP CONNECT client"] {
+                let line = lines
+                    .next_line()
+                    .await?
+                    .context("client exited before readiness")?;
+                ensure!(line.contains(label) && line.contains("listening"));
+                ensure!(!line.contains("private") && !line.contains(SecretString::PREFIX));
+                let (_, suffix) = line
+                    .split_once("127.0.0.1:")
+                    .context("missing local address")?;
+                let digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
+                let port = digits.parse::<u16>()?;
+                ensure!(port != 0);
+                ports.push(port);
+            }
+            ensure!(ports[0] != ports[2]);
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        child.kill().await?;
+        result.context("missing listener announcement")??;
+    }
     Ok(())
 }
 

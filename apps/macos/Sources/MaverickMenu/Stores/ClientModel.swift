@@ -64,7 +64,6 @@ final class ClientModel {
     private var once: (workspace: ReviewWorkspace, saved: Preview?, previousStart: Profile?)?
     @ObservationIgnored private var preferenceWorkspace: ReviewWorkspace?
     var usingOnce: Bool { once != nil }
-    @ObservationIgnored private var startedFromImport = false
     private(set) var portChanges: [String] = []
     var changedPorts: Bool { !portChanges.isEmpty }
     private(set) var updating: Profile?
@@ -203,7 +202,6 @@ final class ClientModel {
         updating = original
         portRevision = ports
         issueBeforeImport = issue
-        startedFromImport = false
         issue = nil
         notice = nil
         importing = true
@@ -225,9 +223,8 @@ final class ClientModel {
     func endImport() {
         pendingStart = nil
         discard()
-        if !startedFromImport { issue = issueBeforeImport }
+        if !usingOnce { issue = issueBeforeImport }
         issueBeforeImport = nil
-        startedFromImport = false
         importing = false
         updating = nil
         portRevision = false
@@ -367,7 +364,6 @@ final class ClientModel {
         // Release its reference on readiness, dismissal or any other exit.
         pendingStart = importing ? candidate : nil
         self.candidate = nil
-        startedFromImport = true
         return true
     }
 
@@ -380,7 +376,6 @@ final class ClientModel {
         if problem == .addressInUse, importing, !quitting, let pendingStart {
             candidate = pendingStart
             oncePortConflict = true
-            startedFromImport = false
             issue = .addressInUse
             return
         }
@@ -388,6 +383,10 @@ final class ClientModel {
         if let problem {
             onceFailure = problem
             issue = problem == .addressInUse ? .onceBusy : .onceFailed
+            // The review sheet can remain open after an early exit. On
+            // dismissal, keep a saved warning or this failed session, never
+            // an error from a later, discarded link.
+            if importing && issueBeforeImport == nil { issueBeforeImport = issue }
         } else {
             notice = "Session ended. Nothing saved. Restore your app’s settings."
         }

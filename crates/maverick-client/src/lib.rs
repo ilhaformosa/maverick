@@ -462,12 +462,20 @@ pub async fn run_client_with_snapshot(
 ) -> Result<diagnostics::ConnectionSnapshot> {
     let stopping = process_stop_signal()?;
     let handle = start_client(config).await?;
-    info!(listen = %handle.local_addr, "Maverick SOCKS5 client listening");
+    let announce = |message: &str, listen: SocketAddr| {
+        if listen.ip().is_loopback() {
+            info!(target: "maverick::local_listener", %listen, "{message}");
+        } else {
+            // Keep non-loopback addresses subject to the normal log filter.
+            info!(%listen, "{message}");
+        }
+    };
+    announce("Maverick SOCKS5 client listening", handle.local_addr);
     if let Some(dns_addr) = handle.dns_addr {
-        info!(listen = %dns_addr, "Maverick DNS relay listening");
+        announce("Maverick DNS relay listening", dns_addr);
     }
     if let Some(http_addr) = handle.http_connect_addr {
-        info!(listen = %http_addr, "Maverick HTTP CONNECT client listening");
+        announce("Maverick HTTP CONNECT client listening", http_addr);
     }
     stopping.await;
     handle.shutdown_with_snapshot().await

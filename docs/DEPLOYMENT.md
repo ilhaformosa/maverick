@@ -304,9 +304,17 @@ access. The manual steps below apply only to routine changes.
 
 For a routine rotation, save the working private client and server YAML before
 editing either file. Generate a fresh secret and assign a distinct new
-credential ID. Exchange the new client material through the same private
-channel used for the original handoff. Keep the server's user settings
-(including limits) with that user.
+credential ID. If `maverick gen-user --help` lists `--output`, use
+`maverick gen-user --output new-user.yaml` in a private directory.
+It writes a new owner-only YAML entry on Unix. The requested filename
+is published only after the data has been written and synced. Existing
+files stay in place. This applies to a single file. Always check that a
+multi-file handoff succeeded before using any part of it. The file contains a
+plaintext secret. Keep it outside the public site and out of logs.
+Without `--output`, the secret goes to standard output. Exchange the
+new client material through the same private channel used for the
+original handoff. Keep the server's user settings (including limits)
+with that user.
 
 1. Stage the server with the **new** ID and secret as the active user. Put
    the **old** ID and secret in that user's `rotation.previous` with explicit
@@ -325,7 +333,22 @@ channel used for the original handoff. Keep the server's user settings
    the staged client and restart it. Verify TCP contents in both directions
    and independent UDP replies. At or after `not_after`, fresh opens with
    the old credential must fail and the switched client must still transfer.
-4. To reverse a routine change while the original credential is still trusted,
+4. Once the new credential works and the old window has closed, finish
+   the switch in **separate private copies**. Promote the verified
+   `auth.rotation.next.id` and `auth.rotation.next.secret` to `server.credential_id`
+   and `server.secret` in the client. Remove the completed `next` and
+   `next_credential_id` fields and disable `auto_switch`. On the server,
+   keep the new active user, remove the retired `previous` entry and clear
+   any corresponding `next` reminder. Preserve unrelated entries and
+   limits. A remaining schedule blocks the next rotation for that user.
+5. Recheck the completed files with `server-check --client` and
+   `doctor --relative-to-config` from the service working directory.
+   Use `check-retired` with the **original client before scheduling**.
+   A scheduled copy also contains the new active secret. Resolve any
+   other references to the old secret before declaring it retired.
+   Restart with the checked copies to end old sessions, then verify a
+   fresh login and reply. Use this pair for the next rotation.
+6. To reverse a routine change while the original credential is still trusted,
    coordinate a restart using the saved server and client YAML. Compare both
    files with their backups, verify fresh transfers, and check that the
    replacement credential is rejected. If a credential may be compromised,
@@ -342,7 +365,11 @@ The packaged drill uses a past switch time, then stages an expired window
 to exercise retirement without changing the clock. Each cell opens fresh
 connections. A rejected cell checks server authentication counters and
 the TCP and UDP targets. The drill makes no claim about already-open
-sessions. [Rotation field examples](../CONFIG.md#auth-v2-and-rotation).
+sessions. A separate local drill starts a replacement without an
+overlap and then issues another from that completed pair. Both old
+credentials must fail with the new trusted certificate. When exercising
+an earlier binary, keep the replacement configuration in place.
+[Rotation field examples](../CONFIG.md#auth-v2-and-rotation).
 
 ### Rotate the origin certificate for a protected H2 intermediary
 

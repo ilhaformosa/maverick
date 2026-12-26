@@ -13,6 +13,7 @@ struct Store {
     fail_at: usize,
     written: Vec<ProfileSecretRef>,
     denied: bool,
+    denied_entry: Option<ProfileSecretRef>,
 }
 
 impl ProfileSecretStore for Store {
@@ -26,6 +27,7 @@ impl ProfileSecretStore for Store {
 
     fn get_secret(&self, key: &ProfileSecretRef) -> Result<SecretString> {
         ensure!(!self.denied, "store unavailable");
+        ensure!(self.denied_entry.as_ref() != Some(key), "entry unavailable");
         self.inner.get_secret(key)
     }
 
@@ -125,6 +127,36 @@ fn same_name_updates_preserve_existing_credentials() -> Result<()> {
     invalid.advanced.connect_timeout_ms = 0;
     ensure!(StoredClientProfile::store_from_config("home", &invalid, &mut store).is_err());
     ensure!(before == store.writes);
+    Ok(())
+}
+
+#[test]
+fn denied_scheduled_read_preserves_both_revisions() -> Result<()> {
+    let mut store = Store::default();
+    let old = fixture()?;
+    let selected = StoredClientProfile::store_from_config("home", &old, &mut store)?;
+    let original = serde_json::to_vec(&selected)?;
+    let new = fixture()?;
+    // Serializing the runtime configuration redacts both credentials.
+    let redacted = serde_json::to_value(&new)?;
+    ensure!(
+        redacted["server"]["secret"] == "[REDACTED]"
+            && redacted["auth"]["rotation"]["next"]["secret"] == "[REDACTED]",
+        "runtime configuration exposed a credential"
+    );
+
+    let candidate = StoredClientProfile::store_from_config("home", &new, &mut store)?;
+    let saved = serde_json::to_vec(&candidate)?;
+    let scheduled = candidate.auth.rotation.next.as_ref().unwrap();
+    store.denied_entry = Some(scheduled.secret_ref.clone());
+    ensure!(store.get_secret(&candidate.server.secret_ref)? == new.server.secret);
+    ensure!(candidate.to_client_config(&store).is_err());
+    restored(&original, &store, &old)?;
+    // Restoring access is sufficient. Neither revision needs a fresh write.
+    store.denied_entry = None;
+    restored(&saved, &store, &new)?;
+    restored(&original, &store, &old)?;
+    ensure!(store.writes == 4);
     Ok(())
 }
 

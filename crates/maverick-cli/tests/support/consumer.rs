@@ -40,7 +40,7 @@ fn failure_labels(reason: &str) -> (&'static str, &'static str) {
     ]
     .into_iter()
     .map(OpenFailure::as_str)
-    .chain(["timeout"])
+    .chain(["timeout", "local_io", "profile_recovery"])
     .find(|&s| Some(s) == category)
     .unwrap_or("unknown");
     (stage, category)
@@ -50,6 +50,8 @@ fn failure_labels(reason: &str) -> (&'static str, &'static str) {
 fn reports_only_known_consumer_failures() {
     for (stage, category) in [
         ("configuration", "config"),
+        ("configuration", "local_io"),
+        ("profile recovery", "profile_recovery"),
         ("lifecycle", "closed"),
         ("overlap", "remote_capacity"),
         ("TCP", "proxy_timeout"),
@@ -63,6 +65,10 @@ fn reports_only_known_consumer_failures() {
     assert_eq!(
         failure_labels("Stage TCP private\nClient check failed (tls) private"),
         ("unknown", "unknown")
+    );
+    assert_eq!(
+        failure_labels("Stage configuration\nClient check failed (local_io private)"),
+        ("configuration", "unknown")
     );
 }
 

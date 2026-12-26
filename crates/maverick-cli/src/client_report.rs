@@ -169,6 +169,7 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
         "received":udp.received, "queued":udp.queued,
         "oversize":udp.oversize, "queue_full":udp.queue_full,
         "ingress_queue_full":udp.ingress_queue_full, "session_queue_full":udp.session_queue_full,
+        "ingress_bytes_full":udp.ingress_bytes_full, "ingress_slots_full":udp.ingress_slots_full,
         "session_limit":udp.session_limit, "session_closed":udp.session_closed,
         "target_replies":udp.target_replies,
         "delivered_to_socket":udp.delivered_to_socket, "reply_oversize":udp.reply_oversize,

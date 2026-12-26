@@ -29,10 +29,35 @@ fn check_endpoint(config: &ClientConfig) -> Result<()> {
     Ok(())
 }
 
+// Classify an opening error at the call site. The same I/O error while
+// reading the input pipe or restoring a profile has a different meaning.
+fn open_failure(error: anyhow::Error) -> OpenFailure {
+    OpenFailure::classify(&error)
+}
+
+fn failure_label(stage: &str, error: &anyhow::Error) -> &'static str {
+    if stage == "profile recovery" {
+        "profile_recovery"
+    } else if let Some(failure) = error.downcast_ref::<OpenFailure>() {
+        failure.as_str()
+    } else if stage == "configuration" {
+        if error.is::<std::io::Error>() {
+            "local_io"
+        } else {
+            "config"
+        }
+    } else {
+        "other"
+    }
+}
+
 async fn tcp(connector: &ProxyConnector) -> Result<TransportKind> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
-    let session = connector.connect_tcp(loopback(), port).await?;
+    let session = connector
+        .connect_tcp(loopback(), port)
+        .await
+        .map_err(open_failure)?;
     let carrier = session.carrier();
     let (mut target, _) = listener.accept().await?;
     let (mut app, local) = io::duplex(64);
@@ -58,7 +83,8 @@ async fn udp(connector: &ProxyConnector) -> Result<UdpCarrier> {
     options.set_recv_buffer_size(131_072)?;
     let mut session = connector
         .open_udp(loopback(), target.local_addr()?.port())
-        .await?;
+        .await
+        .map_err(open_failure)?;
     let carrier = session.carrier();
     let admitted = connector.connection_snapshot().activity;
     let open = admitted.udp_admitted.context("missing UDP admission")?;
@@ -89,7 +115,10 @@ async fn udp(connector: &ProxyConnector) -> Result<UdpCarrier> {
 async fn cancel(connector: &ProxyConnector) -> Result<()> {
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = server.local_addr()?.port();
-    let session = connector.connect_tcp(loopback(), port).await?;
+    let session = connector
+        .connect_tcp(loopback(), port)
+        .await
+        .map_err(open_failure)?;
     let (mut peer, _) = server.accept().await?;
     let (mut app, relay) = io::duplex(16);
     let task = tokio::spawn(session.relay(relay));
@@ -120,7 +149,8 @@ async fn overlap(
     let target = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let mut session = connector
         .open_udp(loopback(), target.local_addr()?.port())
-        .await?;
+        .await
+        .map_err(open_failure)?;
     ensure!(session.carrier() == expected_udp);
     let mut buf = [0; 32];
     ensure!(session.send(Bytes::from_static(b"pending"))?);
@@ -169,7 +199,10 @@ async fn overlap(
 async fn shutdown(connector: &ProxyConnector) -> Result<()> {
     let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = target.local_addr()?.port();
-    let held = connector.connect_tcp(loopback(), port).await?;
+    let held = connector
+        .connect_tcp(loopback(), port)
+        .await
+        .map_err(open_failure)?;
     let (_peer, _) = target.accept().await?;
     let at_limit = connector
         .open_udp(loopback(), port)
@@ -248,10 +281,29 @@ async fn main() -> std::process::ExitCode {
     let mut stage = "configuration";
     let failure = match tokio::time::timeout(Duration::from_secs(30), run(&mut stage)).await {
         Ok(Ok(())) => return std::process::ExitCode::SUCCESS,
-        Ok(Err(e)) => OpenFailure::classify(&e).as_str(),
+        Ok(Err(e)) => failure_label(stage, &e),
         Err(_) => "timeout",
     };
     eprintln!("Stage {stage}");
     eprintln!("Client check failed ({failure})");
     std::process::ExitCode::FAILURE
+}
+
+#[test]
+fn local_input_and_recovery_failures_are_distinct_from_open_errors() {
+    let failure = || anyhow::Error::new(std::io::Error::other("private detail"));
+    assert_eq!(failure_label("configuration", &failure()), "local_io");
+    assert_eq!(
+        failure_label("profile recovery", &failure()),
+        "profile_recovery"
+    );
+    assert_eq!(failure_label("TCP", &failure()), "other");
+    assert_eq!(
+        failure_label("TCP", &open_failure(failure()).into()),
+        "network"
+    );
+    assert_eq!(
+        failure_label("UDP", &OpenFailure::TargetTimeout.into()),
+        "target_timeout"
+    );
 }

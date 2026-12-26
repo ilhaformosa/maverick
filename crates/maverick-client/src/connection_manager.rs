@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::diagnostics::{ConnectionSnapshot, Observations, OpenFailure};
+use crate::diagnostics::{ConnectionSnapshot, Observations, OpenFailure, TcpSetupTrace};
 use anyhow::{bail, Context, Result};
 use maverick_core::ClientConfig;
 use tokio::sync::{watch, Mutex as AsyncMutex};
@@ -110,11 +110,11 @@ impl ClientTunnelPool {
         Deadline::now() + Duration::from_millis(self.config.advanced.connect_timeout_ms)
     }
 
-    pub(crate) async fn open(&self) -> Result<ClientTunnel> {
-        self.open_until(self.setup_deadline()).await
-    }
-
-    pub(crate) async fn open_until(&self, deadline: Deadline) -> Result<ClientTunnel> {
+    pub(crate) async fn open_until(
+        &self,
+        deadline: Deadline,
+        trace: TcpSetupTrace,
+    ) -> Result<ClientTunnel> {
         // Each stage uses the original absolute deadline. A single timer
         // around both stages obscures which one ran out of time.
         #[cfg(feature = "experimental-h3")]
@@ -122,7 +122,7 @@ impl ClientTunnelPool {
             self.config.validate()?;
             if let Some(tunnel) = self
                 .h3
-                .open(self, deadline, self.config.advanced.auto_h3)
+                .open(self, deadline, self.config.advanced.auto_h3, trace)
                 .await?
             {
                 if self.config.advanced.auto_h3 {
@@ -131,10 +131,11 @@ impl ClientTunnelPool {
                 return Ok(tunnel);
             }
             debug!("automatic selection chose H2 for new TCP connection");
-            return self.open_h2(deadline).await;
+            trace.stage("h2_fallback");
+            return self.open_h2(deadline, trace).await;
         }
         match transport::default_transport_kind(&self.config) {
-            TransportKind::H2 => self.open_h2(deadline).await,
+            TransportKind::H2 => self.open_h2(deadline, trace).await,
             TransportKind::CloudflareWs | TransportKind::H3 => {
                 let carrier = timeout_at(deadline, transport::connect(&self.config))
                     .await
@@ -155,18 +156,23 @@ impl ClientTunnelPool {
     }
 
     #[cfg(feature = "experimental-h3")]
-    pub(crate) async fn connect_auto_h3(&self) -> Result<Option<maverick_quiche::Connected>> {
+    pub(crate) async fn connect_auto_h3(
+        &self,
+        trace: TcpSetupTrace,
+    ) -> Result<Option<maverick_quiche::Connected>> {
         let skip_h3 = self
             .h3_unavailable_until
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some_and(|until| until > Instant::now());
         if skip_h3 {
+            trace.stage("h3_cooldown");
             let mut counts = self.stats.counters();
             counts.h3_cooldown_skips += 1;
             counts.activity.h3_cooldown_skip = Some(counts.activity.stamp());
             return Ok(None);
         }
+        trace.stage("h3_connect");
         let connected =
             crate::h3_transport::auto_connect(&self.config, Some(&self.h3.counters)).await?;
         if connected.is_none() {
@@ -183,14 +189,20 @@ impl ClientTunnelPool {
         Ok(connected)
     }
 
-    pub(crate) async fn open_h2(&self, deadline: Deadline) -> Result<ClientTunnel> {
+    pub(crate) async fn open_h2(
+        &self,
+        deadline: Deadline,
+        trace: TcpSetupTrace,
+    ) -> Result<ClientTunnel> {
         let mut last_error = None;
         let mut timeout_recovery_pending = false;
         for attempt in 0..MAX_READY_ATTEMPTS {
+            trace.stage("h2_checkout");
             let tunnel_open_started_at = Instant::now();
             let managed = timeout_at(deadline, self.h2.acquire())
                 .await
                 .context(OpenFailure::ProxyTimeout)??;
+            trace.stage("h2_authentication");
             let generation = managed.generation;
             // Only the first reuse of an idle connection can reserve part of
             // this same deadline for the existing one-time stale-pool recovery.
@@ -900,7 +912,10 @@ mod tests {
         let snapshot = pool.h2_snapshot();
         assert!(snapshot.shutdown);
         assert!(!snapshot.cached_connection);
-        assert!(pool.open().await.is_err());
+        assert!(pool
+            .open_until(pool.setup_deadline(), Default::default())
+            .await
+            .is_err());
     }
 
     #[test]

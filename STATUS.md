@@ -163,6 +163,13 @@ was deployed.
 
 ## Independent SDK checks
 
+Source builds distinguish proxy setup from UDP target admission, bound
+legacy association and DNS waits, and discard incomplete exchanges.
+Unsupported WebSocket datagrams fail locally. Automatic TCP diagnostics
+can show how the connection budget was spent and whether the final
+local reply succeeded. The UDP report separates byte and
+slot limits. See [connection observations](docs/INTEGRATION.md#connection-observations).
+
 Use the [SDK with a matching source revision](docs/INTEGRATION.md#verify-from-a-separate-application).
 The independent application builds outside the checkout. A second check
 pairs older application code with the current SDK. Direct SDK sessions

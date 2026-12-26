@@ -30,7 +30,9 @@ the SDK is the only direct Maverick dependency, including the default
 in-checkout build. The two detached modes remove their temporary
 builds on exit unless you set `CARGO_TARGET_DIR`.
 
-The script builds the application independently in three configurations.
+The script tests local error classification with the minimal build when
+the selected source includes those tests. It builds the application
+independently in three configurations.
 Each build receives private test YAML through standard input. The driver
 uses an OS-assigned loopback port for every service. No real profile,
 system network changes or external service is required. For a manual
@@ -97,11 +99,14 @@ The 1.11.0 example checks that each first reply follows the corresponding
 TCP or UDP admission. The direct SDK session records the UDP reply without
 a SOCKS delivery. The second datagram leaves that first reply unchanged.
 
-An accepted send means queued. A reply might never arrive. The sample
-has a deadline and never replays application data. The maximum describes
+An accepted send means queued. Closing immediately can discard pending
+packets even over reliable H2. The sample checks the actual reply before
+closing, uses a deadline and never replays data. The maximum describes
 the negotiated session. Actual path and socket limits can be lower.
-The application uses `anyhow` for local error handling and only prints
-fixed labels. See [the supported source boundary](../../docs/INTEGRATION.md#connector-compatibility-boundary)
+The application classifies errors at the connector open calls. It reports
+input pipe and working directory errors as `local_io` and profile recovery
+failures as `profile_recovery`. It prints only fixed labels.
+See [the supported source boundary](../../docs/INTEGRATION.md#connector-compatibility-boundary)
 before relying on other APIs. Keep your own dependency lock when upgrading.
 
 ### Recover an interrupted profile update
@@ -131,10 +136,12 @@ other output. The parent separately checks its selection against the
 original input. The driver verifies the source file is byte-for-byte
 unchanged.
 
+The parent also models two historical copies sharing a scheduled entry.
+The remaining copy prevents removal even after the first leaves history.
+The restart fixture retains just the selection. A host with history must
+reload every retained revision before deciding which entries to discard.
 No system credential store is opened. The pipe models access to saved
 state. Disk durability and recovery after an OS crash remain untested.
-This fixture keeps only one selected revision. Check all retained
-revisions in a host with history before discarding anything.
 Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence

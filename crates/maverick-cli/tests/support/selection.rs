@@ -1,5 +1,6 @@
 use super::*;
 use maverick_core::{ClientConfig, ServerConfig};
+use std::cell::Cell;
 use tokio::net::UdpSocket;
 
 pub(super) fn server_config(fixture: &Fixture) -> Result<ServerConfig> {
@@ -321,11 +322,174 @@ async fn auto_network_fallback_is_cached_and_existing_h3_flow_is_not_migrated() 
     }).await.context("automatic new-connection selection test timed out")?
 }
 
+#[derive(Default)]
+struct SilentPath {
+    blocked: Cell<bool>,
+    old_seen: Cell<bool>,
+    replacement_seen: Cell<bool>,
+}
+
+impl SilentPath {
+    async fn forward(&self, socket: &UdpSocket, server: SocketAddr) -> Result<()> {
+        prepare_quic_relay(socket)?;
+        let mut peer = None;
+        let mut buf = [0; PROBE_BUFFER];
+        loop {
+            let (n, from) = socket.recv_from(&mut buf).await?;
+            ensure!(n < buf.len());
+            if self.blocked.get() {
+                if Some(from) == peer {
+                    self.old_seen.set(true);
+                } else if from != server {
+                    self.replacement_seen.set(true);
+                }
+                continue;
+            }
+            let to = if from == server {
+                peer.context("response before request")?
+            } else {
+                peer = Some(from);
+                server
+            };
+            socket.send_to(&buf[..n], to).await?;
+        }
+    }
+
+    async fn warm_then_block(
+        &self,
+        socks: SocketAddr,
+        target: &TcpListener,
+    ) -> Result<(TcpStream, TcpStream)> {
+        // Keep the original connection live so its local port cannot be
+        // reassigned to the replacement while both paths are silent.
+        let (mut warm, status) = socks_connect(socks, target.local_addr()?).await?;
+        ensure!(status == 0);
+        let mut origin = target.accept().await?.0;
+        warm.write_u8(7).await?;
+        ensure!(origin.read_u8().await? == 7);
+        origin.write_u8(8).await?;
+        ensure!(warm.read_u8().await? == 8);
+        // Let the acknowledgement for the warmup arrive before silencing both directions.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        self.blocked.set(true);
+        Ok((warm, origin))
+    }
+}
+
+async fn check_silent_cli_diagnostics() -> Result<()> {
+    let fixture = Fixture::for_transport(true, 8)?;
+    let mut config = server_config(&fixture)?;
+    let h3 = maverick_server::start_server(config.clone()).await?;
+    config.advanced.quiche_h3 = false;
+    let (h2, socket) = server_with_guard(config, UdpSocket::bind).await?;
+    let dir = fixture.directory.path();
+    fixture.client_config("client.yaml", h2.local_addr, true, Fault::None)?;
+    let file = dir.join("client.yaml");
+    let input = std::fs::read_to_string(&file)?;
+    let yaml = input
+        .replacen("  quiche_h3: true", "  auto_h3: true", 1)
+        .replacen("connect_timeout_ms: 5000", "connect_timeout_ms: 2500", 1);
+    std::fs::write(file, yaml)?;
+    let (events, trace) = mpsc::unbounded_channel();
+    let mut client = Cli::spawn(
+        dir,
+        "client",
+        "client.yaml",
+        &["--report", "report.json", "--diagnose-tcp"],
+        Some(events),
+    )?;
+    let socks = client.ready(SOCKS_READY).await?;
+    let http = client.ready(HTTP_READY).await?;
+    let denied = TcpListener::bind("127.0.0.1:0").await?;
+    let path = SilentPath::default();
+    let exercise = async {
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let (warm, origin) = path.warm_then_block(socks, &target).await?;
+        let (_, refusal) = http_response(http, denied.local_addr()?).await?;
+        ensure!(refusal.starts_with(b"HTTP/1.1 504 "));
+        ensure!(path.old_seen.get() && path.replacement_seen.get());
+        drop((warm, origin));
+        tokio::try_join!(
+            async { echo(target.accept().await?.0).await },
+            exchange(socks, target.local_addr()?, false, b"new request")
+        )?;
+        // A working H3 route must still be skipped during cooldown.
+        path.blocked.set(false);
+        tokio::try_join!(
+            async { echo(target.accept().await?.0).await },
+            exchange(http, target.local_addr()?, true, b"during cooldown")
+        )?;
+        client.stop("-INT").await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        biased;
+        accepted = denied.accept() => { accepted?; bail!("failed CLI request reached the target") }
+        result = path.forward(&socket, h3.local_addr) => result,
+        result = exercise => result,
+    }?;
+    drop(client);
+    client_report::check_tcp_steps(
+        trace,
+        &["h3", "h2", "h2"],
+        &[
+            ("socks5/1", client_report::H3_STEPS),
+            (
+                "http_connect/1",
+                &[
+                    "h3_pool",
+                    "h3_reuse",
+                    "h3_authentication",
+                    "h3_replacement",
+                    "h3_pool",
+                    "h3_connect",
+                    "proxy_timeout",
+                    "local_refusal",
+                ],
+            ),
+            ("socks5/2", client_report::FALLBACK_STEPS),
+            (
+                "http_connect/2",
+                &[
+                    "h3_pool",
+                    "h3_cooldown",
+                    "h2_fallback",
+                    "h2_checkout",
+                    "h2_authentication",
+                    "target_admission",
+                    "h2",
+                    "local_success",
+                ],
+            ),
+        ],
+    )?;
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("report.json"))?)?;
+    let tcp = &report["tcp"];
+    ensure!(tcp["requests"] == 4 && tcp["h3_admitted"] == 1 && tcp["h2_admitted"] == 2);
+    ensure!(tcp["flows_with_reply"] == 3 && tcp["open_failures"] == 1);
+    let listener = &report["local"]["http_tcp"];
+    ensure!(
+        listener["newest_failed_request"] == 1
+            && listener["newest_failure_reason"] == "proxy_timeout"
+    );
+    ensure!(listener["newest_replied_request"] == 2 && listener["unresolved_failure_request"] == 0);
+    ensure!(
+        report["h3_pool"]["idle_replacements"] == 1 && report["h3_pool"]["streams_reused"] == 1
+    );
+    ensure!(
+        report["automatic_selection"]["h3_unavailable"] == 1
+            && report["automatic_selection"]["h3_cooldown_skips"] == 1
+    );
+    h2.shutdown().await?;
+    h3.shutdown().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_silent_reuse_and_replacement_then_fresh_h2_and_h3() -> Result<()> {
     use maverick_client::diagnostics::OpenFailure;
     use maverick_core::config::UdpPolicy;
-    use std::cell::Cell;
 
     // Two destinations race to create sessions through one local association.
     // Check both replies independently of order and do not resend on failure.
@@ -376,48 +540,12 @@ async fn auto_silent_reuse_and_replacement_then_fresh_h2_and_h3() -> Result<()> 
     let socks = client.local_addr;
     let http = client.http_connect_addr.context("missing HTTP listener")?;
     let denied = TcpListener::bind("127.0.0.1:0").await?;
-    let blocked = Cell::new(false);
-    let old_seen = Cell::new(false);
-    let replacement_seen = Cell::new(false);
-    let forward = async {
-        prepare_quic_relay(&socket)?;
-        let mut peer = None;
-        let mut buf = [0; PROBE_BUFFER];
-        loop {
-            let (n, from) = socket.recv_from(&mut buf).await?;
-            ensure!(n < buf.len());
-            if blocked.get() {
-                if Some(from) == peer {
-                    old_seen.set(true);
-                } else if from != h3.local_addr {
-                    replacement_seen.set(true);
-                }
-                continue;
-            }
-            let to = if from == h3.local_addr {
-                peer.context("response before request")?
-            } else {
-                peer = Some(from);
-                h3.local_addr
-            };
-            socket.send_to(&buf[..n], to).await?;
-        }
-    };
+    let path = SilentPath::default();
+    let forward = path.forward(&socket, h3.local_addr);
     let exercise = async {
-        // Keep the original connection live so its local port cannot be
-        // reassigned to the replacement while both paths are silent.
         let target = TcpListener::bind("127.0.0.1:0").await?;
-        let (mut warm, status) = socks_connect(socks, target.local_addr()?).await?;
-        ensure!(status == 0);
-        let mut origin = target.accept().await?.0;
-        warm.write_u8(7).await?;
-        ensure!(origin.read_u8().await? == 7);
-        origin.write_u8(8).await?;
-        ensure!(warm.read_u8().await? == 8 && client.connection_snapshot().tcp_h3 == 1);
-        // Let the acknowledgement for the warmup arrive before silencing both directions.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        blocked.set(true);
+        let (warm, origin) = path.warm_then_block(socks, &target).await?;
+        ensure!(client.connection_snapshot().tcp_h3 == 1);
         let address = denied.local_addr()?;
         let start = Instant::now();
         let ((a, socks_delay), (b, http_delay)) = timeout(Duration::from_millis(3500), async {
@@ -431,7 +559,7 @@ async fn auto_silent_reuse_and_replacement_then_fresh_h2_and_h3() -> Result<()> 
         let failed = start.elapsed();
         ensure!(a?.1 == 1 && b?.1.starts_with(b"HTTP/1.1 504 "));
         ensure!(
-            old_seen.get() && replacement_seen.get(),
+            path.old_seen.get() && path.replacement_seen.get(),
             "missing silent H3 attempt"
         );
         let stats = client.connection_snapshot();
@@ -460,14 +588,20 @@ async fn auto_silent_reuse_and_replacement_then_fresh_h2_and_h3() -> Result<()> 
         let recovered = start.elapsed();
         let stats = client.connection_snapshot();
         ensure!(stats.tcp_h2 == 1 && stats.h3_unavailable == 1);
-        blocked.set(false);
+        path.blocked.set(false);
         udp_pair(socks, 1).await?;
         let stats = client.connection_snapshot();
         ensure!(stats.udp_h2_reliable == 2 && stats.h3_cooldown_skips == 2);
         ensure!(stats.udp_h3_native == 0 && stats.socks_udp.target_replies == 2);
 
         let cooldown = Instant::now();
-        tokio::time::sleep(Duration::from_millis(30_100)).await;
+        // Use the existing cooldown to observe a separate CLI on its own
+        // loopback ports. Retain the live snapshot checks on this client.
+        let until = tokio::time::Instant::now() + Duration::from_millis(30_100);
+        timeout(Duration::from_secs(15), check_silent_cli_diagnostics())
+            .await
+            .context("silent CLI diagnostics timed out")??;
+        tokio::time::sleep_until(until).await;
         let waited = cooldown.elapsed();
         let recheck = Instant::now();
         tokio::try_join!(

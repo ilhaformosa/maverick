@@ -13,6 +13,11 @@ in your own app, review the [compatibility boundary](#connector-compatibility-bo
 and test [shutdown and credential retention](#close-an-application-and-retain-its-profiles)
 before accepting real access material.
 
+Serializing `ClientConfig` replaces credential values with `[REDACTED]`.
+For recovery, save `StoredClientProfile` metadata privately and keep the
+matching active and scheduled credentials in the host's `ProfileSecretStore`.
+The metadata still identifies the server and credential references.
+
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
@@ -216,8 +221,10 @@ before updating a stored profile.
 2. Finish useful transfers or explicitly cancel the relay and await the
    cancelled task. Drop a pending open to cancel that attempt. A local
    capacity error is a reason to wait for a slot. Avoid retry loops.
-3. Close each UDP session and await completion. A successful send describes
-   queue admission. It cannot substitute for a reply.
+3. If delivery matters, verify the application's reply with a deadline
+   before closing the UDP session. Even on reliable H2, a successful
+   `close().await` can discard packets that `send` accepted into its queue.
+   A timeout leaves delivery unknown. Never automatically replay a packet.
 4. Close the connector. This stops new opens. If another owner already
    closed it, release any sessions you still hold. Create a new connector
    to resume. Keep the last observation separate from current readiness.
@@ -238,6 +245,9 @@ when restarting. Listener startup cannot establish reachability.
 
 For a stored profile, stage a new revision under fresh references. Record
 the intended reference before each write, including any scheduled slot.
+If the second write fails, `StoredClientProfile::store_from_config` can
+return an error after the active entry has been stored. Use the host's
+write record to identify the active entry even when no metadata returns.
 Keep an uncertain result separate until ownership is established. Read the
 metadata and both credentials back before selecting it. If a store
 refuses access, retain the references and leave the previous selection
@@ -251,7 +261,9 @@ access have four different effects. Do not reactivate a revoked key.
 
 The current [standalone recovery example](../examples/connector-client/src/recovery.rs)
 fails each write in turn, resumes an interrupted discard and refuses
-cleanup when a write takes effect without confirmation. In the two-slot
+cleanup when a write takes effect without confirmation. It also checks
+that a scheduled reference shared by two retained revisions stays protected
+when one of those revisions is removed. In the two-slot
 fixture, a fresh process reloads the selected profile, pending references
 and synthetic store entries through a private pipe for each interruption.
 Each child uses its recovered selection for live loopback TCP and UDP
@@ -397,8 +409,10 @@ target and admission failures are terminal. Fixed H3 never selects H2;
 `native_required` never does. Protected intermediaries remain fixed H2.
 
 `open_native_udp` remains a strict native convenience API. With omitted policy,
-`exchange_udp` retains old H2 request/response or H3 native behavior; with an
-explicit policy it uses the selected session for one exchange. Use `open_udp`
+`exchange_udp` retains old H2 request/response or H3 native behavior. With an
+explicit policy it uses the selected session for one exchange. In current
+source, a WebSocket exchange returns `OpenFailure::Unsupported` locally,
+without a remote attempt or a change in admission counters. Use `open_udp`
 for general bidirectional application traffic. No performance ranking,
 background probes or live-session migration are provided.
 
@@ -430,8 +444,11 @@ without waiting for a reply to each send. Do not hold a mutex across a receive
 while another task needs that same mutex to send. Independent send/receive
 does not require separate connectors or a new tunnel per packet.
 
-Errors use `anyhow::Error`; `UdpCapabilityUnsupported` supports downcasting.
-Other display strings are diagnostic text, not a stable classification API.
+Use `OpenFailure::classify` at the connector open call. Handle local input,
+credential recovery and relay failures in their own context. An I/O error
+from reading a private file can otherwise appear to be a network failure.
+`UdpCapabilityUnsupported` supports downcasting from `anyhow::Error`.
+Display strings can change between versions.
 Do not infer retry/security decisions by matching those strings. Keep secrets,
 private endpoint details and entire configurations out of UI telemetry/logs.
 

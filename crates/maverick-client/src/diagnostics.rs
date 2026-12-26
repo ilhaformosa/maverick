@@ -362,6 +362,40 @@ pub(crate) struct LocalTcpRequest {
     number: u64,
 }
 
+// Reuse the listener's request number so concurrent automatic opens can be
+// followed independently. No target, address, user or raw error is recorded.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TcpSetupTrace(Option<(LocalTcpRequest, tokio::time::Instant)>);
+
+impl TcpSetupTrace {
+    pub(crate) fn automatic(
+        request: Option<LocalTcpRequest>,
+        start: tokio::time::Instant,
+        enabled: bool,
+    ) -> Self {
+        Self(
+            request
+                .filter(|_| {
+                    enabled
+                        && tracing::enabled!(target: "maverick::tcp_open", tracing::Level::DEBUG)
+                })
+                .map(|r| (r, start)),
+        )
+    }
+
+    pub(crate) fn stage(self, step: &'static str) {
+        if let Some((request, start)) = self.0 {
+            let listener = match request.listener {
+                ConnectReply::Socks5 => "socks5",
+                ConnectReply::HttpConnect => "http_connect",
+            };
+            tracing::debug!(target: "maverick::tcp_open",
+                "TCP listener={} request={} step={} elapsed_us={}",
+                listener, request.number, step, start.elapsed().as_micros());
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum LocalFailure {
@@ -403,6 +437,10 @@ pub struct SocksUdpSnapshot {
     pub queue_full: u64,
     /// Dropped before the per-target worker could accept the datagram.
     pub ingress_queue_full: u64,
+    /// First rejected by the per-target payload byte limit.
+    pub ingress_bytes_full: u64,
+    /// Had enough payload space but no free message slot.
+    pub ingress_slots_full: u64,
     /// Dropped by an admitted carrier's outbound queue.
     pub session_queue_full: u64,
     pub session_limit: u64,

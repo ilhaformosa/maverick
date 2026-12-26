@@ -527,14 +527,19 @@ grep -Fq "no method named \`set_reject_peer_push_activity\`" \
 candidate_patch="$candidate_fixture/quiche-p1.patch"
 [[ "$(shasum -a 256 "$candidate_patch" | awk '{print $1}')" == \
   c1023887ffab818409f69e2b971be1d15e5ded9d232d8e26b8956e4ddfec2a46 ]] || exit 1
-candidate_numstat="$(
-  cd "$candidate_source" &&
-    git apply --numstat --no-index "$candidate_patch"
-)"
-[[ "$candidate_numstat" == "$(printf '%s\n' \
-  $'61\t1\tsrc/h3/mod.rs' $'28\t12\tsrc/h3/stream.rs')" ]] || exit 1
 (
   cd "$candidate_source"
+  # A scratch directory can be under another checkout. Git would then
+  # skip patch paths outside its subdirectory prefix, even with --no-index.
+  # Restrict discovery to the extracted fixture in this subshell only.
+  boundary="$(cd .. && pwd -P)"
+  export GIT_CEILING_DIRECTORIES="$boundary"
+  candidate_numstat="$(git apply --numstat --no-index "$candidate_patch")"
+  [[ "$candidate_numstat" == "$(printf '%s\n' \
+    $'61\t1\tsrc/h3/mod.rs' $'28\t12\tsrc/h3/stream.rs')" ]] || {
+    echo "Unexpected file inventory in the isolated QUIC patch" >&2
+    exit 1
+  }
   git apply --check --no-index --whitespace=error-all \
     "$candidate_patch"
   git apply --no-index --whitespace=error-all "$candidate_patch"

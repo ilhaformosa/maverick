@@ -98,6 +98,90 @@ async fn timing_out_reliable_udp_close_releases_the_h2_stream() -> Result<()> {
 }
 
 #[tokio::test]
+async fn websocket_exchange_rejects_udp_without_contact_or_slot_leak() -> Result<()> {
+    let trap = std::net::TcpListener::bind("127.0.0.1:0")?;
+    trap.set_nonblocking(true)?;
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+    let port = target.local_addr()?.port();
+    let mut config = client_config_builder()
+        .server_address(trap.local_addr()?.to_string())
+        .server_name("localhost")
+        .credential("sdk-test", SecretString::generate())
+        .build()?;
+    config.advanced.max_concurrent_flows = 1;
+    config.auth.channel_binding.enabled = false;
+    config.auth.channel_binding.require = false;
+    config.advanced.stealth.tls_fingerprint = config::TlsFingerprintMode::RustlsDefault;
+    let front = &mut config.advanced.stealth.cdn_fronting;
+    front.enabled = true;
+    front.carrier = config::CdnFrontingCarrier::WebSocket;
+    front.trusted_tls_terminating_provider = true;
+    let connector = ProxyConnector::new(config)?;
+    // A leaked permit would make the second exchange fail with LocalCapacity.
+    for _ in 0..2 {
+        let packet = UdpPacketPayload::new(
+            TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+            port,
+            Bytes::from_static(b"unsupported"),
+        );
+        let error = timeout(Duration::from_secs(1), connector.exchange_udp(packet))
+            .await?
+            .err()
+            .context("WebSocket accepted UDP")?;
+        ensure!(OpenFailure::classify(&error) == OpenFailure::Unsupported);
+    }
+    ensure!(connector.connection_snapshot() == ConnectionSnapshot::default());
+    ensure!(connector.h2_pool_snapshot().connections_created == 0);
+    ensure!(trap
+        .accept()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reliable_udp_immediate_close_can_discard_a_queued_packet() -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let mut fixture = Fixture::start(false, 0).await?;
+        fixture.client.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
+        let connector = ProxyConnector::new(fixture.client)?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let port = target.local_addr()?.port();
+        let address = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
+        let first = connector.open_udp(address.clone(), port).await?;
+        ensure!(first.carrier() == UdpCarrier::H2Reliable);
+        // No yield between enqueue and shutdown on this single-threaded runtime.
+        // The worker observes the stop before taking its first queued packet.
+        ensure!(first.send(Bytes::from_static(b"queued"))?);
+        first.close().await?;
+        ensure!(connector.h2_pool_snapshot().active_streams == 0);
+        ensure!(connector
+            .connection_snapshot()
+            .activity
+            .udp_first_reply
+            .is_none());
+
+        // Reopen the only slot. Verify the first actual arrival and reply.
+        let mut next = connector.open_udp(address, port).await?;
+        ensure!(next.send(Bytes::from_static(b"confirmed"))?);
+        let mut bytes = [0; 16];
+        let (n, peer) = target.recv_from(&mut bytes).await?;
+        ensure!(&bytes[..n] == b"confirmed");
+        target.send_to(&bytes[..n], peer).await?;
+        ensure!(next.recv().await?.as_ref() == b"confirmed");
+        next.close().await?;
+        ensure!(connector
+            .connection_snapshot()
+            .activity
+            .udp_first_reply
+            .is_some());
+        connector.close();
+        fixture.server.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn explicit_udp_policy_requires_protected_intermediary_before_connecting() -> Result<()> {
     let fixture = Fixture::start(false, 0).await?;
     let trap = TcpListener::bind("127.0.0.1:0").await?;

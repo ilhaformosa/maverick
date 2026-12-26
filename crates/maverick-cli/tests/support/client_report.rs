@@ -2,12 +2,102 @@ use super::native_udp::{packet, socks_udp};
 use super::*;
 use tokio::net::UdpSocket;
 
+pub(super) const H3_STEPS: &[&str] = &[
+    "h3_pool",
+    "h3_connect",
+    "h3_authentication",
+    "target_admission",
+    "h3",
+    "local_success",
+];
+
+pub(super) const FALLBACK_STEPS: &[&str] = &[
+    "h3_pool",
+    "h3_connect",
+    "h2_fallback",
+    "h2_checkout",
+    "h2_authentication",
+    "target_admission",
+    "h2",
+    "local_success",
+];
+
+#[test]
+fn tcp_step_keeps_only_known_fields_and_numeric_request_ids() {
+    assert_eq!(
+        tcp_step("http_connect request=2 step=local_write_error elapsed_us=17").as_deref(),
+        Some("step http_connect/2 local_write_error 17")
+    );
+    for fields in [
+        "unknown request=1 step=h3 elapsed_us=1",
+        "socks5 request=0 step=h3 elapsed_us=1",
+        "socks5 request=unknown step=h3 elapsed_us=1",
+        "socks5 request=1 step=unknown elapsed_us=1",
+        "socks5 request=1 step=h3 elapsed_us=1 extra",
+    ] {
+        assert!(tcp_step(fields).is_none());
+    }
+}
+
+pub(super) fn check_tcp_steps(
+    mut events: mpsc::UnboundedReceiver<String>,
+    choices: &[&str],
+    expected: &[(&str, &[&str])],
+) -> Result<()> {
+    let mut requests = std::collections::BTreeMap::<String, (Vec<String>, u64)>::new();
+    let mut observed = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if matches!(event.as_str(), "h2" | "h3") {
+            observed.push(event);
+            continue;
+        }
+        let fields = event
+            .strip_prefix("step ")
+            .context("unexpected TCP diagnostic")?;
+        let (key, fields) = fields.split_once(' ').context("missing TCP request")?;
+        let (step, elapsed) = fields.split_once(' ').context("missing TCP step time")?;
+        let elapsed = elapsed.parse::<u64>()?;
+        let (steps, last) = requests.entry(key.to_owned()).or_default();
+        ensure!(elapsed >= *last, "TCP clock moved backwards for {key}");
+        *last = elapsed;
+        steps.push(step.to_owned());
+    }
+    ensure!(
+        observed == choices,
+        "unexpected automatic choices: {observed:?}"
+    );
+    ensure!(
+        requests.len() == expected.len(),
+        "unexpected TCP request count"
+    );
+    for &(key, stages) in expected {
+        let (steps, _) = requests.get(key).context("missing TCP request")?;
+        ensure!(
+            steps.as_slice() == stages,
+            "unexpected steps for {key}: {steps:?}"
+        );
+    }
+    Ok(())
+}
+
+// A reserved non-listening port may silently drop the connect attempt.
+// The proxy must have time to report that failure before the client expires.
+fn server_for_target_error(fixture: &Fixture) -> Result<()> {
+    fixture.server_config(true)?;
+    let path = fixture.directory.path().join("server.yaml");
+    let yaml = std::fs::read_to_string(&path)?;
+    let shortened = yaml.replacen("  egress:", "  tcp_connect_timeout_ms: 500\n  egress:", 1);
+    ensure!(shortened != yaml, "missing target timeout fixture");
+    std::fs::write(path, shortened)?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> Result<()> {
     timeout(Duration::from_secs(30), async {
         for h3 in [false, true] {
             let fixture = Fixture::for_transport(h3, 8)?;
-            fixture.server_config(true)?;
+            server_for_target_error(&fixture)?;
             let dir = fixture.directory.path();
             let ready = if h3 { SERVER_READY } else { H2_SERVER_READY };
             let (mut server, address, _silent) = start_test_server(dir, ready, !h3).await?;
@@ -20,7 +110,7 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
                 1,
             );
             std::fs::write(&path, yaml)?;
-            let (events, mut selection) = mpsc::unbounded_channel();
+            let (events, selection) = mpsc::unbounded_channel();
             let mut client = Cli::spawn(
                 dir,
                 "client",
@@ -99,10 +189,14 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             // The package upgrade check uses this fixed label even for peers
             // that predate JSON reports. Check it against actual admission.
             drop(client);
-            let chosen = selection
-                .try_recv()
-                .context("missing automatic TCP selection")?;
-            ensure!(tcp["last_admitted_carrier"] == chosen && selection.try_recv().is_err());
+            let carrier = tcp["last_admitted_carrier"]
+                .as_str()
+                .context("no admitted TCP carrier")?;
+            check_tcp_steps(
+                selection,
+                &[carrier],
+                &[("socks5/1", if h3 { H3_STEPS } else { FALLBACK_STEPS })],
+            )?;
             ensure!(tcp["flows_with_reply"] == 1 && tcp["open_failures"] == 0);
             let socks = &report["local"]["socks_tcp"];
             ensure!(socks["requests"] == 1 && socks["newest_replied_request"] == 1);
@@ -116,6 +210,8 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             ensure!(
                 udp["queue_full"] == 0
                     && udp["ingress_queue_full"] == 0
+                    && udp["ingress_bytes_full"] == 0
+                    && udp["ingress_slots_full"] == 0
                     && udp["session_queue_full"] == 0
             );
             ensure!(udp["target_replies"] == 1 && udp["delivered_to_socket"] == 1);
@@ -146,6 +242,40 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             if !h3 {
                 ensure!(report["automatic_selection"]["h3_unavailable"] == 1);
                 ensure!(report["automatic_selection"]["h3_cooldown_skips"] == 1);
+            } else {
+                // The automatic route is available, but the target refuses.
+                // Use a fresh client to check the initial H3 handshake.
+                let unused = tokio::net::TcpSocket::new_v4()?;
+                unused.bind("127.0.0.1:0".parse()?)?;
+                let (events, trace) = mpsc::unbounded_channel();
+                let mut rejected = Cli::spawn(
+                    dir,
+                    "client",
+                    "client.yaml",
+                    &["--diagnose-tcp"],
+                    Some(events),
+                )?;
+                let proxy = rejected.ready(SOCKS_READY).await?;
+                rejected.ready(HTTP_READY).await?;
+                let (_, code) = socks_connect(proxy, unused.local_addr()?).await?;
+                ensure!(code != 0);
+                rejected.stop("-INT").await?;
+                drop(rejected);
+                check_tcp_steps(
+                    trace,
+                    &["h3"],
+                    &[(
+                        "socks5/1",
+                        &[
+                            "h3_pool",
+                            "h3_connect",
+                            "h3_authentication",
+                            "target_admission",
+                            "target_connect",
+                            "local_refusal",
+                        ],
+                    )],
+                )?;
             }
             server.stop("-INT").await?;
         }
@@ -153,6 +283,115 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
     })
     .await
     .context("client report test timed out")?
+}
+
+#[test]
+fn udp_target_admission_timeout_reaches_the_cli_report() -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()?
+        .block_on(async {
+            timeout(Duration::from_secs(20), async {
+                for h3 in [false, true] {
+                    check_udp_target_timeout(h3).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("UDP admission report timed out")?
+        })
+}
+
+async fn check_udp_target_timeout(h3: bool) -> Result<()> {
+    let fixture = Fixture::for_transport(h3, 4)?;
+    let mut config = selection::server_config(&fixture)?;
+    config.metrics = Some(maverick_core::config::MetricsConfig {
+        enabled: true,
+        listen: "127.0.0.1:0".parse()?,
+    });
+    config.advanced.tcp_connect_timeout_ms = 10_000;
+    config.advanced.handshake_timeout_ms = 10_000;
+    let server = maverick_server::start_server(config).await?;
+    let metrics = server.metrics_addr.context("missing metrics listener")?;
+    let dir = fixture.directory.path();
+    fixture.client_config("client.yaml", server.local_addr, true, Fault::None)?;
+    let file = dir.join("client.yaml");
+    let yaml = std::fs::read_to_string(&file)?
+        .replacen(
+            "advanced:\n",
+            "advanced:\n  udp_policy: allow_reliable\n",
+            1,
+        )
+        .replacen("connect_timeout_ms: 5000", "connect_timeout_ms: 1500", 1);
+    std::fs::write(file, yaml)?;
+    let (send, mut events) = mpsc::unbounded_channel();
+    let mut client = Cli::spawn(
+        dir,
+        "client",
+        "client.yaml",
+        &["--report", "report.json", "--diagnose-udp"],
+        Some(send),
+    )?;
+    let socks = client.ready(SOCKS_READY).await?;
+    client.ready(HTTP_READY).await?;
+    let (control, local) = socks_udp(socks).await?;
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+
+    // Keep only this test server's localhost resolver pending. The independent
+    // CLI must reach target admission before its own setup budget runs out.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        let _ = entered.send(());
+        let _ = released.recv();
+    });
+    blocked.await?;
+    let mut wire = vec![0, 0, 0, 3, 9];
+    wire.extend_from_slice(b"localhost");
+    wire.extend_from_slice(&target.local_addr()?.port().to_be_bytes());
+    wire.push(7);
+    ensure!(local.send(&wire).await? == wire.len());
+    let carrier = if h3 { "h3_native" } else { "h2_reliable" };
+    for stage in ["opening", "open_failed"] {
+        let expected =
+            format!("1 stage={stage} allowed={carrier} carrier=unknown target_reply=not_observed");
+        ensure!(
+            udp_diagnostics::next_event(&mut events).await? == expected,
+            "unexpected UDP {carrier} {stage} diagnostic"
+        );
+        if stage == "opening" {
+            timeout(Duration::from_secs(3), async {
+                while soak::metrics(metrics).await?["active_flows"] != 1 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("server did not receive authenticated UDP target open")??;
+        }
+    }
+    // Cancellation must release the pending target while the CLI and
+    // control socket are still open and the resolver is still blocked.
+    soak::wait_for_flows(metrics).await?;
+    drop(control);
+    client.stop("-INT").await?;
+    soak::wait_for_drained(metrics, true).await?;
+    drop(release);
+    worker.await?;
+    ensure!(
+        matches!(target.try_recv(&mut [0; 1]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("report.json"))?)?;
+    let udp = &report["udp"];
+    ensure!(udp["last_failure"] == "target_timeout" && udp["open_failures"] == 1);
+    ensure!(udp["received"] == 1 && udp["queued"] == 0 && udp["target_replies"] == 0);
+    ensure!(udp["h2_reliable_admitted"] == 0 && udp["h3_native_admitted"] == 0);
+    ensure!(udp.get("last_session_carrier") == Some(&serde_json::Value::Null));
+    ensure!(report["activity"]["udp_failed"]["sequence"].is_number());
+    ensure!(report["activity"].get("udp_admitted") == Some(&serde_json::Value::Null));
+    server.shutdown().await
 }
 
 #[tokio::test]
@@ -185,6 +424,7 @@ async fn h2_udp_startup_burst_uses_bounded_space_before_admission() -> Result<()
             before.ingress_queue_full
         );
         ensure!(before.queue_full == 1 && before.session_queue_full == 0);
+        ensure!(before.ingress_slots_full == 1 && before.ingress_bytes_full == 0);
 
         let (mut downstream, _) = gate.accept().await?;
         let mut upstream = TcpStream::connect(server.local_addr).await?;
@@ -314,14 +554,8 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
     timeout(Duration::from_secs(25), async {
         for h3 in [false, true] {
             let fixture = Fixture::for_transport(h3, 8)?;
-            fixture.server_config(true)?;
+            server_for_target_error(&fixture)?;
             let dir = fixture.directory.path();
-            // Leave room for the server's target error to cross the tunnel
-            // even on hosts that silently drop traffic to a reserved port.
-            let path = dir.join("server.yaml");
-            let yaml = std::fs::read_to_string(&path)?
-                .replace("  egress:", "  tcp_connect_timeout_ms: 500\n  egress:");
-            std::fs::write(path, yaml)?;
             let mut server = Cli::start(dir, "server", "server.yaml")?;
             let addr = server
                 .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
@@ -346,7 +580,12 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(first["report"]["tcp"]["last_admitted_carrier"].is_null());
             let mut wrong = TcpStream::connect(socks).await?;
             wrong.write_all(b"GE").await?;
-            ensure!(wrong.read_u8().await? == 5);
+            // The parser sends the rejection before the caller records it.
+            // EOF also proves the listener did not append a second reply.
+            let mut rejected_method = [0; 2];
+            wrong.read_exact(&mut rejected_method).await?;
+            ensure!(rejected_method == [5, 0xff]);
+            ensure!(wrong.read(&mut [0]).await? == 0);
             tx.write_all(b"\n").await?;
             let refused = read_control(&mut lines, &fixture).await?;
             ensure!(refused["report"]["local"]["socks_accepted"] == 1);

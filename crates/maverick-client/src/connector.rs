@@ -9,10 +9,10 @@ pub use maverick_core::frame::{TargetAddr, UdpPacketPayload};
 use maverick_core::ClientConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::timeout;
 
 use crate::connection_manager::{ClientTunnelPool, H2ConnectionPoolSnapshot};
 use crate::diagnostics::{ConnectionSnapshot, Observations, OpenFailure};
+use crate::transport::UdpRoute;
 use crate::tunnel::ClientTunnel;
 
 /// A reusable client pool without SOCKS, HTTP, DNS or TUN listeners.
@@ -70,33 +70,27 @@ impl ProxyConnector {
 
     /// One request/response exchange, honoring an explicit UDP session policy.
     /// With omitted policy, H2 retains legacy exchanges and H3/auto stays native.
+    /// WebSocket returns [OpenFailure::Unsupported] without opening a connection.
     /// Use open_udp for independent, persistent bidirectional traffic.
     pub async fn exchange_udp(&self, packet: UdpPacketPayload) -> Result<UdpPacketPayload> {
         let _permit = self.permit()?;
-        let config = self.pool.config();
-        if config.advanced.udp_policy.is_some()
-            || config.advanced.quiche_h3
-            || config.advanced.auto_h3
-        {
-            let reply = crate::udp_session::exchange(&self.pool, packet).await?;
-            self.pool.stats.udp_reply();
-            return Ok(reply);
-        }
-        let opened = timeout(
-            Duration::from_millis(config.advanced.connect_timeout_ms),
-            crate::udp::UdpAssociation::open_with_pool(&self.pool),
-        )
-        .await
-        .context("connector UDP open timed out")
-        .and_then(|result| result);
-        let mut association = opened.inspect_err(|e| self.pool.stats.udp(Err(e)))?;
-        self.pool.stats.legacy_udp();
-        let result = association.relay_packet(packet).await;
-        let _ = association.close().await;
-        if result.is_ok() {
-            self.pool.stats.udp_reply();
-        }
-        result
+        let reply = match UdpRoute::configured(self.pool.config()) {
+            UdpRoute::Unsupported => return Err(OpenFailure::Unsupported.into()),
+            UdpRoute::H2Legacy => {
+                let mut association = crate::udp::UdpAssociation::open_with_pool(&self.pool)
+                    .await
+                    .inspect_err(|e| self.pool.stats.udp(Err(e)))?;
+                self.pool.stats.legacy_udp();
+                let reply = association.relay_packet(packet).await?;
+                let _ = association.close().await;
+                reply
+            }
+            UdpRoute::H2Reliable | UdpRoute::H3Native | UdpRoute::PreferNative => {
+                crate::udp_session::exchange(&self.pool, packet).await?
+            }
+        };
+        self.pool.stats.udp_reply();
+        Ok(reply)
     }
 
     /// Opens an independent, fixed-target native datagram session. Requires H3/auto.
@@ -157,6 +151,8 @@ impl UdpSession {
     pub fn max_payload(&self) -> usize {
         self.inner.max_payload()
     }
+    /// Returns true when queued. An oversized packet or full queue returns false.
+    /// Wait for an application reply if delivery matters, even on reliable H2.
     pub fn send(&self, packet: Bytes) -> Result<bool> {
         self.inner.send(packet)
     }
@@ -167,6 +163,8 @@ impl UdpSession {
         }
         Ok(payload)
     }
+    /// Releases the session. Pending sends can be discarded during shutdown.
+    /// Success does not guarantee that the destination received queued packets.
     pub async fn close(self) -> Result<()> {
         self.inner.close().await
     }

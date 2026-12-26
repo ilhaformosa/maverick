@@ -106,21 +106,32 @@ pub(crate) async fn handle_local_connect(
     _flow_permit: OwnedSemaphorePermit,
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let (tunnel, request) = match open_tcp_from(&tunnel_pool, target, port, Some((reply, &local)))
-        .await
-    {
-        Ok(opened) => opened,
+    let (opened, request, trace) =
+        open_tcp_from(&tunnel_pool, target, port, Some((reply, &local))).await;
+    let tunnel = match opened {
+        Ok(tunnel) => tunnel,
         Err(err) if err.downcast_ref::<OpenFailure>() == Some(&OpenFailure::Closed) => {
             // The application socket itself failed. There is no refusal to send.
             return Err(err);
         }
         Err(err) => {
-            let _ = write_connect_failure(&mut local, &reply, OpenFailure::classify(&err)).await;
+            let response =
+                write_connect_failure(&mut local, &reply, OpenFailure::classify(&err)).await;
+            trace.stage(if response.is_ok() {
+                "local_refusal"
+            } else {
+                "local_write_error"
+            });
             return Err(err);
         }
     };
-
-    write_connect_success(&mut local, &reply).await?;
+    let response = write_connect_success(&mut local, &reply).await;
+    trace.stage(if response.is_ok() {
+        "local_success"
+    } else {
+        "local_write_error"
+    });
+    response?;
     let _ = relay_observed(
         &tunnel_pool.stats,
         local,
@@ -139,9 +150,8 @@ pub(crate) async fn open_tcp_tunnel(
     port: u16,
 ) -> Result<ClientTunnel> {
     // Direct SDK and packet connectors have no local proxy listener.
-    open_tcp_from(tunnel_pool, target, port, None)
-        .await
-        .map(|(tunnel, _)| tunnel)
+    crate::reject_retired_v1_h3(tunnel_pool.config())?;
+    open_tcp_from(tunnel_pool, target, port, None).await.0
 }
 
 // A readable socket may hold eager application bytes or a legitimate
@@ -159,15 +169,24 @@ async fn open_tcp_from(
     target: maverick_core::frame::TargetAddr,
     port: u16,
     listener: Option<(ConnectReply, &TcpStream)>,
-) -> Result<(ClientTunnel, Option<LocalTcpRequest>)> {
-    crate::reject_retired_v1_h3(tunnel_pool.config())?;
+) -> (
+    Result<ClientTunnel>,
+    Option<LocalTcpRequest>,
+    crate::diagnostics::TcpSetupTrace,
+) {
     let started = tokio::time::Instant::now();
     let deadline = tunnel_pool.setup_deadline();
     let request = tunnel_pool
         .stats
         .tcp_requested(listener.map(|(reply, _)| reply));
+    let trace = crate::diagnostics::TcpSetupTrace::automatic(
+        request,
+        started,
+        tunnel_pool.config().advanced.auto_h3,
+    );
     let opening = async {
-        let tunnel = tunnel_pool.open_until(deadline).await?;
+        let tunnel = tunnel_pool.open_until(deadline, trace).await?;
+        trace.stage("target_admission");
         open_tcp_on_tunnel(tunnel, target, port, deadline).await
     };
     let result = if let Some((_, local)) = listener {
@@ -181,12 +200,15 @@ async fn open_tcp_from(
     } else {
         opening.await
     };
-    tunnel_pool.stats.tcp(
-        result.as_ref().map(ClientTunnel::carrier),
-        started.elapsed(),
-        request,
-    );
-    result.map(|tunnel| (tunnel, request))
+    let elapsed = started.elapsed();
+    trace.stage(match &result {
+        Ok(tunnel) => tunnel.carrier().as_str(),
+        Err(error) => OpenFailure::classify(error).as_str(),
+    });
+    tunnel_pool
+        .stats
+        .tcp(result.as_ref().map(ClientTunnel::carrier), elapsed, request);
+    (result, request, trace)
 }
 
 pub(crate) async fn open_tcp_on_tunnel(

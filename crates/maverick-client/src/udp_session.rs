@@ -9,6 +9,7 @@ use maverick_core::frame::{
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio::time::{timeout_at, Instant};
 
 #[derive(Debug)]
 pub struct UdpCapabilityUnsupported;
@@ -78,12 +79,17 @@ impl DatagramSession {
             .udp_policy
             .context(OpenFailure::Config)
             .context("UDP sessions require an explicit udp_policy")?;
-        let deadline = pool.setup_deadline();
-        let result =
-            tokio::time::timeout_at(deadline, Self::open_inner(pool, target, port, deadline))
-                .await
-                .context("UDP session setup timed out")
-                .and_then(|result| result);
+        Self::open_until(pool, target, port, pool.setup_deadline()).await
+    }
+
+    async fn open_until(
+        pool: &ClientTunnelPool,
+        target: TargetAddr,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<Self> {
+        // Each stage uses this same deadline and reports where the wait ended.
+        let result = Self::open_inner(pool, target, port, deadline).await;
         pool.stats.udp(result.as_ref().map(Self::carrier));
         result
     }
@@ -94,14 +100,16 @@ impl DatagramSession {
         port: u16,
         first_size: usize,
     ) -> Result<Self> {
-        #[cfg(feature = "experimental-h3")]
         let deadline = pool.setup_deadline();
         let association = if pool.config().advanced.udp_policy.is_some() {
-            Self::open(pool, target, port).await?
+            Self::open_until(pool, target, port, deadline).await?
         } else {
             #[cfg(feature = "experimental-h3")]
             {
-                let opened = crate::h3::NativeUdpAssociation::open_pooled(pool, target, port).await;
+                let opened = crate::h3::NativeUdpAssociation::open_pooled_until(
+                    pool, target, port, deadline,
+                )
+                .await;
                 pool.stats
                     .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
                 Self::Native(Box::new(opened?))
@@ -122,7 +130,7 @@ impl DatagramSession {
         pool: &ClientTunnelPool,
         target: TargetAddr,
         port: u16,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<Self> {
         let config = pool.config();
         let route = UdpRoute::configured(config);
@@ -130,12 +138,18 @@ impl DatagramSession {
         if matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative) {
             let tunnel = pool
                 .h3
-                .open(pool, deadline, config.advanced.auto_h3)
+                .open(pool, deadline, config.advanced.auto_h3, Default::default())
                 .await?;
             let native = match tunnel {
                 Some(tunnel) => {
-                    crate::h3::NativeUdpAssociation::from_tunnel(tunnel, target.clone(), port, true)
-                        .await
+                    crate::h3::NativeUdpAssociation::from_tunnel(
+                        tunnel,
+                        target.clone(),
+                        port,
+                        true,
+                        deadline,
+                    )
+                    .await
                 }
                 None => Err(maverick_quiche::NetworkUnavailable.into()),
             };
@@ -227,9 +241,22 @@ impl ReliableUdpAssociation {
         pool: &ClientTunnelPool,
         target: TargetAddr,
         port: u16,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<Self> {
-        let ClientTunnel::H2(mut tunnel) = pool.open_h2(deadline).await? else {
+        let tunnel = pool.open_h2(deadline, Default::default()).await?;
+        let shutdown_timeout =
+            std::time::Duration::from_millis(pool.config().advanced.connect_timeout_ms);
+        Self::from_tunnel(tunnel, target, port, deadline, shutdown_timeout).await
+    }
+
+    async fn from_tunnel(
+        tunnel: ClientTunnel,
+        target: TargetAddr,
+        port: u16,
+        deadline: Instant,
+        shutdown_timeout: std::time::Duration,
+    ) -> Result<Self> {
+        let ClientTunnel::H2(mut tunnel) = tunnel else {
             bail!("reliable UDP requires H2");
         };
         anyhow::ensure!(tunnel.udp_sessions, UdpCapabilityUnsupported);
@@ -239,15 +266,18 @@ impl ReliableUdpAssociation {
             initial_data: Bytes::new(),
         }
         .encode()?;
-        tunnel
-            .split(None)
-            .0
-            .send_frame(
-                Frame::new(FrameType::OpenUdp, RELIABLE_UDP_FLAGS, 1, payload),
-                false,
-            )
-            .await?;
-        let ack = tunnel.split(None).1.read_next_frame().await?;
+        let ack = timeout_at(deadline, async {
+            let (mut writer, mut reader) = tunnel.split(None);
+            writer
+                .send_frame(
+                    Frame::new(FrameType::OpenUdp, RELIABLE_UDP_FLAGS, 1, payload),
+                    false,
+                )
+                .await?;
+            reader.read_next_frame().await
+        })
+        .await
+        .context(OpenFailure::TargetTimeout)??;
         let maximum = admitted_payload(
             ack,
             RELIABLE_UDP_FLAGS,
@@ -330,9 +360,7 @@ impl ReliableUdpAssociation {
             stop: Some(stop),
             task: Some(task),
             maximum,
-            shutdown_timeout: std::time::Duration::from_millis(
-                pool.config().advanced.connect_timeout_ms,
-            ),
+            shutdown_timeout,
         })
     }
 
@@ -421,6 +449,51 @@ pub(crate) async fn exchange(
 mod tests {
     use super::*;
     use maverick_core::frame::ErrorCode;
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_reliable_target_exhausts_only_remaining_admission_budget() -> Result<()> {
+        use crate::tunnel::relay_tests::{h2_pair, request_frame};
+        use std::time::Duration;
+        let idle = Duration::from_secs(10);
+        let (mut tunnel, mut request, _response, _drivers) = h2_pair(65_535, idle).await?;
+        let ClientTunnel::H2(inner) = &mut tunnel else {
+            unreachable!()
+        };
+        inner.udp_sessions = true;
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(100);
+        tokio::time::advance(Duration::from_millis(65)).await;
+        let opening = ReliableUdpAssociation::from_tunnel(
+            tunnel,
+            TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+            9,
+            deadline,
+            idle,
+        );
+        let peer = async {
+            let frame = request_frame(&mut request, &mut bytes::BytesMut::new()).await?;
+            assert_eq!(frame.frame_type, FrameType::OpenUdp);
+            assert_eq!(frame.flags, RELIABLE_UDP_FLAGS);
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, observed) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(opening, peer)
+        })
+        .await?;
+        observed?;
+        let error = result
+            .err()
+            .context("silent target admitted reliable UDP")?;
+        assert_eq!(OpenFailure::classify(&error), OpenFailure::TargetTimeout);
+        assert!(
+            (Duration::from_millis(100)..=Duration::from_millis(102)).contains(&start.elapsed())
+        );
+        assert!(!matches!(
+            tokio::time::timeout(Duration::from_millis(10), request.data()).await?,
+            Some(Ok(_))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn admission_reports_negotiated_limits_and_typed_rejections() -> Result<()> {

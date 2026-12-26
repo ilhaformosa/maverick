@@ -894,11 +894,13 @@ control lease described below. The app sends no credential through command
 arguments, the environment, a listener, status records or a report.
 
 For a local port conflict, a controller can offer a one-time retry with
-`--ephemeral-ports`. This flag requires `--control-stdio`. The original
-profile must still pass validation. The OS picks ports for SOCKS and any
-enabled HTTP CONNECT or DNS listeners on the same loopback hosts.
-Use the new addresses for this session only. The profile on disk,
-remote endpoint, security policy and system networking stay unchanged.
+`--ephemeral-ports`. Current source also accepts the flag for an ordinary
+[foreground client](docs/CLIENT_SETUP.md#check-the-client-and-start).
+Both forms validate the original profile, including TCP listener overlap.
+They require loopback-only settings. The OS assigns ports for SOCKS and
+every enabled HTTP CONNECT or DNS listener on the same hosts. Use the
+addresses for this session only. The profile on disk, remote endpoint,
+security policy and system networking stay unchanged.
 
 * Read one JSON line when startup finishes. Require `interface: 1`.
   `state: listening` means the listeners started. The private `listeners`

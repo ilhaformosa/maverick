@@ -196,6 +196,38 @@ pub(super) fn client_listener_conflict(config: &ClientConfig) -> bool {
         .is_some_and(|listen| tcp_listeners_overlap(config.local.socks5.listen, listen))
 }
 
+// Apply only after validating the supplied profile. Keep the listener
+// hosts and protocol choices, including any disabled listeners.
+pub(super) fn use_ephemeral_ports(config: &mut ClientConfig) -> Result<()> {
+    ensure!(
+        !config.advanced.allow_non_loopback_listeners,
+        "--ephemeral-ports requires a loopback-only profile"
+    );
+    ensure!(
+        !client_listener_conflict(config),
+        "local.socks5.listen and local.http_connect.listen overlap on TCP"
+    );
+    let local = &mut config.local;
+    local.socks5.listen.set_port(0);
+    if let Some(addr) = local
+        .http_connect
+        .as_mut()
+        .filter(|h| h.enabled)
+        .and_then(|h| h.listen.as_mut())
+    {
+        addr.set_port(0);
+    }
+    if let Some(addr) = local
+        .dns
+        .as_mut()
+        .filter(|d| d.enabled)
+        .and_then(|d| d.listen.as_mut())
+    {
+        addr.set_port(0);
+    }
+    Ok(())
+}
+
 pub(super) fn check_server_listeners(config: &ServerConfig) -> Result<()> {
     // Fixed H3 listens on UDP only. H2 and dual servers also bind TCP.
     let metrics = config.metrics.as_ref().filter(|metrics| metrics.enabled);

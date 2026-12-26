@@ -292,6 +292,11 @@ the configuration to make an old binary appear compatible.
 
 ### Rotate and restore a user credential
 
+For a new device, [issue an independent credential](OPERATOR.md#give-a-second-device-independent-access).
+If a device and its private files are lost, [review removal against the
+previous server file](OPERATOR.md#remove-a-user-when-the-client-file-is-lost).
+For a new certificate, [check all known handoffs](OPERATOR.md#review-several-handoffs).
+
 For routine changes, start with [offline rotation preparation](OPERATOR.md#3-prepare-a-routine-credential-rotation),
 available since 1.10.0. For a simultaneous certificate change, follow
 the [joint renewal steps](OPERATOR.md#4-renew-a-certificate-during-a-credential-change).

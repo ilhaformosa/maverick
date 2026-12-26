@@ -49,29 +49,7 @@ fn start(path: Option<&Path>, ephemeral_ports: bool) -> Result<()> {
     maverick_client::check_runtime_support(&config)?;
     super::check_config::check_client_endpoint(&config).map_err(|_| StartFailure::Config)?;
     if ephemeral_ports {
-        // Keep validation on the original profile. A temporary port must
-        // not hide a conflicting listener or change its address family.
-        if super::check_config::client_listener_conflict(&config) {
-            return Err(StartFailure::Config.into());
-        }
-        let local = &mut config.local;
-        local.socks5.listen.set_port(0);
-        if let Some(addr) = local
-            .http_connect
-            .as_mut()
-            .filter(|h| h.enabled)
-            .and_then(|h| h.listen.as_mut())
-        {
-            addr.set_port(0);
-        }
-        if let Some(addr) = local
-            .dns
-            .as_mut()
-            .filter(|d| d.enabled)
-            .and_then(|d| d.listen.as_mut())
-        {
-            addr.set_port(0);
-        }
+        super::check_config::use_ephemeral_ports(&mut config).map_err(|_| StartFailure::Config)?;
     }
     let settings = client_report::settings(&config)?;
     super::client_runtime(&config)?.block_on(async {

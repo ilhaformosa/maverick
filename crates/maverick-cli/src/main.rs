@@ -74,9 +74,9 @@ enum Commands {
         /// Close standard input to stop. Local addresses in the envelope are private.
         #[arg(long, conflicts_with_all=["allow_loose_permissions","diagnose_udp","diagnose_tls","diagnose_tcp","report"])]
         control_stdio: bool,
-        /// Ask the OS to assign fresh local ports to this child only.
-        /// Preserves listener hosts, enabled protocols and the original file.
-        #[arg(long, requires = "control_stdio")]
+        /// Ask the OS for free ports on all enabled loopback listeners for this run.
+        /// Use the addresses shown at startup. The original file stays unchanged.
+        #[arg(long)]
         ephemeral_ports: bool,
     },
     /// Start the configured TLS proxy server.
@@ -91,17 +91,10 @@ enum Commands {
     },
     /// Prepare a pinned direct pair and private client handoff offline.
     PreparePair(operator::Prepare),
-    /// Check server readiness, optionally with the client, without binding or dialing.
+    /// Check server readiness and supplied clients without binding or dialing.
     ServerCheck(operator::Check),
-    /// Check offline for old client secrets in the configured server credential slots.
-    CheckRetired {
-        /// Candidate server YAML, including disabled accounts and all previous key windows.
-        #[arg(long)]
-        server: PathBuf,
-        /// Old private client YAML. Both current and scheduled secrets are checked.
-        #[arg(long)]
-        client: PathBuf,
-    },
+    /// Check old client secrets or verify one user removal against a prior server file.
+    CheckRetired(operator::Retirement),
     /// Generate a high-entropy user credential. Without --output, stdout contains the secret.
     GenUser {
         #[arg(long, default_value = "user")]
@@ -254,13 +247,16 @@ fn main() -> Result<()> {
             }
             let config = config.context("client configuration required")?;
             let cfg = read_client_config_for_start(&config, allow_loose_permissions)?;
-            let cfg = if relative_to_config {
+            let mut cfg = if relative_to_config {
                 cfg.with_ca_base(config.parent().context("missing client directory")?)
             } else {
                 cfg
             };
             check_config::require_cli_support(&cfg)?;
             check_config::check_client_endpoint(&cfg)?;
+            if ephemeral_ports {
+                check_config::use_ephemeral_ports(&mut cfg)?;
+            }
             init_tracing(&cfg.log.level, diagnose_udp, diagnose_tls, diagnose_tcp);
             let summary = report
                 .as_ref()
@@ -301,7 +297,7 @@ fn main() -> Result<()> {
         }
         Commands::PreparePair(options) => options.run(),
         Commands::ServerCheck(options) => options.run(),
-        Commands::CheckRetired { server, client } => operator::check_retired(&server, &client),
+        Commands::CheckRetired(options) => options.run(),
         Commands::GenUser { name, output } => {
             let secret = SecretString::generate();
             let id = format!("u_{}", random_id());

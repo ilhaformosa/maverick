@@ -182,7 +182,7 @@ write the report.
 | Observation | Next check |
 |---|---|
 | `doctor -c client.yaml` fails | Review the reported configuration, file access or certificate issue. The offline check makes no connection. |
-| A local port is in use | Stop the previous client. The Mac app also offers a one-time change to its own ports. |
+| A local port is in use | Stop the previous client or choose temporary ports in the Mac app. Current source builds also support [one-run ports in the CLI](CLIENT_SETUP.md#check-the-client-and-start). |
 | Listener ready but no admissions | Check the application's proxy selection and current port. |
 | `local.socks_invalid` or `local.http_invalid` increases | Check for an HTTP request on a SOCKS5 port or a request without CONNECT on the HTTP port. |
 | `local.capacity` increases | Close unused connections and retry. A local refusal can occur before the server sees a request. |

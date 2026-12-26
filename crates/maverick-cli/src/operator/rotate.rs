@@ -211,19 +211,8 @@ fn render_server(document: &Value, expected: &ServerConfig) -> Result<String> {
     let yaml = serde_json::to_string_pretty(document)?;
     let parsed = ServerConfig::from_yaml_str(&yaml)
         .map_err(|_| anyhow!("replacement server configuration rejected"))?;
-    // Serialization redacts active and previous secrets. Check both directly.
     ensure!(
-        serde_json::to_value(&parsed)? == serde_json::to_value(expected)?
-            && parsed
-                .users
-                .iter()
-                .zip(&expected.users)
-                .all(|(a, b)| a.secret == b.secret
-                    && a.rotation
-                        .iter()
-                        .flat_map(|r| &r.previous)
-                        .zip(b.rotation.iter().flat_map(|r| &r.previous))
-                        .all(|(x, y)| x.secret == y.secret)),
+        same_server(&parsed, expected)?,
         "rotation would change unrelated server settings"
     );
     Ok(yaml)

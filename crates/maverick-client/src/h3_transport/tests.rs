@@ -29,8 +29,9 @@ async fn udp_capability_fallback_requires_authenticated_absence_before_data() ->
     use tokio::net::TcpListener;
     timeout(Duration::from_secs(15), async {
         // 0: authenticated older peer; 1: invalid MAC; 2: malformed admission;
-        // 3: authenticated older peer with native-required policy.
-        for fault in 0..4 {
+        // 3: authenticated older peer with native-required policy;
+        // 4: authenticated peer silent after receiving OpenUdp.
+        for fault in 0..5 {
             let (mut peer, h2_trap) = port_guard::with_port_guard(
                 async || {
                     let peer = Peer::start().await?;
@@ -51,16 +52,23 @@ async fn udp_capability_fallback_requires_authenticated_absence_before_data() ->
                 let mut remote = peer.accepted.recv().await.context("missing accepted peer")?;
                 let frame = remote.channel.read(MAX_FRAME).await?.context("missing hello")?;
                 let hello = ClientHello::decode(&frame.payload)?;
-                let features = if fault == 2 { hello.feature_flags }
+                let features = if matches!(fault, 2 | 4) { hello.feature_flags }
                     else { hello.feature_flags & FEATURE_TLS_CHANNEL_BINDING };
                 let mut response = ServerHello::try_new_with_channel_binding(
                     &config.server.secret, &hello.client_nonce, MAX_FRAME as u32, 4,
                     features, Some(remote.binding))?.encode();
                 if fault == 1 { *response.last_mut().unwrap() ^= 1; }
                 remote.channel.send(Frame::new(FrameType::ServerHello, 0, 0, response), false, MAX_FRAME).await?;
-                if fault == 2 {
+                if matches!(fault, 2 | 4) {
                     let open = remote.channel.read(MAX_FRAME).await?.context("missing UDP open")?;
                     anyhow::ensure!(open.frame_type == FrameType::OpenUdp && open.flags == 1);
+                    if fault == 4 {
+                        // Advance only after a real authenticated target request.
+                        pause();
+                        advance(Duration::from_millis(config.advanced.connect_timeout_ms + 2)).await;
+                        tokio::time::resume();
+                        return Ok(remote);
+                    }
                     // A negotiated capability followed by a malformed response is
                     // a protocol failure, not absence of native UDP capability.
                     remote.channel.send(Frame::new(FrameType::WindowUpdate, 1, 1, Bytes::new()), false, MAX_FRAME).await?;
@@ -81,6 +89,14 @@ async fn udp_capability_fallback_requires_authenticated_absence_before_data() ->
                         Err(error) => error,
                     };
                     anyhow::ensure!((error.downcast_ref::<UdpCapabilityUnsupported>().is_some()) == (fault == 3));
+                    if fault == 4 {
+                        let stats = pool.connection_snapshot();
+                        assert_eq!(OpenFailure::classify(&error), OpenFailure::TargetTimeout);
+                        assert_eq!(stats.last_udp_failure, Some(OpenFailure::TargetTimeout));
+                        assert_eq!(stats.udp_open_failures, 1);
+                        assert_eq!(stats.udp_h2_reliable, 0);
+                        assert_eq!(stats.h3_datagrams_sent, 0);
+                    }
                     anyhow::ensure!(timeout(Duration::from_millis(80), h2_trap.accept()).await.is_err());
                 }
                 Ok::<_, anyhow::Error>(())

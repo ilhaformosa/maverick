@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
-use crate::transport::{TransportKind, UdpRoute};
+use crate::transport::UdpRoute;
 use crate::ClientTunnelPool;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -219,16 +219,22 @@ pub(crate) async fn serve_udp_associate_with_pool(
     let bind_addr = socket.local_addr()?;
     write_udp_associate_success(&mut control, bind_addr).await?;
     let mut association = None;
-    let mut control_buf = [0u8; 1];
+    // Only closure ends the association. Stray bytes on the control stream
+    // must not cancel a pending exchange and leave a reply for the next packet.
+    let closed = async {
+        let mut control_buf = [0; 32];
+        while control.read(&mut control_buf).await? != 0 {}
+        Ok::<_, std::io::Error>(())
+    };
+    tokio::pin!(closed);
     let mut udp_buf = vec![0u8; 65_535];
     let mut associated_udp_peer = None;
 
     loop {
         tokio::select! {
-            control_read = control.read(&mut control_buf) => {
-                if control_read? == 0 {
-                    break;
-                }
+            result = &mut closed => {
+                result?;
+                break;
             }
             datagram = socket.recv_from(&mut udp_buf) => {
                 let (len, peer) = datagram.inspect_err(|_| tunnel_pool.stats.local_failure(LocalFailure::UdpReceive))?;
@@ -246,14 +252,19 @@ pub(crate) async fn serve_udp_associate_with_pool(
                 tunnel_pool.stats.counters().socks_udp.received += 1;
                 if association.is_none() {
                     let mut observation = UdpObservation::opening(tunnel_pool.config());
-                    match crate::udp::UdpAssociation::open_with_pool(&tunnel_pool).await {
+                    let opening = crate::udp::UdpAssociation::open_with_pool(&tunnel_pool);
+                    let opened = tokio::select! {
+                        biased;
+                        result = &mut closed => {
+                            result?;
+                            break;
+                        }
+                        result = opening => result,
+                    };
+                    match opened {
                         Ok(opened) => {
                             tunnel_pool.stats.legacy_udp();
-                            observation.admitted(match opened.carrier() {
-                                TransportKind::H2 => "h2_legacy",
-                                TransportKind::CloudflareWs => "websocket",
-                                TransportKind::H3 => "h3",
-                            });
+                            observation.admitted("h2_legacy");
                             association = Some((opened, observation));
                         }
                         Err(err) => {
@@ -267,11 +278,12 @@ pub(crate) async fn serve_udp_associate_with_pool(
                 let (opened, observation) = association.as_mut().unwrap();
                 let relay = opened.relay_packet(packet);
                 let response = tokio::select! {
-                    control_read = control.read(&mut control_buf) => {
-                        if control_read? == 0 {
-                            break;
-                        }
-                        continue;
+                    biased;
+                    result = &mut closed => {
+                        // An in-flight request no longer has a receiver. Drop its
+                        // stream rather than waiting for a response to close.
+                        result?;
+                        return Ok(());
                     }
                     response = relay => match response {
                         Ok(response) => response,
@@ -286,10 +298,20 @@ pub(crate) async fn serve_udp_associate_with_pool(
                 if let Ok(encoded) = encode_udp_response(&response) {
                     if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD {
                         tunnel_pool.stats.counters().socks_udp.reply_oversize += 1;
-                    } else if socket.send_to(&encoded, peer).await.is_ok() {
-                        observation.delivered(&tunnel_pool.stats);
                     } else {
-                        tunnel_pool.stats.local_failure(LocalFailure::UdpSend);
+                        let sent = tokio::select! {
+                            biased;
+                            result = &mut closed => {
+                                result?;
+                                return Ok(());
+                            }
+                            sent = socket.send_to(&encoded, peer) => sent,
+                        };
+                        if matches!(sent, Ok(n) if n == encoded.len()) {
+                            observation.delivered(&tunnel_pool.stats);
+                        } else {
+                            tunnel_pool.stats.local_failure(LocalFailure::UdpSend);
+                        }
                     }
                 } else {
                     tunnel_pool.stats.local_failure(LocalFailure::UdpSend);
@@ -436,17 +458,25 @@ impl TargetQueue {
     }
 
     fn enqueue(&self, data: Bytes, stats: &crate::diagnostics::Observations) {
-        if let Ok(permit) = Arc::clone(&self.bytes).try_acquire_many_owned(data.len() as u32) {
-            match self.sender.try_send((data, permit)) {
-                Ok(()) => return,
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    stats.counters().socks_udp.session_closed += 1;
-                    return;
+        let byte_limit =
+            if let Ok(permit) = Arc::clone(&self.bytes).try_acquire_many_owned(data.len() as u32) {
+                match self.sender.try_send((data, permit)) {
+                    Ok(()) => return,
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        stats.counters().socks_udp.session_closed += 1;
+                        return;
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => false,
                 }
-                Err(mpsc::error::TrySendError::Full(_)) => {}
-            }
-        }
+            } else {
+                true
+            };
         let mut stats = stats.counters();
+        if byte_limit {
+            stats.socks_udp.ingress_bytes_full += 1;
+        } else {
+            stats.socks_udp.ingress_slots_full += 1;
+        }
         stats.socks_udp.ingress_queue_full += 1;
         stats.socks_udp.queue_full += 1;
     }
@@ -800,6 +830,8 @@ mod tests {
             queue.enqueue(Bytes::from(vec![0; bytes % size + 1]), &stats);
             assert_eq!(pending.len(), bytes / size);
             assert_eq!(stats.counters().socks_udp.ingress_queue_full, 1);
+            assert_eq!(stats.counters().socks_udp.ingress_bytes_full, 1);
+            assert_eq!(stats.counters().socks_udp.ingress_slots_full, 0);
             drop(pending.try_recv().unwrap());
             queue.enqueue(large, &stats);
             assert_eq!(pending.len(), bytes / size);
@@ -824,6 +856,8 @@ mod tests {
             assert_eq!(stats.counters().socks_udp.queue_full, 0);
             queue.enqueue(packet(slots), &stats);
             assert_eq!(stats.counters().socks_udp.ingress_queue_full, 1);
+            assert_eq!(stats.counters().socks_udp.ingress_slots_full, 1);
+            assert_eq!(stats.counters().socks_udp.ingress_bytes_full, 0);
             for i in 0..slots {
                 assert_eq!(pending.try_recv().unwrap().0, packet(i));
             }
@@ -928,6 +962,59 @@ mod tests {
         assert_eq!(req.command, SocksCommand::Connect);
         assert_eq!(req.target, TargetAddr::Domain("example.com".into()));
         assert_eq!(req.port, 443);
+    }
+
+    #[tokio::test]
+    async fn legacy_control_eof_releases_capacity_during_silent_open() -> Result<()> {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        timeout(Duration::from_secs(8), async {
+            let proxy = TcpListener::bind("127.0.0.1:0").await?;
+            let mut config = retired_h3_config();
+            config.advanced.experimental_h3 = false;
+            config.advanced.connect_timeout_ms = 20_000;
+            config.advanced.stealth.tls_fingerprint =
+                maverick_core::config::TlsFingerprintMode::RustlsDefault;
+            config.server.address = proxy.local_addr()?.to_string();
+            let pool = Arc::new(ClientTunnelPool::new(Arc::new(config)));
+            let limit = Arc::new(Semaphore::new(1));
+            let permit = Arc::clone(&limit).acquire_owned().await?;
+
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let mut app = TcpStream::connect(listener.local_addr()?).await?;
+            let (control, peer) = listener.accept().await?;
+            let relay =
+                serve_udp_associate_with_pool(control, Arc::clone(&pool), permit, Some(peer));
+            let exercise = async {
+                let mut reply = [0; 10];
+                app.read_exact(&mut reply).await?;
+                assert_eq!(&reply[..4], &[5, 0, 0, 1]);
+                let port = u16::from_be_bytes([reply[8], reply[9]]);
+                let udp = UdpSocket::bind("127.0.0.1:0").await?;
+                let packet = encode_udp_response(&UdpPacketPayload::new(
+                    TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+                    udp.local_addr()?.port(),
+                    Bytes::from_static(b"first"),
+                ))?;
+                udp.send_to(&packet, (Ipv4Addr::LOCALHOST, port)).await?;
+                let (silent, _) = proxy.accept().await?;
+                assert_eq!(limit.available_permits(), 0);
+                app.shutdown().await?;
+                let _next = timeout(Duration::from_secs(2), limit.acquire()).await??;
+                // The proxy is still silent. Cancellation did not count as a failed admission.
+                let stats = pool.connection_snapshot();
+                assert_eq!(stats.socks_udp.received, 1);
+                assert_eq!(stats.udp_open_failures, 0);
+                assert_eq!(stats.udp_h2_legacy, 0);
+                drop(silent);
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::try_join!(relay, exercise)?;
+            pool.shutdown();
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?
     }
 
     #[tokio::test]

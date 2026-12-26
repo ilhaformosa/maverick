@@ -3,7 +3,7 @@ use crate::session::{relay_stream_and_tunnel, RelayClose};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinSet;
 
-async fn h2_pair(
+pub(crate) async fn h2_pair(
     request_window: u32,
     stall_timeout: Duration,
 ) -> Result<(
@@ -75,7 +75,10 @@ async fn h2_pairs(
     Ok((pairs, drivers))
 }
 
-async fn request_frame(request: &mut h2::RecvStream, buffer: &mut BytesMut) -> Result<Frame> {
+pub(crate) async fn request_frame(
+    request: &mut h2::RecvStream,
+    buffer: &mut BytesMut,
+) -> Result<Frame> {
     loop {
         if let Some(frame) = decode_grpc_frame_from(buffer, DEFAULT_MAX_FRAME_SIZE)? {
             return Ok(frame);

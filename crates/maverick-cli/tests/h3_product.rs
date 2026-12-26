@@ -72,6 +72,29 @@ fn tested_cli() -> std::ffi::OsString {
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into())
 }
 
+// Only retain known diagnostic fields, even when the test fails.
+fn tcp_step(fields: &str) -> Option<String> {
+    let (listener, fields) = fields.split_once(" request=")?;
+    let (number, fields) = fields.split_once(" step=")?;
+    let (step, elapsed) = fields.split_once(" elapsed_us=")?;
+    let request = number.parse::<u64>().ok()?;
+    let elapsed = elapsed.trim_end_matches("\x1b[0m").parse::<u64>().ok()?;
+    if request == 0 || !matches!(listener, "socks5" | "http_connect") {
+        return None;
+    }
+    match step {
+        "h3_pool" | "h3_connect" | "h3_reuse" | "h3_authentication" | "h3_replacement"
+        | "h3_cooldown" | "h2_fallback" | "h2_checkout" | "h2_authentication"
+        | "target_admission" | "local_success" | "local_refusal" | "local_write_error" | "h2"
+        | "h3" | "config" | "local_capacity" | "closed" | "network" | "tls" | "handshake"
+        | "proxy_timeout" | "handshake_timeout" | "target_timeout" | "remote_capacity"
+        | "target_connect" | "protocol" | "unsupported" | "other" => {
+            Some(format!("step {listener}/{request} {step} {elapsed}"))
+        }
+        _ => None,
+    }
+}
+
 struct Cli {
     child: Child,
     readiness: mpsc::Receiver<(&'static str, SocketAddr)>,
@@ -159,6 +182,10 @@ impl Cli {
                     let _ = events.send(event.to_owned());
                 }
                 if let (true, Some(events)) = (observe_selection, &events) {
+                    if let Some((_, fields)) = line.split_once("TCP listener=") {
+                        let event = tcp_step(fields).unwrap_or_else(|| "invalid step".into());
+                        let _ = events.send(event);
+                    }
                     if line.contains("automatic selection chose H3 for new TCP connection") {
                         let _ = events.send("h3".to_owned());
                     } else if line.contains("automatic selection chose H2 for new TCP connection") {

@@ -372,16 +372,16 @@ impl NativeUdpAssociation {
             config.advanced.quiche_h3 || config.advanced.auto_h3,
             "native UDP requires explicit H3"
         );
-        timeout(
-            Duration::from_millis(config.advanced.connect_timeout_ms),
-            async {
-                let connected = crate::h3_transport::connect(config).await?;
-                let tunnel = open(config, connected.channel, connected.binding).await?;
-                Self::from_tunnel(tunnel, target, port, false).await
-            },
-        )
-        .await
-        .context("native UDP setup timed out")?
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(config.advanced.connect_timeout_ms);
+        let connected = tokio::time::timeout_at(deadline, crate::h3_transport::connect(config))
+            .await
+            .context(OpenFailure::ProxyTimeout)??;
+        let tunnel =
+            tokio::time::timeout_at(deadline, open(config, connected.channel, connected.binding))
+                .await
+                .context(OpenFailure::HandshakeTimeout)??;
+        Self::from_tunnel(tunnel, target, port, false, deadline).await
     }
 
     pub(crate) async fn open_pooled(
@@ -389,23 +389,27 @@ impl NativeUdpAssociation {
         target: maverick_core::frame::TargetAddr,
         port: u16,
     ) -> Result<Self> {
+        Self::open_pooled_until(pool, target, port, pool.setup_deadline()).await
+    }
+
+    pub(crate) async fn open_pooled_until(
+        pool: &crate::ClientTunnelPool,
+        target: maverick_core::frame::TargetAddr,
+        port: u16,
+        deadline: tokio::time::Instant,
+    ) -> Result<Self> {
         let config = pool.config();
         anyhow::ensure!(
             config.advanced.quiche_h3 || config.advanced.auto_h3,
             "native UDP requires explicit H3"
         );
-        let deadline = pool.setup_deadline();
-        tokio::time::timeout_at(deadline, async {
-            // Explicit native API and legacy native SOCKS sessions never select H2.
-            let tunnel = pool
-                .h3
-                .open(pool, deadline, false)
-                .await?
-                .context("native H3 unavailable")?;
-            Self::from_tunnel(tunnel, target, port, false).await
-        })
-        .await
-        .context("native UDP setup timed out")?
+        // Explicit native API and legacy native SOCKS sessions never select H2.
+        let tunnel = pool
+            .h3
+            .open(pool, deadline, false, Default::default())
+            .await?
+            .context("native H3 unavailable")?;
+        Self::from_tunnel(tunnel, target, port, false, deadline).await
     }
 
     pub(crate) async fn from_tunnel(
@@ -413,6 +417,7 @@ impl NativeUdpAssociation {
         target: maverick_core::frame::TargetAddr,
         port: u16,
         require_capability: bool,
+        deadline: tokio::time::Instant,
     ) -> Result<Self> {
         let ClientTunnel::H3(tunnel) = tunnel else {
             bail!("native UDP requires H3");
@@ -427,7 +432,9 @@ impl NativeUdpAssociation {
             mut receiver,
             mut datagrams,
         } = *tunnel;
-        datagrams.ready().await?;
+        tokio::time::timeout_at(deadline, datagrams.ready())
+            .await
+            .context(OpenFailure::ProxyTimeout)??;
         let payload = maverick_core::frame::OpenTcpPayload {
             target,
             port,
@@ -435,8 +442,14 @@ impl NativeUdpAssociation {
         }
         .encode()?;
         let frame = Frame::new(FrameType::OpenUdp, 1, sender.flow_id, payload);
-        sender.send_frame(frame, false).await?;
-        let ack = h3_channel::read_frame(&mut receiver, sender.max_frame_size).await?;
+        let ack = tokio::time::timeout_at(deadline, async {
+            sender.send_frame(frame, false).await?;
+            Ok::<_, anyhow::Error>(
+                h3_channel::read_frame(&mut receiver, sender.max_frame_size).await?,
+            )
+        })
+        .await
+        .context(OpenFailure::TargetTimeout)??;
         let max_payload = crate::udp_session::admitted_payload(
             ack,
             1,
@@ -534,6 +547,45 @@ mod tests {
                 flow_id: 1,
             },
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn native_setup_distinguishes_transport_and_target_timeouts() -> Result<()> {
+        for ready in [false, true] {
+            let (channel, mut transport) = h3_channel::channel();
+            if ready {
+                transport.datagrams.available.send_replace(Some(1200));
+            }
+            let mut tunnel = tunnel(channel);
+            tunnel.udp_sessions = true;
+            let start = tokio::time::Instant::now();
+            let deadline = start + Duration::from_millis(100);
+            tokio::time::advance(Duration::from_millis(65)).await;
+            let opening = NativeUdpAssociation::from_tunnel(
+                ClientTunnel::H3(Box::new(tunnel)),
+                maverick_core::frame::TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+                9,
+                true,
+                deadline,
+            );
+            let error = timeout(Duration::from_secs(1), opening)
+                .await?
+                .err()
+                .context("silent peer admitted native UDP")?;
+            assert!((Duration::from_millis(100)..=Duration::from_millis(102))
+                .contains(&start.elapsed()));
+            if ready {
+                assert_eq!(OpenFailure::classify(&error), OpenFailure::TargetTimeout);
+                let (wire, end) = transport.outbound.try_recv()?;
+                assert!(!end);
+                assert_eq!(wire.decode(65_536)?.frame_type, FrameType::OpenUdp);
+            } else {
+                assert_eq!(OpenFailure::classify(&error), OpenFailure::ProxyTimeout);
+            }
+            assert!(transport.outbound.try_recv().is_err());
+            assert!(transport.datagrams.outbound.try_recv().is_err());
+        }
+        Ok(())
     }
 
     #[test]

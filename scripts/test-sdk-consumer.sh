@@ -89,6 +89,10 @@ run_consumer() {
 for variant in minimal browser h3; do
   flags=(--manifest-path "$app/Cargo.toml" --locked --target-dir "$output" --no-default-features)
   if [[ "$variant" != minimal ]]; then flags+=(--features "$variant"); fi
+  # Local failure classification is shared by the three builds.
+  if [[ "$variant" == minimal ]]; then
+    cargo test "${flags[@]}"
+  fi
   cargo build "${flags[@]}"
   export MAVERICK_CONSUMER_BIN="$output/debug/connector-client"
   export MAVERICK_CONSUMER_BUILD="$variant"

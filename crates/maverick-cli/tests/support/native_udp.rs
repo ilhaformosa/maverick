@@ -380,6 +380,7 @@ async fn cold_auto_udp_burst_accounts_for_drops_before_h2_admission() -> Result<
         let udp = stats.socks_udp;
         ensure!(udp.received == offered as u64 + 1);
         ensure!(udp.ingress_queue_full == 8 && udp.queue_full == 8 && udp.session_queue_full == 0);
+        ensure!(udp.ingress_slots_full == 8 && udp.ingress_bytes_full == 0);
         ensure!(udp.received == udp.queued + udp.ingress_queue_full);
         ensure!(udp.queued == udp.target_replies && udp.queued == udp.delivered_to_socket);
         server.shutdown().await

@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use maverick_core::frame::{Frame, FrameType};
 use maverick_core::ClientConfig;
 use tokio::net::UdpSocket;
 use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinSet;
+use tokio::time::{timeout_at, Instant};
 use tracing::{debug, warn};
 
 use crate::diagnostics::LocalFailure;
@@ -73,11 +74,16 @@ pub(crate) async fn serve_dns_with_pool(
                         continue;
                     }
                 };
+                // Keep the shared flow slot bounded through the response trailers
+                // and local send, even if the authenticated proxy falls silent.
+                let deadline = tunnel_pool.setup_deadline();
                 query_tasks.spawn(async move {
                     let _flow_permit = flow_permit;
-                    match resolve_via_pool(&tunnel_pool, query).await {
+                    let opening = tunnel_pool.open_until(deadline, Default::default());
+                    match resolve_until(deadline, opening, query).await {
                         Ok(response) => {
-                            if socket.send_to(&response, peer).await.is_ok() {
+                            if matches!(timeout_at(deadline, socket.send_to(&response, peer)).await,
+                                Ok(Ok(sent)) if sent == response.len()) {
                                 let mut stats = tunnel_pool.stats.counters();
                                 stats.local.dns_replies += 1;
                                 stats.activity.dns_reply = Some(stats.activity.stamp());
@@ -107,12 +113,31 @@ pub(crate) async fn serve_dns_with_pool(
 
 pub async fn resolve_via_tunnel(config: &ClientConfig, query: Bytes) -> Result<Bytes> {
     crate::reject_retired_v1_h3(config)?;
-    resolve_with_tunnel(tunnel::open(config).await?, query).await
+    let deadline =
+        Instant::now() + std::time::Duration::from_millis(config.advanced.connect_timeout_ms);
+    resolve_until(deadline, tunnel::open(config), query).await
 }
 
+async fn resolve_until(
+    deadline: Instant,
+    opening: impl std::future::Future<Output = Result<tunnel::ClientTunnel>>,
+    query: Bytes,
+) -> Result<Bytes> {
+    timeout_at(deadline, async {
+        resolve_with_tunnel(opening.await?, query).await
+    })
+    .await
+    .context("DNS relay timed out")?
+}
+
+// The packet adapter has its own DNS exchange timeout and cancellation token.
+#[cfg(feature = "tun-runtime")]
 pub(crate) async fn resolve_via_pool(pool: &ClientTunnelPool, query: Bytes) -> Result<Bytes> {
     crate::reject_retired_v1_h3(pool.config())?;
-    resolve_with_tunnel(pool.open().await?, query).await
+    let tunnel = pool
+        .open_until(pool.setup_deadline(), Default::default())
+        .await?;
+    resolve_with_tunnel(tunnel, query).await
 }
 
 async fn resolve_with_tunnel(mut tunnel: tunnel::ClientTunnel, query: Bytes) -> Result<Bytes> {
@@ -168,6 +193,53 @@ mod tests {
             log: LogConfig::default(),
             advanced: ClientAdvancedConfig::default(),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dns_reply_and_trailers_share_the_original_deadline() -> Result<()> {
+        use crate::tunnel::relay_tests::{h2_pair, request_frame};
+        use maverick_core::{frame::DEFAULT_MAX_FRAME_SIZE, grpc::encode_grpc_frame};
+
+        for reply_without_end in [false, true] {
+            let (tunnel, mut request, mut response, _drivers) =
+                h2_pair(65_535, Duration::from_secs(10)).await?;
+            let start = Instant::now();
+            let opening = async {
+                tokio::time::sleep(Duration::from_millis(65)).await;
+                Ok(tunnel)
+            };
+            let result = resolve_until(
+                start + Duration::from_millis(100),
+                opening,
+                Bytes::from_static(b"query"),
+            );
+            let peer = async {
+                let frame = request_frame(&mut request, &mut bytes::BytesMut::new()).await?;
+                assert_eq!(frame.frame_type, FrameType::DnsQuery);
+                if reply_without_end {
+                    response.send_data(
+                        encode_grpc_frame(
+                            Frame::new(
+                                FrameType::DnsResponse,
+                                0,
+                                DNS_FLOW_ID,
+                                Bytes::from_static(b"reply"),
+                            ),
+                            DEFAULT_MAX_FRAME_SIZE,
+                        )?,
+                        false,
+                    )?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let (result, observed) =
+                timeout(Duration::from_secs(1), async { tokio::join!(result, peer) }).await?;
+            observed?;
+            assert!(result.unwrap_err().is::<tokio::time::error::Elapsed>());
+            assert!((Duration::from_millis(100)..=Duration::from_millis(102))
+                .contains(&start.elapsed()));
+        }
+        Ok(())
     }
 
     #[tokio::test]

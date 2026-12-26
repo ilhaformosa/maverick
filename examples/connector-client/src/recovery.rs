@@ -98,7 +98,8 @@ fn interrupt(saved: &mut Saved, stop: Stop) -> Result<()> {
             ensure!(attempt.get_secret(key)? == next.secret, "lost write");
         }
     } else {
-        let restored = staged?.to_client_config(&attempt)?;
+        let staged = staged?;
+        let restored = staged.to_client_config(&attempt)?;
         ensure!(
             restored.server.secret == proposal.server.secret,
             "active slot"
@@ -106,23 +107,49 @@ fn interrupt(saved: &mut Saved, stop: Stop) -> Result<()> {
         let scheduled = restored.auth.rotation.next.context("missing next slot")?;
         let expected = proposal.auth.rotation.next.context("missing proposal")?;
         ensure!(scheduled.secret == expected.secret, "next slot");
+        // Model two retained revisions that share only the proposed scheduled
+        // entry. Removing one revision must leave the other usable.
+        let mut archived = saved.selected.clone();
+        archived.auth.rotation = staged.auth.rotation;
+        let mut renamed = archived.clone();
+        renamed.profile_name = "renamed".into();
+        let history = [archived, renamed];
+        let receipt = saved.pending.clone();
+        for retained in [&history[..], &history[1..]] {
+            ensure!(discard_attempt(saved, retained, None).is_err());
+            ensure!(saved.pending == receipt);
+            let config = retained[0].to_client_config(&saved.keys)?;
+            let next = config
+                .auth
+                .rotation
+                .next
+                .context("missing retained entry")?;
+            ensure!(next.secret == expected.secret, "retained entry changed");
+        }
         // Simulate interruption before publishing the new metadata.
     }
     Ok(())
 }
 
-// The operator explicitly chooses to discard this attempt. This example
-// retains only the selected revision. Check every retained revision in an
-// application with history. Keep unprocessed receipts on deletion failure.
-fn discard_attempt(saved: &mut Saved, refuse: Option<&ProfileSecretRef>) -> Result<()> {
+// Check the entire receipt before the first removal. Keep unprocessed
+// references on deletion failure. The host supplies all retained history.
+fn discard_attempt(
+    saved: &mut Saved,
+    history: &[StoredClientProfile],
+    refuse: Option<&ProfileSecretRef>,
+) -> Result<()> {
     ensure!(saved.uncertain.is_none(), "unresolved credential write");
     let refs = saved.pending.as_mut().context("missing receipt")?;
-    let active = &saved.selected.server.secret_ref;
-    let next = saved.selected.auth.rotation.next.as_ref();
-    for key in refs.iter() {
+    for profile in std::iter::once(&saved.selected).chain(history) {
         ensure!(
-            key != active && next.is_none_or(|n| &n.secret_ref != key),
-            "credential still selected"
+            !refs.contains(&profile.server.secret_ref)
+                && profile
+                    .auth
+                    .rotation
+                    .next
+                    .as_ref()
+                    .is_none_or(|n| !refs.contains(&n.secret_ref)),
+            "credential still referenced"
         );
     }
     while let Some(key) = refs.last() {
@@ -241,13 +268,13 @@ fn finish(saved: &mut Saved) -> Result<()> {
             .context("missing next slot")?;
         ensure!(saved.uncertain.is_none() && receipt.len() == 2 && receipt[1] == next.secret_ref);
         saved.selected.to_client_config(&saved.keys)?;
-        ensure!(discard_attempt(saved, None).is_err());
+        ensure!(discard_attempt(saved, &[], None).is_err());
         ensure!(saved.pending.as_ref() == Some(&receipt));
         saved.pending = None;
     } else if let Some(key) = saved.uncertain.clone() {
         // Presence alone cannot establish who wrote this entry. Preserve
         // both the unresolved intent and the earlier confirmed reference.
-        ensure!(discard_attempt(saved, None).is_err());
+        ensure!(discard_attempt(saved, &[], None).is_err());
         ensure!(saved.uncertain.as_ref() == Some(&key));
         ensure!(saved.pending.as_ref() == Some(&receipt));
         saved.keys.get_secret(&key)?;
@@ -255,7 +282,7 @@ fn finish(saved: &mut Saved) -> Result<()> {
             saved.keys.get_secret(&key)?;
         }
     } else {
-        discard_attempt(saved, None)?;
+        discard_attempt(saved, &[], None)?;
         ensure!(saved.pending.is_none());
         for key in receipt {
             ensure!(saved.keys.get_secret(&key).is_err());
@@ -313,7 +340,7 @@ pub(super) fn exercise(original: ClientConfig) -> Result<ClientConfig> {
         ensure!(saved.uncertain.is_some() == (stop == Stop::LostConfirmation));
         if stop == Stop::BeforeSelection {
             // The scheduled entry is retired, then the active removal fails.
-            ensure!(discard_attempt(&mut saved, Some(&receipt[0])).is_err());
+            ensure!(discard_attempt(&mut saved, &[], Some(&receipt[0])).is_err());
             ensure!(saved.pending.as_deref() == Some(&receipt[..1]));
             ensure!(saved.keys.get_secret(&receipt[1]).is_err());
             saved.keys.get_secret(&receipt[0])?;

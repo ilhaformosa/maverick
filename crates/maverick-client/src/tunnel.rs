@@ -906,7 +906,7 @@ pub(crate) fn validate_negotiated_max_frame_size(value: u32) -> Result<usize> {
 }
 
 #[cfg(test)]
-mod relay_tests;
+pub(crate) mod relay_tests;
 
 #[cfg(test)]
 mod tests {

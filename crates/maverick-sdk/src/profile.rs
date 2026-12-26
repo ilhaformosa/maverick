@@ -475,8 +475,9 @@ impl StoredClientProfile {
     /// Stage an independent revision, even when the display name is unchanged.
     /// Keep the old metadata and referenced materials until the replacement
     /// has been saved privately, read back and selected by the application.
-    /// A failed write may leave an unused entry in the caller's store.
-    /// The store owns retention and explicit removal.
+    /// Record each intended write in the host store. A failed scheduled write
+    /// can leave the active entry in that store without returning metadata.
+    /// Check all retained revisions before explicitly removing an unused entry.
     /// Resolve entries from the returned metadata. Deriving a key from a
     /// display name only addresses legacy profiles.
     pub fn store_from_config(
@@ -533,6 +534,8 @@ impl StoredClientProfile {
         })
     }
 
+    /// Restores the active credential and any scheduled credential together.
+    /// If either read fails, retain the metadata and the previous selection.
     pub fn to_client_config(&self, store: &impl ProfileSecretStore) -> Result<ClientConfig> {
         if self.version == 1 && self.advanced.experimental_h3 {
             return Err(anyhow::Error::new(maverick_core::Error::Config(

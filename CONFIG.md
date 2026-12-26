@@ -585,7 +585,10 @@ address. Maverick cannot observe or protect those earlier lookups. The
 optional local DNS listener forwards only queries explicitly sent to it.
 It requires H2 and a configured server DNS upstream. `check-pair` rejects a
 requested listener without that counterpart. No CLI command redirects the
-system resolver as part of ordinary client startup.
+system resolver as part of ordinary client startup. A query to this listener
+shares one client `advanced.connect_timeout_ms` budget across tunnel setup,
+the DNS reply, response completion and local delivery. The server's upstream
+DNS timeout remains separate.
 
 Use `check-config --kind client -c client.yaml --privacy` for an offline
 description. A local mode label does not certify a matching server policy.
@@ -596,8 +599,13 @@ Client shaping requires its own enabled switch and a mode other than
 
 With an omitted UDP policy on H2, relay uses SOCKS5 UDP ASSOCIATE and authenticated
 `OpenUdp` / `UdpPacket` request/response flows. One UDP ASSOCIATE control connection owns one
-lazy Maverick UDP association and reuses it for later datagrams. The timeout is
-bounded by:
+lazy Maverick UDP association and reuses it for later datagrams. Closing the
+control connection cancels pending setup. Opening shares a single
+`advanced.connect_timeout_ms` budget with authentication. A fixed-target
+session that waits too long for target admission reports `target_timeout`.
+Each legacy packet exchange uses a separate `udp_idle_timeout_ms` budget.
+If an exchange fails or is cancelled in progress, its stream cannot be
+reused. A later packet can open a fresh stream without replaying the old one.
 
 ```yaml
 advanced:
@@ -686,6 +694,7 @@ console logs, profiles and credentials private.
 | `open_failures`, `last_failure` | Failed remote opens and the latest fixed failure label. Later successes preserve the last failure. |
 | `udp.received`, `queued` | Local SOCKS datagrams received and accepted into the selected persistent session's queue. Legacy exchanges have no such queue. |
 | `oversize`, `queue_full`, `session_limit`, `session_closed` | Locally observed upload drops. Counts exclude losses after enqueue. Pending datagrams can be discarded if session setup fails or the control socket closes. |
+| `ingress_bytes_full`, `ingress_slots_full` | Local messages rejected first by the payload budget or, after reserving bytes, by the message limit. Their sum is `ingress_queue_full`. A missing split on an older client is unknown. |
 | `ingress_queue_full`, `session_queue_full` | The two parts of `queue_full`. The first counts packets rejected by the local per-target queue. The second counts packets rejected by the admitted carrier's send queue. |
 | `target_replies`, `delivered_to_socket`, `reply_oversize` | Replies observed at the tunnel, accepted by the local UDP socket, or too large after adding SOCKS headers. A successful local send does not prove application receipt. |
 | `last_first_reply_ms` | From session opening through the first target reply, including setup. Missing observations are null. |
@@ -731,7 +740,18 @@ previous bounds. This adds no retries and does not change path limits.
 
 For TCP, `--diagnose-tcp` emits the selected carrier and setup duration at
 admission, a failure label at open failure, or `idle_timeout` after a local
-relay idle expiry. See [error categories](docs/INTEGRATION.md#connection-observations).
+relay idle expiry. For automatic TCP opens it also logs the listener type,
+its request number, the current step and microseconds since that open began.
+Follow one listener and request number through H3 pool wait, reuse or
+connection setup, authentication, possible replacement or H2 fallback,
+and target admission. When a local reply is attempted, the next step
+is `local_success`, `local_refusal` or `local_write_error`. A local socket
+error during setup ends the trace at `closed` without a refusal. A successful
+local write does not establish that the application read it.
+Times are cumulative. A cooldown skip is distinct from a new connection
+attempt, which can include TLS setup. No target, credentials or server
+address appear in these steps.
+See [error categories](docs/INTEGRATION.md#connection-observations).
 No entry in this report proves protection of other applications or current
 network health.
 

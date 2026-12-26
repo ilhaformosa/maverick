@@ -230,6 +230,7 @@ pub(super) fn annotate(
             let raw = &report["udp"];
             row["client"] = json!({"index":i, "received":raw["received"], "queued":raw["queued"],
                 "queue_full":raw["queue_full"],"ingress_queue_full":raw["ingress_queue_full"],
+                "ingress_bytes_full":raw["ingress_bytes_full"],"ingress_slots_full":raw["ingress_slots_full"],
                 "session_queue_full":raw["session_queue_full"],"target_replies":raw["target_replies"],
                 "delivered":raw["delivered_to_socket"], "quic":report["h3_datagrams"]});
             row

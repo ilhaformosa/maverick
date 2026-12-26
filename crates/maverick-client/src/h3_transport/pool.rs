@@ -1,6 +1,6 @@
 //! An H3 pool belongs to exactly one immutable ClientConfig. Its lifetime
 //! never spans a profile change, another user, or another trust policy.
-use crate::diagnostics::OpenFailure;
+use crate::diagnostics::{OpenFailure, TcpSetupTrace};
 use crate::tunnel::ClientTunnel;
 use crate::ClientTunnelPool;
 use anyhow::{ensure, Context, Result};
@@ -70,15 +70,18 @@ impl Pool {
         &self,
         owner: &ClientTunnelPool,
         automatic: bool,
+        trace: TcpSetupTrace,
     ) -> Result<Option<Checkout>> {
         let config = owner.config();
         let size = usize::from(config.advanced.h3_pool_size.unwrap_or(DEFAULT_POOL_SIZE));
+        trace.stage("h3_pool");
         let _gate = if size > 0 {
             Some(self.gate.lock().await)
         } else {
             None
         };
         while let Some(entry) = self.choose(size)? {
+            trace.stage("h3_reuse");
             if let Some(open) = entry.open().await? {
                 owner.stats.counters().h3_streams_reused += 1;
                 return Ok(Some(Checkout {
@@ -93,11 +96,12 @@ impl Pool {
         }
 
         let mut connection = if automatic {
-            let Some(connection) = owner.connect_auto_h3().await? else {
+            let Some(connection) = owner.connect_auto_h3(trace).await? else {
                 return Ok(None);
             };
             connection
         } else {
+            trace.stage("h3_connect");
             super::connect_with_budget(
                 config,
                 &config.server.address,
@@ -138,16 +142,18 @@ impl Pool {
         owner: &ClientTunnelPool,
         deadline: Instant,
         automatic: bool,
+        trace: TcpSetupTrace,
     ) -> Result<Option<ClientTunnel>> {
         let mut retry = false;
         loop {
-            let checkout = timeout_at(deadline, self.checkout(owner, automatic && !retry))
+            let checkout = timeout_at(deadline, self.checkout(owner, automatic && !retry, trace))
                 .await
                 .context(OpenFailure::ProxyTimeout)??;
             let Some(stream) = checkout else {
                 ensure!(automatic && !retry, "unexpected H3 route");
                 return Ok(None);
             };
+            trace.stage("h3_authentication");
             let handshake = crate::h3::open(owner.config(), stream.channel, stream.binding);
             tokio::pin!(handshake);
             if let Some((entry, received)) = stream.reused.filter(|_| !retry) {
@@ -166,6 +172,7 @@ impl Pool {
                     if self.retire(&entry) {
                         owner.stats.counters().h3_idle_replacements += 1;
                     }
+                    trace.stage("h3_replacement");
                     retry = true;
                     continue;
                 }

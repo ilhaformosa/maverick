@@ -475,7 +475,13 @@ Of the replies that arrived, 26,326 were over 100 ms after the actual
 send and 27,464 were over 100 ms from the intended schedule.
 A missing message has no observed return time. Fixed-byte pressure
 runs with 22,000 offers lack these delay counts.
-All 258 windows with a separate recovery check passed.
+All 270 windows with a separate recovery check passed. They verified
+300 fresh TCP and UDP pairs, including four pairs in each of ten
+four-client windows. The 22 fixed-byte windows have no separate check.
+The original total of 258 omitted eight single-client timed windows and
+four sender-pause windows whose records were under `samples[0].recovery`.
+This correction uses the original observations and leaves delivery and
+delay counts unchanged.
 The longest recorded short request in the Mac startup comparisons
 took 260.910 ms. On Linux it was 20.949 ms.
 

@@ -18,7 +18,7 @@ readonly TEST_RELEASE_NOTE_VERSION="1.2.0-beta.3"
 readonly TEST_REVISION="1111111111111111111111111111111111111111"
 readonly TEST_MARKER="SYNTH_PRIVATE_MARKER_DO_NOT_ECHO"
 readonly FEATURES_LINE="features: tls13,h2,browser-tls-default,cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke"
-readonly PILOT_RELEASE_WORKFLOW_SHA256="e068396487c85da00d7f475315acb0feb7b0bbd803e78e15da9075d459fdb903"
+readonly PILOT_RELEASE_WORKFLOW_SHA256="7f1bf4fe3bc346b0548c7b50dd83ef906dedc2885d658accdb62d5ed1c492e02"
 readonly LINUX_TOOL_INSTALLER_SHA256="aaa6a73ccae364fc82972a240851a7565d20d4348978cb094929f2aa7ed94b00"
 readonly PILOT_RELEASE_PUBLISH_STEP_SHA256="0e45d06ca05f55900189324ecd492ec149ed69b2f206db90d0829291476a0ae5"
 
@@ -755,13 +755,17 @@ jq -n --arg sha "$TEST_REVISION" '
   def auxiliary($name): native($name) | .steps = [
     step("Verify upstream QUIC authentication, logging and local proxy"),
     step("Evaluate the default-off quiche candidate")];
+  def h3: [step("Verify H3 and automatic connections through the CLI and SDK"),
+           step("Run H3 SDK examples and lint the public API"),
+           step("Check H3 transport libraries, relay and connection setup"),
+           step("Check H3 configuration, startup and runtime integration")];
   {total_count:4,jobs:[
-    native("linux-gate"),
+    (native("linux-gate") | .steps += h3),
     native("macos-sbom-gate"),
     (auxiliary("linux-variants") | .steps += [step("Check delivery and publication fixtures"),
                                              step("Verify the latest Stable consumer source with the current SDK"),
                                              step("Run the local product harness")]),
-    auxiliary("macos-quiche-candidate")]}
+    (auxiliary("macos-quiche-candidate") | .steps += h3)]}
 ' >"$qualification_jobs"
 
 qualification_artifacts="$test_root/qualification-artifacts.json"
@@ -1094,10 +1098,24 @@ for invalid in '.jobs[0].conclusion = "skipped"' '.jobs[1].conclusion = "failure
   '.jobs[2].steps += .jobs[2].steps' 'del(.jobs[2].steps[2])' \
   'del(.jobs[2].steps[3])' '.jobs[2].steps[3].conclusion = "skipped"' \
   'del(.jobs[3]) | .total_count = 3' '.jobs[3].conclusion = "cancelled"' \
-  'del(.jobs[3].steps[0])' '.jobs[3].steps[1].conclusion = "failure"'; do
+  'del(.jobs[3].steps[0])' '.jobs[3].steps[1].conclusion = "failure"' \
+  '.jobs[0].steps[1].conclusion = "skipped"' '.jobs[3].steps[2].conclusion = "skipped"' \
+  '.jobs[1].steps += [.jobs[3].steps[2]]' '.jobs[2].steps += [.jobs[0].steps[1]]'; do
   jq "$invalid" "$qualification_jobs" >"$bad_jobs"
   publication_case 1.2.1 "$TEST_REVISION" unqualified "$qualification_runs" \
     "$qualification_artifacts" "$bad_jobs"
+done
+trace_test qualification-requires-all-four-h3-groups-on-each-assigned-host
+# The last four entries in both fixture jobs are the independent H3 groups.
+for job in 0 3; do
+  for offset in 1 2 3 4; do
+    entry=".jobs[$job].steps[-$offset]"
+    for invalid in "del($entry)" "$entry.conclusion = \"failure\"" ".jobs[$job].steps += [$entry]"; do
+      jq "$invalid" "$qualification_jobs" >"$bad_jobs"
+      publication_case 1.2.1 "$TEST_REVISION" unqualified "$qualification_runs" \
+        "$qualification_artifacts" "$bad_jobs"
+    done
+  done
 done
 missing_artifact="$test_root/qualification-missing-artifact.json"
 jq 'del(.artifacts[1]) | .total_count = 1' "$qualification_artifacts" >"$missing_artifact"
@@ -1416,13 +1434,27 @@ for mode_case in wrong-mode setuid; do
   expect_artifact_fail "$mode_case" "$current_archive" "$current_target" static
 done
 
-for raw_case in traversal absolute uid gid uname gname magic ustar-version checksum devmajor devminor mtime header-pad padding second-end tail-after-end; do
+for raw_case in traversal absolute name-junk split-octal empty-size uid gid uname gname magic ustar-version checksum devmajor devminor mtime header-pad padding second-end tail-after-end; do
   new_artifact_case "raw-$raw_case"
   raw_tar="$current_case/archive.tar"
   unpack_raw_tar "$current_archive" "$raw_tar"
   case "$raw_case" in
     traversal) patch_root_name "$raw_tar" "../escape/" ;;
     absolute) patch_root_name "$raw_tar" "/absolute/" ;;
+    name-junk)
+      # An allowed name followed by a NUL and a hidden suffix.
+      write_region "$raw_tar" 20 X
+      rewrite_header_checksum "$raw_tar" 0
+      ;;
+    split-octal)
+      # A zero UID still needs one uninterrupted octal representation.
+      write_region "$raw_tar" 108 "00 0000 "
+      rewrite_header_checksum "$raw_tar" 0
+      ;;
+    empty-size)
+      zero_region "$raw_tar" 124 12
+      rewrite_header_checksum "$raw_tar" 0
+      ;;
     uid) patch_root_octal "$raw_tar" 108 1 ;;
     gid) patch_root_octal "$raw_tar" 116 1 ;;
     uname)

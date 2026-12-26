@@ -62,83 +62,57 @@ field_hex() {
     tr -d ' \n'
 }
 
-zero_hex() {
-  local count="$1"
-  local output=""
-  while [[ "$count" -gt 0 ]]; do
-    output="${output}00"
-    count=$((count - 1))
-  done
-  printf '%s\n' "$output"
-}
-
-padded_ascii_hex() {
-  local value="$1"
-  local width="$2"
-  local output
-  local padding
-  output="$(printf '%s' "$value" | od -An -tx1 -v | tr -d ' \n')"
-  padding=$((width - ${#value}))
-  [[ "$padding" -ge 0 ]] || fail
-  while [[ "$padding" -gt 0 ]]; do
-    output="${output}00"
-    padding=$((padding - 1))
-  done
-  printf '%s\n' "$output"
-}
-
-field_is_zero() {
-  [[ "$(field_hex "$1" "$2" "$3")" == "$(zero_hex "$3")" ]]
-}
-
-block_is_zero() {
-  od -An -tu1 -v "$1" 2>/dev/null |
-    awk '{ for (i = 1; i <= NF; i++) if ($i != 0) bad = 1 }
-         END { exit bad }'
-}
-
-parse_octal_field() {
-  local header="$1"
-  local offset="$2"
-  local width="$3"
-  local digits
-  digits="$(
-    dd if="$header" bs=1 skip="$offset" count="$width" 2>/dev/null |
-      od -An -tu1 -v |
-      awk '
-        BEGIN { seen = 0; ended = 0; bad = 0; text = "" }
-        {
-          for (i = 1; i <= NF; i++) {
-            byte = $i
-            if (byte >= 48 && byte <= 55) {
-              if (ended) bad = 1
-              seen = 1
-              text = text sprintf("%c", byte)
-            } else if (byte == 0 || byte == 32) {
-              if (seen) ended = 1
-              else if (byte == 0) bad = 1
-            } else {
-              bad = 1
-            }
-          }
+# Read the untrusted header once. Keep offsets in bytes, including NULs.
+# od provides only decimal bytes. No archive text reaches the shell until
+# the name, padding, field encodings and checksum have been checked.
+read_header() {
+  dd if="$tar_copy" bs=512 skip="$1" count=1 2>/dev/null |
+    od -An -tu1 -v |
+    awk '
+      function zero(start, width,    i) {
+        for (i = start; i < start + width; i++) if (b[i]) return 0
+        return 1
+      }
+      function octal(start, width,    i, c, seen, ended, value) {
+        for (i = start; i < start + width; i++) {
+          c = b[i]
+          if (c >= 48 && c <= 55) {
+            if (ended) exit 1
+            value = value * 8 + c - 48
+            seen = 1
+          } else if (c == 0 || c == 32) {
+            if (seen) ended = 1
+            else if (c == 0) exit 1
+          } else exit 1
         }
-        END {
-          if (bad || !seen) exit 1
-          print text
-        }'
-  )" || fail
-  parsed_octal=$((8#$digits))
-}
-
-verify_zero_device_field() {
-  local header="$1"
-  local offset="$2"
-  local width="$3"
-  if field_is_zero "$header" "$offset" "$width"; then
-    return
-  fi
-  parse_octal_field "$header" "$offset" "$width"
-  [[ "$parsed_octal" -eq 0 ]] || fail
+        if (!seen) exit 1
+        return value
+      }
+      {
+        for (i = 1; i <= NF; i++) {
+          sum += (n >= 148 && n < 156) ? 32 : $i
+          b[n++] = $i + 0
+        }
+      }
+      END {
+        if (n != 512) exit 1
+        if (zero(0, 512)) { print "end"; exit }
+        if (octal(148, 8) != sum) exit 1
+        if (b[257] != 117 || b[258] != 115 || b[259] != 116 ||
+            b[260] != 97 || b[261] != 114 || b[262] != 0 ||
+            b[263] != 48 || b[264] != 48) exit 1
+        if (!zero(157, 100) || !zero(265, 64) || !zero(345, 167)) exit 1
+        if (!zero(329, 8) && octal(329, 8) != 0) exit 1
+        if (!zero(337, 8) && octal(337, 8) != 0) exit 1
+        if (octal(108, 8) || octal(116, 8)) exit 1
+        octal(136, 12)
+        for (i = 0; i < 100 && b[i]; i++) {
+          if (b[i] < 33 || b[i] > 126) exit 1
+          name = name sprintf("%c", b[i])
+        }
+        if (i == 0 || !zero(i, 100 - i)) exit 1
+        printf "%s %02x %.0f %.0f\n", name, b[156], octal(100, 8), octal(124, 12)
+      }'
 }
 
 archive_path=""
@@ -261,16 +235,13 @@ seen_binary=0
 members=0
 block=0
 found_end=0
-header_file="$private_tmp/header"
 
 while [[ "$block" -lt "$total_blocks" ]]; do
-  dd if="$tar_copy" of="$header_file" bs=512 skip="$block" count=1 2>/dev/null || fail
-  [[ "$(file_size "$header_file")" == "512" ]] || fail
-  if block_is_zero "$header_file"; then
+  header="$(read_header "$block")" || fail
+  if [[ "$header" == end ]]; then
     [[ $((block + 1)) -lt "$total_blocks" ]] || fail
-    dd if="$tar_copy" of="$header_file" bs=512 skip=$((block + 1)) count=1 \
-      2>/dev/null || fail
-    block_is_zero "$header_file" || fail
+    second="$(read_header $((block + 1)))" || fail
+    [[ "$second" == end ]] || fail
     if [[ $((block + 2)) -lt "$total_blocks" ]]; then
       dd if="$tar_copy" bs=512 skip=$((block + 2)) 2>/dev/null |
         od -An -tu1 -v |
@@ -281,21 +252,7 @@ while [[ "$block" -lt "$total_blocks" ]]; do
     break
   fi
 
-  [[ "$(field_hex "$header_file" 257 6)" == "757374617200" ]] || fail
-  [[ "$(field_hex "$header_file" 263 2)" == "3030" ]] || fail
-  field_is_zero "$header_file" 345 155 || fail
-  field_is_zero "$header_file" 157 100 || fail
-  field_is_zero "$header_file" 265 32 || fail
-  field_is_zero "$header_file" 297 32 || fail
-  field_is_zero "$header_file" 500 12 || fail
-  verify_zero_device_field "$header_file" 329 8
-  verify_zero_device_field "$header_file" 337 8
-  parse_octal_field "$header_file" 136 12
-
-  name="$(dd if="$header_file" bs=1 count=100 2>/dev/null | tr -d '\000')"
-  [[ "$(field_hex "$header_file" 0 100)" == "$(padded_ascii_hex "$name" 100)" ]] || fail
-  type_hex="$(field_hex "$header_file" 156 1)"
-
+  IFS=" " read -r name type_hex entry_mode entry_size <<<"$header" || fail
   expected_mode=0
   size_limit=0
   case "$name" in
@@ -346,37 +303,8 @@ while [[ "$block" -lt "$total_blocks" ]]; do
       ;;
   esac
 
-  parse_octal_field "$header_file" 100 8
-  [[ "$parsed_octal" -eq "$expected_mode" ]] || fail
-  parse_octal_field "$header_file" 108 8
-  [[ "$parsed_octal" -eq 0 ]] || fail
-  parse_octal_field "$header_file" 116 8
-  [[ "$parsed_octal" -eq 0 ]] || fail
-  parse_octal_field "$header_file" 124 12
-  entry_size="$parsed_octal"
+  [[ "$entry_mode" -eq "$expected_mode" ]] || fail
   [[ "$entry_size" -le "$size_limit" ]] || fail
-  if [[ "$name" == "maverick-pilot/" ]]; then
-    [[ "$entry_size" -eq 0 ]] || fail
-  fi
-  parse_octal_field "$header_file" 148 8
-  expected_header_sum="$parsed_octal"
-  actual_header_sum="$(
-    od -An -tu1 -v "$header_file" 2>/dev/null |
-      awk '
-        {
-          for (i = 1; i <= NF; i++) {
-            if (position >= 148 && position < 156) sum += 32
-            else sum += $i
-            position++
-          }
-        }
-        END {
-          if (position != 512) exit 1
-          print sum
-        }'
-  )" || fail
-  [[ "$actual_header_sum" -eq "$expected_header_sum" ]] || fail
-
   data_blocks=$(((entry_size + 511) / 512))
   [[ $((block + 1 + data_blocks)) -le "$total_blocks" ]] || fail
   padding_bytes=$((data_blocks * 512 - entry_size))

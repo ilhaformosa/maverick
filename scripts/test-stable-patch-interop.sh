@@ -4,8 +4,10 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 [[ $# -eq 2 ]] || { echo "usage: $0 BASELINE_ARCHIVE|--all-published CANDIDATE_ARCHIVE" >&2; exit 1; }
-stable_jobs=${MAVERICK_STABLE_JOBS-1}
-[[ "$stable_jobs" == 1 || "$stable_jobs" == 2 ]] || { echo "Use MAVERICK_STABLE_JOBS=1 or 2" >&2; exit 2; }
+if [[ "${MAVERICK_STABLE_JOBS-1}" != 1 ]]; then
+  echo "Use one live installation at a time" >&2
+  exit 2
+fi
 candidate_archive="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 target="$(rustc -vV | awk '/^host:/ {print $2}')"
@@ -223,14 +225,14 @@ test_baseline() {
         echo
         echo 'Late counts are received replies over 100 ms from actual or planned send, including the intentional pause in the latter. Short TCP counts requests fully inside the load window out of 32.'
         printf '\n### Shared H3 delivery and recovery\n\n'
-        echo '| Program | Pause (ms) | Before local receipt | Queue full | QUIC loss up / down | Late up / echo / down / combined | Longest TCP gap (ms) | Host receive buffer drops |'
-        echo '|---|---:|---:|---:|---|---|---:|---:|'
+        echo '| Program | Pause (ms) | Before local receipt | Client queue (UDP messages) | Server queue (QUIC packets) | QUIC loss up / down | Late up / echo / down / combined | Longest TCP gap (ms) | Host receive buffer drops |'
+        echo '|---|---:|---:|---:|---:|---|---|---:|---:|'
         jq -enRr '
           inputs | capture("native_shared (?<data>[{].*[}])$").data | fromjson
           | .delivery as $d
           | [(if .candidate then "Candidate" else "Baseline" end),
              (.requested_pause_ms // 0), ($d.counts.sent - $d.counts.local_received),
-             ($d.transport.client_queue_full + $d.transport.server_queue_full),
+             $d.transport.client_queue_full, $d.transport.server_queue_full,
              ([$d.transport.client_loss, $d.transport.server_loss] | join(" / ")),
              ($d.late | [.upload, .echo, .download, .combined] | join(" / ")),
              (.short_progress.longest_completion_gap_us / 1000 | round),
@@ -277,9 +279,13 @@ test_baseline() {
                    and (.seconds | length==2 and all(.[]; type=="number" and .>0))
                    and (.setup_ms | length==2 and all(.[]; type=="number" and .>=0))))
     ' "$scratch/retained" >/dev/null
+    local native_os=macos summary
+    local logs=("$scratch/installed" "$scratch/retained" "$scratch/app-endpoints")
     if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
       # Calibrate runtime selection and constrained workers with identical
       # bytes. Keep slow observations, without enforcing runner speed.
+      native_os=linux
+      logs+=("$scratch/routes")
       stage linux-h3-routes "$baseline_version"
       MAVERICK_BASELINE_CLI="$MAVERICK_CANDIDATE_CLI" MAVERICK_STARTUP_PAIR=same \
         MAVERICK_STARTUP_CASES=cold,auto,fixed-dual,auto-fixed,fixed-single,auto-single,one,auto-one \
@@ -317,6 +323,44 @@ test_baseline() {
       echo "Incomplete H3 application evidence" >&2
       return 1
     }
+    stage h3-recovery-coverage "$baseline_version"
+    summary="$(jq -cenR --arg os "$native_os" -f scripts/summarize-h3.jq "${logs[@]}")" || return 1
+    echo "H3 recovery and endpoint observations $summary"
+    jq -e '.matrix_complete and .timing_complete and .unknown_recovery == 0 and .failed_recovery == 0' \
+      <<<"$summary" >/dev/null || {
+      echo "Incomplete H3 recovery or timing evidence" >&2
+      return 1
+    }
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+      jq -r '"\n### H3 recovery across workloads\n\n" +
+        "\(.recovery_windows) of \(.windows) windows verified \(.recovery_pairs) fresh TCP and UDP pairs. " +
+        "\(.fixed_without_recovery) fixed-byte windows had no independent recovery check. " +
+        "Application sockets with missing replies: \(.affected_app_sockets). " +
+        "Socket drops: \(.app_socket_drops // "n/a") (\(.unknown_app_readings) unavailable readings)."' \
+        <<<"$summary" >>"$GITHUB_STEP_SUMMARY"
+    fi
+    if [[ "$native_os" == linux ]]; then
+      # Keep the normal workload and the application's own socket limits
+      # intact above. Only these eight same-executable controls request sizes.
+      stage h3-application-buffers "$baseline_version"
+      MAVERICK_BASELINE_CLI="$MAVERICK_CANDIDATE_CLI" MAVERICK_STARTUP_PAIR=same \
+        MAVERICK_STARTUP_CASES=buffer-one,buffer-many MAVERICK_STARTUP_BLOCKS=1 \
+        "$h3_driver" --exact bulk::startup_controls --ignored --nocapture --test-threads=1 |
+        tee "$scratch/app-buffers"
+      grep -Fq 'test result: ok. 1 passed; 0 failed;' "$scratch/app-buffers"
+      jq -eRn '
+        [inputs | capture("buffer_window (?<data>[{].*[}])$").data | fromjson] |
+        (map(.order)==[range(8)]) and
+        (group_by([.case,.sample.app_buffer_goal])
+         | map([.[0].case,.[0].sample.app_buffer_goal,length])) ==
+          [["buffer-many",212992,2],["buffer-many",1048576,2],
+           ["buffer-one",212992,2],["buffer-one",1048576,2]] and
+        all(.[]; .sample.associations==(if .case=="buffer-one" then 1 else 16 end) and
+          (.sample.app_buffers | length)==.sample.associations and
+          all(.sample.app_buffers[]; type=="number" and .>0) and
+          .sample.retained_progress.recovery_after_load==true and .sample.delivery.recovery_replies==1)
+      ' "$scratch/app-buffers" >/dev/null
+    fi
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
     stage configuration-handoff "$baseline_version"
@@ -326,12 +370,12 @@ test_baseline() {
       tee "$scratch/starters"
     grep -Fxq 'test portable_profile::starter_settings_match_full_templates ... ok' "$scratch/starters"
     stage listener-check-and-restart "$baseline_version"
-    "$h3_driver" preflight_and_restart | tee "$scratch/preflight"
+    "$h3_driver" preflight_and_restart --test-threads=1 | tee "$scratch/preflight"
     grep -Fxq 'test local_client_preflight_and_restart ... ok' "$scratch/preflight"
     grep -Fxq 'test local_server_preflight_and_restart ... ok' "$scratch/preflight"
     grep -Fxq 'test staged_client_preflight_and_restart ... ok' "$scratch/preflight"
     stage transport-policy "$baseline_version"
-    "$h3_driver" pq_tls:: | tee "$scratch/pq"
+    "$h3_driver" pq_tls:: --test-threads=1 | tee "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_reports_direct_groups_and_auto_fallback ... ok' "$scratch/pq"
     grep -Fxq 'test pq_tls::pq_tls_distinguishes_hybrid_edge_and_classical_origin ... ok' "$scratch/pq"
     stage prepared-credential-recovery "$baseline_version"
@@ -453,50 +497,15 @@ done
 if (( ${#pids[@]} )); then wait_for_archives || exit 1; fi
 (( ${#selected[@]} )) || { echo "unsupported baseline archive" >&2; exit 1; }
 
-# Compare scheduling with the same installed programs and assertions. Only
-# older baselines may overlap. The latest peer owns every performance trial.
+# Keep live installations apart. A stopped server has to release the
+# reservation before its replacement can bind the original address.
 run_selected() {
-  local first second record peer index status failed
-  local baseline_version baseline_revision baseline_sha
-  while (( $# )); do
-    first=$1
-    second=${2-}
-    if [[ "$stable_jobs" == 1 || -z "$second" || "${first%% *}" == "$latest" || "${second%% *}" == "$latest" ]]; then
-      read -r baseline_version baseline_revision baseline_sha <<<"$first"
-      test_baseline "$baseline_version" "$baseline_revision" "$baseline_sha"
-      passed=$((passed+1))
-      shift
-      continue
-    fi
-
-    stage historical-pair "${first%% *}+${second%% *}"
-    for record in "$first" "$second"; do
-      read -r baseline_version baseline_revision baseline_sha <<<"$record"
-      (
-        phase=initialization
-        phase_version=$baseline_version
-        trap 'printf "Historical baseline %s %s exit=%d\n" "$phase_version" "$phase" "$?"' EXIT
-        test_baseline "$baseline_version" "$baseline_revision" "$baseline_sha"
-      ) >"$scratch/$baseline_version/events" 2>&1 &
-      pids+=("$!")
-    done
-    # Keep logs in version order. A failure must not skip the other wait.
-    failed=0
-    for index in 0 1; do
-      peer=${1%% *}
-      status=0
-      wait "${pids[$index]}" || status=$?
-      cat "$scratch/$peer/events"
-      if (( status == 0 )); then
-        passed=$((passed+1))
-      elif (( failed == 0 )); then
-        phase_version=$peer
-        failed=$status
-      fi
-      shift
-    done
-    pids=()
-    if (( failed != 0 )); then return "$failed"; fi
+  local record baseline_version baseline_revision baseline_sha
+  for record in "$@"; do
+    read -r baseline_version baseline_revision baseline_sha <<<"$record"
+    test_baseline "$baseline_version" "$baseline_revision" "$baseline_sha"
+    passed=$((passed+1))
   done
+  [[ "$passed" == "$#" ]] || return 1
 }
 run_selected "${selected[@]}"

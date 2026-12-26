@@ -58,14 +58,32 @@ for check in quick load; do
 done
 printf 'Coverage tools: Bash %s and %s\n' "$BASH_VERSION" "$(jq --version)"
 
-# Only the Mac job overlaps live installations. Linux keeps one origin at a time.
+# Keep live installations on the package hosts. All four H3 groups
+# run on the same platform, ahead of the isolated Mac experiment.
 awk '
   /^  [a-z-]+:$/ { job=$1 }
   /^      - / { matrix=0 }
   /^      - name: Verify published Stable baselines,/ { matrix=1 }
-  /MAVERICK_STABLE_JOBS:/ { if (job != "macos-sbom-gate:" || !matrix || $2 != q "2" q) exit 1; count++ }
-  END { if (count != 1) exit 1 }
-' q="'" .github/workflows/ci.yml || { echo "Unexpected native matrix scheduling" >&2; exit 1; }
+  /MAVERICK_STABLE_JOBS:/ { exit 1 }
+  /test-stable-patch-interop[.]sh --all-published/ {
+    if (!matrix || (job != "linux-gate:" && job != "macos-sbom-gate:")) exit 1
+    live[job]++
+  }
+  /^      - &h3-(loopback|sdk|transport|cli)$/ {
+    if (job != "linux-gate:") exit 1
+    linux[substr($2,5)]++
+  }
+  /^      - [*]h3-(loopback|sdk|transport|cli)$/ {
+    if (job != "macos-quiche-candidate:" || isolated) exit 1
+    mac[substr($2,5)]++
+  }
+  job == "macos-quiche-candidate:" && /check[.]sh quiche-candidate/ { isolated++ }
+  END {
+    if (live["linux-gate:"] != 1 || live["macos-sbom-gate:"] != 1 || isolated != 1) exit 1
+    split("loopback sdk transport cli", groups, " ")
+    for (i in groups) if (mac[groups[i]] != 1 || linux[groups[i]] != 1) exit 1
+  }
+' .github/workflows/ci.yml || { echo "Unexpected native or H3 scheduling" >&2; exit 1; }
 
 # An SDK snapshot tests a different pairing from old source with today's SDK.
 awk '
@@ -209,23 +227,22 @@ grep -Fq 'VARIANTS_RESULT' "$work/gate"
 grep -Fq 'RESEARCH_RESULT' "$work/gate"
 gate() {
   SCOPE_RESULT=success DOCS_ONLY="$1" LINUX_RESULT="$2" MACOS_RESULT="$3" RESEARCH_RESULT="$4" VARIANTS_RESULT="$5" DELIVERY_RESULT="${6-success}" \
-    LINUX_UPSTREAM="${7-success}" MACOS_UPSTREAM="${8-success}" CONSUMER_RESULT="${9-success}" PRODUCT_RESULT="${10-success}" bash "$work/gate"
+    LINUX_UPSTREAM="${7-success}" MACOS_UPSTREAM="${8-success}" CONSUMER_RESULT="${9-success}" PRODUCT_RESULT="${10-success}" \
+    LINUX_H3="${11-true}" MACOS_H3="${12-true}" bash "$work/gate"
 }
 gate true skipped skipped skipped skipped ""
-gate false success success success success
-for failure in failure skipped cancelled ""; do
-  if gate false "$failure" success success success ||
-    gate false success "$failure" success success ||
-    gate false success success "$failure" success ||
-    gate false success success success "$failure" ||
-    gate false success success success success "$failure" ||
-    gate false success success success success success "$failure" ||
-    gate false success success success success success success "$failure" ||
-    gate false success success success success success success success "$failure" ||
-    gate false success success success success success success success success "$failure"; then
-    echo "CI accepted incomplete native checks" >&2
-    exit 1
-  fi
+# Nine required jobs or step outcomes, followed by the two H3 aggregates.
+passing=(success success success success success success success success success true true)
+gate false "${passing[@]}"
+for failure in failure skipped cancelled false ""; do
+  for index in "${!passing[@]}"; do
+    outcomes=("${passing[@]}")
+    outcomes[index]=$failure
+    if gate false "${outcomes[@]}"; then
+      echo "CI accepted incomplete native checks at position $index" >&2
+      exit 1
+    fi
+  done
 done
 
 # No builds or network access. A passing test without the expected exchanges
@@ -360,6 +377,42 @@ for mutation in '1d' '1s/"udp_replies":1/"udp_replies":0/' '1s/"from_send":3/"fr
   fi
 done
 
+# Independent clients store one recovery each, including the single-client
+# and sender-pause cases. Two missing replies share one application counter.
+jq -nc '
+  {tcp_us:3,udp_us:4,udp_replies:1} as $pair |
+  {sent_in_window:1000,replies:1000,in_load:999,in_tail:1,unanswered:0} as $udp |
+  def independent($n): {clients:$n,delivery:{recovery_replies:$n},
+    samples:[range($n) | {udp:$udp,recovery:$pair}]};
+  {os:"macos",pressure:[range(4) | {}],
+   window:[(1,1,4,4) | independent(.)],catchup:[independent(1)],
+   shared:[range(22) | {clients:1,delivery:{recovery_replies:1},recovery:$pair,
+    samples:[range(16) | {udp:$udp}]}],
+   startup:[range(24) as $i |
+   {sample:{fresh:{start_us:1400000,result:$pair},retained_progress:{recovery_after_load:true},
+    delivery:{recovery_replies:1},samples:[range(16) |
+     {app:0,udp:(if $i == 0 and . < 2 then
+       $udp + {replies:999,in_tail:0,unanswered:1,endpoint_socket_drops:{app:2}}
+       else $udp end)}]}}]}
+' >"$work/pressure"
+jq -r '("pressure","window","catchup","shared") as $k |
+  "native_" + $k + " " + (.[$k][] | tojson)' "$work/pressure" >"$work/native"
+jq -r '.startup[] | "startup_window " + tojson' "$work/pressure" >"$work/startup"
+jq -cenR --arg os macos -f scripts/summarize-h3.jq "$work/native" "$work/startup" |
+  jq -e '.matrix_complete and .timing_complete and .windows == 55 and
+    .fixed_without_recovery == 4 and .recovery_windows == 51 and .recovery_pairs == 57 and
+    .unknown_recovery == 0 and .failed_recovery == 0 and
+    .affected_app_sockets == 1 and .app_socket_drops == 2 and .unknown_app_readings == 0' >/dev/null
+jq -c 'del(.window[0].samples[0].recovery) |
+  .window[2].samples[0].recovery.udp_replies = 0 |
+  .catchup[0].samples[0].udp.in_tail = 0 |
+  .startup[0].sample.samples[0].udp.endpoint_socket_drops.app = 3 |
+  .startup[1].sample.fresh.start_us = 1399999' "$work/pressure" |
+  jq -ce -f scripts/summarize-h3.jq |
+  jq -e '.matrix_complete and (.timing_complete | not) and
+    .unknown_recovery == 1 and .failed_recovery == 2 and
+    .unknown_app_readings == 1 and .app_socket_drops == null' >/dev/null
+
 # The first window starts late and must remain in the comparison.
 app_sha="$(printf '%064d' 1)"
 jq -nr --arg sha "$app_sha" '
@@ -427,49 +480,53 @@ grep -Fxq 'Release fixture failed: fail' "$work/batch-log"
 awk '/^run_selected\(\)/ {show=1} show {print} show && /^}/ {exit}' \
   scripts/test-stable-patch-interop.sh >"$work/matrix"
 cat >>"$work/matrix" <<'MATRIX'
-scratch=$1 stable_jobs=$2 failure=$3
-latest=current
+scratch=$1 failure=$2
 passed=0
-pids=()
-stage() { phase=$1; }
 test_baseline() {
-  mkdir "$scratch/$1/started"
-  if [[ "$stable_jobs" == 2 && "$1" == a ]]; then
-    for ((i=0; i<100; i++)); do
-      if [[ -d "$scratch/b/started" ]]; then break; fi
-      sleep 0.01
-    done
-    [[ -d "$scratch/b/started" ]] || return 41
-  elif [[ "$stable_jobs" == 1 && "$1" == b ]]; then
-    [[ -f "$scratch/a/done" ]] || return 42
-  elif [[ "$1" == c || "$1" == current ]]; then
-    [[ -f "$scratch/a/done" && -f "$scratch/b/done" ]] || return 43
-    [[ "$1" != current || -f "$scratch/c/done" ]] || return 44
-    [[ ! -f "$scratch/$1/events" ]] || return 45
-  fi
-  phase=installation-upgrade-restore
+  [[ "$2" == rev && "$3" == sha ]] || exit 41
+  case "$1" in
+    a) [[ "$passed" == 0 ]] || exit 42 ;;
+    b) [[ -f "$scratch/a" && "$passed" == 1 ]] || exit 43 ;;
+    current) [[ -f "$scratch/b" && "$passed" == 2 ]] || exit 44 ;;
+    *) exit 45 ;;
+  esac
+  echo "$1" >>"$scratch/order"
   if [[ "$1" == "$failure" ]]; then return 23; fi
-  if [[ "$failure" != none ]]; then sleep 0.1; fi
-  touch "$scratch/$1/done"
+  touch "$scratch/$1"
 }
-run_selected "a rev sha" "b rev sha" "c rev sha" "current rev sha"
-[[ "$passed" == 4 ]] || exit 46
+run_selected "a rev sha" "b rev sha" "current rev sha"
+[[ "$passed" == 3 ]] || exit 46
 MATRIX
-for setup in 1-none 2-none 2-a 2-b; do
-  batch="$work/$setup"
-  mkdir -p "$batch"/{a,b,c,current}
-  failure=${setup#*-}
+for failure in none a b current; do
+  batch="$work/matrix-$failure"
+  mkdir "$batch"
   result=0
-  bash -eu "$work/matrix" "$batch" "${setup%-*}" "$failure" >"$batch/log" 2>&1 || result=$?
-  if [[ "$failure" == none ]]; then
-    [[ "$result" == 0 && -f "$batch/current/done" ]] || exit 1
-  else
-    peer=a
-    if [[ "$failure" == a ]]; then peer=b; fi
-    [[ "$result" == 23 && -f "$batch/$peer/done" && ! -d "$batch/c/started" ]] || exit 1
-    grep -Fxq "Historical baseline $failure installation-upgrade-restore exit=23" "$batch/log"
-  fi
+  bash -eu "$work/matrix" "$batch" "$failure" >"$batch/log" 2>&1 || result=$?
+  order="$(paste -sd' ' "$batch/order")"
+  case "$failure" in
+    none) [[ "$result" == 0 && "$order" == "a b current" && -f "$batch/current" ]] || exit 1 ;;
+    a) [[ "$result" == 23 && "$order" == a ]] || exit 1 ;;
+    b) [[ "$result" == 23 && "$order" == "a b" ]] || exit 1 ;;
+    current) [[ "$result" == 23 && "$order" == "a b current" ]] || exit 1 ;;
+  esac
 done
+result=0
+MAVERICK_STABLE_JOBS=2 ./scripts/test-stable-patch-interop.sh x y >"$work/overlap" 2>&1 || result=$?
+[[ "$result" == 2 ]] && grep -Fxq 'Use one live installation at a time' "$work/overlap" || exit 1
+
+# Offline archive failures still have to join the rest of their batch.
+awk '/^wait_for_archives\(\)/ {show=1} show {print} show && /^}/ {exit}' \
+  scripts/test-stable-patch-interop.sh >"$work/archives"
+cat >>"$work/archives" <<'ARCHIVES'
+pids=()
+(exit 3) &
+pids+=("$!")
+(sleep 0.1; touch "$1/reaped") &
+pids+=("$!")
+if wait_for_archives; then exit 1; fi
+[[ -f "$1/reaped" && "${#pids[@]}" == 0 ]] || exit 1
+ARCHIVES
+bash -eu "$work/archives" "$work"
 
 # The rehearsal must wait for the successful peer and reject either failure.
 mkdir -p "$work/source/scripts"

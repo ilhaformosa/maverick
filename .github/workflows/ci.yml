@@ -137,6 +137,11 @@ jobs:
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      h3: &h3-result >-
+        ${{ steps.h3-loopback.outcome == 'success' && steps.h3-sdk.outcome == 'success' &&
+            steps.h3-transport.outcome == 'success' && steps.h3-cli.outcome == 'success' &&
+            'true' || 'false' }}
     env:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -194,18 +199,22 @@ jobs:
         run: cargo install cargo-cyclonedx --version 0.5.10 --locked
       - &h3-loopback
         name: Verify H3 and automatic connections through the CLI and SDK
+        id: h3-loopback
         timeout-minutes: 12
         run: ./scripts/check.sh h3 loopback
       - &h3-sdk
         name: Run H3 SDK examples and lint the public API
+        id: h3-sdk
         timeout-minutes: 12
         run: ./scripts/check.sh h3 sdk
       - &h3-transport
         name: Check H3 transport libraries, relay and connection setup
+        id: h3-transport
         timeout-minutes: 12
         run: ./scripts/check.sh h3 transport
       - &h3-cli
         name: Check H3 configuration, startup and runtime integration
+        id: h3-cli
         timeout-minutes: 12
         run: ./scripts/check.sh h3 cli
       - &fixture-fetch
@@ -449,6 +458,7 @@ jobs:
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: 1.100.0
+          components: rustfmt, clippy
       - &mac-compiler
         name: Identify Rust compiler for dependency cache
         id: compiler
@@ -495,10 +505,6 @@ jobs:
       - run: cargo fetch --locked --target "$MAVERICK_SBOM_TARGET"
       - name: Verify origin-pinned TLS through a terminating intermediary
         run: cargo test --locked -p maverick-tests --test end_to_end
-      - *h3-loopback
-      - *h3-sdk
-      - *h3-transport
-      - *h3-cli
       - *fixture-fetch
       - name: Build and verify exact-head macOS candidate artifacts
         id: pilot
@@ -545,7 +551,6 @@ jobs:
           MAVERICK_CANDIDATE_CLI="$client/maverick-pilot/maverick" ./scripts/check.sh macos
       - name: Verify published Stable baselines, credential rollover, upgrade and restore
         env:
-          MAVERICK_STABLE_JOBS: '2'
           MAVERICK_PACKAGE_VERSION: ${{ steps.pilot.outputs.version }}
         run: |
           ./scripts/test-stable-patch-interop.sh --all-published \
@@ -652,14 +657,16 @@ jobs:
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
 
-  # Both fixture groups run off the host measuring the product. Reuse the
-  # native dependency cache read-only and never publish these outputs.
+  # Keep H3 checks off the Mac running the serial installed restarts.
+  # Restore the same dependency cache without saving this job's outputs.
   macos-quiche-candidate:
     needs: scope
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: macos-15
-    timeout-minutes: 20
+    # Allow a cold H3 build before the upstream and isolated fixtures.
+    timeout-minutes: 35
     outputs:
+      h3: *h3-result
       upstream: ${{ steps.upstream.outcome }}
     env:
       CARGO_INCREMENTAL: "0"
@@ -678,6 +685,10 @@ jobs:
       - *mac-restore
       - *mac-inventory
       - *mac-migrate
+      - *h3-loopback
+      - *h3-sdk
+      - *h3-transport
+      - *h3-cli
       - *h3-upstream
       - name: Evaluate the default-off quiche candidate
         run: ./scripts/check.sh quiche-candidate
@@ -696,6 +707,8 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          LINUX_H3: ${{ needs.linux-gate.outputs.h3 }}
+          MACOS_H3: ${{ needs.macos-quiche-candidate.outputs.h3 }}
           LINUX_UPSTREAM: ${{ needs.linux-variants.outputs.upstream }}
           MACOS_UPSTREAM: ${{ needs.macos-quiche-candidate.outputs.upstream }}
           PRODUCT_RESULT: ${{ needs.linux-variants.outputs.product }}
@@ -713,6 +726,7 @@ jobs:
               [[ "$LINUX_RESULT" == skipped && "$VARIANTS_RESULT" == skipped && "$MACOS_RESULT" == skipped && "$RESEARCH_RESULT" == skipped ]] || exit 1
               ;;
             false)
+              [[ "$LINUX_H3" == true && "$MACOS_H3" == true ]] || exit 1
               [[ "$LINUX_UPSTREAM" == success && "$MACOS_UPSTREAM" == success ]] || exit 1
               [[ "$PRODUCT_RESULT" == success && "$DELIVERY_RESULT" == success && "$CONSUMER_RESULT" == success ]] || exit 1
               [[ "$LINUX_RESULT" == success && "$VARIANTS_RESULT" == success && "$MACOS_RESULT" == success && "$RESEARCH_RESULT" == success ]] || exit 1

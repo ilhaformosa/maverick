@@ -179,16 +179,11 @@ alongside the previous release links. This read-only check also runs in
 the documentation-only CI job.
 
 The [installed comparison](STABLE_RELEASE_TOOLING.md#installed-comparisons)
-runs two older releases at a time on the hosted Mac. The Linux job
-uses one live installation at a time, including the silent UDP fallback.
-Local checks default to one version at a time. To compare schedules
-on a Mac, set `MAVERICK_STABLE_JOBS=2` for
-`./scripts/test-stable-patch-interop.sh --all-published "$archive"`.
-Use the same verified archives, candidate and time budget for both runs.
-Each older release gets its own directory and log. Both versions finish
-before the next pair starts, even if one fails. The latest release runs
-alone with its performance and recovery checks. Compare wall time and
-completed versions, keeping each failure and all 30 cases per version.
+keeps each original address through upgrade and rollback. Use one
+live version and one route at a time on both hosts. Overlapping live
+versions is disabled. Keep parallel file checks, the actual fallback
+timeout and all 30 cases per release. Record the last started stage,
+completed proofs and time to failure as well as successful durations.
 
 The ordinary CLI integration suite starts separate local client/server processes:
 
@@ -372,9 +367,10 @@ profilers out of timed runs.
 
 ### Diagnosing a stalled H3 check
 
-Each platform runs four H3 groups in its native job. The independent
-`upstream` group runs in `linux-variants` or `macos-quiche-candidate`,
-before the isolated candidate experiment. The native jobs fetch its
+The first four groups run on `linux-gate` and
+`macos-quiche-candidate`. On Mac they run before the independent
+`upstream` group and the isolated candidate experiment. On Linux
+`upstream` runs in `linux-variants`. The native jobs fetch its
 locked packages for the offline rehearsal. Read the last started step
 and its conclusion even when the job archive is unavailable. Use
 `./scripts/check.sh h3 GROUP` to isolate that group locally.

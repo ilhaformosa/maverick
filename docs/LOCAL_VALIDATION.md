@@ -147,6 +147,29 @@ last observed handoff. A host-wide receive overflow alone cannot
 identify the affected socket. Reading counters after a missed deadline
 can add work to the driver tail.
 
+The installed comparison emits an **H3 recovery and endpoint observations**
+summary for the current platform. To replay one saved native job, run
+`jq -c -f scripts/summarize-h3.jq job.json` on its original `os`, `profile`,
+`pressure`, `window`, `catchup`, `shared` and `startup` fields. Each job is
+independent. A fixed-byte window has no separate recovery check. Timed
+and sender-pause windows store one TCP and UDP pair under each
+`samples[].recovery`, even for a single client. Shared windows use
+`recovery`. Startup windows require `sample.fresh.result` after load
+and a retained stream that recovers. Missing checks stay unknown.
+Each window counts an affected application socket once. Unavailable or
+conflicting readings leave the socket total null. Keep those losses in
+the application totals. Client queue counts are UDP messages and server
+queue counts are QUIC packets. Compare the two separately.
+
+Numbered sends must complete in the first 1,400 ms. Replies before
+1,400 ms count as `in_load`, replies from 1,400 ms to just before
+2,400 ms count as `in_tail`, and missing replies count as `unanswered`.
+This partition is separate from the 100 ms delays measured from each
+send and planned send. An observed read or echo at or beyond the cutoff
+invalidates the window. A missing packet alone does not. Older saved
+jobs without this partition have `timing_complete: false` even when
+all recorded recovery exchanges succeeded.
+
 For a local diagnostic, set `MAVERICK_BASELINE_CLI` and
 `MAVERICK_CANDIDATE_CLI` to absolute paths of verified executables. Use
 the same binary twice first. Run alone, with default workers and enough
@@ -230,6 +253,52 @@ runs `cold`, `auto`, `fixed-dual`, `auto-fixed`, `fixed-single`,
 in both positions. Use the last two cases to estimate variation on a
 shared input. Checks require recovery and complete observations.
 Slow runs do not fail a speed threshold.
+
+#### Opening order on a shared H3 connection
+
+Use a separate invocation of the same driver. With the two verified
+program paths set as above, start with identical executables.
+
+```sh
+MAVERICK_STARTUP_PAIR=same MAVERICK_STARTUP_BLOCKS=1 \
+  MAVERICK_STARTUP_CASES=fair-forward,fair-open,fair-spawn,fair-both \
+  MAVERICK_FAIRNESS=16:1400:duplex:udp \
+  cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product bulk::startup_controls -- --exact --ignored --nocapture --test-threads=1
+```
+
+The shape specifies 4, 8, 16 or 32 TCP streams, 1400–8400 ms,
+`up`, `down` or `duplex`, and `udp` or `tcp`. UDP pressure and the
+short exchanges use the final 1400 ms. TCP-only pressure still requires
+a fresh UDP reply after load. The Mac test writer buffer stays at the
+16-stream reference size. Ordinary startup cases keep their original
+parameters.
+
+Order each window by `opened`, by `spawned` and by observed start
+times. Compare the last quarter to the first on each active direction
+using sums of verified bytes. Report total goodput, the slowest flow,
+CPU per delivered GiB, drain time, late UDP and short requests together.
+`tcp_in_window` distinguishes timely service from eventual recovery.
+Opening first and submitting first usually coincide. Reversing either
+order alone breaks that link. Reversing both preserves their relative
+order. Use `fair-shuffle-open`, `fair-shuffle-spawn` or `fair-shuffle-both`
+to permute them reproducibly within a block. Keep the window as the
+unit of observation and group results by job.
+
+#### Receiving applications on Linux
+
+After the normal installed checks the Linux job runs `buffer-one` and
+`buffer-many` on identical programs. The former shares one application
+socket between 16 destinations and the latter uses 16 sockets. These
+eight extra `buffer_window` records stay separate from the historical
+matrix. The two positions target 212,992 and 1,048,576 reported bytes
+respectively. Linux doubles the requested SO_RCVBUF value and can cap
+it. Compare `app_buffers` with `app_buffer_goal` and label capped or
+indistinguishable cases before interpreting losses. These settings
+apply only to synthetic receiving sockets. No host limit or proxy
+configuration changes.
+
+#### Default startup cases
 
 | Case | Change from `cold` |
 |---|---|
@@ -870,6 +939,15 @@ stops launching batches at the deadline even if the final interval tick
 arrives with the stop timer. Compare like schedules and check timing
 separately.
 
+In the raw resource records, `transfer_cpu_ms` covers the paced long
+streams, concurrent short requests and their drain, in client, server
+and generator order. The original CPU comparison also includes setup,
+cancellation and recovery. The automatic soak reports its intentional
+fault probes separately. The regular test
+`bulk::efficiency::paced_blocks_preserve_flow_direction_and_order`
+checks tagged, numbered 64 KiB blocks across 16 duplex flows on H2,
+H3 and automatic. It leaves the constant-payload CPU workload unchanged.
+
 Keep the complete sample, including interruptions. Compare quiet and busy
 periods separately. Review thermal state, memory pressure, swap and disk
 activity on macOS or aggregate pressure stalls on Linux where available.
@@ -924,6 +1002,26 @@ excludes its child processes. File times include sync but exclude
 readback. The proxy CPU sample brackets the copy and its verification,
 so the two clocks have slightly different boundaries.
 
+### Comparing H2 transfer order
+
+To isolate the effect of a preceding upload, run the opt-in profile
+alone, with default workers and absolute paths to verified CLIs. Check
+the same program in both roles first. Keep both comparisons and the
+build within the [original budget](#one-hour-validation-limit).
+
+```sh
+MAVERICK_BASELINE_CLI="$baseline" MAVERICK_CANDIDATE_CLI="$candidate" \
+  cargo test --locked --release -p maverick-cli --features experimental-h3 \
+  --test h3_product -- bulk::efficiency::h2_profile_order --exact --ignored --nocapture --test-threads=1
+```
+
+Each order has one ABBA and one BAAB block. Check all 16
+`native_profile` rows, program digests and host observations.
+Each fresh pair warms up with 64 KiB and runs three 64 MiB rounds.
+Compare the first download with later ones separately for each
+`upload_first` value. A large upload can request more receive credit
+without guaranteeing a change. The installed gate still downloads first.
+
 ### Comparing H3 by size and connection age
 
 Use `scripts/compare-transport.sh BASELINE CANDIDATE h3 h3-size 4` with
@@ -977,7 +1075,11 @@ before timing a reconnect. Keep the two cases separate using
 `reconnect_after_idle`. The H2 fixture allows ten seconds of idle time.
 
 The short test checks delivery, final connection count and drain. With
-reporting on, it verifies all admissions and H3 reuse too. Set
+reporting on, it verifies admissions, H3 reuse and TCP completion.
+Fault-free short and installed profiles require all relays to end
+normally with no outstanding work, even after an application saw EOF.
+Missing relay outcomes are unknown on older CLIs and fail the check
+from 1.13.0 onward. Set
 `MAVERICK_SHORT_REPORT` and `MAVERICK_SHORT_UDP` independently to `true`
 or `false`. Both default to `true`. The latter controls whether to set
 `udp_policy: allow_reliable` explicitly in the fixture. All transfers in
@@ -996,6 +1098,9 @@ and server contribute to `first_pair_cpu_ms`.
 The raw records contain all individual times and process costs.
 File data includes destination sync. Source creation and readback are outside the
 transfer time. The source and destination can use the OS cache.
+File records separate `read_us`, `write_us` and `sync_us` from
+`prepare_us` for the destination and sockets and `readback_us` for
+content verification. The last two fall outside the transfer clock.
 `batch_cpu_ms` covers the complete phase including open and verification,
 in client, server, generator order. Prefer accumulated CPU for the
 primed phase. Short trials and the native package profiles also record
@@ -2174,7 +2279,8 @@ cargo test --locked --release -p maverick-cli --no-default-features \
   to unanswered requests.
 - `native_shared` uses 16 bidirectional transfers and 16 numbered UDP
   exchanges to distinct targets through one H3 client. Check for one
-  outer connection and 111 reuses across warmup, load and short requests.
+  outer connection and 113 reuses across warmup, load, short requests and
+  the two recovery exchanges.
   Sum application replies over the 16 samples. The primary transport
   counters already cover all of them.
 - To reproduce the receiver interruption separately, use the same command

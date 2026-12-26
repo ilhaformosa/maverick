@@ -1,6 +1,6 @@
 # Maverick Roadmap
 
-Date: 2026-12-25
+Date: 2026-12-26
 
 Use [status](STATUS.md) for current capabilities, [the development guide](docs/DEVELOPMENT.md)
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
@@ -13,19 +13,22 @@ Use the [1.13.0 evidence](docs/ACCEPTANCE_1_13.md) for the CLI and the
 a build made from current source from the earlier Menu 1.3.1 with the
 1.12.0 helper. Retain matching backups, including revision history.
 
-1. Retain the interrupted-transfer, final-write and recovery tests.
-   Check incoming reports against relay ends, per-listener results and
-   user-confirmed delivery. Treat missing fields as unknown.
-2. Prioritize verified first-use and update failures in Menu. Keep
-   temporary use available. Require an authorized identity, upgrade
-   and rollback trial before enabling native credential storage.
-3. Use the [H3 controls](docs/H3_RECOVERY.md) to resolve slow setup,
-   delayed replies or new queue losses when they recur. Preserve the
-   [concurrent failure case](docs/ACCEPTANCE_1_13.md#what-happens-when-an-existing-connection-falls-silent)
-   before reconsidering the automatic policy. Never replay application traffic.
-4. Track first-attempt delivery times, worker time and time awaiting
-   code analysis as the published matrix grows. Preserve the required
-   checks, all historical versions and a single validation deadline.
+1. Preserve the verified executables, measured job costs and original
+   failure evidence. Check TCP completion, application delivery, timing
+   and recovery separately. Retain the complete installation matrix.
+2. Align TCP cancellation, half-close and full termination across carriers.
+   Bound DNS and UDP setup and classify the failed stage without replay.
+   Apply the same transport and storage contracts to the SDK example.
+3. Validate complete operator handoffs before writing files. Exercise
+   consecutive rotations, failure recovery and offline review.
+4. In Menu tie confirmation to the reviewed revision, preserve useful
+   warnings and identify stale reports. Keep one-time use available.
+5. Isolate H3 stream order, receive capacity and short-request delay on
+   the same executable before changing scheduling. Separate H2 startup,
+   reuse, paced traffic and file costs. Retain unfavorable controls.
+6. Qualify any CLI milestone on both platforms, check upgrade and
+   rollback, review actual delivery costs and record outstanding limits.
+   Preserve useful evidence and reclaim disposable outputs.
 
 No deployment, new routing mode, large performance rewrite or public
 desktop release is scheduled.

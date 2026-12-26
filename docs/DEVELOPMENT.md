@@ -199,6 +199,26 @@ filter with `shaping::` for configured Auto/Stable padding behavior. Separate
 authenticated client tests verify frame ordering and batching with a paused
 clock. These checks have no performance thresholds and change no host networking.
 
+### Check idle recovery and cancellation
+
+For focused feedback on the local client and server, run these existing
+loopback cases. The full product and H3 groups already include them.
+
+```sh
+cargo test --locked -p maverick-tests --test tcp_relay -- cancels_upstream h2_reset_cancels_resolution local_tcp_reset_cancels_pending
+cargo test --locked -p maverick-cli --features experimental-h3 --test h3_product -- reliable_udp_reopens native_udp_idle_reopen control_stdio_reports configured_h3_client_recovers
+```
+
+The first group checks the only user slot with a silent upstream and
+a new request on the same H2 connection. A request FIN must still
+allow a reply. The second group holds back a reliable UDP close response
+while new packets arrive, then checks delivery in order and accounts for
+an interrupted close. It also checks a second active target on H3,
+listener release on controller exit and recovery after a server restart.
+Run the `auto_silent_reuse_and_replacement` case in the same H3 test
+binary to include the real cooldown. A fresh reply does not change
+the outcome of an earlier failed request.
+
 ### Local build reuse and retention
 
 Use the normal Cargo target directory for serial product builds. Keep

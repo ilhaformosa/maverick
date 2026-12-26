@@ -241,6 +241,21 @@ cancels the children. No task is created per packet. Resolved destinations are
 checked against egress policy before target sockets open; replies come only
 from the connected peer.
 
+### After idle or cancellation
+
+On a persistent SOCKS association, the same destination can be used
+again while its old session closes. Packets still in the per-target
+queue keep their order and limits. A fresh session must obtain admission
+before it can forward them. Other destinations can keep moving. Neither
+a timeout nor a replacement authorizes replay of submitted data.
+
+The H2 server watches for a stream reset while waiting for a DNS,
+single-packet UDP or legacy association response. On reset it stops
+waiting and releases the user slot. A request body that ends normally
+can still receive a reply. If the client goes silent without a reset,
+the configured deadlines still apply. A client that needs to know
+whether a datagram arrived must check at the receiving application.
+
 ## Dual listeners and selection
 
 A dual server binds TCP/H2 and UDP/H3 at the same configured port and uses the

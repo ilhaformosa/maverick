@@ -460,6 +460,28 @@ async fn hold_resolver() -> Result<(std::sync::mpsc::Sender<()>, tokio::task::Jo
     Ok((release, worker))
 }
 
+async fn authenticated_h2_stream(
+    sender: &mut h2::client::SendRequest<Bytes>,
+    config: &ClientConfig,
+) -> Result<(h2::SendStream<Bytes>, h2::RecvStream)> {
+    let request = Request::post(config.server.tunnel_path.as_str())
+        .header("content-type", "application/grpc")
+        .header("te", "trailers")
+        .body(())?;
+    let hello = ClientHello::new(
+        config.server.credential_id.clone(),
+        &config.server.secret,
+        &config.server.tunnel_path,
+        config.mode,
+        0,
+    )?;
+    std::future::poll_fn(|cx| sender.poll_ready(cx)).await?;
+    let (response, mut tx) = sender.send_request(request, false)?;
+    let hello = Frame::new(FrameType::ClientHello, 0, 0, hello.encode());
+    tx.send_data(encode_grpc_frame(hello, 65_536)?, false)?;
+    Ok((tx, response.await?.into_body()))
+}
+
 async fn cancel_pending_h2_open() -> Result<()> {
     use maverick_core::frame::{OpenTcpPayload, TargetAddr};
 
@@ -481,25 +503,8 @@ async fn cancel_pending_h2_open() -> Result<()> {
         (TargetAddr::Domain("localhost".into()), &cancelled),
         (TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST), &next),
     ] {
-        let request = Request::post(config.server.tunnel_path.as_str())
-            .header("content-type", "application/grpc")
-            .header("te", "trailers")
-            .body(())?;
-        let hello = ClientHello::new(
-            config.server.credential_id.clone(),
-            &config.server.secret,
-            &config.server.tunnel_path,
-            config.mode,
-            0,
-        )?;
-        sender = sender.ready().await?;
-        let (response, mut tx) = sender.send_request(request, false)?;
+        let (mut tx, mut body) = authenticated_h2_stream(&mut sender, &config).await?;
         let encode = |frame| encode_grpc_frame(frame, 65_536);
-        tx.send_data(
-            encode(Frame::new(FrameType::ClientHello, 0, 0, hello.encode()))?,
-            false,
-        )?;
-        let mut body = response.await?.into_body();
         let pending = matches!(host, TargetAddr::Domain(_));
         let open = OpenTcpPayload::new(host, listener.local_addr()?.port());
         tx.send_data(
@@ -553,6 +558,99 @@ async fn cancel_pending_h2_open() -> Result<()> {
     );
     assert_eq!(metric_value(&after, "tcp_flows")?, 1);
     assert_eq!(metric_value(&after, "flow_limit_rejections")?, 0);
+    drop(sender);
+    driver.await??;
+    fixture.shutdown().await
+}
+
+async fn wait_for_datagram_reset(metrics: SocketAddr) -> Result<()> {
+    // Shorter than either fixture timeout (DNS 1s, UDP 10s). Record the
+    // observed upper bound including the interval between metric reads.
+    let started = Instant::now();
+    let after = timeout(
+        Duration::from_millis(800),
+        wait_for_metric_value(metrics, "active_flows", 0),
+    )
+    .await
+    .context("cancelled request still holds the only user slot")??;
+    assert_eq!(metric_value(&after, "h2_stream_resets")?, 1);
+    eprintln!("cancel to observed slot release: {:?}", started.elapsed());
+    Ok(())
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_upstream_dns_after_request_fin() -> Result<()> {
+    timeout(Duration::from_secs(5), cancel_h2_datagram(true)).await?
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_upstream_udp_after_request_fin() -> Result<()> {
+    timeout(Duration::from_secs(5), cancel_h2_datagram(false)).await?
+}
+
+async fn cancel_h2_datagram(dns_first: bool) -> Result<()> {
+    use maverick_core::frame::{TargetAddr, UdpPacketPayload};
+
+    let dns = UdpSocket::bind("127.0.0.1:0").await?;
+    let udp = UdpSocket::bind("127.0.0.1:0").await?;
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        dns_upstream: Some(dns.local_addr()?),
+        user_max_concurrent_flows: Some(1),
+        metrics: true,
+        ..HarnessOptions::default()
+    })
+    .await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let config = fixture.client_config();
+    let (mut sender, driver) = h2::client::handshake(fixture_tls(&fixture, b"h2").await?).await?;
+    let driver = tokio::spawn(driver);
+    let port = udp.local_addr()?.port();
+    let packet = |data: &'static [u8]| {
+        let addr = TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST);
+        UdpPacketPayload::new(addr, port, data).encode()
+    };
+    // Alternate upstreams so a late packet has a distinct source even if
+    // the OS reuses the relay socket's ephemeral port.
+    let mut late: Option<(&UdpSocket, SocketAddr)> = None;
+    for is_dns in [dns_first, !dns_first] {
+        let (upstream, request, reply) = if is_dns {
+            (
+                &dns,
+                Frame::new(FrameType::DnsQuery, 0, 1, &b"request"[..]),
+                Frame::new(FrameType::DnsResponse, 0, 1, &b"fresh"[..]),
+            )
+        } else {
+            (
+                &udp,
+                Frame::new(FrameType::UdpPacket, 0, 1, packet(b"request")?),
+                Frame::new(FrameType::UdpPacket, 0, 1, packet(b"fresh")?),
+            )
+        };
+        let (mut tx, mut body) = authenticated_h2_stream(&mut sender, &config).await?;
+        tx.send_data(encode_grpc_frame(request, 65_536)?, true)?;
+        let mut buf = [0; 32];
+        let (len, peer) = upstream.recv_from(&mut buf).await?;
+        assert_eq!(&buf[..len], b"request");
+        let active = fetch_metrics(metrics).await?;
+        assert_eq!(metric_value(&active, "active_flows")?, 1);
+        if let Some((old, origin)) = late {
+            old.send_to(b"late", origin).await?;
+            upstream.send_to(b"fresh", peer).await?;
+            let (mut frames, trailers) = collect_h2_response(&mut body).await?;
+            assert_grpc_status_ok(&trailers);
+            let hello = decode_grpc_frame_from(&mut frames, 65_536)?.context("missing hello")?;
+            assert_eq!(hello.frame_type, FrameType::ServerHello);
+            assert_eq!(decode_grpc_frame_from(&mut frames, 65_536)?, Some(reply));
+            assert!(frames.is_empty());
+        } else {
+            tx.send_reset(h2::Reason::CANCEL);
+            wait_for_datagram_reset(metrics).await?;
+            late = Some((upstream, peer));
+        }
+    }
+    let after = wait_for_metric_value(metrics, "active_flows", 0).await?;
+    assert_eq!(metric_value(&after, "flow_limit_rejections")?, 0);
+    assert_eq!(metric_value(&after, "h2_stream_resets")?, 1);
     drop(sender);
     driver.await??;
     fixture.shutdown().await
@@ -2833,11 +2931,8 @@ async fn browser_tls_h2_pool_uses_channel_binding() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn socks5_udp_associate_roundtrip() -> Result<()> {
-    let fixture = MaverickHarness::start().await?;
-    let udp_echo_addr = start_udp_echo_server().await?;
-    let mut control = TcpStream::connect(fixture.client.local_addr).await?;
+async fn open_socks_udp(socks: SocketAddr) -> Result<(TcpStream, SocketAddr)> {
+    let mut control = TcpStream::connect(socks).await?;
 
     control.write_all(&[0x05, 1, 0x00]).await?;
     let mut method_reply = [0u8; 2];
@@ -2852,6 +2947,53 @@ async fn socks5_udp_associate_roundtrip() -> Result<()> {
     assert_eq!(associate_reply[1], 0x00);
     let udp_port = u16::from_be_bytes([associate_reply[8], associate_reply[9]]);
     let udp_bind = SocketAddr::from(([127, 0, 0, 1], udp_port));
+    Ok((control, udp_bind))
+}
+
+#[tokio::test]
+async fn socks_control_close_cancels_upstream_legacy_udp() -> Result<()> {
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        client_max_concurrent_flows: Some(1),
+        user_max_concurrent_flows: Some(1),
+        metrics: true,
+        ..HarnessOptions::default()
+    })
+    .await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let socks = fixture.client.local_addr;
+    timeout(Duration::from_secs(5), async {
+        let upstream = UdpSocket::bind("127.0.0.1:0").await?;
+        let app = UdpSocket::bind("127.0.0.1:0").await?;
+        let (control, relay) = open_socks_udp(socks).await?;
+        let mut packet = vec![0, 0, 0, 1, 127, 0, 0, 1];
+        packet.extend_from_slice(&upstream.local_addr()?.port().to_be_bytes());
+        packet.extend_from_slice(b"pending");
+        app.send_to(&packet, relay).await?;
+        let mut buf = [0; 32];
+        let (len, _) = upstream.recv_from(&mut buf).await?;
+        assert_eq!(&buf[..len], b"pending");
+        let active = fetch_metrics(metrics).await?;
+        assert_eq!(metric_value(&active, "active_flows")?, 1);
+        drop(control);
+        wait_for_datagram_reset(metrics).await?;
+
+        run_single_socks_roundtrip(socks, start_echo_server().await?, b"next").await?;
+        let pool = wait_for_pool_snapshot(&fixture.client, |p| p.active_streams == 0).await?;
+        assert_eq!(pool.connections_created, 1);
+        assert_eq!(pool.streams_reused, 1);
+        let after = wait_for_metric_value(metrics, "active_flows", 0).await?;
+        assert_eq!(metric_value(&after, "flow_limit_rejections")?, 0);
+        Result::<()>::Ok(())
+    })
+    .await??;
+    fixture.shutdown().await
+}
+
+#[tokio::test]
+async fn socks5_udp_associate_roundtrip() -> Result<()> {
+    let fixture = MaverickHarness::start().await?;
+    let udp_echo_addr = start_udp_echo_server().await?;
+    let (_control, udp_bind) = open_socks_udp(fixture.client.local_addr).await?;
 
     let udp = UdpSocket::bind("127.0.0.1:0").await?;
     let mut datagram = vec![0x00, 0x00, 0x00, 0x01, 127, 0, 0, 1];
@@ -2927,21 +3069,7 @@ async fn run_concurrent_socks_roundtrips(
 async fn socks5_udp_associate_reuses_single_tunnel_flow() -> Result<()> {
     let fixture = MaverickHarness::start_with_features(None, true, false).await?;
     let udp_echo_addr = start_udp_echo_server().await?;
-    let mut control = TcpStream::connect(fixture.client.local_addr).await?;
-
-    control.write_all(&[0x05, 1, 0x00]).await?;
-    let mut method_reply = [0u8; 2];
-    control.read_exact(&mut method_reply).await?;
-    assert_eq!(method_reply, [0x05, 0x00]);
-
-    control
-        .write_all(&[0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-        .await?;
-    let mut associate_reply = [0u8; 10];
-    control.read_exact(&mut associate_reply).await?;
-    assert_eq!(associate_reply[1], 0x00);
-    let udp_port = u16::from_be_bytes([associate_reply[8], associate_reply[9]]);
-    let udp_bind = SocketAddr::from(([127, 0, 0, 1], udp_port));
+    let (_control, udp_bind) = open_socks_udp(fixture.client.local_addr).await?;
     let udp = UdpSocket::bind("127.0.0.1:0").await?;
 
     for payload in [b"udp-one".as_slice(), b"udp-two".as_slice()] {

@@ -32,6 +32,17 @@ statement and the reviewed bytes. The one-commit approval was removed.
 Including this release, the installed matrix now covers 26 versions and
 780 cases per platform.
 
+## Datagram recovery in current source
+
+A SOCKS5 target going idle can still be closing when the next packet
+arrives. The client keeps unsent packets in the same bounded queue
+for a fresh session. It never replays packets submitted to the old one.
+
+An H2 reset can now release the user's slot while the server is waiting
+for an upstream DNS or legacy UDP reply. A normal end to the request
+body still allows a reply. Cancellation cannot recall a packet already
+sent upstream. See the [session rules](docs/NATIVE_UDP_AND_SELECTION.md).
+
 ## TCP relay completion
 
 A reset during H2 target lookup or connection releases the request slot.

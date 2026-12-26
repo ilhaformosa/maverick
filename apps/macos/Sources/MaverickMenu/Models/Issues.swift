@@ -19,14 +19,15 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
     case originCAMismatch = "origin_ca_mismatch"
     case session, unchangedPorts, onceBusy, onceFailed
     case invalidPort
-    case confirmation, libraryChanged, missingIndex
+    case confirmation, libraryChanged, missingIndex, missingClient, recoveryChanged, matchChanged
 
     var errorDescription: String? { help }
 
     var help: String {
         switch self {
         case .config: "Choose a valid client file. Ask the operator to check its format and supported features."
-        case .credential: "Ask the operator for a complete client credential."
+        case .credential:
+            "Ask the operator for a complete private profile with its current credential and any scheduled replacement."
         case .unsupported:
             "This configuration needs features the bundled client cannot run. Choose an explicit proxy profile."
         case .endpoint: "The server address, port or certificate name is invalid. Request a corrected profile."
@@ -64,7 +65,7 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
         case .originCAMismatch: "The origin CA does not match this export. Ask for the correct public file."
         case .onceBusy: "Session ended because a port is busy. Review the original again and choose automatic ports."
         case .onceFailed:
-            "The temporary session failed or was interrupted. Nothing saved. Review the original to retry."
+            "The temporary session failed or was interrupted. No profile saved. Review the original to retry."
         case .session: "Private transfer failed. Use a matching core and a profile of at most 1 MiB after review."
         case .unchangedPorts: "These ports are already configured. Use the current profile or change a port."
         case .invalidPort: "Use a port from 1 to 65535, or 0 for an automatic port."
@@ -74,6 +75,12 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
         case .report: "Choose a new report filename in a writable folder."
         case .library: "Check access to the profile folder and its index. In Manage Profiles, choose Check Again."
         case .missingIndex: "The profile index is missing. Open Manage Profiles and choose Check Again."
+        case .missingClient:
+            "The private client file is missing or unreadable. Restore the complete profile folder or import an authorized handoff. The index alone cannot restore access."
+        case .recoveryChanged:
+            "The profile or its certificates changed. Review the copy again before registering it."
+        case .matchChanged:
+            "The saved files no longer match the handoff. Choose Back and review the files again."
         case .libraryChanged: "The profile list changed. While stopped, use Check Again in Manage Profiles before retrying."
         case .noQR: "Choose an image containing one clear Maverick QR code, or use a link file."
         }

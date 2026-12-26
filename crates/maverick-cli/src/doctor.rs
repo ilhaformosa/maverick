@@ -287,7 +287,7 @@ fn advice(reason: &str) -> &'static str {
         "session" => "Use the matching app and its private review channel.",
         "local_io" => "Choose a readable private client file.",
         "permission" => "Use an owner-only client file (chmod 600 on Unix).",
-        "credential" => "Ask the operator for a matching client credential.",
+        "credential" => "Request the full client profile with the current credential and any scheduled replacement.",
         "unsupported" => "Check this build's transport support. Packet mode needs a separate host.",
         "endpoint" => "Ask the operator to check the server address, port and certificate names.",
         "listener_scope" => "Use a loopback-only client for local practice and managed profiles.",

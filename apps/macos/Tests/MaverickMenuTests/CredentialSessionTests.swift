@@ -292,6 +292,26 @@ final class CredentialSessionTests: XCTestCase {
         case .save:
             let first = try await stage(folder.appending(path: "original.yaml"), library: library, store: store)
             state.revisions.append(first.id)
+
+            // Both test-store values can be confirmed before the revision
+            // index can be installed. Force a real destination conflict.
+            // The next process must still use the original pair.
+            let occupied = UUID()
+            let directory = library.root.appending(path: occupied.uuidString)
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let marker = directory.appending(path: "existing")
+            let sentinel = Data("preserve".utf8)
+            try writePrivate(sentinel, to: marker)
+            let previous = store.entries
+            do {
+                _ = try await stage(
+                    folder.appending(path: "update.yaml"), library: library, store: store, revision: occupied)
+                XCTFail("An occupied destination was replaced")
+            } catch CocoaError.fileWriteFileExists {}
+            XCTAssertTrue(store.entries == previous)
+            XCTAssertTrue(try Data(contentsOf: marker) == sentinel)
+            _ = try first.reopen(store)
         case .original:
             let first = try XCTUnwrap(revisions.first)
             try await exchange("original", revision: first, store: store, core: core, folder: folder)
@@ -461,6 +481,109 @@ final class CredentialSessionTests: XCTestCase {
         }
         XCTAssertTrue(try Data(contentsOf: original) == originalBytes)
         XCTAssertTrue(try Data(contentsOf: update) == replacementBytes)
+        try await checkRecoveredFiles(originalBytes, core: core, folder: folder)
         try writePrivate(Data("passed\n".utf8), to: home.appending(path: "revision.result"))
+    }
+
+    // Reuse the peer's synthetic two-slot profile and public CA after it
+    // exits. Only the isolated recovery copy is modified.
+    private func checkRecoveredFiles(_ original: Data, core: CoreProgram, folder: URL) async throws {
+        let library = ProfileLibrary(root: folder.appending(path: "Recovery"), core: core)
+        let directory = library.root.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = directory.appending(path: "client.yaml")
+        try writePrivate(original, to: file)
+        let model = ClientModel(library: library)
+        model.repair(fromBackup: false)
+        let copy = try XCTUnwrap(model.recovery.first)
+        model.inspect(copy)
+        try await wait { !model.busy }
+        XCTAssertEqual(model.issue, .outerCA)
+        XCTAssertNil(model.recoveryPreview)
+
+        let ca = directory.appending(path: "ca.pem")
+        let certificate = try Data(contentsOf: folder.appending(path: "ca.pem"))
+        try writePrivate(certificate, to: ca)
+        for removeScheduled in [false, true] {
+            typealias Object = [String: Any]
+            var body = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? Object)
+            if removeScheduled {
+                var auth = try XCTUnwrap(body["auth"] as? Object)
+                var rotation = try XCTUnwrap(auth["rotation"] as? Object)
+                var next = try XCTUnwrap(rotation["next"] as? Object)
+                next["secret"] = nil
+                rotation["next"] = next
+                auth["rotation"] = rotation
+                body["auth"] = auth
+            } else {
+                var server = try XCTUnwrap(body["server"] as? Object)
+                server["secret"] = nil
+                body["server"] = server
+            }
+            let incomplete = try JSONSerialization.data(withJSONObject: body)
+            try incomplete.write(to: file)
+            model.inspect(copy)
+            try await wait { !model.busy }
+            // Earlier helpers can only identify a configuration error.
+            XCTAssertTrue(model.issue == .credential || model.issue == .config)
+            XCTAssertNil(model.recoveryPreview)
+            XCTAssertTrue(try Data(contentsOf: file) == incomplete)
+        }
+
+        try original.write(to: file)
+        model.inspect(copy)
+        try await wait { !model.busy }
+        XCTAssertTrue(model.recoveryPreview?.trust.outerCa == true)
+        // A different, still valid PEM must invalidate the earlier review.
+        let changed = certificate + Data("\n".utf8)
+        try changed.write(to: ca)
+        model.register(name: "Changed CA")
+        try await wait { !model.busy }
+        XCTAssertEqual(model.issue, .recoveryChanged)
+        XCTAssertNil(model.recoveryPreview)
+        XCTAssertTrue(try library.load().profiles.isEmpty)
+        XCTAssertTrue(try Data(contentsOf: ca) == changed)
+
+        try certificate.write(to: ca)
+        model.inspect(copy)
+        try await wait { !model.busy }
+        model.register(name: "Restored")
+        try await wait { !model.busy }
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(model.catalog.profiles.map(\.id), [copy.id])
+        XCTAssertNil(model.catalog.selected)
+        XCTAssertEqual(model.phase, .stopped)
+        XCTAssertNil(model.report)
+        // The helper relocates ca.pem to server.pem in its private stage.
+        // Registration keeps the earlier layout and its original bytes.
+        XCTAssertTrue(try Data(contentsOf: file) == original)
+        XCTAssertTrue(try Data(contentsOf: ca) == certificate)
+
+        // The same relative CA path points at a different valid PEM
+        // after moving an interrupted save. Keep the original unlisted.
+        let id = UUID()
+        let pending = library.root.appending(path: ".review-" + id.uuidString)
+        let checked = pending.appending(path: "checked")
+        try FileManager.default.createDirectory(
+            at: checked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try writePrivate(certificate, to: pending.appending(path: "issuer.pem"))
+        try writePrivate(changed, to: library.root.appending(path: "issuer.pem"))
+        var relative = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        var server = try XCTUnwrap(relative["server"] as? [String: Any])
+        server["ca_cert"] = "../issuer.pem"
+        relative["server"] = server
+        let relativeBytes = try JSONSerialization.data(withJSONObject: relative)
+        try writePrivate(relativeBytes, to: checked.appending(path: "client.yaml"))
+        model.discover()
+        let interrupted = try XCTUnwrap(model.recovery.first { $0.id == id })
+        model.inspect(interrupted)
+        try await wait { !model.busy }
+        XCTAssertTrue(model.recoveryPreview?.trust.outerCa == true)
+        model.register(name: "Moved")
+        try await wait { !model.busy }
+        XCTAssertEqual(model.issue, .recoveryChanged)
+        XCTAssertTrue(try Data(contentsOf: interrupted.file) == relativeBytes)
+        XCTAssertEqual(try library.load().profiles.map(\.id), [copy.id])
     }
 }

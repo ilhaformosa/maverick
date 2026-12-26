@@ -9,12 +9,17 @@ struct Overview: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if client.usingOnce {
-            Label("One session only. Stopping discards this profile and its activity.", systemImage: "clock")
-                .font(.callout)
+            Label("Stopping clears this one-time profile and its activity. Exported summaries stay on disk.", systemImage: "clock")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            if let role = client.revisionStatus {
+                Text(role).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         } else if let item = client.catalog.selected,
             item.isTrial || (item.preferred != true && client.catalog.revisions(of: item).count > 1)
         {
             RevisionChoice(client: client, item: item)
+        } else if let role = client.revisionStatus {
+            Text(role).font(.headline).fixedSize(horizontal: false, vertical: true)
         }
         if let ports = client.availableListeners {
             TimelineView(.periodic(from: .now, by: 4)) { _ in
@@ -174,7 +179,7 @@ private struct RevisionChoice: View {
     }
 
     var body: some View {
-        let title = Label(item.isTrial ? "Trial revision \(item.number)" : "Selected revision \(item.number)",
+        let title = Label(client.revisionStatus ?? item.revisionLabel,
             systemImage: "clock.badge.questionmark").font(.headline)
         let actions = HStack {
             Button("All Revisions") { client.showVersions = true }
@@ -187,11 +192,14 @@ private struct RevisionChoice: View {
                     title
                     Spacer()
                     actions
-                }
+                }.fixedSize()
                 VStack(alignment: .leading, spacing: 7) {
                     title
                     actions
                 }
+            }
+            if let other = client.savedAlternative {
+                Text(other).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             Text(guidance)
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

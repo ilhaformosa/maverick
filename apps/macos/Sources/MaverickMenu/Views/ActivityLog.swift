@@ -54,6 +54,16 @@ struct ActivityLog: View {
     var body: some View {
         if let report = client.report, let sample = client.sample {
             let items = HistoryItem.recent(report)
+            if client.usingOnce {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("One-time activity").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("Stopping clears these readings. For help, save a summary before stopping. It leaves out names, addresses and credentials.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Export Summary…") { client.saveReport() }
+                        .disabled(!client.canExportSummary)
+                }
+                Divider()
+            }
             if let entry = client.trafficCheck.entry, let ended = client.trafficCheck.endedAt {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Last check · \(entry.rawValue)").font(.headline).accessibilityAddTraits(.isHeader)

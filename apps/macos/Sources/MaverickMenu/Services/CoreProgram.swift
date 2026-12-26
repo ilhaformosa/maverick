@@ -111,6 +111,9 @@ struct CoreProgram: Sendable {
     }
 
     func preview(_ file: URL, showPins: Bool = false) async throws -> Preview {
+        // With only an index, the child's working directory can itself be
+        // missing. Identify the incomplete profile before launching it.
+        guard FileManager.default.isReadableFile(atPath: file.path) else { throw LocalIssue.missingClient }
         var options = ["--private-preview", "-c", "./" + file.lastPathComponent]
         if showPins { options.append("--show-certificate-pins") }
         let (record, _) = try await doctor(options, in: file.deletingLastPathComponent())
@@ -130,6 +133,7 @@ struct CoreProgram: Sendable {
             options += ["-c", "./" + file.lastPathComponent]
         case .ports(_, let changes):
             guard let previous else { throw LocalIssue.comparison }
+            guard FileManager.default.isReadableFile(atPath: previous.path) else { throw LocalIssue.missingClient }
             directory = previous.deletingLastPathComponent()
             options += ["-c", "client.yaml"]
             ports = changes

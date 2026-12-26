@@ -33,11 +33,11 @@ struct LibraryView: View {
                         if !client.recovery.isEmpty { recovery }
                         if let last = client.catalog.lastSuccessful {
                             Label("Last reply · \(last.name)", systemImage: "clock.arrow.circlepath")
-                                .font(.headline).fixedSize(horizontal: false, vertical: true)
+                                .font(.headline).lineLimit(1).truncationMode(.middle).help(last.name)
                         }
                         if let previous = client.catalog.previous {
                             Text("Previously selected · \(previous.name)")
-                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(previous.name)
                         }
                         entries("Available revisions", client.catalog.orderedRevisions)
                         entries("Archived", client.catalog.profiles.filter(\.isArchived))
@@ -47,7 +47,7 @@ struct LibraryView: View {
                     }
                 }.padding(2)
             }
-            if client.issue != nil { MessageBar(client: client) }
+            if client.message != nil { MessageBar(client: client) }
             HStack {
                 Button("Check Again") { client.discover() }.disabled(client.busy)
                 Spacer()
@@ -66,8 +66,10 @@ struct LibraryView: View {
                     client.repair(fromBackup: useBackup)
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Maverick keeps your private folders and any damaged index. No profile will be selected or started.")
+            } message: { useBackup in
+                Text(useBackup
+                    ? "Restore the list only. Missing profiles and certificates need a full backup. Nothing will be selected or started."
+                    : "Keep the profile folders, any damaged index and a separate copy of any previous index backup. Nothing will be selected or started.")
             }
             .confirmationDialog(
                 "Use this revision?",
@@ -76,7 +78,6 @@ struct LibraryView: View {
             ) { item in
                 Button("Recheck and Select") {
                     client.select(item, confirmed: true)
-                    dismiss()
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { item in
@@ -92,7 +93,8 @@ struct LibraryView: View {
                 Label(missing ? "The profile index is missing" : "The profile index is damaged",
                     systemImage: "exclamationmark.triangle")
                     .font(.headline).foregroundStyle(.orange)
-                Text("Found \(client.recovery.count) possible copies. Keep a private backup before repairing.")
+                Text("Found \(client.recovery.count) possible copies. Back up the entire private folder before repairing. The index alone cannot restore credentials or certificates.")
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(
                     hasBackup
                         ? "Restore the last index or start an empty list, then review any unlisted folders."
@@ -112,7 +114,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review unlisted copies").font(.headline)
             Text(
-                "Review checks a saved file offline. Register only copies you recognize and still have permission to use. An interrupted save or older import may contain credentials."
+                "Review and registration check the files offline. Register only copies you recognize and can still use. Neither step checks live access. Keep interrupted copies private."
             )
             .foregroundStyle(.secondary)
             ForEach(client.recovery) { item in
@@ -134,13 +136,13 @@ struct LibraryView: View {
                             .disabled(!client.canManage || !item.reviewable)
                         }
                         if !item.reviewable {
-                            Text("No checked client file. Keep this folder private and import the originals again.")
+                            Text("The client file is missing or inaccessible. Keep this folder private and restore the complete copy or import the original handoff.")
                         }
                         if client.recoveryItem == item, let preview = client.recoveryPreview {
                             ProfileSummary(preview: preview)
                             TextField("Recovered profile name", text: $recoveryName)
                             HStack {
-                                Button("Cancel") { client.cancelRecovery() }
+                                Button("Cancel") { client.cancelRecovery() }.disabled(client.busy)
                                 Spacer()
                                 Button("Register Copy") { client.register(name: recoveryName) }
                                     .disabled(!client.canManage)
@@ -162,7 +164,8 @@ struct LibraryView: View {
                             if item.isRetained {
                                 Image(systemName: "bookmark.fill").accessibilityLabel("Bookmarked")
                             }
-                            Text(item.name).fontWeight(.semibold).lineLimit(2)
+                            Text(item.name).fontWeight(.semibold).lineLimit(2).truncationMode(.middle)
+                                .help(item.name)
                             Spacer()
                             if item.isArchived {
                                 Button("Unarchive") { client.archive(item, archived: false) }

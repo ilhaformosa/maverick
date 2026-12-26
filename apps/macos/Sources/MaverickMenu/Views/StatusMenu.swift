@@ -8,6 +8,8 @@ struct StatusMenu: View {
     var body: some View {
         Text("Maverick · \(client.statusTitle)")
         if let name = client.menuProfileName { Text(name) }
+        if let role = client.revisionStatus { Text(role) }
+        if let other = client.savedAlternative { Text(other) }
         if !client.libraryReady { Text("Check profile library") }
         if let listeners = client.availableListeners {
             if client.replySaveFailed || client.startSaveFailed { Text("Check unsaved history in Maverick") }
@@ -82,11 +84,27 @@ struct StatusMenu: View {
 }
 
 extension ClientModel {
-    var menuProfileName: String? {
-        if usingOnce { return "One-Time Session" }
-        guard let name = catalog.selected?.name else { return nil }
-        // Preserve revision suffixes when space in the menu is limited.
-        return name.count > 30 ? String(name.prefix(20)) + "…" + name.suffix(9) : name
+    var menuProfileName: String? { usingOnce ? "One-Time Session" : catalog.selected?.shortName }
+
+    // Keep the role and revision outside any truncated name.
+    var revisionStatus: String? {
+        guard let item = catalog.selected else { return nil }
+        if usingOnce { return "Next start · \(item.revisionLabel) · \(item.shortName)" }
+        let role = switch phase {
+        case .stopped: "Next start"
+        case .starting: "Starting"
+        case .running: statusOverdue ? "Selected" : "Now and on restart"
+        case .stopping: "Stopping"
+        }
+        return "\(role) · \(item.revisionLabel)"
+    }
+
+    var savedAlternative: String? {
+        guard !usingOnce, let selected = catalog.selected, selected.preferred != true,
+            let other = catalog.alternative(to: selected)
+        else { return nil }
+        let role = other.preferred == true ? "Preferred" : "Also saved"
+        return "\(role) · Revision \(other.number) · \(other.shortName)"
     }
 
     var menuIcon: String {

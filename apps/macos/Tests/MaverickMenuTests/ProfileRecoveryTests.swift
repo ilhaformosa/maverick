@@ -4,6 +4,137 @@ import XCTest
 @testable import MaverickMenu
 
 extension ClientTests {
+    func testStartingEmptyPreservesThePreviousBackupAcrossRegistration() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let draft = try await library.prepare(.yaml(fixture.yaml))
+        let first = try library.save(draft, name: "First", in: Catalog())
+        let original = try XCTUnwrap(first.selected)
+        let next = try await library.prepare(.yaml(fixture.yaml), updating: original)
+        let family = try library.save(next, name: "Trial", in: first)
+        var renamed = family
+        try renamed.change(original.id) { $0.name = "Renamed" }
+        try library.persist(renamed, replacing: family)
+        let files = FileManager.default
+        let backup = library.root.appending(path: "profiles.backup.json")
+        let previous = try Data(contentsOf: backup)
+        let bodies = try family.profiles.map { try Data(contentsOf: library.client(for: $0)) }
+        try files.removeItem(at: library.root.appending(path: "profiles.json"))
+        let model = ClientModel(library: library)
+        XCTAssertEqual(model.libraryWarning, .missingIndex)
+        model.repair(fromBackup: false)
+        XCTAssertEqual(model.recovery.count, 2)
+        let copy = try XCTUnwrap(model.recovery.first { $0.id == original.id })
+        model.inspect(copy)
+        try await until { !model.busy }
+        model.register(name: "Recovered")
+        try await until { !model.busy }
+        XCTAssertNil(model.issue)
+        XCTAssertNil(model.catalog.selected)
+        XCTAssertEqual(model.recovery.map(\.id), [try XCTUnwrap(family.selectedID)])
+        XCTAssertTrue(try Data(contentsOf: backup) != previous)
+        let preserved = try files.contentsOfDirectory(atPath: library.root.path)
+            .filter { $0.hasPrefix("profiles.before-repair-") }
+        XCTAssertEqual(preserved.count, 1)
+        let file = library.root.appending(path: try XCTUnwrap(preserved.first))
+        XCTAssertTrue(try Data(contentsOf: file) == previous)
+        XCTAssertEqual(try files.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+        XCTAssertEqual(try JSONDecoder().decode(Catalog.self, from: previous), family)
+        for (profile, bytes) in zip(family.profiles, bodies) {
+            XCTAssertTrue(try Data(contentsOf: library.client(for: profile)) == bytes)
+        }
+    }
+
+    func testIndexAloneCannotRecoverAProfileOrStartIt() async throws {
+        let fixture = try LocalFixture()
+        let source = fixture.library
+        let draft = try await source.prepare(.yaml(fixture.yaml))
+        let catalog = try source.save(draft, name: "Original", in: Catalog())
+        let profile = try XCTUnwrap(catalog.selected)
+        let original = try Data(contentsOf: source.client(for: profile))
+        let destination = ProfileLibrary(root: fixture.folder.appending(path: "Restore"), core: fixture.core)
+        let files = FileManager.default
+        try files.createDirectory(at: destination.root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try files.copyItem(
+            at: source.root.appending(path: "profiles.json"), to: destination.root.appending(path: "profiles.backup.json"))
+        let model = ClientModel(library: destination)
+        model.repair(fromBackup: true)
+        XCTAssertEqual(model.catalog.profiles, catalog.profiles)
+        XCTAssertNil(model.catalog.selected)
+        model.select(profile, confirmed: true)
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .missingClient)
+        XCTAssertNil(model.catalog.selected)
+        XCTAssertNil(model.preview)
+        try files.copyItem(at: source.directory(for: profile), to: destination.directory(for: profile))
+        model.select(profile, confirmed: true)
+        try await until { !model.busy }
+        XCTAssertNil(model.issue)
+        XCTAssertEqual(model.catalog.selectedID, profile.id)
+        XCTAssertNotNil(model.preview)
+        XCTAssertEqual(model.phase, .stopped)
+        XCTAssertNil(model.report)
+        XCTAssertTrue(try Data(contentsOf: source.client(for: profile)) == original)
+        XCTAssertEqual(try source.load(), catalog)
+    }
+
+    func testRecoveryRequiresTheReviewedMaterialAndList() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let draft = try await library.prepare(.yaml(fixture.yaml))
+        let saved = try library.save(draft, name: "Installed", in: Catalog())
+        let id = try XCTUnwrap(saved.selectedID)
+        let pending = try await library.prepare(.yaml(fixture.yaml))
+        try pending.document.save(to: pending.checked.appending(path: "client.yaml"))
+        let model = ClientModel(library: library)
+        let copy = try XCTUnwrap(model.recovery.first)
+        let original = try String(contentsOf: copy.file, encoding: .utf8)
+        let changed = original.replacingOccurrences(of: "localhost", with: "other.invalid")
+        XCTAssertTrue(changed != original)
+        model.inspect(copy)
+        try await until { !model.busy }
+        XCTAssertNotNil(model.recoveryPreview)
+        try changed.write(to: copy.file, atomically: false, encoding: .utf8)
+        model.register(name: "Recovered")
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .recoveryChanged)
+        XCTAssertNil(model.recoveryPreview)
+        XCTAssertEqual(try library.load(), saved)
+        XCTAssertTrue(try String(contentsOf: copy.file, encoding: .utf8) == changed)
+
+        model.inspect(copy)
+        try await until { !model.busy }
+        var restored = saved
+        try restored.change(id) { $0.name = "Restored while reviewing" }
+        try library.persist(restored, replacing: saved)
+        model.register(name: "Recovered")
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .libraryChanged)
+        XCTAssertNil(model.recoveryPreview)
+        XCTAssertEqual(try library.load(), restored)
+        XCTAssertTrue(copy.reviewable)
+        model.discover()
+        model.inspect(copy)
+        try await until { !model.busy }
+        model.retain(try XCTUnwrap(model.catalog.selected))
+        model.register(name: "Recovered")
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .libraryChanged)
+        XCTAssertEqual(model.catalog.profiles.count, 1)
+        XCTAssertEqual(model.catalog.selectedID, id)
+        XCTAssertEqual(model.phase, .stopped)
+
+        let before = try FileManager.default.contentsOfDirectory(atPath: library.root.path).sorted()
+        model.inspect(copy)
+        try await until { !model.busy }
+        XCTAssertFalse(model.canQuitNow)
+        await model.shutdown()
+        XCTAssertNil(model.recoveryPreview)
+        XCTAssertTrue(model.canQuitNow)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.root.path).sorted(), before)
+        XCTAssertTrue(try String(contentsOf: copy.file, encoding: .utf8) == changed)
+    }
+
     func testCheckAgainAndPendingRepairKeepARestoredIndex() async throws {
         let fixture = try LocalFixture()
         let library = fixture.library
@@ -186,12 +317,14 @@ extension ClientTests {
         try await until { !model.busy }
         try Data().write(to: index)
         model.register(name: "Recovered")
+        try await until { !model.busy }
         XCTAssertEqual(model.issue, .save)
         XCTAssertTrue(model.catalog.profiles.isEmpty)
         XCTAssertEqual(model.recovery.map(\.id), [copy.id])
         XCTAssertTrue(try Data(contentsOf: copy.file) == bytes)
         try empty.write(to: index)
         model.register(name: "Recovered")
+        try await until { !model.busy }
         XCTAssertNil(model.issue)
         XCTAssertTrue(model.recovery.isEmpty)
         XCTAssertNil(model.catalog.selectedID)
@@ -199,6 +332,11 @@ extension ClientTests {
         let registered = try XCTUnwrap(try library.load().profiles.first)
         XCTAssertEqual(registered.id, copy.id)
         XCTAssertTrue(try Data(contentsOf: library.client(for: registered)) == bytes)
+        model.select(registered, confirmed: true)
+        try await until { !model.busy }
+        XCTAssertEqual(model.preview?.identity.serverPin, pin)
+        XCTAssertEqual(model.phase, .stopped)
+        XCTAssertFalse(model.hasReport)
     }
 }
 

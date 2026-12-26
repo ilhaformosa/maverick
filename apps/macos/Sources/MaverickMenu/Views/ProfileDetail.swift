@@ -10,6 +10,7 @@ struct ProfileDetail: View {
             Text("No profile or history will be saved. Review your original files again to keep a copy.")
             if let preview = client.preview { ProfileSummary(preview: preview) }
         } else if let item = client.catalog.selected {
+            if let role = client.revisionStatus { Text(role).font(.headline) }
             VStack(alignment: .leading) { profileActions(item) }
             if item.localPorts != nil {
                 Label("Local ports override this revision’s file.", systemImage: "slider.horizontal.3")

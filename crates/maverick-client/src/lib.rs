@@ -598,7 +598,9 @@ mod build_gate_tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut bad = TcpStream::connect(client.local_addr).await?;
             bad.write_all(b"GE").await?;
-            assert_eq!(bad.read_u8().await?, 5);
+            let mut reply = Vec::new();
+            bad.read_to_end(&mut reply).await?;
+            assert_eq!(reply, [5, 0xff]);
             let first = client.connection_snapshot();
             assert_eq!(first.local.last_failure, Some(LocalFailure::SocksRequest));
             assert_eq!(first.local.socks_invalid, 1);
@@ -617,19 +619,26 @@ mod build_gate_tests {
             assert_eq!(invalid.read_u8().await?, b'H');
             drop(client.flow_limit.acquire().await?);
             let mut silent = TcpStream::connect(client.local_addr).await?;
-            assert_eq!(silent.read_u8().await?, 5);
+            reply.clear();
+            silent.read_to_end(&mut reply).await?;
+            assert_eq!(reply, [5, 0xff]);
+            let mut incomplete = TcpStream::connect(client.local_addr).await?;
+            incomplete.write_all(&[5, 1, 0]).await?;
+            reply.clear();
+            incomplete.read_to_end(&mut reply).await?;
+            assert_eq!(reply, [5, 0, 5, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
             let last = client.connection_snapshot();
             assert_eq!(
                 last.local.last_failure,
                 Some(LocalFailure::HandshakeTimeout)
             );
             assert_eq!(last.local.http_invalid, 1);
-            assert_eq!(last.local.handshake_timeouts, 1);
+            assert_eq!(last.local.handshake_timeouts, 2);
             assert_eq!(last.local.capacity, 2);
             assert_eq!(last.local.dns_requests, 1);
             assert_eq!(
                 (last.local.socks_accepted, last.local.http_accepted),
-                (2, 2)
+                (3, 2)
             );
             assert_eq!(last.tcp_requests, 0);
             assert!(last.activity.tcp_requested.is_none());

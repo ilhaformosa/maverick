@@ -309,9 +309,9 @@ where
                 }
                 FrameType::TcpFin | FrameType::CloseFlow => {
                     write.shutdown().await?;
-                    return Ok::<_, anyhow::Error>(());
+                    return Ok::<_, anyhow::Error>(frame.frame_type == FrameType::CloseFlow);
                 }
-                FrameType::TcpReset => anyhow::bail!("client reset TCP flow"),
+                FrameType::TcpReset | FrameType::Error => anyhow::bail!("client reset TCP flow"),
                 _ => {}
             }
         }
@@ -362,13 +362,42 @@ where
         }
     };
     let relay = async {
-        tokio::try_join!(upstream, downstream)?;
-        Ok(())
+        tokio::pin!(upstream, downstream);
+        tokio::select! {
+            closed = &mut upstream => {
+                let full_close = closed?;
+                if !full_close {
+                    downstream.await?;
+                }
+                Ok::<_, anyhow::Error>(full_close)
+            }
+            done = &mut downstream => {
+                done?;
+                // The response FIN was sent. Do not emit a second terminal.
+                upstream.await?;
+                Ok(false)
+            }
+        }
     };
-    activity
+    let acknowledge = activity
         .run(policy.idle_timeout, relay)
         .await
-        .context("H3 relay idle timeout")?
+        .context("H3 relay idle timeout")??;
+    if acknowledge {
+        // The completed relay has dropped the downstream future, including
+        // any reservation ahead of the close on a full response channel.
+        drop(read);
+        drop(write);
+        send(
+            &outbound,
+            Frame::new(FrameType::CloseFlow, 0, flow_id, Bytes::new()),
+            true,
+            max,
+            &policy,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(super) fn tls_context(config: &ServerConfig) -> Result<boring::ssl::SslContextBuilder> {
@@ -916,6 +945,93 @@ mod tests {
                 Poll::Pending => anyhow::bail!("cancelled relay retained its target reader"),
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn full_terminals_release_both_h3_directions_without_target_eof() -> Result<()> {
+        for kind in [FrameType::CloseFlow, FrameType::Error, FrameType::TcpReset] {
+            let (channel, mut transport) = h3_channel::channel();
+            let (target, mut peer) = tokio::io::duplex(8);
+            transport
+                .inbound
+                .try_send(Ok(Some(Frame::new(kind, 0, 1, Bytes::new()))))
+                .map_err(|_| anyhow::anyhow!("cannot queue terminal request"))?;
+            let result = timeout(
+                Duration::from_millis(10),
+                relay_tcp(
+                    tokio::io::split(target),
+                    channel,
+                    relay::TcpFlow {
+                        id: 1,
+                        initial_data: Bytes::new(),
+                    },
+                    65_536,
+                    relay_policy(),
+                ),
+            )
+            .await
+            .context("full terminal retained a silent target")?;
+            if kind == FrameType::CloseFlow {
+                result?;
+                let (reply, end) = transport.outbound.try_recv()?;
+                assert!(end);
+                assert_eq!(reply.decode(65_536)?.frame_type, FrameType::CloseFlow);
+            } else {
+                assert!(result.is_err());
+            }
+            assert!(transport.outbound.is_closed() && transport.outbound.is_empty());
+            assert!(transport.inbound.is_closed());
+            assert_eq!(peer.read(&mut [0]).await?, 0);
+            assert!(peer.write_all(b"late").await.is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h3_full_close_releases_a_blocked_download_reservation() -> Result<()> {
+        let (channel, mut transport) = h3_channel::channel();
+        let (target, mut peer) = tokio::io::duplex(1);
+        let mut relay = Box::pin(relay_tcp(
+            tokio::io::split(target),
+            channel,
+            relay::TcpFlow {
+                id: 1,
+                initial_data: Bytes::new(),
+            },
+            65_536,
+            relay_policy(),
+        ));
+        let limit = Duration::from_millis(10);
+        // One queued message, one blocked sender, and one byte still at
+        // the target. The third write proves the relay read the second.
+        peer.write_all(b"a").await?;
+        assert!(poll!(relay.as_mut()).is_pending());
+        assert_eq!(transport.outbound.len(), 1);
+        timeout(limit, peer.write_all(b"b")).await??;
+        assert!(poll!(relay.as_mut()).is_pending());
+        timeout(limit, peer.write_all(b"c")).await??;
+        transport
+            .inbound
+            .try_send(Ok(Some(Frame::new(
+                FrameType::CloseFlow,
+                0,
+                1,
+                Bytes::new(),
+            ))))
+            .map_err(|_| anyhow::anyhow!("cannot queue full close"))?;
+        assert!(poll!(relay.as_mut()).is_pending());
+        assert_eq!(timeout(limit, peer.read(&mut [0])).await??, 0);
+        let (first, end) = transport.outbound.try_recv()?;
+        assert!(!end);
+        assert_eq!(first.decode(65_536)?.payload.as_ref(), b"a");
+        timeout(limit, relay)
+            .await
+            .context("blocked data retained the next slot")??;
+        let (close, end) = transport.outbound.try_recv()?;
+        assert!(end);
+        assert_eq!(close.decode(65_536)?.frame_type, FrameType::CloseFlow);
+        assert!(transport.outbound.is_closed() && transport.outbound.is_empty());
         Ok(())
     }
 

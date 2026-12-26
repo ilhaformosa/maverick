@@ -1416,13 +1416,27 @@ for mode_case in wrong-mode setuid; do
   expect_artifact_fail "$mode_case" "$current_archive" "$current_target" static
 done
 
-for raw_case in traversal absolute uid gid uname gname magic ustar-version checksum devmajor devminor mtime header-pad padding second-end tail-after-end; do
+for raw_case in traversal absolute name-junk split-octal empty-size uid gid uname gname magic ustar-version checksum devmajor devminor mtime header-pad padding second-end tail-after-end; do
   new_artifact_case "raw-$raw_case"
   raw_tar="$current_case/archive.tar"
   unpack_raw_tar "$current_archive" "$raw_tar"
   case "$raw_case" in
     traversal) patch_root_name "$raw_tar" "../escape/" ;;
     absolute) patch_root_name "$raw_tar" "/absolute/" ;;
+    name-junk)
+      # An allowed name followed by a NUL and a hidden suffix.
+      write_region "$raw_tar" 20 X
+      rewrite_header_checksum "$raw_tar" 0
+      ;;
+    split-octal)
+      # A zero UID still needs one uninterrupted octal representation.
+      write_region "$raw_tar" 108 "00 0000 "
+      rewrite_header_checksum "$raw_tar" 0
+      ;;
+    empty-size)
+      zero_region "$raw_tar" 124 12
+      rewrite_header_checksum "$raw_tar" 0
+      ;;
     uid) patch_root_octal "$raw_tar" 108 1 ;;
     gid) patch_root_octal "$raw_tar" 116 1 ;;
     uname)

@@ -45,8 +45,10 @@ the sidebar hidden. These actions are available while stopped.
      and certificate selections. Choose the matching files again before
      review. Never supply a server private key. For v1 links
      use the [CLI](../../CONFIG.md#portable-client-handoff).
-3. Choose **Review**. Confirm the endpoint, certificate name, trusted
-   issuers, pin requirements and any intermediary with the operator.
+3. Choose **Review** for an offline check. **Connection address** is
+   where the proxy will connect. **Certificate name** is the identity
+   the certificate must cover. These can differ. Confirm both with the
+   operator, along with the trusted issuers, pins and any intermediary.
    Use **Compare certificate pins** on a pinned profile to verify each
    configured value through a trusted channel. A configured pin does
    not establish the identity of a live server.
@@ -57,7 +59,7 @@ the sidebar hidden. These actions are available while stopped.
    automatic switch with the operator. The local clock determines the
    estimate at review. New authentication can use a different slot after
    activation. Existing connections do not prove later authorization.
-4. Choose **Use Once** and **Start Once** for a temporary session.
+4. Choose **Use Once** and **Start Once** (Command-Return) for a temporary session.
    You can request automatic ports if the suggested ones are busy.
    For repeat use, choose **Save on This Mac**, name the copy, choose
    **Save Profile**, then **Start Proxy** (Command-Return). Saved
@@ -78,18 +80,24 @@ the sidebar hidden. These actions are available while stopped.
    address (Command-3). Select SOCKS5 without a local login, or
    HTTP CONNECT when offered. An app with no independent proxy setting
    cannot be configured this way.
-6. Choose **Start 45s Check**. When the guide says it is waiting,
-   open a fresh connection in your app. Confirm the result there too.
+6. Choose **Start 45s Check**. When the countdown begins, switch
+   to your app and open a fresh connection. Confirm the result there.
    This optional check watches local counters and sends no traffic.
    Since core 1.12.0 the check tracks new requests on the chosen TCP listener.
    Other apps can use that listener. A reply to an older request cannot
    confirm a new one. A SOCKS5 UDP send can come from an existing session.
    Core 1.11.0 lacks separate TCP reply counts by listener.
    In that case the guide reports that the evidence is unavailable.
-   Wait for the final reading after 45 seconds. Stopping early, sleep or
-   a gap in status readings leaves the check incomplete. Changing proxy
-   type clears the observation. Select **Start 45s Check** again to
-   check the new listener.
+   Wait for the final reading after 45 seconds. Changing the guide’s
+   proxy type leaves the original check running. To check a different
+   listener, choose **End Check**, then start a new check. While a check
+   runs, Return no longer closes the guide by default. Choose
+   **End Check and Close** (Escape) to leave early. An early end,
+   sleep or a gap in status readings leaves the check incomplete.
+   Choose **View Activity** for the last check and the session totals.
+   The check retains its own result and failure details even if a
+   different request fails later. Only the latest check stays in memory
+   until you start another or stop the proxy.
 7. Restore the other app's settings before stopping the proxy with
    Command-Return.
 
@@ -118,21 +126,30 @@ The server can see destinations and plaintext. Use HTTPS.
 | What you see | What to do |
 |---|---|
 | Waiting for an app | Check the app's own proxy type, host and port. |
-| Invalid request or handshake timeout | Match SOCKS5 and HTTP to their respective ports. Use CONNECT for HTTP tunnels. |
-| Local limit reached | Close unused sessions before retrying. |
-| Accepted with no newer reply | Verify the result in the app. UDP silence has several possible causes. |
+| Invalid local request or local handshake timeout | Match SOCKS5 and HTTP to their respective ports. Use CONNECT for HTTP tunnels. |
+| Local connection limit | Close unused sessions on this Mac before retrying. |
+| Server connection limit | Try a new request later. Ask the operator about your limit if this continues. |
+| Timeout waiting for a proxy connection | A connection may be busy or unreachable. Try a new request when traffic eases. Check server access with the operator if needed. |
+| Proxy handshake timeout | Setup can stall while waiting for a free stream. Try a new request and check server capacity. A timeout alone cannot identify a bad credential. |
+| Secure setup failed | Check the clock, certificate name, issuer, pins and expiry with the operator. Keep verification enabled. |
+| Destination timeout or refusal | Check the destination and ask the operator about access policy. Other requests may still work. |
+| Accepted with no newer reply | The server accepted a TCP destination or a UDP session. Confirm replies in the app. |
+| TCP reset or interruption | Check for a partial result in your app before repeating an action. See **Activity → Transport details** for failures after a reply. |
 | Some requests failed | Find the affected listener under **Activity → Transport details**. One destination can fail while others still work. |
 | UDP · Unavailable for this profile | This profile supports TCP only. Use a profile that allows UDP if your app needs it. |
 | UDP · No datagrams yet | The profile allows UDP. Maverick has yet to observe a datagram. |
 | No recent events | No recent TCP event or active relay. Check Activity before restarting. |
 | Replies sent locally this run | The UDP count covers the whole run. An increase means the local socket accepted more replies. Confirm them in your app. |
+| UDP queue drops | Reduce bursts in the sending app. In **Activity**, check input drops separately from drops inside a session. |
 | Status unavailable | Refresh (Command-R). Address copying and setup pause until a fresh reading arrives. Activity retains the previous sample. A stalled or lost core closes the client. |
 
 Activity separates the latest status read, first reply and failure.
 The event list shows the most recent event of each kind across listeners.
-Under **Transport details**, check the reason shown for each listener’s
-highest-numbered TCP request that failed to open. Requests can finish
-out of order. The guide reports an open failure only for a new request
+Under **Transport details**, compare the highest TCP request numbers for
+admission, a reply and failure on the same listener. Requests can finish
+out of order. A reply to #1 does not confirm that #3 received one.
+When the core supplies automatic selection details, each route belongs to
+the request number beside it. The guide reports an open failure only for a new request
 on the selected listener during the check.
 TCP and UDP are independent. First replies from simultaneous flows cannot
 be paired with particular requests. A local UDP send means that a socket
@@ -149,6 +166,19 @@ History uses the first successful local TCP write or UDP socket send per
 flow. A target reply alone cannot establish a local delivery. Earlier
 unclassified records remain visible without a delivery claim. A failed
 history write gets one more opportunity when the final sample arrives.
+
+Input drops count messages rejected because the queue for a destination
+ran out of message slots or space for their contents. Each refusal counts
+once. Cores before 1.14.0 lack this breakdown, so those counts show as
+**Unknown**. A UDP packet lost after a successful local socket send
+does not add to the queue totals.
+
+The H3 counters show new connections, streams on reused connections and
+silent connections retired during setup. Retiring a connection does not
+guarantee that its replacement worked. In Automatic mode, eligible new
+connections can skip H3 for 30 seconds after an availability failure.
+Check the route recorded at admission and verify a fresh reply in your
+app. A later reply cannot establish the outcome of a previous request.
 
 If an address needs more space, it appears on its own line below the
 listener name and copy buttons. **Copy Port** gives you only the number.
@@ -206,6 +236,10 @@ child too. Reopening after quit restores the selection and starts stopped.
   After switching revisions or relaunching, check a new request.
   Earlier replies remain history
   and cannot establish current authorization. Nothing switches automatically.
+  If an older core cannot tie recovery to the failed listener, restart
+  the proxy with the trial and check a fresh reply. Core 1.12.0 can
+  confirm an unambiguous later reply. Core 1.13.0 and later track
+  unresolved failures separately for each listener.
   The sidebar shows one revision per profile. While a trial is selected
   you see that trial. The **Profile** tab lists earlier revisions.
   Select a trial again from **Manage Profiles** after switching away.

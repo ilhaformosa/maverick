@@ -420,7 +420,7 @@ impl NativeUdpAssociation {
         // Explicit native API and legacy native SOCKS sessions never select H2.
         let tunnel = pool
             .h3
-            .open(pool, deadline, false, Default::default())
+            .open(pool, deadline, false, &mut Default::default())
             .await?
             .context("native H3 unavailable")?;
         Self::from_tunnel(tunnel, target, port, false, deadline).await

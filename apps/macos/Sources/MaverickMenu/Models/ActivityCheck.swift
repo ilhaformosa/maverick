@@ -33,7 +33,7 @@ struct ActivityCheck: Equatable {
 
         func guidance(finished: Bool) -> String {
             switch self {
-            case .waiting where !finished: "Open a fresh connection in your app now."
+            case .waiting where !finished: "Switch to your app now and open a new connection."
             case .waiting, .contact, .invalid:
                 "Check the app’s proxy type, host and port. Try a fresh connection."
             case .requested, .admitted: "No local reply on a new request yet. Check your app and Activity."

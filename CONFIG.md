@@ -933,6 +933,25 @@ admission, a first local write or an open failure are `newest_admitted_request`,
 `newest_replied_request` and `newest_failed_request`. Zero means none.
 `newest_failure_reason` describes that highest-numbered failed request.
 
+For automatic TCP, `newest_admitted_path` and `newest_failure_path`
+describe the decisions for those two request numbers independently.
+An absent or null path gives no selection evidence. Fixed routes omit
+the decision. The possible values are:
+
+| Path | Decision at setup |
+|---|---|
+| `h3_pool` | Checking the H3 pool, possibly waiting for another open |
+| `h3_connect` | Attempting a new H3 connection |
+| `h3_reuse` | Trying an existing H3 connection |
+| `h3_replacement` | Making another H3 selection after silent reuse, within the same deadline |
+| `h2_fallback` | Trying H2 after an eligible H3 connection failure |
+| `h2_cooldown` | Trying H2 during the temporary H3 cooldown |
+
+For example, a replacement with `proxy_timeout` can exhaust the
+original open's budget. Check a fresh request. A later H2 admission
+or a return to H3 cannot change the failed request's outcome. Check
+the reply number separately and confirm the result in the application.
+
 Within one run, compare each number with the same listener’s earlier
 `requests` count. A greater number identifies an outcome for a newer
 request, even if an older request finished later. Outcomes may belong to

@@ -44,7 +44,7 @@ struct StatusMenu: View {
             Button("Refresh Status") { client.refresh() }
         }
         if client.hasReport {
-            Button("View Activity") {
+            Button(client.trafficCheck.phase.running ? "End Check and View Activity" : "View Activity") {
                 guard client.canShowActivity else { return }
                 show()
                 client.guide = false

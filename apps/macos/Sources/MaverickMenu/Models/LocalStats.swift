@@ -1,11 +1,32 @@
 import Foundation
 
+enum AutomaticTCPPath: String, Codable, Sendable {
+    case pool = "h3_pool"
+    case connect = "h3_connect"
+    case reuse = "h3_reuse"
+    case replacement = "h3_replacement"
+    case fallback = "h2_fallback"
+    case cooldown = "h2_cooldown"
+
+    var title: String {
+        switch self {
+        case .pool: "H3 connection pool"
+        case .connect: "New H3 connection"
+        case .reuse: "Existing H3 connection"
+        case .replacement: "H3 replacement after silent reuse"
+        case .fallback: "H2 after H3 was unavailable"
+        case .cooldown: "H2 during the H3 cooldown"
+        }
+    }
+}
+
 /// Ordinals start at 1 within a listener and reset with each client run.
 /// The highest request number for an outcome survives out-of-order completions.
 struct ListenerTCP: Codable, Equatable, Sendable {
     let requests, admitted, flowsWithReply, openFailures, activeRelays: UInt64
     let newestAdmittedRequest, newestRepliedRequest, newestFailedRequest: UInt64
     let newestFailureReason: OpenIssue?
+    let newestAdmittedPath, newestFailurePath: AutomaticTCPPath?
     let newestInterruptedRequest: UInt64?
     let unresolvedFailureRequest: UInt64?
     let relayEnds: TCPRelayEnds?

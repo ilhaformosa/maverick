@@ -280,6 +280,33 @@ pub struct LocalSnapshot {
     pub last_failure: Option<LocalFailure>,
 }
 
+/// Last automatic selection decision reached by a local TCP open.
+/// The decision alone says nothing about admission or a target reply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum AutomaticTcpPath {
+    H3Pool,
+    H3Connect,
+    H3Reuse,
+    /// Another checkout after a silent reuse. It can share a replacement.
+    H3Replacement,
+    H2Fallback,
+    H2Cooldown,
+}
+
+impl AutomaticTcpPath {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::H3Pool => "h3_pool",
+            Self::H3Connect => "h3_connect",
+            Self::H3Reuse => "h3_reuse",
+            Self::H3Replacement => "h3_replacement",
+            Self::H2Fallback => "h2_fallback",
+            Self::H2Cooldown => "h2_cooldown",
+        }
+    }
+}
+
 /// Bounded TCP observations for one local listener in this client run.
 /// Each valid request increments `requests`. The `newest_*_request`
 /// values are the greatest request numbers to reach those outcomes, or zero.
@@ -294,6 +321,9 @@ pub struct ListenerTcpSnapshot {
     pub open_failures: u64,
     pub active_relays: u64,
     pub newest_admitted_request: u64,
+    /// Bound to the corresponding request number. Fixed routes have no selection.
+    pub newest_admitted_path: Option<AutomaticTcpPath>,
+    pub newest_failure_path: Option<AutomaticTcpPath>,
     pub newest_replied_request: u64,
     pub newest_failed_request: u64,
     /// The reason for `newest_failed_request`, not the last failure by time.
@@ -360,12 +390,16 @@ impl LocalSnapshot {
 pub(crate) struct LocalTcpRequest {
     listener: ConnectReply,
     number: u64,
+    pub(crate) path: Option<AutomaticTcpPath>,
 }
 
 // Reuse the listener's request number so concurrent automatic opens can be
 // followed independently. No target, address, user or raw error is recorded.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct TcpSetupTrace(Option<(LocalTcpRequest, tokio::time::Instant)>);
+pub(crate) struct TcpSetupTrace {
+    logging: Option<(LocalTcpRequest, tokio::time::Instant)>,
+    pub(crate) path: Option<AutomaticTcpPath>,
+}
 
 impl TcpSetupTrace {
     pub(crate) fn automatic(
@@ -373,18 +407,19 @@ impl TcpSetupTrace {
         start: tokio::time::Instant,
         enabled: bool,
     ) -> Self {
-        Self(
-            request
+        Self {
+            path: None,
+            logging: request
                 .filter(|_| {
                     enabled
                         && tracing::enabled!(target: "maverick::tcp_open", tracing::Level::DEBUG)
                 })
                 .map(|r| (r, start)),
-        )
+        }
     }
 
     pub(crate) fn stage(self, step: &'static str) {
-        if let Some((request, start)) = self.0 {
+        if let Some((request, start)) = self.logging {
             let listener = match request.listener {
                 ConnectReply::Socks5 => "socks5",
                 ConnectReply::HttpConnect => "http_connect",
@@ -500,6 +535,7 @@ impl Observations {
             LocalTcpRequest {
                 listener,
                 number: tcp.requests,
+                path: None,
             }
         })
     }
@@ -526,7 +562,10 @@ impl Observations {
                 if let Some(request) = request {
                     let tcp = stats.local.listener_tcp(request.listener);
                     tcp.admitted += 1;
-                    tcp.newest_admitted_request = tcp.newest_admitted_request.max(request.number);
+                    if request.number > tcp.newest_admitted_request {
+                        tcp.newest_admitted_request = request.number;
+                        tcp.newest_admitted_path = request.path;
+                    }
                 }
             }
             Err(error) => {
@@ -545,6 +584,7 @@ impl Observations {
                     if request.number > tcp.newest_failed_request {
                         tcp.newest_failed_request = request.number;
                         tcp.newest_failure_reason = Some(failure);
+                        tcp.newest_failure_path = request.path;
                     }
                 }
             }
@@ -751,7 +791,8 @@ mod tests {
         use tokio::io::{duplex, AsyncWriteExt};
         let stats = Arc::new(Observations::default());
         let older = stats.tcp_requested(Some(ConnectReply::Socks5));
-        let newer = stats.tcp_requested(Some(ConnectReply::Socks5));
+        let mut newer = stats.tcp_requested(Some(ConnectReply::Socks5));
+        newer.as_mut().unwrap().path = Some(AutomaticTcpPath::H2Cooldown);
         let other = stats.tcp_requested(Some(ConnectReply::HttpConnect));
         for request in [newer, other, older] {
             stats.tcp(Ok(TransportKind::H2), Duration::ZERO, request);
@@ -760,7 +801,8 @@ mod tests {
             relay.write_all(b"reply").await?;
         }
         let first = stats.tcp_requested(Some(ConnectReply::Socks5));
-        let second = stats.tcp_requested(Some(ConnectReply::Socks5));
+        let mut second = stats.tcp_requested(Some(ConnectReply::Socks5));
+        second.as_mut().unwrap().path = Some(AutomaticTcpPath::H3Reuse);
         stats.tcp(Err(&Error::new(OpenFailure::Tls)), Duration::ZERO, second);
         stats.tcp(
             Err(&Error::new(OpenFailure::Network)),
@@ -778,6 +820,12 @@ mod tests {
             (4, 2, 2)
         );
         assert_eq!(socks.newest_admitted_request, 2);
+        assert_eq!(
+            socks.newest_admitted_path,
+            Some(AutomaticTcpPath::H2Cooldown)
+        );
+        assert_eq!(socks.newest_failure_path, Some(AutomaticTcpPath::H3Reuse));
+        assert_eq!(snapshot.local.http_tcp.newest_admitted_path, None);
         assert_eq!(socks.newest_replied_request, 2);
         assert_eq!((socks.open_failures, socks.newest_failed_request), (2, 4));
         assert_eq!(socks.unresolved_failure_request, 4);

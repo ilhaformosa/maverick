@@ -1,4 +1,5 @@
 use super::*;
+use maverick_client::diagnostics::AutomaticTcpPath;
 use maverick_core::{ClientConfig, ServerConfig};
 use std::cell::Cell;
 use tokio::net::UdpSocket;
@@ -473,6 +474,9 @@ async fn check_silent_cli_diagnostics() -> Result<()> {
     ensure!(
         listener["newest_failed_request"] == 1
             && listener["newest_failure_reason"] == "proxy_timeout"
+            && listener["newest_failure_path"] == "h3_replacement"
+            && listener["newest_admitted_path"] == "h2_cooldown"
+            && report["local"]["socks_tcp"]["newest_admitted_path"] == "h2_fallback"
     );
     ensure!(listener["newest_replied_request"] == 2 && listener["unresolved_failure_request"] == 0);
     ensure!(
@@ -567,6 +571,7 @@ async fn auto_silent_reuse_and_replacement_then_fresh_h2_and_h3() -> Result<()> 
         ensure!(stats.tcp_open_failures == 2 && stats.tcp_h2 == 0);
         for listener in [stats.local.socks_tcp, stats.local.http_tcp] {
             ensure!(listener.open_failures == 1);
+            ensure!(listener.newest_failure_path == Some(AutomaticTcpPath::H3Replacement));
             ensure!(
                 listener.newest_failure_reason == Some(OpenFailure::ProxyTimeout),
                 "unexpected silent replacement outcome: {:?}",
@@ -609,15 +614,27 @@ async fn auto_silent_reuse_and_replacement_then_fresh_h2_and_h3() -> Result<()> 
             exchange(http, target.local_addr()?, true, b"fresh H3")
         )?;
         let h3_exchange = recheck.elapsed();
+        let fresh = client.connection_snapshot().local.http_tcp;
+        ensure!(fresh.newest_admitted_path == Some(AutomaticTcpPath::H3Connect));
+        ensure!(fresh.newest_replied_request == 2 && fresh.newest_failed_request == 1);
+        tokio::try_join!(
+            async { echo(target.accept().await?.0).await },
+            exchange(http, target.local_addr()?, true, b"reused H3")
+        )?;
         udp_pair(socks, 2).await?;
         let stats = client.shutdown_with_snapshot().await?;
-        ensure!(stats.tcp_h3 == 2 && stats.h3_connections == 2 && stats.tcp_h2 == 1);
+        ensure!(stats.tcp_h3 == 3 && stats.h3_connections == 2 && stats.tcp_h2 == 1);
+        let http = stats.local.http_tcp;
+        ensure!(http.newest_admitted_path == Some(AutomaticTcpPath::H3Reuse));
+        ensure!(http.newest_replied_request == 3 && http.newest_failed_request == 1);
+        ensure!(http.newest_failure_path == Some(AutomaticTcpPath::H3Replacement));
+        ensure!(stats.local.socks_tcp.newest_admitted_path == Some(AutomaticTcpPath::H2Fallback));
         ensure!(stats.udp_h2_reliable == 2 && stats.udp_h3_native == 2);
         ensure!(stats.udp_open_failures == 0 && stats.h3_cooldown_skips == 2);
         let udp = stats.socks_udp;
         ensure!(udp.received == 4 && udp.queued == 4 && udp.target_replies == 4);
         ensure!(udp.delivered_to_socket == 4 && udp.queue_full == 0);
-        ensure!(stats.tcp_with_reply == 3 && stats.tcp_open_failures == 2);
+        ensure!(stats.tcp_with_reply == 4 && stats.tcp_open_failures == 2);
         println!(
             concat!(
                 "silent_h3 failures={} socks_ms={} http_ms={} failed_pair_ms={} ",
@@ -669,6 +686,9 @@ async fn auto_tls_pin_auth_and_protocol_failures_never_contact_h2() -> Result<()
             .await?;
             let (_, status) = socks_connect(client.local_addr, target.local_addr()?).await?;
             ensure!(status != 0, "invalid H3 connection succeeded");
+            let denied = client.connection_snapshot().local.socks_tcp;
+            ensure!(denied.newest_failure_path == Some(AutomaticTcpPath::H3Connect));
+            ensure!(denied.newest_admitted_path.is_none() && denied.newest_replied_request == 0);
             ensure!(
                 timeout(Duration::from_millis(80), spy.accept())
                     .await

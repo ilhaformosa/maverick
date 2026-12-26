@@ -4,10 +4,10 @@ struct Welcome: View {
     let client: ClientModel
     var body: some View {
         ScrollView {
-            VStack(spacing: 19) {
+            VStack(spacing: 16) {
                 LibraryNotice(client: client).frame(maxWidth: 485)
-                Spacer(minLength: 22)
-                BrandMark().frame(width: 92, height: 92).accessibilityHidden(true)
+                Spacer(minLength: 6)
+                BrandMark().frame(width: 82, height: 82).accessibilityHidden(true)
                 VStack(spacing: 8) {
                     Text("Maverick").font(.system(size: 34, weight: .semibold, design: .rounded))
                         .accessibilityAddTraits(.isHeader)
@@ -28,9 +28,9 @@ struct Welcome: View {
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 VStack(alignment: .leading, spacing: 9) {
-                    Label("Import a trusted client file or a link with its credential.", systemImage: "1.circle")
-                    Label("Check the server, then choose Start Once (⌘ Return).", systemImage: "2.circle")
-                    Label("Choose Use in an App (⌘ U) and confirm a reply there.", systemImage: "3.circle")
+                    Label("Import a trusted profile for an offline check.", systemImage: "1.circle")
+                    Label("Review the details and choose Start Once (⌘ Return).", systemImage: "2.circle")
+                    Label("Choose Use in an App (⌘ U). Check the reply in that app.", systemImage: "3.circle")
                 }
                 .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                 Spacer(minLength: 16)

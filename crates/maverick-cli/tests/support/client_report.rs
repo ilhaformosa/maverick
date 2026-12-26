@@ -200,6 +200,8 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
             ensure!(tcp["flows_with_reply"] == 1 && tcp["open_failures"] == 0);
             let socks = &report["local"]["socks_tcp"];
             ensure!(socks["requests"] == 1 && socks["newest_replied_request"] == 1);
+            ensure!(socks["newest_admitted_path"] == if h3 { "h3_connect" } else { "h2_fallback" });
+            ensure!(socks["newest_failure_path"].is_null());
             ensure!(socks["flows_with_reply"] == 1 && socks["open_failures"] == 0);
             ensure!(report["local"]["http_tcp"]["requests"] == 0);
             ensure!(tcp["idle_timeouts"] == 0);

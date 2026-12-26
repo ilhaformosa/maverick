@@ -36,8 +36,8 @@ final class LocalFixture {
             "config-uri", "export", "--portable", "--client", yaml.lastPathComponent,
             "--qr", "--credential-file", "qr.credential", "--output", "qr.txt",
         ])
-        // These tests never send any application traffic. Use only local
-        // listeners with OS-assigned ports, including the passive endpoint.
+        // Use local listeners with OS-assigned ports. A rejected local
+        // handshake must never attempt to contact the passive endpoint.
         let port = try freePort()
         let text = try String(contentsOf: yaml, encoding: .utf8)
             .replacingOccurrences(of: "example.com:443", with: "127.0.0.1:\(port)")
@@ -199,6 +199,7 @@ final class ClientTests: XCTestCase {
         fits(ImportView(client: model), "save or use once")
         XCTAssertTrue(model.save(name: String(repeating: "Word ", count: 12)))
         model.endImport()
+        fits(ScrollView { Overview(client: model) }, "offline identity", width: 305)
         let item = try XCTUnwrap(model.catalog.selected)
         fits(LibraryView(client: model), "library")
         fits(ScrollView { ProfileDetail(client: model) }, "profile")
@@ -218,7 +219,51 @@ final class ClientTests: XCTestCase {
         // At minimum width the sidebar and margins can leave about 305 points.
         fits(ScrollView { Overview(client: model) }, "live addresses", width: 305)
         fits(AppGuide(client: model), "app setup")
+        do {
+            try await checkLocalRefusal(model)
+        } catch {
+            await stop(model)
+            throw error
+        }
+        model.guide = true
+        model.trafficCheck.begin(for: .socks)
+        model.guideEntry = .http
+        fits(AppGuide(client: model), "checking a different listener")
+        model.trafficCheck.end(.sleep)
+        fits(AppGuide(client: model), "interrupted check")
+        model.guide = false
+        fits(ScrollView { ActivityLog(client: model) }, "last check", width: 305)
         await stop(model)
+    }
+
+    private func checkLocalRefusal(_ model: ClientModel) async throws {
+        let before = try XCTUnwrap(model.report)
+        let port = Ports(try XCTUnwrap(model.availableListeners)).socks
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw LocalIssue.localIO }
+        defer { Darwin.close(fd) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        // End the greeting before the local proxy can learn a destination.
+        guard connected == 0, shutdown(fd, SHUT_WR) == 0 else { throw LocalIssue.localIO }
+        try await until { model.report?.local.socksInvalid == 1 }
+        let summary = try XCTUnwrap(model.summary(at: .now))
+        XCTAssertEqual(summary.currentLocalIssue, .socks)
+        XCTAssertEqual(ActivityCheck.compare(before, summary.report, for: .socks)?.tcp, .invalid)
+        XCTAssertEqual(ActivityCheck.compare(before, summary.report, for: .http)?.tcp, .waiting)
+        XCTAssertEqual(summary.report.tcp.requests, 0)
+        XCTAssertNil(summary.report.activity.tcpAdmitted)
+        XCTAssertNil(summary.report.latestReply)
+        XCTAssertFalse(summary.supportsPreference)
+        fits(ScrollView { Overview(client: model) }, "local failure", width: 305)
     }
 
     func testLocalPortableQRMatchesItsCredential() async throws {
@@ -358,6 +403,8 @@ final class ClientTests: XCTestCase {
         XCTAssertNil(model.issue)
         XCTAssertNil(model.catalog.selected)
         XCTAssertEqual(model.candidate?.preview.identity.name, "localhost")
+        XCTAssertTrue(model.candidate?.preview.identity.address.hasPrefix("127.0.0.1:") == true)
+        XCTAssertNil(model.report)
         XCTAssertTrue(model.save(name: "Home"))
         let original = try XCTUnwrap(model.catalog.selected)
         let index = fixture.library.root.appending(path: "profiles.json")
@@ -832,7 +879,12 @@ final class ClientTests: XCTestCase {
             XCTAssertEqual(model.notice, "Copied \(listeners.socks) to the clipboard.")
             // Open the guide after copying in Overview, then change the proxy type.
             model.guide = true
+            model.trafficCheck.begin(for: model.guideEntry)
+            let checking = try XCTUnwrap(model.trafficCheck.activeID)
+            model.trafficCheck.read(model.latest?.report)
             model.guideEntry = .http
+            XCTAssertEqual(model.trafficCheck.activeID, checking)
+            XCTAssertEqual(model.trafficCheck.entry, .socks)
             XCTAssertNil(model.guideCopy)
             XCTAssertNil(model.notice)
             XCTAssertTrue(model.copyAddress(http, part: .port, to: testBoard))
@@ -841,9 +893,16 @@ final class ClientTests: XCTestCase {
             XCTAssertEqual(testBoard.string(forType: .string), httpPort)
             XCTAssertEqual(model.guideCopy, "HTTP CONNECT port")
             model.guide = false
+            XCTAssertEqual(model.trafficCheck.phase, .incomplete(.guideClosed))
+            XCTAssertNil(model.trafficCheck.result)
+            XCTAssertNil(model.trafficCheck.activeID)
             XCTAssertEqual(model.message, "Copied \(httpPort) to the clipboard.")
             // A menu copy of the same protocol also replaces the guide's field.
             model.guide = true
+            XCTAssertEqual(model.trafficCheck.entry, .socks)
+            model.trafficCheck.begin(for: model.guideEntry)
+            XCTAssertEqual(model.trafficCheck.entry, .http)
+            XCTAssertNotEqual(model.trafficCheck.activeID, checking)
             XCTAssertTrue(model.copyAddress(http, to: testBoard))
             XCTAssertEqual(model.guideCopy, "HTTP CONNECT full address")
             XCTAssertEqual(model.notice, "Copied \(http) to the clipboard.")
@@ -866,6 +925,8 @@ final class ClientTests: XCTestCase {
             XCTAssertTrue(try XCTUnwrap(model.summary(at: .now)).waitingForFirstApp)
             let read = try XCTUnwrap(model.latest?.time)
             model.updateMenu(at: read.addingTimeInterval(7))
+            XCTAssertEqual(model.trafficCheck.phase, .incomplete(.status))
+            XCTAssertNil(model.trafficCheck.result)
             XCTAssertTrue(model.menuLines.isEmpty)
             XCTAssertEqual(model.statusTitle, "Status unavailable")
             XCTAssertTrue(try model.prepareExport().description.contains("overdue"))
@@ -881,6 +942,7 @@ final class ClientTests: XCTestCase {
             XCTAssertEqual(testBoard.string(forType: .string), httpPort)
             try await until { (model.latest?.time ?? first) > read && !model.statusOverdue }
             XCTAssertEqual(model.availableListeners, listeners)
+            XCTAssertEqual(model.trafficCheck.phase, .incomplete(.status))
             XCTAssertEqual(model.guideEntry, .http)
             XCTAssertNil(model.guideCopy)
             XCTAssertNil(model.notice)
@@ -963,6 +1025,8 @@ final class ClientTests: XCTestCase {
             if cycle == 0 { model.toggleProxy() } else { await model.shutdown() }
             try await until { model.phase == .stopped }
             XCTAssertFalse(model.guide)
+            XCTAssertEqual(model.trafficCheck.phase, .ready)
+            XCTAssertNil(model.trafficCheck.entry)
             XCTAssertTrue(model.canExportSummary)
             model.showChecks = true
             XCTAssertFalse(model.canShowActivity)
@@ -1336,6 +1400,7 @@ extension ClientTests {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let raw = try encoder.encode(initial)
+        try verifyDiagnostics(raw)
         func reading(_ events: [String: Int], delivered: Int = 0, targets: Int = 0, active: Int = 0, drops: Int = 0)
             throws
             -> Report
@@ -1365,6 +1430,8 @@ extension ClientTests {
         let earlier = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 1, targets: 1)
         let later = try reading(["udp_first_delivery": 2, "udp_first_reply": 3], delivered: 1, targets: 2)
         XCTAssertEqual(try check(initial, earlier).udp, .sent)
+        XCTAssertTrue(summary(earlier).udp.text.hasPrefix("Sent locally"))
+        XCTAssertTrue(summary(earlier).udp.detail?.contains("your app") == true)
         // Later sends on the same association do not generate another first reply.
         let ongoing = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 96, targets: 96)
         XCTAssertEqual(try check(earlier, ongoing).udp, .sent)
@@ -1595,6 +1662,57 @@ extension ClientTests {
         }
     }
 
+    private func verifyDiagnostics(_ initial: Data) throws {
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: initial) as? [String: Any])
+        var udp = try XCTUnwrap(fields["udp"] as? [String: Any])
+        func observation() throws -> Report {
+            try JSONDecoder.maverick.decode(Report.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        udp["queue_full"] = 6
+        udp["session_queue_full"] = 1
+        udp["ingress_queue_full"] = 5
+        udp["ingress_slots_full"] = nil
+        udp["ingress_bytes_full"] = nil
+        fields["udp"] = udp
+        let legacy = try observation()
+        XCTAssertEqual(legacy.udp.ingressQueueFull, 5)
+        XCTAssertNil(legacy.udp.ingressSlotsFull)
+        XCTAssertNil(legacy.udp.ingressBytesFull)
+        udp["ingress_slots_full"] = 2
+        udp["ingress_bytes_full"] = 3
+        fields["udp"] = udp
+        let current = try observation()
+        XCTAssertFalse(current.sameActivity(as: legacy))
+        XCTAssertEqual(current.udp.ingressSlotsFull, 2)
+        XCTAssertEqual(current.udp.ingressBytesFull, 3)
+        XCTAssertEqual(current.udp.sessionQueueFull, 1)
+        XCTAssertNil(current.latestReply)
+
+        fields["activity"] = ["tcp_failed": ["sequence": 1, "age_ms": 0]]
+        var tcp = try XCTUnwrap(fields["tcp"] as? [String: Any])
+        tcp["requests"] = 1
+        tcp["open_failures"] = 1
+        for issue in [OpenIssue.proxyTimeout, .handshakeTimeout, .targetTimeout, .network,
+            .handshake, .localCapacity, .remoteCapacity, .tls, .targetConnect]
+        {
+            tcp["last_failure"] = issue.rawValue
+            fields["tcp"] = tcp
+            let report = try observation()
+            let now = Date.now
+            let summary = SessionSummary(report: report, sample: now, read: now, now: now)
+            XCTAssertTrue(summary.tcp.warning)
+            XCTAssertEqual(summary.tcp.detail, issue.help)
+            XCTAssertEqual(HistoryItem.recent(report).first?.detail, issue.help)
+            XCTAssertFalse(issue.help.contains("credential"))
+            XCTAssertFalse(summary.supportsPreference)
+        }
+        XCTAssertTrue(OpenIssue.localCapacity.help.contains("Mac"))
+        XCTAssertTrue(OpenIssue.remoteCapacity.help.contains("server"))
+        XCTAssertTrue(OpenIssue.proxyTimeout.help.contains("busy"))
+        XCTAssertTrue(OpenIssue.handshakeTimeout.help.contains("busy"))
+        XCTAssertTrue(OpenIssue.tls.help.contains("certificate name"))
+    }
+
     private func verifyListenerChecks(_ initial: Report, withTraffic base: Report) throws {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -1687,7 +1805,13 @@ extension ClientTests {
         first["open_failures"] = 1
         first["newest_failed_request"] = 2
         first["newest_failure_reason"] = "tls"
+        first["unresolved_failure_request"] = 2
+        XCTAssertNil(answer.local.socksTcp?.newestAdmittedPath)
+        first["newest_admitted_path"] = "h3_connect"
+        first["newest_failure_path"] = "h3_replacement"
         let mixed = try reading(first)
+        XCTAssertEqual(mixed.local.socksTcp?.newestAdmittedPath, .connect)
+        XCTAssertEqual(mixed.local.socksTcp?.newestFailurePath, .replacement)
         XCTAssertEqual(try check(mixed).tcp, .mixed)
         // The most recent failure across both listeners belongs to HTTP.
         var combined = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(mixed)) as? [String: Any])
@@ -1703,6 +1827,18 @@ extension ClientTests {
             Report.self, from: JSONSerialization.data(withJSONObject: combined))
         XCTAssertEqual(try check(parallel).mixedOpenFailure, .tls)
         XCTAssertEqual(try check(parallel, for: .http).mixedOpenFailure, .targetTimeout)
+        // Session details can change after the check has finished.
+        let start = ContinuousClock.now
+        var window = TrafficCheckWindow()
+        window.begin(for: .http)
+        for i in 0...45 { window.read(initial, at: start + .seconds(i)) }
+        window.read(parallel, at: start + .seconds(46))
+        window.read(mixed, at: start + .seconds(47))
+        let frozen = try XCTUnwrap(window.result)
+        XCTAssertEqual(frozen.mixedOpenFailure, .targetTimeout)
+        XCTAssertNil(frozen.udp)
+        fits(ScrollView { TrafficCheckResult(result: frozen, entry: .http, finished: true) },
+            "completed check details", width: 305)
         XCTAssertNotEqual(OpenIssue.targetTimeout.help, OpenIssue.targetConnect.help)
         XCTAssertNotEqual(OpenIssue.targetTimeout.help, OpenIssue.proxyTimeout.help)
         let lateSummary = SessionSummary(report: mixed, sample: .now, read: .now, now: .now)
@@ -1717,43 +1853,118 @@ extension ClientTests {
         first["newest_admitted_request"] = 3
         first["newest_replied_request"] = 3
         first["flows_with_reply"] = 2
+        first["unresolved_failure_request"] = 0
+        first["newest_admitted_path"] = "h2_cooldown"
         let recovered = try reading(first)
+        XCTAssertEqual(recovered.local.socksTcp?.newestAdmittedPath, .cooldown)
+        XCTAssertEqual(recovered.local.socksTcp?.newestFailurePath, .replacement)
         XCTAssertEqual(try check(recovered, from: mixed).tcp, .replied)
         let refused = try check(reading(first, local: ["socks_invalid": 1]), from: mixed)
         XCTAssertEqual(refused.tcp, .mixed)
         XCTAssertNil(refused.mixedOpenFailure, "An old TLS failure cannot explain a new local refusal")
         XCTAssertTrue(SessionSummary(report: recovered, sample: .now, read: .now, now: .now).supportsPreference)
+        try verifyEarlierRecovery(recovered)
         verifyCheckEnd(initial: initial, reply: answer)
+    }
+
+    private func verifyEarlierRecovery(_ recovered: Report) throws {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(recovered)) as? [String: Any])
+        var local = try XCTUnwrap(fields["local"] as? [String: Any])
+        var tcp = try XCTUnwrap(fields["tcp"] as? [String: Any])
+        var socks = try XCTUnwrap(local["socks_tcp"] as? [String: Any])
+        var http = try XCTUnwrap(local["http_tcp"] as? [String: Any])
+        socks["newest_failure_path"] = nil
+        socks["newest_admitted_path"] = nil
+        tcp["requests"] = 3
+        tcp["open_failures"] = 1
+        tcp["flows_with_reply"] = 2
+        var events = ["tcp_requested": 3, "tcp_failed": 4, "tcp_first_reply": 6]
+        func eligible(grouped: Bool = true) throws -> Bool {
+            local["socks_tcp"] = grouped ? socks : nil
+            local["http_tcp"] = grouped ? http : nil
+            fields["local"] = local
+            fields["tcp"] = tcp
+            fields["activity"] = events.mapValues { ["sequence": $0, "age_ms": 100] }
+            let report = try JSONDecoder.maverick.decode(Report.self, from: JSONSerialization.data(withJSONObject: fields))
+            return SessionSummary(report: report, sample: .now, read: .now, now: .now).supportsPreference
+        }
+        // The 1.14 core can tell whether #3 replied after #2 failed.
+        XCTAssertTrue(try eligible())
+        socks["unresolved_failure_request"] = 2
+        XCTAssertFalse(try eligible())
+        // The 1.12 core has only the highest outcome numbers. A late
+        // reply from #1 and an earlier reply from #3 are ambiguous.
+        for key in ["unresolved_failure_request", "newest_interrupted_request", "relay_ends"] {
+            socks[key] = nil
+            http[key] = nil
+        }
+        tcp["relay_ends"] = nil
+        XCTAssertFalse(try eligible())
+        events["tcp_requested"] = 5
+        XCTAssertTrue(try eligible(), "The last request began after failure and received a reply")
+        XCTAssertFalse(try eligible(grouped: false), "Combined totals cannot establish recovery")
+        events["tcp_requested"] = 3
+        tcp["flows_with_reply"] = 1
+        socks["flows_with_reply"] = 1
+        XCTAssertTrue(try eligible(), "The only TCP reply came from #3 after #2 failed")
+        events["tcp_requested"] = 1
+        events["tcp_first_reply"] = 2
+        events["udp_first_delivery"] = 7
+        XCTAssertFalse(try eligible(), "A later UDP send cannot repair an earlier TCP failure")
+        events["tcp_requested"] = 5
+        events["tcp_first_reply"] = 6
+        for key in ["requests", "admitted", "newest_admitted_request", "flows_with_reply", "newest_replied_request"] {
+            http[key] = 1
+        }
+        tcp["requests"] = 4
+        tcp["flows_with_reply"] = 2
+        XCTAssertFalse(try eligible(), "The later request and reply can both belong to HTTP")
     }
 
     private func verifyCheckEnd(initial: Report, reply: Report) {
         let start = ContinuousClock.now
         var window = TrafficCheckWindow()
-        window.begin()
+        window.begin(for: .socks)
         for i in 0...45 {
-            window.read(initial, for: .socks, at: start + .seconds(i))
+            window.read(initial, at: start + .seconds(i))
         }
         XCTAssertEqual(window.phase, .finishing)
         // A reply to a request in the last fraction of a second arrived
         // after the last periodic poll. It appears only in the final read.
         var missing = window
-        missing.read(nil, for: .socks, at: start + .seconds(46))
-        XCTAssertEqual(missing.phase, .interrupted)
+        missing.read(nil, at: start + .seconds(46))
+        XCTAssertEqual(missing.phase, .incomplete(.status))
         XCTAssertNil(missing.result)
-        window.read(reply, for: .socks, at: start + .seconds(46))
+        window.begin(for: .http)
+        XCTAssertEqual(window.entry, .socks, "A second start cannot redirect the final reading")
+        window.read(reply, at: start + .seconds(46))
+        window.end(.guideClosed)
         XCTAssertEqual(window.phase, .complete(46))
+        XCTAssertNotNil(window.endedAt)
+        XCTAssertNil(window.activeID)
         XCTAssertEqual(window.result?.tcp, .replied)
+        XCTAssertEqual(window.result?.udp, .sent)
 
-        window.begin()
-        window.read(initial, for: .socks, at: start)
-        window.end(interrupted: false)
-        window.read(reply, for: .socks, at: start + .seconds(1))
-        XCTAssertEqual(window.phase, .endedEarly)
-        XCTAssertNil(window.result)
-        window.begin()
-        window.read(initial, for: .socks, at: start)
-        window.read(reply, for: .socks, at: start + .seconds(50))
-        XCTAssertEqual(window.phase, .interrupted)
+        for reason in [TrafficCheckWindow.Interruption.user, .sleep, .guideClosed] {
+            window.begin(for: .http)
+            XCTAssertNil(window.result)
+            XCTAssertNil(window.endedAt)
+            window.read(initial, at: start)
+            window.read(reply, at: start + .seconds(1))
+            XCTAssertEqual(window.result?.tcp, .waiting)
+            XCTAssertNil(window.result?.udp)
+            XCTAssertEqual(window.result?.otherTraffic, true)
+            window.end(reason)
+            window.read(reply, at: start + .seconds(2))
+            XCTAssertEqual(window.phase, .incomplete(reason))
+            XCTAssertNil(window.result)
+        }
+        window.begin(for: .socks)
+        window.read(initial, at: start)
+        window.read(reply, at: start + .seconds(50))
+        XCTAssertEqual(window.phase, .incomplete(.status))
         XCTAssertNil(window.result)
     }
 
@@ -1945,6 +2156,10 @@ extension ClientTests {
             XCTAssertNil(model.issue)
             XCTAssertTrue(model.hasReport)
             XCTAssertEqual(model.menuProfileName, "One-Time Session")
+            model.guide = true
+            model.trafficCheck.begin(for: model.guideEntry)
+            model.trafficCheck.read(model.latest?.report)
+            XCTAssertNotNil(model.trafficCheck.result)
             XCTAssertTrue(try f.library.discover(in: model.catalog).isEmpty)
             XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: candidate.checked.path).isEmpty)
             model.refresh()
@@ -1954,6 +2169,9 @@ extension ClientTests {
             XCTAssertNil(model.report)
             XCTAssertFalse(model.hasReport)
             XCTAssertNil(model.latest)
+            XCTAssertNil(model.trafficCheck.entry)
+            XCTAssertNil(model.trafficCheck.result)
+            XCTAssertNil(model.trafficCheck.endedAt)
             XCTAssertNil(model.catalog.selectedID)
             XCTAssertFalse(model.usingOnce)
             XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.library.root.path).isEmpty)

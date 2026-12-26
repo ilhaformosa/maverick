@@ -114,6 +114,8 @@ struct UDPStats: Codable, Sendable, Equatable {
     let received, queued, targetReplies, deliveredToSocket: UInt64
     let openFailures, oversize, queueFull, sessionLimit, sessionClosed, replyOversize: UInt64
     let ingressQueueFull, sessionQueueFull: UInt64
+    // Earlier cores only separated input refusals from session refusals.
+    let ingressBytesFull, ingressSlotsFull: UInt64?
     let lastFirstReplyMs: UInt64?
     let lastSessionCarrier: Carrier?
     let lastFailure: OpenIssue?

@@ -2,7 +2,8 @@
 //! ClientConfig, log lines, private paths or errors into this report.
 use anyhow::{bail, Result};
 use maverick_client::diagnostics::{
-    ConnectionSnapshot, ListenerTcpSnapshot, ObservationTime, OpenFailure, TcpRelayEnds,
+    AutomaticTcpPath, ConnectionSnapshot, ListenerTcpSnapshot, ObservationTime, OpenFailure,
+    TcpRelayEnds,
 };
 use maverick_client::transport::{TransportKind, UdpRoute};
 use maverick_client::udp_session::UdpCarrier;
@@ -125,6 +126,8 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
             "open_failures":tcp.open_failures,
             "active_relays":tcp.active_relays,
             "newest_admitted_request":tcp.newest_admitted_request,
+            "newest_admitted_path":tcp.newest_admitted_path.map(AutomaticTcpPath::as_str),
+            "newest_failure_path":tcp.newest_failure_path.map(AutomaticTcpPath::as_str),
             "newest_replied_request":tcp.newest_replied_request,
             "newest_failed_request":tcp.newest_failed_request,
             "newest_failure_reason":tcp.newest_failure_reason.map(OpenFailure::as_str),

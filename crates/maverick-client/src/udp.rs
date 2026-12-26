@@ -78,7 +78,7 @@ impl UdpAssociation {
     pub(crate) async fn open_with_pool(pool: &ClientTunnelPool) -> Result<Self> {
         Self::require_legacy(pool.config())?;
         let deadline = pool.setup_deadline();
-        let tunnel = pool.open_until(deadline, Default::default()).await?;
+        let tunnel = pool.open_until(deadline, &mut Default::default()).await?;
         Self::open_with_tunnel(pool.config(), tunnel, deadline).await
     }
 

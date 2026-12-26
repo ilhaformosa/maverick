@@ -6,7 +6,13 @@ struct AppTrafficCheck: View {
     let client: ClientModel
     let entry: ActivityCheck.Entry
     let reveal: () -> Void
-    @State private var window = TrafficCheckWindow()
+    private var window: TrafficCheckWindow { client.trafficCheck }
+    private var observed: ActivityCheck.Entry { window.entry ?? entry }
+
+    private var startTitle: String {
+        guard let previous = window.entry else { return "Start 45s Check" }
+        return previous == entry ? "Check Again" : "Check \(entry.rawValue)"
+    }
 
     private var status: String {
         switch window.phase {
@@ -15,52 +21,35 @@ struct AppTrafficCheck: View {
         case .watching(let remaining): "\(remaining)s remaining"
         case .finishing: "Reading final status…"
         case .complete(let elapsed): "Check complete · \(elapsed)s including final read"
-        case .endedEarly: "Ended early. Start again for a full check."
-        case .interrupted: "Check interrupted. Start again after a fresh status reading."
+        case .incomplete(let reason): reason.rawValue
         }
     }
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("\(entry.rawValue) · \(status)").font(.headline)
+                HStack(alignment: .top) {
+                    Text("\(observed.rawValue) · \(status)").font(.headline).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     if window.phase.running {
-                        Button("End Check") { window.end(interrupted: false) }
+                        Button("End Check") { client.trafficCheck.end(.user) }
                     } else {
-                        Button(window.phase == .ready ? "Start 45s Check" : "Check Again") {
-                            window.begin()
+                        Button(startTitle) {
+                            guard client.availableListeners != nil else { return }
+                            client.trafficCheck.begin(for: entry)
                             reveal()
                         }.buttonStyle(.borderedProminent).disabled(client.availableListeners == nil)
+                            .accessibilityHint("Check \(entry.rawValue) for 45 seconds.")
                     }
                 }
-                if let result = window.result, client.availableListeners != nil {
-                    Text(result.tcp.title(finished: !window.phase.running)).fontWeight(.medium)
-                    if result.udp != nil && (result.tcp == .waiting || result.tcp == .contact) {
-                        Text("For a TCP check, open a fresh connection. Confirm UDP replies in your app.")
-                    } else {
-                        Text(result.tcp.guidance(finished: !window.phase.running))
-                    }
-                    if let reason = result.mixedOpenFailure {
-                        Text("\(entry.rawValue) open failure · \(reason.help)")
-                    }
-                    if result.sawInterruption, result.tcp != .interrupted {
-                        Text("A new \(entry.rawValue) transfer was reset or interrupted. Check the result in your app.")
-                    }
-                    if result.priorConnection {
-                        Text("Earlier TCP connections may still be active. Their replies do not count here.")
-                    }
-                    if let udp = result.udp {
-                        Text("\(udp.rawValue) UDP activity can come from an earlier session.")
-                    }
-                    if result.otherTraffic {
-                        Text("Other listener activity was observed separately.")
-                    }
-                    if result.unassignedFailure {
-                        Text("A local handshake timed out or capacity was reached. The listener is unknown.")
-                    }
+                if let ended = window.endedAt {
+                    Text("Last check ended \(ended.formatted(date: .abbreviated, time: .standard)).")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let result = window.result {
+                    TrafficCheckResult(result: result, entry: observed, finished: !window.phase.running)
                 }
                 Text(
                     "Watches local activity only. No test traffic is sent. Apps can share a listener. App identity and DNS choices remain unknown."
@@ -71,13 +60,20 @@ struct AppTrafficCheck: View {
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) {
             _ in
-            window.end(interrupted: true)
+            client.trafficCheck.end(.sleep)
         }
-        .onChange(of: client.statusOverdue) { _, overdue in
-            if overdue { window.end(interrupted: true) }
+        .onChange(of: window.phase) { previous, phase in
+            if previous == .preparing, case .watching = phase {
+                AccessibilityNotification.Announcement(
+                    "Checking \(observed.rawValue). Switch to your app and open a new connection."
+                ).post()
+            } else if previous.running, window.endedAt != nil {
+                AccessibilityNotification.Announcement("\(observed.rawValue). \(status)").post()
+            }
         }
-        .task(id: window.phase.running) {
-            while window.phase.running && !Task.isCancelled {
+        .task(id: window.activeID) { [id = window.activeID] in
+            guard let id else { return }
+            while window.activeID == id && !Task.isCancelled {
                 let sample: Report?
                 if window.phase == .preparing || window.phase == .finishing {
                     sample = await client.readingForCheck()
@@ -85,9 +81,44 @@ struct AppTrafficCheck: View {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     sample = client.availableListeners == nil ? nil : client.latest?.report
                 }
-                guard !Task.isCancelled else { return }
-                window.read(sample, for: entry)
+                guard !Task.isCancelled, window.activeID == id else { return }
+                client.trafficCheck.read(sample)
             }
+        }
+    }
+}
+
+// Both views use the observed listener and frozen check, even if a later
+// failure has already replaced the session's most recent error.
+struct TrafficCheckResult: View {
+    let result: ActivityCheck
+    let entry: ActivityCheck.Entry
+    let finished: Bool
+
+    var body: some View {
+        Text(result.tcp.title(finished: finished)).fontWeight(.medium)
+        if result.udp != nil && (result.tcp == .waiting || result.tcp == .contact) {
+            Text("For a TCP check, open a fresh connection.")
+        } else {
+            Text(result.tcp.guidance(finished: finished))
+        }
+        if let reason = result.mixedOpenFailure {
+            Text("\(entry.rawValue) open failure · \(reason.help)")
+        }
+        if result.sawInterruption, result.tcp != .interrupted {
+            Text("A new \(entry.rawValue) transfer was reset or interrupted. Check the result in your app.")
+        }
+        if result.priorConnection {
+            Text("Earlier TCP connections may still be active. Their replies do not count here.")
+        }
+        if let udp = result.udp {
+            Text("\(udp.rawValue) UDP can belong to an earlier session. Confirm receipt in your app.")
+        }
+        if result.otherTraffic {
+            Text("Other listener activity was observed separately.")
+        }
+        if result.unassignedFailure {
+            Text("A local handshake timed out or capacity was reached. The listener is unknown.")
         }
     }
 }

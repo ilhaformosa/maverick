@@ -176,16 +176,16 @@ async fn open_tcp_from(
 ) {
     let started = tokio::time::Instant::now();
     let deadline = tunnel_pool.setup_deadline();
-    let request = tunnel_pool
+    let mut request = tunnel_pool
         .stats
         .tcp_requested(listener.map(|(reply, _)| reply));
-    let trace = crate::diagnostics::TcpSetupTrace::automatic(
+    let mut trace = crate::diagnostics::TcpSetupTrace::automatic(
         request,
         started,
         tunnel_pool.config().advanced.auto_h3,
     );
     let opening = async {
-        let tunnel = tunnel_pool.open_until(deadline, trace).await?;
+        let tunnel = tunnel_pool.open_until(deadline, &mut trace).await?;
         trace.stage("target_admission");
         open_tcp_on_tunnel(tunnel, target, port, deadline).await
     };
@@ -200,6 +200,9 @@ async fn open_tcp_from(
     } else {
         opening.await
     };
+    if let Some(request) = &mut request {
+        request.path = trace.path;
+    }
     let elapsed = started.elapsed();
     trace.stage(match &result {
         Ok(tunnel) => tunnel.carrier().as_str(),

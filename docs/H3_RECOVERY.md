@@ -1,6 +1,10 @@
 # H3 target startup and recovery
 
-These experiments used synthetic traffic on Apple Silicon and
+The [Mac scheduling study](#which-streams-wait-on-a-busy-mac-connection)
+and [startup reserve](#intake-before-the-first-read) describe the later
+source changes. The studies below retain their original baselines.
+
+The earlier experiments used synthetic traffic on Apple Silicon and
 hosted x86_64 Linux with the 1.11.0 release as a control. They do
 not establish field delivery or behavior on other systems. The [reproduction guide](LOCAL_VALIDATION.md#isolating-target-startup-on-a-warm-h3-connection)
 describes the retained controls. The [earlier evidence](ACCEPTANCE_1_11.md#h3-delivery-and-transfer-costs)
@@ -93,18 +97,16 @@ reschedules the client. With the reader stopped, two bursts need
 weakest result was 316. At 208 KiB all four payload rotations fit.
 Larger bursts of 350 or 360 did not always fit.
 
-Only the local SOCKS5 socket on macOS and Linux gains a conditional
-receive allowance. At the eighth simultaneous target, a native-capable
-association can request an increase from 128 to 208 KiB. On macOS
-16 simultaneous targets can raise the request to [1 MiB](#when-a-shared-input-stalls-during-transfer).
-If refused, it tries 768 KiB and then 320 KiB until one succeeds. Each size is
-requested at most once per association. The threshold offers headroom
-as new targets arrive. It is a local policy, independent of the final
-carrier when automatic fallback is allowed. Ordinary single-target
-associations, explicit H2, the SDK and the server have no such increase.
-The OS may decline. The extra allowance lasts until the association
-closes, even if some targets have gone idle. It cannot recover
-messages lost before expansion. A requested size is not resident memory.
+This comparison introduced a step from 128 to 208 KiB at eight
+native-capable targets. Linux still uses that threshold. On macOS it
+applies when the [earlier startup request](#intake-before-the-first-read)
+fails. At sixteen targets the Mac client can request
+[1 MiB](#when-a-shared-input-stalls-during-transfer), then 768 KiB and
+320 KiB if necessary. Each threshold is tried once per association.
+The final fallback can request the initial size again. The allowance
+lasts until the association closes. It cannot recover messages lost
+before expansion. Explicit H2, direct SDK sessions and the server have
+no such increase.
 
 The targeted test stopped only its synthetic client, eight times for
 roughly 15 ms at a time. The sender kept its deadlines. Each role below
@@ -635,3 +637,190 @@ that socket. The allowance lasts until closure. The reason for the
 change is the reduction in reproducible intake losses. No application
 data is replayed. There is no new listener, larger per-target queue
 or system-wide change from this adjustment.
+
+## Which streams wait on a busy Mac connection?
+
+The initial observation compared the last quarter of the TCP downloads
+with the first quarter. It followed opening order when the stream labels
+and task starts were independently reversed or shuffled. In 40 local
+controls with the same optimized program in both positions, all 40
+favored the first four of sixteen streams. The median difference was
+12.76%. Start times spanned at most 0.023% of the window. Without UDP,
+the difference was 0.21% in four controls. In a 3.5 second test the UDP
+and short traffic still ran in the final 1.4 seconds only.
+
+A busy UDP association can get an extra turn before normal application
+polling. It may skip every TCP writer to find a ready datagram. Updating
+the normal cursor as well repeatedly skipped the same ready responses.
+Using a separate position on the Mac server reduced the median absolute
+gap from 12.15% to 3.18% in eight pairs. The short-request p99 rose
+from 12.28 to 14.38 ms. A separate reply budget lets the first two
+frames use an empty output slot without waiting for the next normal
+poll. The hello and admission reply usually fit. Padding consumes this
+allowance too. All frames still use the same capacity and completion
+checks. With competing traffic, the server also checks for feedback
+after two full bulk bursts within a turn. This uses the existing pause,
+acknowledgment and small-write rules. Competition includes multiple
+Mac server connections sharing a socket, even when they carry only
+TCP. The extra datagram turn still needs queued UDP messages.
+
+### Local paired controls
+
+The experimental programs were built from `c373a02` with one or more
+isolated changes. Blocks used both execution orders. Each 1.4 second
+mixed window used one connection, 16,000 numbered UDP messages and
+32 short requests. Comparisons included both serial requests and
+independently scheduled launches. The table shows absolute differences
+between the first and last quarters by opening order and median paired
+changes in rates and proxy CPU per GiB. A negative rate change means
+less throughput.
+
+| Duplex streams with UDP | Pairs | Earlier gap | Revised gap | Weakest download | Aggregate | CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 | 2 | 2.82% | 1.89% | −1.51% | −1.76% | +2.21% |
+| 8 | 2 | 6.85% | 3.22% | +2.08% | −0.22% | +0.24% |
+| 16 | 12 | 12.94% | 1.58% | +5.75% | −0.21% | +0.25% |
+| 32 | 2 | 22.85% | 0.04% | +14.38% | −0.30% | +0.33% |
+| 16 for 3.5 s | 2 | 5.62% | 0.55% | +4.63% | +0.89% | −0.92% |
+
+All 12 revised 16-stream windows were within 5%, seven within 2%.
+The median slowest stream went from 7.72% below the connection mean to
+1.08% below. The pooled short-request p99 moved from 13.97 to 13.08 ms
+for 384 requests on each side. No request crossed 100 ms. This cannot
+measure a reduction in such events. Same-program absolute paired
+variation was 0.94% for aggregate rate and 0.83% for CPU. Neither small
+change establishes a speed or CPU benefit. The other shapes have few
+pairs. In four download-only pairs with UDP, the weakest rate fell
+7.56%, including one pair that improved. At 3.5 seconds it improved
+10.01% across two pairs. No general claim about one-way transfers
+follows from these observations.
+
+### Alternatives and limits
+
+Reversing response processing and enabling incremental HTTP responses
+left the original bias. Rotating the request list could move the slow
+position into the middle. Tracking cumulative service also failed to
+help the weakest stream consistently. Halving the write size cost
+21.67% of the weakest download. Checking feedback on every short burst
+cut short-request time but cost 49.99% on the weakest stream and 10.58%
+in aggregate. Prioritizing only the first 16 KiB at the QUIC layer
+left a 13.06% gap. Giving an application poll priority over an otherwise
+empty turn did not establish a latency improvement.
+
+The full ordering study included 15 alternatives and combinations,
+340 windows, 10,880 short requests and 5,056,000 UDP messages. All
+numbered replies arrived with none over 100 ms from actual send.
+The driver recorded memory pressure and thermal state, checked program
+identities and verified retained streams and fresh requests. An early
+reserve guard stopped one comparison before any traffic. The subsequent
+comparison used the remaining time on the same clock. See the
+[local procedure](LOCAL_VALIDATION.md) for the controls. Measurements
+are limited to loopback on a shared host.
+
+## Intake before the first read
+
+A local control sent 160 numbered SOCKS packets per burst, ten per
+target, with payloads cycling through 4, 256, 1,024 and 1,100 bytes.
+Without a proxy or any concurrent reader, a single 128 KiB input missed
+78–99 messages from two bursts. At 208 KiB it accepted two bursts
+but lost 122–138 from three. At 320 KiB and 1 MiB it received all three.
+Sixteen separate 128 KiB sockets also received everything. These 120
+small controls reversed capacity order and varied the target interleaving.
+
+The proxy test paused its client 85 ms after bulk startup.
+The first three bursts were due at 100, 110 and 120 ms. Deliberate
+pauses of 31 and 41 ms therefore cover about two and three bursts.
+Early fixed and automatic H3 controls lost 2,843 messages on cold shared
+inputs. Separate inputs, previously warmed targets and staged opening
+had no such losses. There were no rejections by the per-target queue.
+
+* In eight pairs a 208 KiB request before the first read reduced
+  intake losses from 1,428 to 552. The shorter pause had no remaining
+  loss. The longer one still overflowed the input.
+* In sixteen pairs including warm and separate controls, a 320 KiB
+  request at startup reduced 2,441 losses to zero. Each position
+  offered 256,000 messages. All retained and fresh probes passed.
+* A Mac SOCKS5 association eligible for native UDP can now request
+  320 KiB before it announces the local endpoint. This adds up to
+  192 KiB to the initial allowance. If the request fails, the original
+  128 KiB request remains required. At eight targets the earlier
+  208 KiB step applies only if the initial reserve failed. The existing
+  16-target allowance and fallbacks remain in place. The OS controls
+  actual capacity and resident memory. The socket is released
+  on association closure. No per-target limit changes.
+
+### Simultaneous pressure
+
+The combined Mac study used 50 pairs of four-client, shared-input,
+serial, scheduled, paused and catch-up controls. Both positions sent
+704,000 messages and passed 74 recovery checks apiece. The original
+program missed 712 messages before local intake in two forced-stall
+comparisons. The candidate had no intake gap and seven missing messages
+between client submission and server receipt in a different comparison
+with four clients. The earlier program had also shown a five-message
+gap there in a separate control. The affected clients missed part of
+their first ten messages. Neither local queue counters nor a connection's
+loss total can identify the exact cause.
+
+In the 36 pairs with per-stream startup records, the absolute
+first-to-last difference fell from 11.63% to 1.30%. All 36 revised
+windows were within 5%. The short-request p99 across those conditions
+moved from 61.55 to 58.54 ms. Both positions had zero responses above
+100 ms from actual send. Delaying the generator still caused thousands
+of late replies against the planned release time. In the comparison
+with six pairs of ordinary arrivals the aggregate rate was 1.78%
+lower. Across all 50 pairs the median changes in total throughput and
+CPU per GiB were −0.59% and +0.31%. No general speedup is established.
+
+In a separate four-client comparison without short requests, the first
+launches were within 83 microseconds for synchronized starts and
+6.96–7.95 ms apart for staggered starts. Both programs received all
+messages in all 16 windows. This does not resolve the intermittent
+gaps. A separate 117 ms sender delay with staggered traffic and
+repeated server pauses lost 40 messages before intake once on the
+earlier build. Neither position reproduced that occurrence in the paired
+test. The early reserve cannot restore data already lost later in a run.
+
+### Reaching a specific limit
+
+The following cases intentionally stop the local fixture server before
+target admission, one time per window. The capacities are the same for
+both programs. Each row covers four windows and 64,000 messages.
+
+| Requested pause | Payload bytes | Slot refusals | Byte refusals | Over 100 ms after send |
+|---|---|---:|---:|---:|
+| 205 ms | Mixed | 0 | 0 | 8,906 |
+| 297 ms | Mixed | 2,256 | 720 | 16,022 |
+| 205 ms | 1,100 | 0 | 4,145 | 8,428 |
+| 297 ms | 1,100 | 0 | 10,306 | 8,896 |
+
+All 17,427 missing messages matched local admission refusals. The first
+affected zero-based sequence was 256 with mixed sizes and 139 with
+1,100-byte payloads. The byte check runs before the slot check.
+The two counters describe mutually exclusive refusals. A target can
+hit both limits on different messages. All sixteen recovery checks
+passed. This intentionally excessive workload is separate from the
+40 ms pause tests.
+
+### The receiving application
+
+Fourteen Linux native jobs across seven merged changes ran 28 windows at
+each actual capacity and input count. One socket at 208 KiB lost 302
+responses across nine windows after a successful local write. All
+302 matched the affected application sockets' drop counts, with each
+socket counted once. One socket at 1 MiB and sixteen sockets at either
+capacity lost none. All four combinations used 448,000 sends each.
+The same executable ran in both buffer positions within a job.
+
+On macOS the separate application reader started 35 ms after the first
+scheduled burst. Four windows with one 208 KiB application socket lost
+1,187 replies after a local write. A 1 MiB socket or sixteen separate
+208 KiB sockets lost none. The Mac counts local handoffs. This test
+does not identify drops for an individual Mac system socket.
+See [receiving many UDP replies](INTEGRATION.md#receiving-many-udp-replies).
+
+Yielding to the runtime after each local send to a shared native
+association moved the missing count from 535 to 462 at a 24 ms reader
+delay. At 35 ms the counts were 598 and 596, and one target still
+missed 20. A scheduling yield cannot make a stopped reader drain its
+queue. This experiment is excluded from the product.

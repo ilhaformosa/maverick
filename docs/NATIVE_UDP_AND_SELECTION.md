@@ -173,18 +173,20 @@ and other clients live. The primary path also handles setup failure of
 the optional socket, path-size errors and ordinary single packets.
 Linux and IPv6 keep the single listener.
 
-A macOS or Linux SOCKS5 association starts with a 128 KiB receive request.
-If it can use native H3, the relay asks once for 208 KiB on reaching
-eight simultaneous targets, including targets awaiting admission.
-On macOS, 16 simultaneous targets can trigger a request for 1 MiB.
-If the OS refuses, the client tries 768 KiB and then 320 KiB, stopping
-at the first success. Each size is requested at most once, even if
-targets come and go. This [local input allowance](H3_RECOVERY.md#when-a-shared-input-stalls-during-transfer)
-lasts until the association closes. A native-capable automatic
-association may later fall back to H2. The OS may cap or decline the
-increase. Linux includes extra space for packet accounting, so a reported
-buffer size and the requested amount can differ.
-See the [target startup study](H3_RECOVERY.md).
+A native-capable SOCKS5 association on macOS first requests 320 KiB of
+receive space before announcing its address. If the OS refuses, it
+requests 128 KiB and can try 208 KiB at eight simultaneous targets.
+Linux starts at 128 KiB and can request 208 KiB at eight targets.
+Pending targets count. Explicit H2 keeps its existing allowance.
+
+At sixteen targets the native-capable Mac association can ask for
+1 MiB. On refusal it tries 768 KiB and then 320 KiB until one succeeds.
+Each target threshold triggers at most once, even as targets come and
+go. The last fallback can repeat the initial size. The
+[local input allowance](H3_RECOVERY.md#intake-before-the-first-read)
+lasts until the association closes. Automatic selection may subsequently
+use H2. The OS controls effective capacity. On Linux a reported limit
+can include extra space for packet accounting.
 
 The client also has an outer UDP socket for the H3 connection. On macOS,
 when at least 16 requests are active there and native datagrams are

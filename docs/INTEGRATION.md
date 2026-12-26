@@ -452,6 +452,25 @@ Display strings can change between versions.
 Do not infer retry/security decisions by matching those strings. Keep secrets,
 private endpoint details and entire configurations out of UI telemetry/logs.
 
+#### Receiving many UDP replies
+
+Before sending a burst, start a reader. Keep application work off the
+receive path. If another task processes the messages, give it a bounded
+queue and count refusals there separately. On shutdown, stop submitting
+new work first. If the application requires a reply, track the expected
+responses and a deadline while the session is still open. Closing the
+session cannot recover missing packets.
+
+An application using SOCKS5 can receive many targets on one UDP socket.
+It owns the final receive queue. Record the effective receive capacity
+after any request to change it. A host may cap or account for the
+requested bytes differently. Keep reading while sending and count
+replies by target and sequence where the application protocol allows.
+A successful local socket send and the proxy's queue counters cannot
+prove application receipt. Check the application's own drops before
+changing a transport limit. Direct SDK sessions use their own bounded
+channels and have no final SOCKS5 socket.
+
 ### Connection observations
 
 The SDK exposes `connection_snapshot()` on `ProxyConnector`,

@@ -482,9 +482,25 @@ impl TargetQueue {
     }
 }
 
-// The initial request stays small for ordinary associations. Short local
-// pauses on macOS and bursts with many large datagrams on Linux can
-// exhaust that space when several destinations share a single socket.
+// The first packets can arrive before the task runs at all, so the
+// number of targets is not yet available. A successful startup reserve
+// also covers the eight-target step. Never shrink it at that threshold.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn initial_udp_input(
+    route: UdpRoute,
+    mut reserve: impl FnMut(usize) -> std::io::Result<()>,
+) -> std::io::Result<usize> {
+    if cfg!(target_os = "macos")
+        && matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative)
+        && reserve(320 * 1024).is_ok()
+    {
+        return Ok(8);
+    }
+    reserve(128 * 1024)?;
+    Ok(0)
+}
+
+// More destinations can share one socket during a longer stall.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn reserve_shared_udp_input(
     route: UdpRoute,
@@ -536,9 +552,10 @@ async fn serve_session_udp_associate(
     let socket = Arc::new(socket);
     let options = socket2::SockRef::from(socket.as_ref());
     options.set_send_buffer_size(131_072)?;
-    options.set_recv_buffer_size(131_072)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let mut highest_attempt = 0;
+    let mut highest_attempt = initial_udp_input(route, |size| options.set_recv_buffer_size(size))?;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    options.set_recv_buffer_size(131_072)?;
     write_udp_associate_success(&mut control, socket.local_addr()?).await?;
     let mut children: HashMap<(TargetAddr, u16), TargetQueue> = HashMap::new();
     let mut tasks = tokio::task::JoinSet::new();
@@ -739,6 +756,55 @@ mod tests {
         assert_eq!(result.activity.udp_first_reply, Some(target));
         assert_eq!(result.socks_udp.target_replies, 4);
         assert_eq!(result.socks_udp.delivered_to_socket, 3);
+    }
+
+    #[test]
+    fn startup_input_preserves_small_routes_and_never_shrinks_a_native_reserve() {
+        for route in [
+            UdpRoute::H3Native,
+            UdpRoute::PreferNative,
+            UdpRoute::H2Reliable,
+            UdpRoute::H2Legacy,
+            UdpRoute::Unsupported,
+        ] {
+            let native = matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative);
+            let mut kib = Vec::new();
+            let mut record = |size| {
+                kib.push(size / 1024);
+                Ok(())
+            };
+            let mut highest = initial_udp_input(route, &mut record).unwrap();
+            for n in [1, 8, 8, 16, 8] {
+                reserve_shared_udp_input(route, n, &mut highest, &mut record);
+            }
+            if cfg!(target_os = "macos") && native {
+                assert_eq!(kib, [320, 1024]);
+            } else if native {
+                assert_eq!(kib, [128, 208]);
+            } else {
+                assert_eq!(kib, [128]);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_startup_reserve_keeps_the_previous_fallback() {
+        let mut sizes = Vec::new();
+        let mut reserve = |n| {
+            sizes.push(n / 1024);
+            if n > 208 * 1024 {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        };
+        let mut highest = initial_udp_input(UdpRoute::H3Native, &mut reserve).unwrap();
+        reserve_shared_udp_input(UdpRoute::H3Native, 8, &mut highest, &mut reserve);
+        assert_eq!(sizes, [320, 128, 208]);
+        assert!(initial_udp_input(UdpRoute::PreferNative, |_| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        })
+        .is_err());
     }
 
     #[test]

@@ -107,8 +107,10 @@ on H2, H3 and WebSocket.
 The local Menu 1.4.0 sources bind update confirmation to the reviewed
 candidate. A busy-port retry can retain the same candidate. A new one
 requires another review. The import sheet rechecks the selected input
-when the source changes. Export describes and freezes one reading,
-including a warning when only a previous session is available. The
+when the source changes. Cancelling a discarded link after a failed
+trial no longer blames the saved copy. The stopped activity view uses
+a static reading. Export describes and freezes one reading, including
+a warning when only a previous session is available. The
 summary format stays unchanged. There is no public desktop release.
 
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
@@ -148,6 +150,12 @@ restoring it. Keep each application together with a compatible copy of
 its library.
 
 ## Server and operator
+
+Source builds validate destination ports and certificate names before
+issuing a complete handoff. Operators can request a loopback HTTP
+listener with `prepare-pair --http-port` and send generated user YAML
+directly to a new owner-only file with `gen-user --output`. The latter
+still contains a plaintext credential. See [rotation and recovery](docs/DEPLOYMENT.md#rotate-and-restore-a-user-credential).
 
 [Offline tools](docs/OPERATOR.md) check credential windows and certificate
 lifetime, prepare private handoffs and support replacement without

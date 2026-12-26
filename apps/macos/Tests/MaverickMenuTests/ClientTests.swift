@@ -508,8 +508,7 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(try library.load(), saved)
     }
 
-    func testFailedOneTimeUpdateCannotConfirmAnotherReview() async throws {
-        let fixture = try LocalFixture()
+    private func failedOneTimeUpdate(_ fixture: LocalFixture) async throws -> (ClientModel, Catalog, UUID) {
         let files = FileManager.default
         let alias = fixture.folder.appending(path: "fixture-helper")
         try files.createSymbolicLink(at: alias, withDestinationURL: fixture.core.executable)
@@ -535,7 +534,28 @@ final class ClientTests: XCTestCase {
         XCTAssertNil(model.candidate)
         try files.removeItem(at: alias)
         try files.createSymbolicLink(at: alias, withDestinationURL: fixture.core.executable)
+        return (model, saved, firstID)
+    }
 
+    func testCancelledLinkAfterFailedTrialKeepsTheSessionWarning() async throws {
+        let fixture = try LocalFixture()
+        let (model, saved, _) = try await failedOneTimeUpdate(fixture)
+        let failure = try XCTUnwrap(model.message)
+        model.checkLink(file: nil, text: "invalid") { _, _ in XCTFail("Invalid link passed") }
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .link)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertEqual(model.issue, .onceFailed)
+        XCTAssertEqual(model.message, failure)
+        XCTAssertEqual(model.catalog, saved)
+        XCTAssertEqual(try fixture.library.load(), saved)
+    }
+
+    func testFailedOneTimeUpdateCannotConfirmAnotherReview() async throws {
+        let fixture = try LocalFixture()
+        let (model, saved, firstID) = try await failedOneTimeUpdate(fixture)
+        let library = fixture.library
         model.prepare(try fixture.portable())
         try await until { !model.busy }
         let secondID = try XCTUnwrap(model.candidate?.id)

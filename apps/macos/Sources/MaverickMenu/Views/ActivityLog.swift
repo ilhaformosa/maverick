@@ -72,14 +72,16 @@ struct ActivityLog: View {
                     Label(warning, systemImage: "clock.badge.exclamationmark")
                         .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                TimelineView(.periodic(from: .now, by: 4)) { _ in
-                    if client.phase == .running, client.summary(at: .now)?.stale == true {
-                        Label("Status unavailable. Showing the last reading.", systemImage: "clock.badge.exclamationmark")
-                            .foregroundStyle(.orange)
+                if client.phase == .running {
+                    TimelineView(.periodic(from: .now, by: 4)) { _ in
+                        if client.summary(at: .now)?.stale == true {
+                            Label("Status unavailable. Showing the last reading.", systemImage: "clock.badge.exclamationmark")
+                                .foregroundStyle(.orange)
+                        }
+                        lastStatus(at: sample)
                     }
-                    DetailRow(
-                        "Last status read",
-                        value: (client.latest?.time ?? sample).formatted(date: .abbreviated, time: .standard))
+                } else {
+                    lastStatus(at: sample)
                 }
                 DetailRow("Latest local reply", value: time(report.latestReply, at: sample))
                 DetailRow("Last failure", value: time(items.first(where: \.warning)?.event, at: sample))
@@ -214,6 +216,12 @@ struct ActivityLog: View {
             Text("\(name) request #\(tcp.newestFailedRequest) failed. \(reason.help)")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func lastStatus(at sample: Date) -> some View {
+        DetailRow(
+            "Last status read",
+            value: (client.latest?.time ?? sample).formatted(date: .abbreviated, time: .standard))
     }
 
     private func time(_ event: Event?, at sample: Date) -> String {

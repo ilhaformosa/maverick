@@ -1,7 +1,7 @@
 use super::*;
 use crate::gen_config;
 use maverick_core::{
-    config::{ClientServerConfig, UdpPolicy},
+    config::{ClientServerConfig, HttpConnectConfig, UdpPolicy},
     SecretString,
 };
 use std::net::SocketAddr;
@@ -37,6 +37,9 @@ pub(crate) struct Prepare {
     /// Use zero for an OS-assigned SOCKS5 port on each start.
     #[arg(long, default_value = "0")]
     socks_port: u16,
+    /// Enable a loopback HTTP CONNECT listener. Zero requests a fresh port per start.
+    #[arg(long, value_name = "PORT")]
+    http_port: Option<u16>,
     #[arg(long, value_name = "NEW_DIRECTORY")]
     output: PathBuf,
 }
@@ -69,11 +72,17 @@ impl Prepare {
             None if h3 => UdpPolicy::NativeRequired,
             _ => UdpPolicy::AllowReliable,
         });
+        client.local.socks5.listen.set_port(self.socks_port);
+        if let Some(port) = self.http_port {
+            client.local.http_connect = Some(HttpConnectConfig {
+                enabled: true,
+                listen: Some(SocketAddr::from(([127, 0, 0, 1], port))),
+            });
+        }
         client
             .validate()
             .map_err(|_| anyhow!("check the client address, name and transport policy"))?;
         let starter = gen_config::client_yaml(&client)?;
-        client.local.socks5.listen.set_port(self.socks_port);
         let absolute = |path: &Path| -> Result<String> {
             // Keep operators' symlink names stable through later certificate renewal.
             std::path::absolute(path)
@@ -110,7 +119,9 @@ No remote connection, DNS resolution, port binding or deployment was attempted.
 ",
         )?;
         println!("Prepared a pinned direct pair offline. Deliver only the private client directory. Reissue for a new leaf. Live connection unverified.");
-        if self.socks_port == 1080 {
+        if self.http_port.is_some() {
+            println!("HTTP CONNECT enabled. Keep the private YAML. A portable v2 link cannot preserve this listener.");
+        } else if self.socks_port == 1080 {
             println!("A portable v2 link can also use this starter port. Send its matching credential separately.");
         } else {
             println!("Keep the private YAML for the configured port. Only if SOCKS5 port 1080 is acceptable, export with --portable --use-starter-port.");

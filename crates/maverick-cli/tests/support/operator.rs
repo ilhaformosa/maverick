@@ -90,6 +90,11 @@ async fn prepared_handoff_uses_only_public_roots_and_never_binds() -> Result<()>
         let original = fs::read(&server)?;
         let c = ClientConfig::from_yaml_str(&fs::read_to_string(&client)?)?;
         ensure!(c.server.cert_pin.is_some() && c.local.socks5.listen.port() == 0);
+        ensure!(!c
+            .local
+            .http_connect
+            .as_ref()
+            .is_some_and(|http| http.enabled));
         ensure!(c.advanced.quiche_h3 == (*mode == "h3") && c.advanced.auto_h3 == (*mode == "auto"));
         ensure!(c.server.address == address && !text.contains(c.server.secret.expose_secret()));
         ensure!(!text.contains(&c.server.credential_id));
@@ -153,6 +158,86 @@ async fn prepared_handoff_uses_only_public_roots_and_never_binds() -> Result<()>
     fs::write(dir.join("private-test-key.pem"), new_key.serialize_pem())?;
     ensure!(run(dir, &bad, false).await?.contains("matching server TLS"));
     ensure!(!dir.join("broken").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_handoff_is_explicit_and_requires_the_private_directory() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let dir = tmp.path();
+    site(dir)?;
+    let busy = TcpListener::bind("127.0.0.1:0")?;
+    let address = busy.local_addr()?.to_string();
+    let port = busy.local_addr()?.port().to_string();
+    let mut conflict = prepare(&address, "h2").to_vec();
+    conflict.extend(["--http-port", &port, "--socks-port", &port]);
+    ensure!(run(dir, &conflict, false).await?.contains("overlap"));
+    ensure!(!dir.join("h2").exists());
+
+    for (name, requested) in [("dynamic", "0"), ("fixed", port.as_str())] {
+        let mut options = prepare(&address, "h2").to_vec();
+        options[18] = name;
+        options.extend(["--http-port", requested]);
+        let text = run(dir, &options, true).await?;
+        ensure!(text.contains("HTTP CONNECT enabled") && !text.contains("--use-starter-port"));
+        let root = dir.join(name);
+        let path = root.join("client/client.yaml");
+        let original = fs::read_to_string(&path)?;
+        let c = ClientConfig::from_yaml_str(&original)?;
+        let http = c.local.http_connect.context("missing HTTP listener")?;
+        ensure!(http.enabled && http.listen == Some(format!("127.0.0.1:{requested}").parse()?));
+        ensure!(c.local.socks5.listen.port() == 0);
+        let started = cli(
+            &root.join("client"),
+            &["client", "-c", "client.yaml", "--control-stdio"],
+            None,
+        )
+        .await?;
+        let states: Vec<_> = serde_json::Deserializer::from_slice(&started.stdout)
+            .into_iter::<Value>()
+            .collect::<Result<_, _>>()?;
+        if name == "dynamic" {
+            ensure!(started.status.success() && states.len() == 2);
+            ensure!(states[0]["state"] == "listening" && states[1]["state"] == "stopped");
+            let listeners = &states[0]["listeners"];
+            ensure!(listeners["socks"] != listeners["http"]);
+            for key in ["socks", "http"] {
+                let addr: std::net::SocketAddr = serde_json::from_value(listeners[key].clone())?;
+                ensure!(addr.ip().is_loopback() && addr.port() != 0);
+            }
+        } else {
+            // The original fixed port is still held. Do not pick a substitute.
+            ensure!(!started.status.success() && states.len() == 1);
+            ensure!(states[0]["state"] == "error" && states[0]["reason"] == "address_in_use");
+        }
+        run(
+            &root,
+            &["doctor", "-c", "client/client.yaml", "--relative-to-config"],
+            true,
+        )
+        .await?;
+        let refusal = run(
+            &root,
+            &[
+                "config-uri",
+                "export",
+                "--portable",
+                "--client",
+                "client/client.yaml",
+                "--relative-to-config",
+                "--use-starter-port",
+                "--credential-file",
+                "bad.key",
+                "--output",
+                "bad.uri",
+            ],
+            false,
+        )
+        .await?;
+        ensure!(refusal.contains("customized local"));
+        ensure!(!root.join("bad.key").exists() && !root.join("bad.uri").exists());
+        ensure!(fs::read_to_string(path)? == original);
+    }
     Ok(())
 }
 
@@ -748,5 +833,80 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
         .await?
         .contains("existing rotation"));
     ensure!(!dir.join("other").exists());
+
+    // A hand-edited client can still carry both secrets after the switch.
+    // An expired plan is not a usable starting point for the next rotation.
+    let mut scheduled: Value = serde_json::from_slice(&client)?;
+    let new = &retirement["users"][0];
+    scheduled["auth"]["rotation"] = json!({
+        "auto_switch": true,
+        "next": {"id":new["id"], "secret":new["secret"], "not_before":start}
+    });
+    let staged = "h2/client/scheduled.yaml";
+    private_file(&dir.join(staged), &serde_json::to_string(&scheduled)?)?;
+    let retired = "update/retired.yaml";
+    run(
+        dir,
+        &[
+            "server-check",
+            "-c",
+            retired,
+            "--client",
+            staged,
+            "--at",
+            &end,
+        ],
+        true,
+    )
+    .await?;
+    let second_end = (from + time::Duration::hours(6)).format(&Rfc3339)?;
+    args[2] = retired;
+    args[4] = staged;
+    args[8] = &end;
+    args[10] = &second_end;
+    ensure!(run(dir, &args, false).await?.contains("existing rotation"));
+    ensure!(!dir.join("other").exists());
+
+    scheduled["server"]["credential_id"] = new["id"].clone();
+    scheduled["server"]["secret"] = new["secret"].clone();
+    scheduled["auth"]
+        .as_object_mut()
+        .context("missing auth")?
+        .remove("rotation");
+    let active = "h2/client/active.yaml";
+    private_file(&dir.join(active), &serde_json::to_string(&scheduled)?)?;
+    args[4] = active;
+    run(dir, &args, true).await?;
+    for old in ["h2/client/client.yaml", active] {
+        run(
+            dir,
+            &[
+                "check-retired",
+                "--server",
+                "other/retired.yaml",
+                "--client",
+                old,
+            ],
+            true,
+        )
+        .await?;
+    }
+    run(
+        dir,
+        &[
+            "server-check",
+            "-c",
+            "other/retired.yaml",
+            "--client",
+            "other/client/client.yaml",
+            "--at",
+            &second_end,
+        ],
+        true,
+    )
+    .await?;
+    let twice: Value = serde_json::from_slice(&fs::read(dir.join("other/retired.yaml"))?)?;
+    ensure!(twice["users"][1] == other && twice["users"][0].get("rotation").is_none());
+    ensure!(fs::read(dir.join("h2/client/client.yaml"))? == client);
     Ok(())
 }

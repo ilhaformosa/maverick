@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use maverick_core::{config::EndToEndClientConfig, ClientConfig, ServerConfig};
-use rustls::pki_types::{ServerName, UnixTime};
+use rustls::pki_types::UnixTime;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -261,10 +261,6 @@ fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
 
 fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Result<()> {
     let s = &client.server;
-    ensure!(
-        doctor::endpoint_ok(&s.address) && ServerName::try_from(s.server_name.as_str()).is_ok(),
-        "client endpoint or certificate name is invalid"
-    );
     ensure!(
         !check_config::client_listener_conflict(client),
         "client TCP listeners overlap"

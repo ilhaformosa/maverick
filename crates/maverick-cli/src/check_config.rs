@@ -2,6 +2,7 @@ use anyhow::{anyhow, ensure, Result};
 use maverick_client::transport::{default_transport_kind, TransportKind, UdpRoute};
 use maverick_core::config::UdpPolicy;
 use maverick_core::{ClientConfig, ServerConfig};
+use rustls::pki_types::ServerName;
 use std::{
     fs,
     net::SocketAddr,
@@ -55,7 +56,11 @@ pub(super) fn report(options: Options) -> Result<()> {
     } = options;
     if !(explain || privacy || check_local || check_tls || origin_cert.is_some()) {
         match kind.as_str() {
-            "client" => require_cli_support(&super::read_client_config(&config)?)?,
+            "client" => {
+                let client = super::read_client_config(&config)?;
+                require_cli_support(&client)?;
+                check_client_endpoint(&client)?;
+            }
             "server" => {
                 super::read_server_config(&config)?;
             }
@@ -88,6 +93,7 @@ pub(super) fn report(options: Options) -> Result<()> {
         "client" => {
             let config = ClientConfig::from_yaml_str(&yaml).map_err(rejected)?;
             let policy = client_policy(&config)?;
+            check_client_endpoint(&config)?;
             if check_local {
                 ensure!(
                     !client_listener_conflict(&config),
@@ -154,6 +160,29 @@ pub(super) fn report(options: Options) -> Result<()> {
     if check_tls {
         println!("server TLS certificate chain and private key: OK (offline)");
     }
+    Ok(())
+}
+
+// Inspect the complete handoff offline. Port zero is for local binds only.
+pub(super) fn check_client_endpoint(client: &ClientConfig) -> Result<()> {
+    let server = &client.server;
+    let address = &server.address;
+    let valid = match address.parse::<SocketAddr>() {
+        Ok(addr) => addr.port() != 0,
+        Err(_) => address.rsplit_once(':').is_some_and(|(host, port)| {
+            ServerName::try_from(host).is_ok() && port.parse::<u16>().is_ok_and(|p| p != 0)
+        }),
+    };
+    ensure!(
+        valid
+            && ServerName::try_from(server.server_name.as_str()).is_ok()
+            && client
+                .advanced
+                .end_to_end
+                .as_ref()
+                .is_none_or(|origin| ServerName::try_from(origin.server_name.as_str()).is_ok()),
+        "client endpoint or certificate name is invalid"
+    );
     Ok(())
 }
 
@@ -305,6 +334,7 @@ pub(super) fn compare(
     use maverick_server::users::{CredentialState, UserStore};
 
     require_cli_support(client)?;
+    check_client_endpoint(client)?;
     let kind = default_transport_kind(client);
     let server_h3 = server.advanced.quiche_h3 || server.advanced.dual_h2_h3;
     require_compiled_h3(kind == TransportKind::H3 || server_h3)?;

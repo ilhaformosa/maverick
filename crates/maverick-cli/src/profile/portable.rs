@@ -251,6 +251,7 @@ pub(super) fn export(
     let mut config = ClientConfig::from_yaml_str(&yaml)
         .map_err(|_| anyhow::anyhow!("client configuration rejected. Run check-config locally"))?;
     check_config::require_cli_support(&config)?;
+    check_config::check_client_endpoint(&config)?;
     if relative_to_config {
         config = config.with_ca_base(path.parent().context("missing client directory")?);
     }
@@ -353,6 +354,7 @@ fn advice(code: &str) -> &'static str {
         "origin_ca_missing" | "origin_ca_mismatch" => {
             "supply the matching origin CA with --origin-ca only when requested. Use public PEM certificates only"
         }
+        "endpoint" => "client endpoint or certificate name is invalid",
         "unsupported" => "portable profile incompatible with this build or policy",
         "save" => "cannot write a new private client",
         _ => INVALID,
@@ -407,7 +409,9 @@ fn matched(
             return Err(mismatch);
         }
     }
-    policy.client(secret, files).map_err(|_| "unsupported")
+    let client = policy.client(secret, files).map_err(|_| "unsupported")?;
+    check_config::check_client_endpoint(&client).map_err(|_| "endpoint")?;
+    Ok(client)
 }
 
 /// Pair a link for a private review without creating an intermediate YAML file.

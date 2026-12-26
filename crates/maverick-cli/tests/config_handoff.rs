@@ -542,6 +542,74 @@ async fn generated_user_name_round_trips_as_a_yaml_string() -> Result<()> {
 }
 
 #[tokio::test]
+async fn generated_user_private_output_is_new_and_never_echoed() -> Result<()> {
+    let directory = TempDir::new()?;
+    let dir = directory.path();
+    let name = "Private: test #1";
+    let args = ["gen-user", "--name", name, "--output", "user.yaml"];
+    let output = cli(dir, &args, None).await?;
+    ensure!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    let path = dir.join("user.yaml");
+    let yaml = fs::read_to_string(&path)?;
+    let user: maverick_core::config::UserConfig = serde_saphyr::from_str(&yaml)
+        .map_err(|_| anyhow::anyhow!("private user was not valid YAML"))?;
+    ensure!(user.name.as_deref() == Some(name) && user.id.starts_with("u_"));
+    user.secret.validate()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(path.metadata()?.permissions().mode() & 0o077 == 0);
+    }
+    let again = cli(dir, &args, None).await?;
+    ensure!(!again.status.success() && again.stdout.is_empty());
+    let error = std::str::from_utf8(&again.stderr)?;
+    ensure!(
+        !error.contains(name)
+            && !error.contains("user.yaml")
+            && !error.contains(SecretString::PREFIX)
+    );
+    ensure!(fs::read_to_string(path)? == yaml);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn short_private_write_never_publishes_a_partial_user() -> Result<()> {
+    let dir = TempDir::new()?;
+    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
+    // Only this child has a small file budget. Return a write error
+    // rather than terminating before its temporary file can be removed.
+    let output = timeout(
+        Duration::from_secs(10),
+        Command::new("/bin/bash")
+            .args([
+                "-c",
+                r#"ulimit -f 1 && trap '' XFSZ && exec "$@""#,
+                "bounded-output",
+            ])
+            .arg(binary)
+            .args(["gen-user", "--output", "user.yaml", "--name"])
+            .arg("x".repeat(8192))
+            .current_dir(dir.path())
+            .env_remove("RUST_LOG")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    ensure!(!output.status.success() && output.stdout.is_empty());
+    let error = std::str::from_utf8(&output.stderr)?;
+    ensure!(
+        error.contains("cannot write private user YAML") && !error.contains(SecretString::PREFIX)
+    );
+    ensure!(
+        fs::read_dir(dir.path())?.next().is_none(),
+        "partial private file survived a failed write"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn generated_fixed_h2_pair_remains_h2() -> Result<()> {
     let directory = TempDir::new()?;
     let output = cli(directory.path(), &["gen-config", "--h2"], None).await?;
@@ -1039,6 +1107,39 @@ async fn profile_uri_preserves_representable_connection_fields() -> Result<()> {
     )
     .await?;
     ensure!(exported.status.success(), "explicit profile export failed");
+    // Reject the same unusable port on both sides of a complete v1 handoff.
+    let invalid = std::str::from_utf8(&exported.stdout)?.replace("%3A443", "%3A0");
+    ensure!(invalid.as_bytes() != exported.stdout);
+    let rejected = cli(
+        directory.path(),
+        &["config-uri", "import", "--uri", "-", "--output", "bad.yaml"],
+        Some(invalid.as_bytes()),
+    )
+    .await?;
+    ensure!(!rejected.status.success() && !directory.path().join("bad.yaml").exists());
+    ensure!(
+        rejected.stdout.is_empty()
+            && !String::from_utf8_lossy(&rejected.stderr).contains(secret.expose_secret())
+    );
+    private_file(
+        &directory.path().join("bad-source.yaml"),
+        &client_yaml(&secret).replace(":443'", ":0'"),
+    )?;
+    let rejected = cli(
+        directory.path(),
+        &[
+            "config-uri",
+            "export",
+            "--client",
+            "bad-source.yaml",
+            "--include-secret",
+        ],
+        None,
+    )
+    .await?;
+    ensure!(!rejected.status.success() && rejected.stdout.is_empty());
+    ensure!(String::from_utf8_lossy(&rejected.stderr).contains("endpoint"));
+    ensure!(!String::from_utf8_lossy(&rejected.stderr).contains(secret.expose_secret()));
     let imported = cli(
         directory.path(),
         &[

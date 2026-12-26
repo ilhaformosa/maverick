@@ -1437,12 +1437,13 @@ async fn handle_tunnel(
                 return Ok(());
             }
         };
-        return handle_udp_packet(
+        return send_udp_packet_response(
             open_frame,
-            send_stream,
+            &mut send_stream,
             &state,
             &user_policy,
             max_frame_size,
+            true,
         )
         .await;
     }
@@ -1487,21 +1488,13 @@ async fn handle_tunnel(
     };
 
     let target_metrics = state.metrics.target_open_sinks();
-    // A request FIN leaves the response open. Only a transport reset
-    // cancels pending resolution/connect and releases the user's slot.
-    let target = tokio::select! {
-        biased;
-        reset = std::future::poll_fn(|cx| send_stream.poll_reset(cx)) => {
-            return Err(anyhow::Error::new(h2::Error::from(reset?)).context(relay::H2PeerReset));
-        }
-        result = relay::open_target_with_metrics(
-            &open,
-            state.config.advanced.tcp_connect_timeout_ms,
-            &state.config.advanced.egress,
-            &target_metrics,
-        ) => result,
-    };
-    let target = match target {
+    let opening = relay::open_target_with_metrics(
+        &open,
+        state.config.advanced.tcp_connect_timeout_ms,
+        &state.config.advanced.egress,
+        &target_metrics,
+    );
+    let target = match until_h2_reset(&mut send_stream, opening).await? {
         Ok(target) => target,
         Err(_) => {
             send_h2_server_frame(
@@ -1977,62 +1970,19 @@ where
     Ok(())
 }
 
-async fn handle_udp_packet(
-    frame: Frame,
-    mut send_stream: h2::SendStream<Bytes>,
-    state: &ServerState,
-    user_policy: &UserPolicy,
-    max_frame_size: usize,
-) -> Result<()> {
-    let packet = match UdpPacketPayload::decode(&frame.payload) {
-        Ok(packet) => packet,
-        Err(_) => {
-            send_h2_server_frame(
-                &mut send_stream,
-                relay::error_frame(frame.flow_id, ErrorCode::ProtocolError),
-                max_frame_size,
-                true,
-                state,
-            )
-            .await?;
-            return Ok(());
+// A request FIN leaves the response open. A reset drops the pending
+// operation and exits the flow, without turning it into a target error.
+async fn until_h2_reset<T>(
+    stream: &mut h2::SendStream<Bytes>,
+    operation: impl std::future::Future<Output = T>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        reset = std::future::poll_fn(|cx| stream.poll_reset(cx)) => {
+            Err(anyhow::Error::new(h2::Error::from(reset?)).context(relay::H2PeerReset))
         }
-    };
-    if let Some(limiter) = &user_policy.rate_limiter {
-        limiter.throttle(packet.data.len()).await;
+        result = operation => Ok(result),
     }
-    match relay::relay_udp_packet(
-        &packet,
-        state.config.advanced.tcp_connect_timeout_ms,
-        &state.config.advanced.egress,
-    )
-    .await
-    {
-        Ok(response) => {
-            if let Some(limiter) = &user_policy.rate_limiter {
-                limiter.throttle(response.data.len()).await;
-            }
-            send_h2_server_frame(
-                &mut send_stream,
-                Frame::new(FrameType::UdpPacket, 0, frame.flow_id, response.encode()?),
-                max_frame_size,
-                true,
-                state,
-            )
-            .await?
-        }
-        Err(_) => {
-            send_h2_server_frame(
-                &mut send_stream,
-                relay::error_frame(frame.flow_id, ErrorCode::TargetConnectFailed),
-                max_frame_size,
-                true,
-                state,
-            )
-            .await?
-        }
-    }
-    Ok(())
 }
 
 async fn handle_udp_flow(
@@ -2106,8 +2056,15 @@ async fn handle_udp_flow(
             .await?;
             continue;
         }
-        send_udp_packet_response(frame, &mut send_stream, state, user_policy, max_frame_size)
-            .await?;
+        send_udp_packet_response(
+            frame,
+            &mut send_stream,
+            state,
+            user_policy,
+            max_frame_size,
+            false,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -2128,6 +2085,7 @@ async fn send_udp_packet_response(
     state: &ServerState,
     user_policy: &UserPolicy,
     max_frame_size: usize,
+    end_stream: bool,
 ) -> Result<()> {
     let packet = match UdpPacketPayload::decode(&frame.payload) {
         Ok(packet) => packet,
@@ -2136,7 +2094,7 @@ async fn send_udp_packet_response(
                 send_stream,
                 relay::error_frame(frame.flow_id, ErrorCode::ProtocolError),
                 max_frame_size,
-                false,
+                end_stream,
                 state,
             )
             .await?;
@@ -2146,13 +2104,12 @@ async fn send_udp_packet_response(
     if let Some(limiter) = &user_policy.rate_limiter {
         limiter.throttle(packet.data.len()).await;
     }
-    match relay::relay_udp_packet(
+    let exchange = relay::relay_udp_packet(
         &packet,
         state.config.advanced.tcp_connect_timeout_ms,
         &state.config.advanced.egress,
-    )
-    .await
-    {
+    );
+    match until_h2_reset(send_stream, exchange).await? {
         Ok(response) => {
             if let Some(limiter) = &user_policy.rate_limiter {
                 limiter.throttle(response.data.len()).await;
@@ -2161,7 +2118,7 @@ async fn send_udp_packet_response(
                 send_stream,
                 Frame::new(FrameType::UdpPacket, 0, frame.flow_id, response.encode()?),
                 max_frame_size,
-                false,
+                end_stream,
                 state,
             )
             .await?
@@ -2171,7 +2128,7 @@ async fn send_udp_packet_response(
                 send_stream,
                 relay::error_frame(frame.flow_id, ErrorCode::TargetConnectFailed),
                 max_frame_size,
-                false,
+                end_stream,
                 state,
             )
             .await?
@@ -2203,14 +2160,13 @@ async fn handle_dns_query(
         limiter.throttle(frame.payload.len()).await;
     }
 
-    match relay::relay_dns_query(
+    let query = relay::relay_dns_query(
         &frame.payload,
         &dns.upstream,
         dns.timeout_ms,
         &state.config.advanced.egress,
-    )
-    .await
-    {
+    );
+    match until_h2_reset(&mut send_stream, query).await? {
         Ok(response) => {
             if let Some(limiter) = &user_policy.rate_limiter {
                 limiter.throttle(response.len()).await;

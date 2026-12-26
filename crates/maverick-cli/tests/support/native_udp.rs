@@ -389,6 +389,161 @@ async fn cold_auto_udp_burst_accounts_for_drops_before_h2_admission() -> Result<
     .context("cold UDP fallback burst timed out")?
 }
 
+#[tokio::test]
+async fn reliable_udp_reopens_for_packets_received_during_idle_close() -> Result<()> {
+    use maverick_core::config::{MetricsConfig, UdpPolicy};
+
+    timeout(Duration::from_secs(15), async {
+        let fixture = Fixture::for_transport(false, 4)?;
+        let mut server = selection::server_config(&fixture)?;
+        server.maverick.max_concurrent_flows_per_user = 1;
+        server.metrics = Some(MetricsConfig {
+            enabled: true,
+            listen: "127.0.0.1:0".parse()?,
+        });
+        let server = maverick_server::start_server(server).await?;
+        let metrics = server.metrics_addr.context("missing metrics listener")?;
+        let gate = TcpListener::bind("127.0.0.1:0").await?;
+        let mut config = selection::client_config(&fixture, gate.local_addr()?, Fault::None, 0)?;
+        config.advanced.auto_h3 = false;
+        config.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
+        config.advanced.udp_idle_timeout_ms = 500;
+        config.advanced.max_concurrent_flows = 1;
+        let client = maverick_client::start_client(config).await?;
+        let (control, udp) = socks_udp(client.local_addr).await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = target.local_addr()?;
+        udp.send(&packet(address, &[0])).await?;
+        let (mut front, _) = gate.accept().await?;
+        let mut back = TcpStream::connect(server.local_addr).await?;
+        {
+            let (mut from_client, mut to_client) = front.split();
+            let (mut from_server, mut to_server) = back.split();
+            let up = tokio::io::copy(&mut from_client, &mut to_server);
+            let down = tokio::io::copy(&mut from_server, &mut to_client);
+            tokio::pin!(up, down);
+            for seq in 0..=5u8 {
+                if seq == 2 || seq == 5 {
+                    // Forward the idle close but withhold its response. The
+                    // server has released the only slot, while the client
+                    // still owns the old stream on this SOCKS association.
+                    ensure!(soak::metrics(metrics).await?["active_flows"] == 1);
+                    tokio::select! {
+                        result = &mut up => bail!("upload ended during idle close: {result:?}"),
+                        result = soak::wait_for_flows(metrics) => result?,
+                    }
+                    ensure!(client.h2_connection_pool_snapshot().active_streams == 1);
+                    for n in [seq, seq + 1] {
+                        udp.send(&packet(address, &[n])).await?;
+                    }
+                    while client.connection_snapshot().socks_udp.received < u64::from(seq) + 2 {
+                        tokio::task::yield_now().await;
+                    }
+                    if seq == 5 {
+                        // The second close loses its response. Pending packets
+                        // must be counted as closed, never replayed.
+                        break;
+                    }
+                } else if seq == 1 || seq == 4 {
+                    udp.send(&packet(address, &[seq])).await?;
+                }
+                let exchange = async {
+                    let mut bytes = [0; 64];
+                    let (n, peer) = target.recv_from(&mut bytes).await?;
+                    ensure!(bytes[..n] == [seq], "wrong UDP request at {seq}");
+                    target.send_to(&[seq], peer).await?;
+                    let n = udp.recv(&mut bytes).await?;
+                    ensure!(
+                        bytes[..n] == packet(address, &[seq]),
+                        "wrong reply at {seq}"
+                    );
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::select! {
+                    result = &mut up => bail!("upload ended at {seq}: {result:?}"),
+                    result = &mut down => bail!("download ended at {seq}: {result:?}"),
+                    result = timeout(Duration::from_secs(3), exchange) => {
+                        result.with_context(|| format!("missing UDP exchange {seq}"))??;
+                    }
+                }
+            }
+        }
+        drop((front, back));
+        while client.connection_snapshot().socks_udp.session_closed < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(control);
+        let stats = client.shutdown_with_snapshot().await?;
+        soak::wait_for_drained(metrics, true).await?;
+        ensure!(stats.udp_h2_reliable == 2 && stats.udp_open_failures == 0);
+        let counts = stats.socks_udp;
+        ensure!(counts.received == 7 && counts.queued == 5 && counts.delivered_to_socket == 5);
+        ensure!(counts.session_limit == 0 && counts.session_closed == 2 && counts.queue_full == 0);
+        server.shutdown().await
+    })
+    .await
+    .context("idle UDP handoff timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_udp_idle_reopen_preserves_the_other_target() -> Result<()> {
+    use maverick_core::config::UdpPolicy;
+
+    timeout(Duration::from_secs(20), async {
+        for auto in [false, true] {
+            let fixture = Fixture::new()?;
+            let server = pooled::server(&fixture, 2).await?;
+            let metrics = server.metrics_addr.context("missing metrics listener")?;
+            let mut config = selection::client_config(&fixture, server.local_addr, Fault::None, 0)?;
+            config.advanced.auto_h3 = auto;
+            config.advanced.quiche_h3 = !auto;
+            config.advanced.h3_pool_size = Some(1);
+            config.advanced.udp_policy = Some(UdpPolicy::NativeRequired);
+            config.advanced.udp_idle_timeout_ms = 500;
+            config.advanced.max_concurrent_flows = 2;
+            let client = maverick_client::start_client(config).await?;
+            let (control, udp) = socks_udp(client.local_addr).await?;
+            let idle = UdpSocket::bind("127.0.0.1:0").await?;
+            let live = UdpSocket::bind("127.0.0.1:0").await?;
+            let roundtrip = async |target: &UdpSocket, seq: u8| -> Result<SocketAddr> {
+                let wire = packet(target.local_addr()?, &[seq]);
+                udp.send(&wire).await?;
+                let mut bytes = [0; 64];
+                let (n, peer) = target.recv_from(&mut bytes).await?;
+                ensure!(bytes[..n] == [seq]);
+                target.send_to(&[seq], peer).await?;
+                let n = udp.recv(&mut bytes).await?;
+                ensure!(bytes[..n] == wire);
+                Ok(peer)
+            };
+            roundtrip(&idle, 0).await?;
+            let peer = roundtrip(&live, 1).await?;
+            ensure!(soak::metrics(metrics).await?["active_flows"] == 2);
+            while soak::metrics(metrics).await?["active_flows"] == 2 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                ensure!(roundtrip(&live, 2).await? == peer);
+            }
+            roundtrip(&idle, 3).await?;
+            ensure!(roundtrip(&live, 4).await? == peer);
+            let state = soak::metrics(metrics).await?;
+            ensure!(state["active_flows"] == 2 && state["flow_limit_rejections"] == 0);
+            drop(control);
+            let stats = client.shutdown_with_snapshot().await?;
+            ensure!(stats.udp_h3_native == 3 && stats.h3_connections == 1);
+            ensure!(stats.udp_h2_reliable == 0 && stats.udp_open_failures == 0);
+            let counts = stats.socks_udp;
+            ensure!(
+                counts.received == counts.queued && counts.queued == counts.delivered_to_socket
+            );
+            soak::wait_for_drained(metrics, true).await?;
+            server.shutdown().await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("native UDP idle reopen timed out")?
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_native_udp_independent_replies_limits_and_cleanup() -> Result<()> {
     timeout(Duration::from_secs(30), async {

@@ -531,6 +531,13 @@ fn reserve_shared_udp_input(
     *highest_attempt = targets;
 }
 
+struct UdpTarget {
+    key: (TargetAddr, u16),
+    peer: SocketAddr,
+    extra: Option<OwnedSemaphorePermit>,
+    incoming: mpsc::Receiver<PendingPacket>,
+}
+
 async fn serve_session_udp_associate(
     mut control: TcpStream,
     socket: UdpSocket,
@@ -558,22 +565,33 @@ async fn serve_session_udp_associate(
     options.set_recv_buffer_size(131_072)?;
     write_udp_associate_success(&mut control, socket.local_addr()?).await?;
     let mut children: HashMap<(TargetAddr, u16), TargetQueue> = HashMap::new();
-    let mut tasks = tokio::task::JoinSet::new();
+    let mut tasks = tokio::task::JoinSet::<(UdpTarget, bool)>::new();
     let mut base_slot_free = true;
     let mut control_buf = [0];
     let mut buffer = [0; 65_535];
     let mut associated_peer = None;
     loop {
-        tokio::select! {
+        let (mut target, first_size, mut first) = tokio::select! {
             count = control.read(&mut control_buf) => {
                 if count? == 0 { break; }
+                continue;
             }
             joined = tasks.join_next(), if !tasks.is_empty() => {
-                if let Some(joined) = joined {
-                    let (key, base) = joined?;
-                    children.remove(&key);
-                    if base { base_slot_free = true; }
+                let Some(joined) = joined else { continue };
+                let (mut target, idle) = joined?;
+                // Only this loop can enqueue. Decide whether to retire or
+                // reopen here, after the old session has finished closing.
+                if !idle || target.incoming.is_empty() {
+                    pool.stats.counters().socks_udp.session_closed += target.incoming.len() as u64;
+                    children.remove(&target.key);
+                    if target.extra.is_none() { base_slot_free = true; }
+                    continue;
                 }
+                // Only packets still in the ingress queue are eligible. Keep
+                // the first packet's slot and byte permit through admission.
+                let packet = target.incoming.try_recv()?;
+                let slot = children[&target.key].sender.clone().try_reserve_owned()?;
+                (target, packet.0.len(), Some((packet, slot)))
             }
             received = socket.recv_from(&mut buffer) => {
                 let (size, peer) = received.inspect_err(|_| pool.stats.local_failure(LocalFailure::UdpReceive))?;
@@ -593,118 +611,121 @@ async fn serve_session_udp_associate(
                 }
                 associated_peer = accepted;
                 pool.stats.counters().socks_udp.received += 1;
-                let key = (packet.target.clone(), packet.port);
-                if !children.contains_key(&key) {
-                    if children.len() >= TARGET_LIMIT {
-                        pool.stats.counters().socks_udp.session_limit += 1;
-                        continue;
-                    }
-                    let base = base_slot_free;
-                    let extra = if base { None } else {
-                        match Arc::clone(&budget).try_acquire_owned() {
-                            Ok(permit) => Some(permit),
-                            Err(_) => {
-                                pool.stats.counters().socks_udp.session_limit += 1;
-                                continue;
-                            }
-                        }
-                    };
-                    if base { base_slot_free = false; }
-                    let (sender, mut incoming) = TargetQueue::new(route);
-                    children.insert(key.clone(), sender);
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    reserve_shared_udp_input(route, children.len(), &mut highest_attempt, |size| {
-                        options.set_recv_buffer_size(size)
-                    });
-                    let child_pool = Arc::clone(&pool);
-                    let local = Arc::clone(&socket);
-                    let child_key = key.clone();
-                    let first_size = packet.data.len();
-                    tasks.spawn(async move {
-                        let _extra = extra;
-                        let config = child_pool.config();
-                        let mut observation = UdpObservation::opening(config);
-                        let result = async {
-                            let mut association = crate::udp_session::DatagramSession::open_for_relay(
-                                &child_pool, child_key.0.clone(), child_key.1, first_size,
-                            )
-                            .await
-                            .inspect_err(|_| observation.open_failed())?;
-                            let carrier = association.carrier();
-                            observation.admitted(carrier.as_str());
-                            let outbound = association.relay_outbound();
-                            loop {
-                                tokio::select! {
-                                    packet = async {
-                                        // Each target has a single producer. Leave packets in its
-                                        // bounded queue until the transport can take one. Replies,
-                                        // cancellation and idle expiry can still interrupt the wait.
-                                        if outbound.capacity() == 0 {
-                                            drop(outbound.reserve().await);
-                                        }
-                                        incoming.recv().await
-                                    } => {
-                                        let Some((packet, _space)) = packet else { break };
-                                        // Draining a late burst all at once can overflow the
-                                        // peer's native datagram queue. Let the transport run
-                                        // between sends only while this target is backlogged.
-                                        if carrier == crate::udp_session::UdpCarrier::H3Native && incoming.len() >= 32 {
-                                            tokio::task::yield_now().await;
-                                        }
-                                        let size = packet.len();
-                                        match association.send(packet) {
-                                            Ok(true) => child_pool.stats.counters().socks_udp.queued += 1,
-                                            Ok(false) if size > association.max_payload() => child_pool.stats.counters().socks_udp.oversize += 1,
-                                            Ok(false) => {
-                                                let mut stats = child_pool.stats.counters();
-                                                stats.socks_udp.session_queue_full += 1;
-                                                stats.socks_udp.queue_full += 1;
-                                            }
-                                            Err(error) => {
-                                                child_pool.stats.counters().socks_udp.session_closed += 1;
-                                                return Err(error);
-                                            }
-                                        }
-                                    }
-                                    received = tokio::time::timeout(
-                                        std::time::Duration::from_millis(config.advanced.udp_idle_timeout_ms), association.recv()) => {
-                                        match received {
-                                            Ok(Ok(data)) => {
-                                                observation.received_reply(&child_pool.stats);
-                                                let response = UdpPacketPayload::new(child_key.0.clone(), child_key.1, data);
-                                                let encoded = encode_udp_response(&response).inspect_err(|_| child_pool.stats.local_failure(LocalFailure::UdpSend))?;
-                                                // The local UDP packet includes the SOCKS header.
-                                                if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD {
-                                                    child_pool.stats.counters().socks_udp.reply_oversize += 1;
-                                                    continue;
-                                                }
-                                                local.send_to(&encoded, peer).await.inspect_err(|_| child_pool.stats.local_failure(LocalFailure::UdpSend))?;
-                                                observation.delivered(&child_pool.stats);
-                                            }
-                                            Ok(Err(error)) => return Err(error),
-                                            Err(_) => break,
-                                        }
-                                    }
-                                }
-                            }
-                            let _ = association.close().await;
-                            Ok::<_, anyhow::Error>(())
-                        }.await;
-                        if let Err(error) = result { tracing::debug!(error = %error, "UDP association ended"); }
-                        (child_key, base)
-                    });
-                }
-                if let Some(target) = children.get(&key) {
-                    target.enqueue(packet.data, &pool.stats);
-                    // A late socket read can expose more than a full queue at
-                    // once. Offer the target worker a turn without blocking
-                    // other targets on this one's queue or handshake.
-                    if target.sender.max_capacity() - target.sender.capacity() >= 48 {
+                let key = (packet.target, packet.port);
+                if let Some(queue) = children.get(&key) {
+                    queue.enqueue(packet.data, &pool.stats);
+                    // Offer the target worker a turn during a late burst.
+                    if queue.sender.max_capacity() - queue.sender.capacity() >= 48 {
                         tokio::task::yield_now().await;
                     }
+                    continue;
+                }
+                if children.len() >= TARGET_LIMIT {
+                    pool.stats.counters().socks_udp.session_limit += 1;
+                    continue;
+                }
+                let extra = if base_slot_free {
+                    base_slot_free = false;
+                    None
+                } else {
+                    let Ok(permit) = Arc::clone(&budget).try_acquire_owned() else {
+                        pool.stats.counters().socks_udp.session_limit += 1;
+                        continue;
+                    };
+                    Some(permit)
+                };
+                let (queue, incoming) = TargetQueue::new(route);
+                let first_size = packet.data.len();
+                queue.enqueue(packet.data, &pool.stats);
+                children.insert(key.clone(), queue);
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                reserve_shared_udp_input(route, children.len(), &mut highest_attempt, |size| {
+                    options.set_recv_buffer_size(size)
+                });
+                (UdpTarget { key, peer, extra, incoming }, first_size, None)
+            }
+        };
+        let child_pool = Arc::clone(&pool);
+        let local = Arc::clone(&socket);
+        tasks.spawn(async move {
+            let config = child_pool.config();
+            let mut observation = UdpObservation::opening(config);
+            let result = async {
+                let mut association = crate::udp_session::DatagramSession::open_for_relay(
+                    &child_pool, target.key.0.clone(), target.key.1, first_size,
+                )
+                .await
+                .inspect_err(|_| observation.open_failed())?;
+                let carrier = association.carrier();
+                observation.admitted(carrier.as_str());
+                let outbound = association.relay_outbound();
+                loop {
+                    tokio::select! {
+                        packet = async {
+                            // Each target has a single producer. Leave packets in its
+                            // bounded queue until the transport can take one. Replies,
+                            // cancellation and idle expiry can still interrupt the wait.
+                            if outbound.capacity() == 0 {
+                                drop(outbound.reserve().await);
+                            }
+                            match first.take() {
+                                Some((packet, _slot)) => Some(packet),
+                                None => target.incoming.recv().await,
+                            }
+                        } => {
+                            let Some((packet, _space)) = packet else { break };
+                            // Draining a late burst all at once can overflow the
+                            // peer's native datagram queue. Let the transport run
+                            // between sends only while this target is backlogged.
+                            if carrier == crate::udp_session::UdpCarrier::H3Native && target.incoming.len() >= 32 {
+                                tokio::task::yield_now().await;
+                            }
+                            let size = packet.len();
+                            match association.send(packet) {
+                                Ok(true) => child_pool.stats.counters().socks_udp.queued += 1,
+                                Ok(false) if size > association.max_payload() => child_pool.stats.counters().socks_udp.oversize += 1,
+                                Ok(false) => {
+                                    let mut stats = child_pool.stats.counters();
+                                    stats.socks_udp.session_queue_full += 1;
+                                    stats.socks_udp.queue_full += 1;
+                                }
+                                Err(error) => {
+                                    child_pool.stats.counters().socks_udp.session_closed += 1;
+                                    return Err(error);
+                                }
+                            }
+                        }
+                        received = tokio::time::timeout(
+                            std::time::Duration::from_millis(config.advanced.udp_idle_timeout_ms), association.recv()) => {
+                            match received {
+                                Ok(Ok(data)) => {
+                                    observation.received_reply(&child_pool.stats);
+                                    let response = UdpPacketPayload::new(target.key.0.clone(), target.key.1, data);
+                                    let encoded = encode_udp_response(&response).inspect_err(|_| child_pool.stats.local_failure(LocalFailure::UdpSend))?;
+                                    // The local UDP packet includes the SOCKS header.
+                                    if encoded.len() > maverick_core::frame::MAX_RELIABLE_UDP_PAYLOAD {
+                                        child_pool.stats.counters().socks_udp.reply_oversize += 1;
+                                        continue;
+                                    }
+                                    local.send_to(&encoded, target.peer).await.inspect_err(|_| child_pool.stats.local_failure(LocalFailure::UdpSend))?;
+                                    observation.delivered(&child_pool.stats);
+                                }
+                                Ok(Err(error)) => return Err(error),
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
+                association.close().await
+            }.await;
+            if let Err(error) = &result {
+                tracing::debug!(error = %error, "UDP association ended");
+                if first.is_some() {
+                    child_pool.stats.counters().socks_udp.session_closed += 1;
                 }
             }
-        }
+            (target, result.is_ok())
+        });
     }
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}

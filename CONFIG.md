@@ -380,7 +380,11 @@ No fragmentation or retransmission is added.
 SOCKS has at most 64 target sessions per control connection, additionally limited
 by `max_concurrent_flows` (the control permit covers its first target). Server
 user limits and egress checks apply to every target. `udp_idle_timeout_ms`
-expires an inactive target; control closure cancels every child. Omitted UDP policy keeps legacy H2 request/response semantics; an explicit
+expires an inactive target. While it closes, new packets can wait in the
+existing bounded queue for fresh admission. A failed close discards
+pending packets and counts them under `session_closed`. Closing the control
+connection cancels all targets. Omitted UDP policy keeps legacy H2
+request/response semantics. An explicit
 policy enables the persistent H2 sessions described below.
 
 For dual listeners and automatic new TCP/UDP selection, use a binary
@@ -693,7 +697,7 @@ console logs, profiles and credentials private.
 | `last_admitted_carrier`, `last_session_carrier` | Most recent successful TCP or persistent UDP admission. Concurrent flows can use different carriers. |
 | `open_failures`, `last_failure` | Failed remote opens and the latest fixed failure label. Later successes preserve the last failure. |
 | `udp.received`, `queued` | Local SOCKS datagrams received and accepted into the selected persistent session's queue. Legacy exchanges have no such queue. |
-| `oversize`, `queue_full`, `session_limit`, `session_closed` | Locally observed upload drops. Counts exclude losses after enqueue. Pending datagrams can be discarded if session setup fails or the control socket closes. |
+| `oversize`, `queue_full`, `session_limit`, `session_closed` | Locally observed upload drops. A failed target session can discard pending input and increment `session_closed`. Losses after carrier enqueue and cancellations on control shutdown may be uncounted. |
 | `ingress_bytes_full`, `ingress_slots_full` | Local messages rejected first by the payload budget or, after reserving bytes, by the message limit. Their sum is `ingress_queue_full`. A missing split on an older client is unknown. |
 | `ingress_queue_full`, `session_queue_full` | The two parts of `queue_full`. The first counts packets rejected by the local per-target queue. The second counts packets rejected by the admitted carrier's send queue. |
 | `target_replies`, `delivered_to_socket`, `reply_oversize` | Replies observed at the tunnel, accepted by the local UDP socket, or too large after adding SOCKS headers. A successful local send does not prove application receipt. |

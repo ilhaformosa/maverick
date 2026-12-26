@@ -480,6 +480,45 @@ for mutation in '1s/0000/1111/g' '2d' '2p' '2s/"comparable":false/"comparable":n
   fi
 done
 
+# Keep the two missing application replies in this valid comparison.
+for direction in forward reverse; do
+  jq -r --arg direction "$direction" --arg sha "$app_sha" '
+    def cpu: {total:1};
+    [null,null] as $a | [null,1] as $s | [1,null] as $c |
+    (if $direction == "forward" then [$a,$s,$s,$a,$c,$a,$a,$c]
+     else [$a,$c,$c,$a,$s,$a,$a,$s] end) as $order |
+    ("role_begin " + ({executable:$sha,direction:$direction,driver_workers:4} | tojson)),
+    ($order[] as $w |
+      (.window[2] | .workers=$w | .samples[] += {upload_bytes:1,download_bytes:1} |
+       .delivery.counts={sent:4000,local_delivered:4000,at_app:4000} |
+       .short_progress.completed=32 | .work_cpu_ms={driver:cpu,server:cpu,clients:[range(4)|cpu]} |
+       "role_four " + tojson),
+      ({carrier:"h3",client_workers:$w[0],server_workers:$w[1],verified_bytes:805306368,
+        client_cpu_per_gib:1,server_cpu_per_gib:2,driver_cpu_per_gib:1,
+        samples:[range(3)|{round:.,upload_mbps:3,download_mbps:2,duplex_mbps:1}]} |
+       "role_profile " + tojson),
+      (("fixed","auto") as $mode | .startup[0].sample | .workers=$w | .associations=16 |
+       .delivery.counts={sent:16000,local_delivered:16000,at_app:15998} |
+       .cpu_including_recovery_ms={driver:cpu,server:cpu,client:cpu} |
+       .short={completed:32,events_us:[range(32)|[150000+.*35000]]} |
+       .bulk.streams=[range(16)|{up:1,down:1}] |
+       .route=(if $mode=="fixed" then "h3" else "auto" end) |
+       .listener=(if $mode=="fixed" then "h3" else "dual" end) |
+       "role_" + $mode + " " + tojson)),
+    ("role_complete " + ({executable:$sha} | tojson))
+  ' "$work/pressure" >"$work/roles"
+  role_check=(jq -eRn --arg mode roles --arg direction "$direction" --arg executable "$app_sha"
+              -f scripts/summarize-h3.jq)
+  "${role_check[@]}" "$work/roles" >/dev/null || { echo "Rejected complete $direction role evidence" >&2; exit 1; }
+  for mutation in '2d' '3p' '3s/805306368/1/' '4s/150000/150001/' '5s/15998/16000/' \
+    '6s/"workers":\[[^]]*\]/"workers":[null,null]/' '2s/udp_replies/missing/' '34s/0000/2222/'; do
+    if sed "$mutation" "$work/roles" | "${role_check[@]}" >/dev/null 2>&1; then
+      echo "Incomplete worker comparison accepted ($mutation)" >&2
+      exit 1
+    fi
+  done
+done
+
 # A failing release fixture must propagate after every peer has exited.
 awk '/^finish_fixture_batch\(\)/ {show=1} show {print} show && /^}/ {exit}' \
   scripts/test-release-gates.sh >"$work/batch"

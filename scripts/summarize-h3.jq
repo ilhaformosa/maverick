@@ -109,4 +109,51 @@ def buffers:
        else "overlap" end)})
   else error("Incomplete H3 receive-buffer observations") end;
 
-if $ARGS.named.mode == "buffers" then buffers else native end
+# An extra same-program comparison must not replace any installed trials.
+# Check the order, measured work and recovery, without filtering slow or
+# lossy windows or using a host speed as a qualification threshold.
+def positive: type == "number" and . > 0;
+def cpu: type == "number" and . >= 0;
+def role_sample($kind; $workers):
+  if $kind == "profile" then
+    has("client_workers") and has("server_workers") and
+    [.client_workers,.server_workers] == $workers and .carrier == "h3" and
+    .verified_bytes == 805306368 and [.samples[].round] == [0,1,2] and
+    all(.samples[]; all((.upload_mbps,.download_mbps,.duplex_mbps); positive)) and
+    all((.driver_cpu_per_gib,.client_cpu_per_gib,.server_cpu_per_gib); cpu)
+  else
+    .workers == $workers and .delivery.counts.at_app == ([.samples[].udp.replies] | add) and
+    (.delivery.counts.local_delivered | count) and
+    (if $kind == "four" then
+      .clients == 4 and .delivery.counts.sent == 4000 and
+      (timed("window") | .timing and .recovery == 4) and
+      all(.samples[]; (.upload_bytes | positive) and (.download_bytes | positive)) and
+      .short_progress.completed == 32 and
+      (.work_cpu_ms | (.clients | length) == 4 and all((.driver,.server,.clients[]); .total | cpu))
+    else
+      [.route,.listener] == (if $kind == "fixed" then ["h3","h3"] else ["auto","dual"] end) and
+      .associations == 16 and .delivery.counts.sent == 16000 and
+      (timed("startup") | .timing and .recovery == 1) and
+      (.bulk.streams | length == 16 and all(.[]; (.up | positive) and (.down | positive))) and
+      .short.completed == 32 and [.short.events_us[][0]] == [range(32) | 150000 + . * 35000] and
+      (.cpu_including_recovery_ms | all((.driver,.server,.client); .total | cpu))
+    end)
+  end;
+
+def roles:
+  [null,null] as $a | [null,1] as $s | [1,null] as $c |
+  (if $ARGS.named.direction == "forward" then [$a,$s,$s,$a,$c,$a,$a,$c]
+   elif $ARGS.named.direction == "reverse" then [$a,$c,$c,$a,$s,$a,$a,$s]
+   else error("Expected worker comparison order") end) as $order |
+  [inputs | capture("role_(?<kind>begin|four|profile|fixed|auto|complete) (?<data>.*)$")
+          | .data |= fromjson] |
+  map(.kind) == (["begin"] + [range(8) | "four","profile","fixed","auto"] + ["complete"]) and
+  ($ARGS.named.executable | test("^[0-9a-f]{64}$")) and
+  .[0].data.executable == $ARGS.named.executable and .[-1].data.executable == $ARGS.named.executable and
+  .[0].data.direction == $ARGS.named.direction and .[0].data.driver_workers == 4 and
+  all(.[1:-1] | to_entries[]; $order[(.key / 4 | floor)] as $workers |
+      .value.kind as $kind | .value.data | role_sample($kind; $workers));
+
+if $ARGS.named.mode == "buffers" then buffers
+elif $ARGS.named.mode == "roles" then roles
+else native end

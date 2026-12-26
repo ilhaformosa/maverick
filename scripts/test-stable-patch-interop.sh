@@ -52,6 +52,14 @@ selection="$1"
 if [[ "$selection" != --all-published ]]; then
   selection="$(cd "$(dirname "$selection")" && pwd)/$(basename "$selection")"
 fi
+if [[ -n "${MAVERICK_ROLE_COMPARISON:-}" ]]; then
+  if [[ "$target" != x86_64-unknown-linux-gnu ||
+        ! "$MAVERICK_ROLE_COMPARISON" =~ ^(forward|reverse)$ ||
+        ( "$selection" != --all-published && "${selection##*/}" != "maverick-$latest-pilot-$target.tar.gz" ) ]]; then
+    echo "Worker comparison needs forward or reverse on Linux with the latest baseline" >&2
+    exit 2
+  fi
+fi
 cd "$script_dir/.."
 hash_file() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
@@ -73,8 +81,11 @@ phase_version=candidate
 phase_start=$SECONDS
 passed=0
 pids=()
-stage() {
+complete_stage() {
   printf 'package stage ok: %s %s %s (%ss)\n' "$target" "$phase_version" "$phase" "$((SECONDS-phase_start))"
+}
+stage() {
+  complete_stage
   phase="$1"
   phase_version="${2:-candidate}"
   phase_start=$SECONDS
@@ -360,6 +371,22 @@ test_baseline() {
              .status, .missing_replies, (.app_socket_drops // "n/a")] | "| " + (map(tostring) | join(" | ")) + " |")
         ' <<<"$summary" >>"$GITHUB_STEP_SUMMARY"
       fi
+      # Opt in only for the selected paired Linux jobs. Keep the legacy
+      # matrix, its time limit and its record counts independent.
+      if [[ -n "${MAVERICK_ROLE_COMPARISON:-}" ]]; then
+        stage linux-worker-comparison "$baseline_version"
+        local driver_sha
+        driver_sha="$(hash_file "$h3_driver")"
+        echo "Linux worker comparison $MAVERICK_ROLE_COMPARISON driver $driver_sha"
+        "$h3_driver" --exact bulk::role_comparison --ignored --nocapture --test-threads=1 |
+          tee "$scratch/roles"
+        grep -Fq 'test result: ok. 1 passed; 0 failed;' "$scratch/roles"
+        jq -eRn --arg mode roles --arg direction "$MAVERICK_ROLE_COMPARISON" \
+          --arg executable "$candidate_cli_sha" -f scripts/summarize-h3.jq "$scratch/roles" >/dev/null || {
+          echo "Incomplete Linux worker comparison" >&2
+          return 1
+        }
+      fi
     fi
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
@@ -509,3 +536,4 @@ run_selected() {
   [[ "$passed" == "$#" ]] || return 1
 }
 run_selected "${selected[@]}"
+complete_stage

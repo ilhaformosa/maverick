@@ -13,7 +13,6 @@ mod udp;
 pub(in crate::bulk) use udp::process::run as isolated_endpoint;
 
 const TARGETS: usize = 16;
-const SHORT: usize = 32;
 const PROBE_BYTES: usize = 4 * MIB;
 const TIME_LIMIT: Duration = Duration::from_secs(240);
 
@@ -53,7 +52,7 @@ struct Case {
     one_association: bool,
     automatic: bool,
     dual: bool,
-    single_worker: bool,
+    workers: Workers,
     pause: bool,
     bulk: Bulk,
     short: Short,
@@ -67,7 +66,7 @@ const COLD: Case = Case {
     one_association: false,
     automatic: false,
     dual: false,
-    single_worker: false,
+    workers: [None; 2],
     pause: false,
     bulk: Bulk::Duplex,
     short: Short::Serial,
@@ -139,14 +138,14 @@ const CASES: &[(&str, Case)] = &[
     (
         "fixed-single",
         Case {
-            single_worker: true,
+            workers: [Some(1); 2],
             ..COLD
         },
     ),
     (
         "auto-single",
         Case {
-            single_worker: true,
+            workers: [Some(1); 2],
             ..AUTO
         },
     ),
@@ -348,6 +347,76 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     Ok(())
 }
 
+// A is the normal configuration. Test each single-role override both
+// before and after A, then exchange the two roles in the next job.
+fn role_order(direction: &str) -> Result<[Workers; 8]> {
+    let default = [None; 2];
+    let server = [None, Some(1)];
+    let client = [Some(1), None];
+    let (first, second) = match direction {
+        "forward" => (server, client),
+        "reverse" => (client, server),
+        _ => bail!("expected forward or reverse worker comparison"),
+    };
+    Ok([
+        default, first, first, default, second, default, default, second,
+    ])
+}
+
+pub(in crate::bulk) async fn compare_roles() -> Result<()> {
+    let exe = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
+    let direction = std::env::var("MAVERICK_ROLE_COMPARISON")?;
+    let order = role_order(&direction)?;
+    ensure!(Path::new(&exe).is_absolute(), "use an absolute CLI path");
+    ensure!(
+        std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
+        "use default driver workers"
+    );
+    let digest = controls::executable_hash(&exe)?;
+    println!(
+        "role_begin {}",
+        json!({"executable":digest,"direction":direction,"debug_assertions":cfg!(debug_assertions),
+            "driver_workers":4,"host":host_context::sample()?})
+    );
+    let result = timeout(Duration::from_secs(150), async {
+        for (slot, workers) in order.into_iter().enumerate() {
+            println!("package trial: role slot={slot} workers={workers:?}");
+            pressure(&exe, true, workers, 4, Pressure::Role).await?;
+            let profile = measure_profile(&exe, LoadRoute::H3, true, workers, false).await?;
+            println!("role_profile {profile}");
+            for (name, base) in [("fixed", COLD), ("auto", AUTO)] {
+                let trial = Trial {
+                    name,
+                    case: Case {
+                        workers,
+                        ..base.requests(Short::Scheduled)
+                    },
+                    block: 0,
+                    slot,
+                    candidate: true,
+                };
+                let mut sample = timeout(Duration::from_secs(20), measure(&exe, trial, slot, None))
+                    .await
+                    .context("worker startup window exceeded 20 seconds")??;
+                sample["workers"] = json!(workers);
+                println!("role_{name} {sample}");
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    ensure!(
+        controls::executable_hash(&exe)? == digest,
+        "program changed during worker comparison"
+    );
+    result.context("worker comparison exceeded 150 seconds")??;
+    println!(
+        "role_complete {}",
+        json!({"executable":digest,"host":host_context::sample()?})
+    );
+    Ok(())
+}
+
 fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Result<()> {
     let pool = &report["h3_pool"];
     ensure!(
@@ -391,15 +460,15 @@ async fn measure(
     } else {
         LoadRoute::H3
     };
-    let threads = case.single_worker.then_some(1);
+    let [client, server] = case.workers;
     let mut p = soak::start_routes(
         &fixture,
         [route, listener],
         true,
         true,
         None,
-        program(exe, threads),
-        program(exe, threads),
+        program(exe, client),
+        program(exe, server),
     )
     .await?;
     let tls = identity()?;
@@ -410,7 +479,7 @@ async fn measure(
         let (ms, _) = trial("h3", Some(socks), &tls, BLOCK, BLOCK, 0).await?;
         setup_ms.push(ms);
     }
-    let idle = short_requests("h3", socks, &tls).await?;
+    let idle = short_requests("h3", socks, None).await?;
     let reference = trial("h3", Some(socks), &tls, PROBE_BYTES, PROBE_BYTES, 0).await?;
     let mut retained = socks_pair(socks).await?;
     marker(&mut retained, 1).await?;
@@ -424,6 +493,14 @@ async fn measure(
     }
     if let Some(l) = &layout {
         pairs.sort_unstable_by_key(|(id, _)| l.spawn_rank(*id));
+    }
+    // Keep the endpoint limits with the logical stream across permutations.
+    let mut send_buffers = vec![[None; 2]; pairs.len()];
+    if case.bulk == Bulk::Duplex {
+        for (id, (app, target)) in &pairs {
+            send_buffers[*id] =
+                [app, target].map(|s| socket2::SockRef::from(s).send_buffer_size().ok());
+        }
     }
     // Warm-up, idle series, reference transfer, retained stream, pressure and fresh recovery.
     let loaded = if case.short == Short::None { 0 } else { SHORT };
@@ -465,7 +542,7 @@ async fn measure(
     };
     let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
         udp,
-        transfers(bulk_start, pairs, case.bulk, layout.as_ref()),
+        transfers(bulk_start, pairs, case.bulk, layout.as_ref(), &send_buffers),
         short_series(socks, start, case.short),
         check_stream(retained, start),
         fresh,
@@ -475,6 +552,13 @@ async fn measure(
     let after = soak::process_clocks(ids)?;
     let elapsed_us = measured.elapsed().as_micros();
     let cpu = std::array::from_fn::<_, 3, _>(|i| after[i].elapsed_ms(before[i]));
+    let requests = requests.and_then(|times| {
+        if case.short == Short::None {
+            Ok(Value::Null)
+        } else {
+            delivery::short_progress(&times, start, end, true)
+        }
+    });
     let (valid, coverage, records, workers) = observed?;
     let complete = valid
         && files.is_ok()
@@ -489,7 +573,7 @@ async fn measure(
         .as_ref()
         .ok()
         .map(|stops| udp::resumption(&records, stops));
-    let app_driver = (case.driver != Driver::Standard)
+    let app_driver = (case.driver != Driver::Standard || plan.name == "buffer-one")
         .then(|| udp::app_evidence(start, &records, case, workers));
     let mut sample = if let Some(endpoints) = endpoints.as_ref().filter(|_| complete) {
         endpoints.summarize(records, start)?
@@ -533,6 +617,7 @@ async fn measure(
     if recovery.as_ref().is_some_and(Result::is_ok) {
         // Both retained TCP halves and all UDP leases have closed.
         soak::wait_for_flows(p.metrics).await?;
+        sample["flows_observed_idle_us"] = json!(us(Instant::now(), start));
     }
     p.client.stop("-INT").await?;
     soak::wait_for_drained(p.metrics, true).await?;
@@ -549,7 +634,9 @@ async fn measure(
     sample["client_datagrams"] = stats["h3_datagrams"].clone();
     sample["route"] = json!(route.label());
     sample["listener"] = json!(if case.dual { "dual" } else { "h3" });
-    sample["requested_workers_per_process"] = json!(threads);
+    if client == server {
+        sample["requested_workers_per_process"] = json!(client);
+    }
     sample["comparable"] = json!(false);
     // If an earlier check failed, a skipped transfer is not a failed admission.
     let transfer_ok = recovery.as_ref().map(Result::is_ok);
@@ -563,6 +650,9 @@ async fn measure(
         if with_udp { TARGETS + 1 } else { 1 },
     );
     if transfer_ok != Some(true) || admission.is_err() {
+        if let Ok(short) = &requests {
+            sample["short"] = short.clone();
+        }
         sample["complete"] = json!({"markers":valid,"bulk":files.is_ok(),"short":requests.is_ok(),"transfer":transfer_ok,
             "retained_tcp":old_tcp.is_ok(),"fresh":new_paths.is_ok(),"pauses":pauses.is_ok(),"admission":admission.is_ok()});
         plan.emit("startup_failure_end", order, &sample);
@@ -707,9 +797,9 @@ async fn interrupt(start: Instant, pause: bool, server: &Cli) -> Result<Vec<[Ins
 
 // Use the same request and echo in both modes. Record every timestamp,
 // including time spent waiting before a scheduled task actually ran.
-async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<Value> {
+async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<Vec<ShortRequest>> {
     if mode == Short::None {
-        return Ok(Value::Null);
+        return Ok(Vec::new());
     }
     let first = start + Duration::from_millis(150);
     let mut jobs = JoinSet::new();
@@ -725,50 +815,22 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
         if Instant::now() < due {
             sleep_until(due.into()).await;
         }
-        let task = async move {
-            let mut stamps = [due; 5];
-            let times =
-                efficiency::observed_echo(socks, i as u64 + 1, due, Some(&mut stamps)).await?;
-            Ok::<_, anyhow::Error>((times, stamps))
-        };
+        let id = i as u64 + 1;
+        let task = async move { (id, efficiency::observed_echo(socks, id, due).await) };
         if mode == Short::Scheduled {
             jobs.spawn(task);
         } else {
-            times.push(task.await?);
+            let (_, result) = task.await;
+            times.push(result.inspect_err(|_| delivery::short_failure("echo", id, i))?);
         }
     }
     while let Some(done) = jobs.join_next().await {
-        times.push(done??);
+        let (id, result) = done?;
+        let request = result.inspect_err(|_| delivery::short_failure("echo", id, times.len()))?;
+        times.push(request);
     }
-    ensure!(times.len() == SHORT);
-    times.sort_unstable_by_key(|(t, _)| t[0]);
-    let stamps: Vec<_> = times
-        .iter()
-        .map(|(t, _)| t.map(|at| us(at, start)))
-        .collect();
-    let end = start + LOAD;
-    let mut completed: Vec<_> = times.iter().map(|(t, _)| (t[1], t[4])).collect();
-    completed.sort_unstable_by_key(|&(_, done)| done);
-    let mut summary = delivery::progress(&completed, start, end);
-    summary["first_start_lag_us"] = json!(us(times[0].0[1], first));
-    summary["in_window"] = json!(completed
-        .iter()
-        .filter(|(_, done)| (start..end).contains(done))
-        .count());
-    summary["events_us"] = json!(stamps);
-    // Use the same local clock on every short exchange, including the
-    // installed comparison. Do not pair times from unrelated requests.
-    ensure!(
-        times.iter().all(|(events, stage)| {
-            events[1] <= stage[0] && stage.is_sorted() && stage[4] <= events[2]
-        }),
-        "inconsistent local setup times"
-    );
-    summary["local_setup_us"] = json!(times
-        .iter()
-        .map(|(_, stage)| stage.map(|at| us(at, start)))
-        .collect::<Vec<_>>());
-    Ok(summary)
+    times.sort_unstable_by_key(|t| t.id);
+    Ok(times)
 }
 
 // Keep both endpoints independently schedulable. The paced control sends
@@ -778,6 +840,7 @@ async fn transfers(
     pairs: Vec<(usize, Pair)>,
     load: Bulk,
     layout: Option<&fairness::Layout>,
+    send_buffers: &[[Option<usize>; 2]],
 ) -> Result<Value> {
     if load == Bulk::None {
         return Ok(Value::Null);
@@ -808,12 +871,15 @@ async fn transfers(
                     endpoint(stream, n, n, 5 * MIB as u64, BLOCK, start, sender)
                         .await
                         .with_context(|| format!("paced stream {i}, {side}"))?;
-                    (n, n)
+                    (n, n, None)
                 } else {
                     // An expired write deadline half-closes this endpoint
                     // immediately. Its reader still verifies every peer block.
                     let until = if send { deadline } else { began };
-                    window::transfer(stream, until, direction as u8, false).await?
+                    let (sent, received, in_load) =
+                        window::transfer_until(stream, until, deadline, direction as u8, false)
+                            .await?;
+                    (sent, received, Some(in_load))
                 };
                 Ok::<_, anyhow::Error>((direction, counts, began, Instant::now()))
             });
@@ -829,8 +895,8 @@ async fn transfers(
     let mut bytes = 0;
     let mut end = start;
     for (id, pair) in results.as_chunks::<2>().0.iter().enumerate() {
-        let (app, (up, down), a, sent) = pair[0];
-        let (target, (sent_back, received), b, back) = pair[1];
+        let (app, (up, down, down_in_load), a, sent) = pair[0];
+        let (target, (sent_back, received, up_in_load), b, back) = pair[1];
         ensure!(
             app == id * 2
                 && target == app + 1
@@ -843,6 +909,8 @@ async fn transfers(
         bytes += up + down;
         end = end.max(stopped);
         let mut row = json!({"up":up,"down":down,
+            "up_verified_in_load":up_in_load,"down_verified_in_load":down_in_load,
+            "app_send_buffer_bytes":send_buffers[id][0],"target_send_buffer_bytes":send_buffers[id][1],
             "started_us":[us(a,start),us(b,start)], "ended_us":us(stopped,start),
             "mbps":(up+down) as f64*8e-6/stopped.duration_since(start).as_secs_f64()});
         if let Some(l) = layout {
@@ -863,13 +931,26 @@ async fn transfers(
     }
     let mut result =
         json!({"streams":rows,"mbps":bytes as f64*8e-6/end.duration_since(start).as_secs_f64()});
-    if let Some(l) = layout {
+    if load == Bulk::Duplex {
         result["load_us"] = json!(us(deadline, start));
-        result["probe_start_us"] = json!(us(deadline - LOAD, start));
-        result["udp_pressure"] = json!(l.control.udp);
         result["drain_us"] = json!(us(end, deadline));
     }
+    if let Some(l) = layout {
+        result["probe_start_us"] = json!(us(deadline - LOAD, start));
+        result["udp_pressure"] = json!(l.control.udp);
+    }
     Ok(result)
+}
+
+#[test]
+fn worker_comparison_balances_each_role() -> Result<()> {
+    let a = [None; 2];
+    let s = [None, Some(1)];
+    let c = [Some(1), None];
+    assert_eq!(role_order("forward")?, [a, s, s, a, c, a, a, c]);
+    assert_eq!(role_order("reverse")?, [a, c, c, a, s, a, a, s]);
+    assert!(role_order("both").is_err());
+    Ok(())
 }
 
 #[test]

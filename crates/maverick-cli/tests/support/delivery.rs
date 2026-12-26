@@ -259,13 +259,98 @@ fn boundaries(steps: &[(&str, u64)]) -> Value {
     json!({"counts":totals,"differences":gaps,"ordered":steps.windows(2).all(|p|p[0].1>=p[1].1)})
 }
 
-pub(super) fn progress(times: &[(Instant, Instant)], start: Instant, end: Instant) -> Value {
+// Keep the first error fatal. The other jobs may still be running, so
+// count only results we have actually collected.
+pub(super) fn short_failure(kind: &str, id: u64, completed: usize) {
+    eprintln!(
+        "short_failure {}",
+        json!({"kind":kind,"id":id,"completed":completed,"failed":1,
+               "unobserved":SHORT-completed-1})
+    );
+}
+
+// Rows stay in request order even when independent tasks finish out of
+// order. Only the gaps and per-interval counts use completion order.
+pub(super) fn short_progress(
+    times: &[ShortRequest],
+    start: Instant,
+    end: Instant,
+    echo: bool,
+) -> Result<Value> {
+    use window::us;
+    ensure!(times.len() == SHORT, "incomplete short series");
+    for (i, t) in times.iter().enumerate() {
+        let [due, began, connected, first, done] = t.events;
+        let [write, full, eof] = t.target;
+        let [send, received, closed] = t.app;
+        ensure!(
+            t.id == i as u64 + 1
+                && start <= due
+                && t.events.is_sorted()
+                && began <= t.setup[0]
+                && t.setup.is_sorted()
+                && t.setup[4] <= connected
+                && [connected, send, full, eof, done].is_sorted()
+                && [connected, write, first, received, closed, done].is_sorted()
+                && (!echo || eof <= write),
+            "missing or inconsistent short request {}",
+            i + 1
+        );
+    }
+    let mut completed: Vec<_> = times.iter().map(|t| t.events[4]).collect();
+    completed.sort_unstable();
+    let mut summary = progress(&completed, start, end);
+    summary["kind"] = json!(if echo { "echo" } else { "duplex" });
+    summary["driver_debug_assertions"] = json!(cfg!(debug_assertions));
+    summary["failed"] = json!(0);
+    summary["first_start_lag_us"] = json!(us(times[0].events[1], times[0].events[0]));
+    summary["in_window"] = json!(completed.partition_point(|done| *done < end));
+    summary["started_in_window"] = json!(times.iter().filter(|t| t.events[1] < end).count());
+    let at = |time| us(time, start);
+    summary["events_us"] = json!(times.iter().map(|t| t.events.map(at)).collect::<Vec<_>>());
+    summary["local_setup_us"] = json!(times.iter().map(|t| t.setup.map(at)).collect::<Vec<_>>());
+    summary["payload_columns"] = json!([
+        "id",
+        "app_write",
+        "target_full",
+        "target_eof",
+        "target_write",
+        "app_full",
+        "app_eof"
+    ]);
+    summary["payload_us"] = json!(times
+        .iter()
+        .map(|t| [
+            t.id,
+            at(t.app[0]),
+            at(t.target[1]),
+            at(t.target[2]),
+            at(t.target[0]),
+            at(t.app[1]),
+            at(t.app[2]),
+        ])
+        .collect::<Vec<_>>());
+    for (name, index) in [("from_plan", 0), ("from_start", 1)] {
+        let mut latency: Vec<_> = times
+            .iter()
+            .map(|t| t.events[4] - t.events[index])
+            .collect();
+        latency.sort_unstable();
+        let late = SHORT - latency.partition_point(|d| *d <= Duration::from_millis(100));
+        let rank = |p: usize| latency[(SHORT * p).div_ceil(100) - 1].as_micros();
+        summary[name] = json!({"p50_us":rank(50),"p95_us":rank(95),"p99_us":rank(99),
+            "max_us":rank(100),"over_100ms":late,"fraction_over_100ms":late as f64/SHORT as f64});
+    }
+    Ok(summary)
+}
+
+fn progress(times: &[Instant], start: Instant, end: Instant) -> Value {
     let mut completions = [0usize; 14];
     let due = start + Duration::from_millis(150);
     let mut previous = due;
     let mut longest = Duration::ZERO;
     let mut interval = None;
-    for &(_, done) in times {
+    for &done in times {
         let gap = done.saturating_duration_since(previous);
         if gap > longest {
             longest = gap;
@@ -281,9 +366,58 @@ pub(super) fn progress(times: &[(Instant, Instant)], start: Instant, end: Instan
         }
     }
     json!({"completed_per_100ms":completions,"completed":times.len(),
-        "first_start_lag_us":times.first().map(|(a,_)|a.saturating_duration_since(due).as_micros()),
         "longest_completion_gap_us":longest.as_micros(),"longest_gap_interval_us":interval,
         "tail_after_load_us":previous.saturating_duration_since(end).as_micros()})
+}
+
+#[test]
+fn short_timing_separates_late_eof_from_late_start_and_data() -> Result<()> {
+    let start = Instant::now();
+    let end = start + window::LOAD;
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut times: Vec<_> = (0..SHORT as u64)
+        .map(|i| {
+            let t = |ms: u64| at(150 + 35 * i + ms);
+            ShortRequest {
+                id: i + 1,
+                events: [t(0), t(1), t(3), t(8), t(10)],
+                setup: [t(2); 5],
+                target: [t(7), t(5), t(6)],
+                app: [t(4), t(9), t(10)],
+            }
+        })
+        .collect();
+    // Request 1 finishes after requests 2 and 3. Only the planned clock
+    // exceeds 100 ms. Request 32 receives EOF exactly at the load boundary.
+    times[0].app[2] = at(251);
+    times[0].events[4] = at(251);
+    times[SHORT - 1].app[2] = end;
+    times[SHORT - 1].events[4] = end;
+    let summary = short_progress(&times, start, end, true)?;
+    assert_eq!(summary["in_window"], 31);
+    assert_eq!(summary["started_in_window"], 32);
+    assert_eq!(summary["completed_per_100ms"][1], 1);
+    assert_eq!(summary["from_plan"]["over_100ms"], 2);
+    assert_eq!(summary["from_start"]["over_100ms"], 1);
+    assert_eq!(summary["from_start"]["p95_us"], 100000);
+    assert_eq!(summary["from_start"]["p99_us"], 164000);
+    assert_eq!(
+        summary["payload_us"][0],
+        json!([1, 154000, 155000, 156000, 157000, 159000, 251000])
+    );
+    assert_eq!(summary["events_us"][0][4], 251000);
+    assert_eq!(
+        summary["longest_gap_interval_us"],
+        json!([1210000, 1400000])
+    );
+
+    times[0].target[0] = at(154);
+    assert!(short_progress(&times, start, end, true).is_err());
+    assert!(short_progress(&times, start, end, false).is_ok());
+    assert!(short_progress(&times[1..], start, end, false).is_err());
+    times[0].id = 2;
+    assert!(short_progress(&times, start, end, false).is_err());
+    Ok(())
 }
 
 pub(super) async fn verify_recovery(socks: SocketAddr, tls: &Tls) -> Result<Value> {

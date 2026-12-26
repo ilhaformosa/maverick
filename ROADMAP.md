@@ -6,20 +6,30 @@ Use [status](STATUS.md) for current capabilities, [the development guide](docs/D
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## Qualifying the 1.14.0 CLI
+## After 1.14.0
 
-1. Keep the complete compatibility matrix and both platforms' required
-   checks. Verify the historical upgrades, credential retirement and
-   rollback, both artifact inventories, independent SDK builds and
-   separate analyses against the reviewed revision.
-2. Qualify the CLI only if the release rules pass. Verify all six assets
-   and the release statement against the actual tag and main artifacts.
-3. Record the published manifest, extend the historical matrix, and
-   verify a separate local Menu package. Preserve the measurement
-   controls, unsuccessful trials and release evidence.
+Use the [acceptance record](docs/ACCEPTANCE_1_14.md) for the CLI and
+the [separate local app guide](apps/macos/README.md) for Menu.
+Keep native artifact identity, application delivery, relay completion
+and independent recovery visible. Retain the full compatibility matrix.
 
-No deployment, new routing mode, large performance rewrite or public
-desktop release is scheduled.
+1. Improve busy-connection responsiveness when paired controls can
+   identify a delay in admission or a first reply. Keep the slowest
+   stream, throughput, CPU and actual receiver in the comparison.
+   Revisit the four-client startup gap separately from socket overflow.
+2. Measure changes to the full delivery path, including failed attempts,
+   live installation and the last analysis to arrive. Keep the
+   real-time failure cases and the security and release gates.
+3. Preserve one-time use, private file recovery and rollback. Before
+   changing desktop identity or credential storage, verify cross-build
+   access, interrupted writes, older revisions, upgrade and downgrade.
+   Do not migrate saved credentials as part of a routine upgrade.
+4. Keep independent SDK examples and operator procedures current.
+   Require evidence of repeated user impact before changing H2 flow
+   control, retry behavior or the SDK compatibility scope.
+
+A new platform, public app release, deployment, system routing or
+large transport rewrite is outside this work.
 
 ## What would justify more work?
 

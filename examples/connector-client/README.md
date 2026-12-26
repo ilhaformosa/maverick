@@ -146,6 +146,7 @@ Older source comparisons run the code in their chosen application revision.
 
 ## Compatibility evidence
 
+See the [1.14.0 consumer and upgrade checks](../../docs/ACCEPTANCE_1_14.md#independent-client).
 Compare the [1.13.0 application and older source](../../docs/ACCEPTANCE_1_13.md#independent-client)
 with the [1.12.0 record](../../docs/ACCEPTANCE_1_12.md).
 

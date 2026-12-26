@@ -15,18 +15,22 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.14.0 qualification
+## Maverick 1.14.0
 
-The [release notes](docs/releases/v1.14.0.md) describe the CLI candidate
-for Apple Silicon and x86-64 Linux. Check the [published releases](https://github.com/ilhaformosa/maverick/releases)
-and the installed version before using new options. Publication requires
-a qualified main revision, both native artifacts and the separate
-release checks. There is no public desktop download.
+[Maverick 1.14.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0)
+is Stable and Latest for the Apple Silicon macOS and x86-64 Linux CLI.
+See the [guide](docs/STABLE_START_HERE.txt), [release notes](docs/releases/v1.14.0.md),
+[manifest](docs/releases/v1.14.0.manifest) and
+[acceptance record](docs/ACCEPTANCE_1_14.md).
 
-The 25 earlier releases include [1.13.0](docs/ACCEPTANCE_1_13.md).
-Each native task checks 750 installation cases before publication.
-Keep the matching [1.13.0 guide](crates/maverick-tests/fixtures/release/START_HERE.1.13.0.txt)
-and [manifest](docs/releases/v1.13.0.manifest) for that build.
+The [main check](https://github.com/ilhaformosa/maverick/actions/runs/51966985772)
+qualified [64a1f5b](https://github.com/ilhaformosa/maverick/commit/64a1f5b51a0acbf2308069c209b0857559842fbc)
+against 25 previous releases, 750 cases per platform. The
+[publication job](https://github.com/ilhaformosa/maverick/actions/runs/51969486799)
+used the same native artifacts. The six downloads match the release
+statement and the reviewed bytes. The one-commit approval was removed.
+Including this release, the installed matrix now covers 26 versions and
+780 cases per platform.
 
 ## TCP relay completion
 
@@ -52,6 +56,8 @@ a static reading. Export describes and freezes one reading, including
 a warning when only a previous session is available. The
 summary format stays unchanged. There is no public desktop release.
 
+For a local 1.4.0 package with the published 1.14.0 core, keep the
+[matching CLI archive and manifest](apps/macos/README.md#build-from-a-trusted-source-checkout).
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
 the same 1.12.0 core as Menu 1.3.0. **About Maverick** shows the app and core revisions,
 build, channel, signing method and embedded core digest. The app is
@@ -101,7 +107,7 @@ and scheduled secrets. A file check cannot close a live session.
 Verify the [service account](docs/DEPLOYMENT.md#check-an-upgrade-before-stopping-the-service)
 with the intended files.
 
-Source builds validate destination ports and certificate names before
+The CLI validates destination ports and certificate names before
 issuing a complete handoff. Operators can request a loopback HTTP
 listener with `prepare-pair --http-port` and send generated user YAML
 directly to a new owner-only file with `gen-user --output`. The latter
@@ -121,8 +127,8 @@ was deployed.
 
 ## Independent SDK checks
 
-Source builds distinguish proxy setup from UDP target admission, bound
-legacy association and DNS waits, and discard incomplete exchanges.
+Version 1.14.0 distinguishes proxy setup from UDP target admission,
+bounds legacy association and DNS waits, and discards incomplete exchanges.
 WebSocket datagrams and strict native requests on fixed H2 fail
 locally. These refusals leave remote admission counters unchanged.
 Automatic TCP diagnostics
@@ -139,8 +145,8 @@ test store. It verifies each build and route combination separately.
 
 ## Shared connection checks
 
-Current Mac server sources keep extra UDP work from moving the normal
-request cursor, make room for opening responses and check feedback
+The Mac server keeps extra UDP work from moving the normal request
+cursor, makes room for opening responses and checks feedback
 during a large mixed burst. In the [paired study](docs/H3_RECOVERY.md#which-streams-wait-on-a-busy-mac-connection)
 the median difference between the first and last four of sixteen
 downloads fell from 12.94% to 1.58%. Short-request delays under load

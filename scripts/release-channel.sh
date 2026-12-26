@@ -5,11 +5,10 @@ export LC_ALL=C
 # The first eleven Stable packages have inline pins in the interop script.
 # During qualification append one version after the manifests in stable_versions.
 # Move it to manifest_versions only after checking all six public downloads.
-manifest_versions=(1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0 1.11.0 1.12.0 1.13.0)
+manifest_versions=(1.3.2 1.3.3 1.4.0 1.5.0 1.6.0 1.6.1 1.6.2 1.7.0 1.8.0 1.9.0 1.10.0 1.11.0 1.12.0 1.13.0 1.14.0)
 stable_versions=(
   1.2.0 1.2.1 1.2.2 1.2.3 1.2.4 1.2.5 1.2.6 1.2.7 1.2.8 1.3.0 1.3.1
   "${manifest_versions[@]}"
-  1.14.0
 )
 
 fail() { echo "release channel verification failed" >&2; exit 1; }

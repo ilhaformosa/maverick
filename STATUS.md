@@ -73,7 +73,19 @@ The app separates local and server limits, setup timeouts, UDP slot
 and byte pressure and interruptions after a reply. Where an older core
 cannot establish recovery, check a new run before preferring a revision.
 
-The local Menu 1.4.0 sources bind update confirmation to the reviewed
+Menu 1.5.0 in current source separates the next start from a preferred
+revision and shows which port preferences belong to a matching file.
+An unsuccessful review keeps the earlier selection. Before repairing a
+damaged list, [save the complete private library](apps/macos/README.md#back-up-and-restore-the-complete-library).
+Registering a recovered copy rechecks the client and certificates in the
+destination folder. The proxy stays stopped. An exported activity
+summary survives the end of a one-time session.
+
+When reviewing a file or reapplying saved port preferences, the app
+can read the helper's complete response even if the helper already
+exited. Incomplete frames still fail review.
+
+Since Menu 1.4.0, update confirmation is bound to the reviewed
 candidate. A busy-port retry can retain the same candidate. A new one
 requires another review. The import sheet rechecks the selected input
 when the source changes. Cancelling a discarded link after a failed
@@ -82,7 +94,7 @@ a static reading. Export describes and freezes one reading, including
 a warning when only a previous session is available. The
 summary format stays unchanged. There is no public desktop release.
 
-For a local 1.4.0 package with the published 1.14.0 core, keep the
+For a local build with the published 1.14.0 core, keep the
 [matching CLI archive and manifest](apps/macos/README.md#build-from-a-trusted-source-checkout).
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
 the same 1.12.0 core as Menu 1.3.0. **About Maverick** shows the app and core revisions,

@@ -105,12 +105,14 @@ trap 'rm -rf "$config_tmp"' EXIT
     [[ "$(stat -c '%a' server.generated.yaml)" == "600" ]] || exit 1
   fi
   rg -q 'tls_fingerprint: "browser_mimic"' client.generated.yaml
-  # Check the effective policy even when the starter omits default fields.
+  # Read all of --explain so a match cannot close the pipe while the CLI
+  # is still printing the remaining checks.
   for kind in client server; do
     rg -q 'carrier: "h2"' "$kind.generated.yaml"
     "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
       -p maverick-cli -- check-config --kind "$kind" --explain \
-      -c "$kind.generated.yaml" | rg -qx 'configured route: direct H2'
+      -c "$kind.generated.yaml" |
+      awk '$0 == "configured route: direct H2" { matched = 1 } END { exit !matched }'
   done
 )
 

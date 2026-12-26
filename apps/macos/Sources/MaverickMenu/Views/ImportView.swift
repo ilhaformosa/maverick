@@ -12,7 +12,7 @@ struct ImportView: View {
     @State private var confirmedID: UUID?
     private enum Choice { case once, ports, copy }
     @State private var choice = Choice.once
-    @State private var duplicateName: String?
+    @State private var duplicate: Profile?
     @State private var freePorts = false
     @State private var socksPort = ""
     @State private var httpPort = ""
@@ -41,6 +41,7 @@ struct ImportView: View {
                                 Text(candidate.localPorts == nil ? "Save on This Mac" : "Full Copy").tag(Choice.copy)
                             }
                             .pickerStyle(.segmented)
+                            .disabled(client.busy)
                         } else {
                             Label("Use Once · Your library stays untouched.", systemImage: "clock")
                         }
@@ -64,16 +65,18 @@ struct ImportView: View {
                                     editingName = true
                                 }
                                 .task(id: candidate.id) {
-                                    let match = await client.library.duplicateName(for: candidate, in: client.catalog)
-                                    guard !Task.isCancelled else { return }
-                                    duplicateName = match
+                                    let match = await client.library.duplicate(for: candidate, in: client.catalog)
+                                    guard !Task.isCancelled, candidate.id == client.candidate?.id else { return }
+                                    duplicate = match
                                 }
-                            if let duplicate = duplicateName {
-                                Label(
-                                    "Matches “\(duplicate)”. Cancel to reuse it or choose a new name to keep both.",
-                                    systemImage: "doc.on.doc"
-                                )
-                                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            if let duplicate {
+                                MatchingProfile(
+                                    profile: duplicate, proposed: Ports(candidate.preview.identity.listeners),
+                                    selected: duplicate.id == client.catalog.selectedID
+                                ) {
+                                    client.select(duplicate, confirmed: true, matching: candidate.id)
+                                }
+                                .disabled(!client.canManage || cancelling)
                             }
                         } else {
                             Text(
@@ -139,10 +142,10 @@ struct ImportView: View {
                         confirmedID = nil
                         freePorts = false
                         choice = .once
-                        duplicateName = nil
+                        duplicate = nil
                         client.discard()
                         client.issue = nil
-                    }
+                    }.disabled(client.busy)
                 }
                 Spacer()
                 if client.busy {
@@ -193,6 +196,7 @@ struct ImportView: View {
             }
             .onChange(of: client.candidate?.id) { _, id in
                 guard id != nil, !client.oncePortConflict else { return }
+                duplicate = nil
                 freePorts = false
                 choice = client.portRevision ? .ports : .once
             }
@@ -326,6 +330,48 @@ struct ImportView: View {
         } else if portable, let source = link.source {
             client.prepare(source)
         }
+    }
+}
+
+struct MatchingProfile: View {
+    let profile: Profile
+    let proposed: Ports
+    let selected: Bool
+    let choose: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Matching files · \(profile.revisionLabel) · \(profile.name)", systemImage: "doc.on.doc")
+                .fontWeight(.medium)
+            if let saved = profile.localPorts {
+                let changes = saved.changes(from: proposed)
+                if changes.isEmpty {
+                    Text("The saved port preferences match this handoff.")
+                } else {
+                    Text("Local ports on this Mac · handoff → saved copy")
+                    ForEach(changes, id: \.self) { Text($0).monospacedDigit() }
+                }
+            } else {
+                Text("The saved copy has no local port overrides.")
+            }
+            if selected {
+                Text("Already selected. Cancel to keep it without saving another copy.")
+            } else {
+                Text("Cancel keeps your current selection. Use a new name to save both.")
+                Button("Select Saved Copy…") { confirming = true }
+                    .confirmationDialog(
+                        "Discard this import and select the saved copy?",
+                        isPresented: $confirming, titleVisibility: .visible
+                    ) {
+                        Button("Recheck and Select", action: choose)
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(profile.selectionWarning)
+                    }
+            }
+        }
+        .font(.callout).fixedSize(horizontal: false, vertical: true)
     }
 }
 

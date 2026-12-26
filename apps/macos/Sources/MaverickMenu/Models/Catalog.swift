@@ -33,6 +33,17 @@ struct Profile: Codable, Identifiable, Sendable, Equatable {
 
     var isTrial: Bool { trial == true }
 
+    var shortName: String {
+        // Keep the distinguishing suffix in menus and selection notices.
+        name.count > 30 ? String(name.prefix(20)) + "…" + name.suffix(9) : name
+    }
+
+    var revisionLabel: String {
+        if isTrial { return "Trial revision \(number)" }
+        if preferred == true { return "Preferred revision \(number)" }
+        return "Revision \(number)"
+    }
+
     var lastLocalReply: Date? { [lastTCPReply, lastUDPDelivery].compactMap { $0 }.max() }
     var replyDescription: String {
         if let reply = lastLocalReply { return "Local reply · \(reply.formatted())" }
@@ -41,14 +52,14 @@ struct Profile: Codable, Identifiable, Sendable, Equatable {
     }
 
     var sidebarLabel: String {
-        if isTrial { return "Trying revision \(number)" }
+        if isTrial || preferred == true { return revisionLabel }
         if recovered == true { return "Recovered copy" }
         if isRetained { return "Bookmarked" }
         return number > 1 ? "Revision \(number)" : source.label
     }
 
     var selectionWarning: String {
-        "Confirm “\(name)” is still authorized. Never use revoked or exposed credentials. The proxy stays stopped."
+        "“\(name)” · \(revisionLabel). Confirm this copy is still authorized. Never use revoked or exposed credentials. The proxy stays stopped."
     }
 
     var group: UUID { family ?? id }
@@ -116,6 +127,12 @@ struct Catalog: Codable, Sendable, Equatable {
 
     func revisions(of item: Profile) -> [Profile] {
         profiles.filter { $0.group == item.group }.sorted { $0.number > $1.number }
+    }
+
+    // A first trial can have an earlier copy without any explicit preference.
+    func alternative(to item: Profile) -> Profile? {
+        let saved = revisions(of: item).filter { $0.id != item.id && !$0.isArchived && !$0.isTrial }
+        return saved.first { $0.preferred == true } ?? saved.first
     }
 
     func lastStart(in item: Profile) -> Profile? {

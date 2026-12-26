@@ -194,11 +194,32 @@ impl ClientConfig {
     }
 
     fn parse_checked(input: &str) -> std::result::Result<Self, (ClientConfigIssue, Error)> {
-        let cfg: Self = from_versioned_yaml_str_rejecting_unknown_fields(input)
-            .map_err(|error| (ClientConfigIssue::Invalid, error))?;
+        let cfg: Self =
+            from_versioned_yaml_str_rejecting_unknown_fields(input).map_err(|error| {
+                // Missing material fails during decoding. In a client, the
+                // required field named id belongs to the scheduled credential.
+                // Use the parser's fixed field identifier, never its message.
+                let issue = match &error {
+                    Error::Yaml(cause)
+                        if matches!(
+                            cause.without_snippet(),
+                            serde_saphyr::Error::SerdeMissingField {
+                                field: "secret" | "credential_id" | "id",
+                                ..
+                            }
+                        ) =>
+                    {
+                        ClientConfigIssue::Credential
+                    }
+                    _ => ClientConfigIssue::Invalid,
+                };
+                (issue, error)
+            })?;
         cfg.validate().map_err(|error| {
             let advanced = &cfg.advanced;
-            let category = if matches!(error, Error::InvalidSecret) {
+            let category = if matches!(error, Error::InvalidSecret)
+                || (cfg.auth.rotation.auto_switch && cfg.auth.rotation.next.is_none())
+            {
                 ClientConfigIssue::Credential
             } else if ((advanced.quiche_h3 || advanced.auto_h3)
                 && !cfg!(feature = "experimental-h3"))

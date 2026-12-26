@@ -807,6 +807,37 @@ record the authorized transformation and verify the final helper,
 outer bundle and archive separately. Repeat runtime checks with the
 actual signed package. Follow Apple's [signing order](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac).
 
+#### Checklist for a different signer or secure store
+
+The [local builder](../script/build_and_run.sh) verifies the embedded
+helper, signs the outer app ad hoc and checks the unpacked ZIP. The
+[verifier](../script/verify_macos.sh) requires that signature type, the
+expected bundle identifier and channel, both revisions, the core digest
+and matching helper bytes. Replacing the signature alone cannot meet this
+contract. Leave the existing local checks intact for the local channel.
+An App Store build would also need a separate distribution, entitlement
+and system interface review.
+
+Use a dedicated, approved test identity and disposable items in a user
+login session before considering a new storage option. Plan for renewal,
+loss or replacement of the signing key first. Record the product version,
+actual code identity, entitlements and store for each row. Never infer
+access from an unchanged bundle identifier or a valid signature alone.
+
+| Test | Required result |
+|---|---|
+| Create and relaunch | Read back both the active and scheduled test values after the original process exits. |
+| Rebuild with changed code | A second build under the intended identity reads both values without rewriting them. |
+| Upgrade and reinstall | Test an upgrade and a clean reinstall separately. Verify the expected access and retention in each. |
+| Roll back | The supported older app recovers the original choice. A retired grant is still rejected by the server. |
+| Other reader | An independently signed reader without permission cannot read, replace or remove either value. |
+| Interrupted or denied access | Preserve the prior choice on missing, locked, denied or unconfirmed writes. Reopen after each interrupted step. |
+| Cleanup | A retained revision still works. Remove only unreferenced test items and confirm their absence through the authorized reader. |
+
+A simulated store can test the recovery decisions but cannot prove which
+binaries macOS will admit. Any failed or unverified row keeps native saves
+off. A passing result would support considering an explicit new save only.
+
 ## Local trust and listener checks
 
 Use the full CLI's `h3_product` test with the `trust::` filter. It creates
@@ -854,10 +885,17 @@ network changes are needed.
 | Start with no server | `doctor` must receive TCP and UDP replies and reject a wrong credential on each compiled practice route. Check that the services exit. | Whether an operator's real service is reachable. |
 | Accept a prepared client | Review the server and trust material. Save a new private copy. Keep the old file, certificate chain and credential revisions. | Trust in the sender, clock and actual remote identity. |
 | Correct a bad import | Reject malformed credentials, unsupported policy, invalid CA material and mismatched link credentials. Check that the old selection still opens. | How an unfamiliar user responds to each explanation. |
+| Retry a busy saved port | Keep the original listener occupied. Require a successful offline review, different temporary addresses, unchanged saved settings and a fresh start after resetting them. | Whether the conflict will be present next time. |
 | Start and observe | Record bound ports from the program. A new listener has no admission or reply history. Send traffic on a known local path. | The identity and DNS behavior of a particular application. |
 | Distinguish traffic from failure | Record an accepted open with no reply, a reply, a later failed open and a new success. Order events by sequence. Keep TCP and UDP separate. | Delivery of the next request. |
 | Restore the old profile | Keep the failed revision separate. Stop, select the previous profile, restart and check fresh data. | Unassisted recovery in the field. |
 | Finish | Verify stop, restart, pipe EOF, loss of an individual child and termination of the app. Rebind released listener ports. | Sleep, roaming and changing network interfaces. |
+
+For a file review the helper can exit after writing a complete private
+frame, before the app reads it. Test the completed response, a missing
+byte and an extra byte in that order. Only the completed frame may
+pass. For a portable link the app still sends the input and signals its
+end before reading. Keep the normal status, version and response checks.
 
 ### Reference app observations
 

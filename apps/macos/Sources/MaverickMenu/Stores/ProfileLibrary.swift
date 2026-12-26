@@ -35,6 +35,12 @@ struct RecoveryCopy: Identifiable, Sendable, Equatable {
     var reviewable: Bool { FileManager.default.fileExists(atPath: file.path) }
 }
 
+struct RecoveryReview: Sendable {
+    let copy: RecoveryCopy
+    let catalog: Catalog
+    let candidate: Candidate
+}
+
 struct ProfileLibrary: Sendable {
     let root: URL
     let core: CoreProgram
@@ -153,6 +159,12 @@ struct ProfileLibrary: Sendable {
         var restored = fromBackup ? try readIndex(backup) : Catalog()
         // Losing an index also loses confidence in its active selection.
         restored.selectedID = nil
+        if !fromBackup, files.fileExists(atPath: backup.path) {
+            // The first registration rotates the empty list into the usual
+            // backup. Preserve the old index before committing that choice.
+            let prior = root.appending(path: "profiles.before-repair-" + UUID().uuidString + ".json")
+            try writePrivate(Data(contentsOf: backup), to: prior)
+        }
         if files.fileExists(atPath: index.path) {
             let damaged = root.appending(path: "profiles.damaged-" + UUID().uuidString + ".json")
             try writePrivate(Data(contentsOf: index), to: damaged)
@@ -161,19 +173,40 @@ struct ProfileLibrary: Sendable {
         return restored
     }
 
-    func register(_ copy: RecoveryCopy, name: String, in catalog: Catalog) throws -> Catalog {
+    func register(_ review: RecoveryReview, name: String, in catalog: Catalog) async throws -> Catalog {
+        let copy = review.copy
         var updated = catalog
-        guard copy.reviewable, !catalog.profiles.contains(where: { $0.id == copy.id }) else {
-            throw LocalIssue.library
+        guard catalog == review.catalog, !catalog.profiles.contains(where: { $0.id == copy.id }) else {
+            throw LocalIssue.libraryChanged
         }
         let profile = Profile(
             id: copy.id, name: try catalog.checkedName(name), source: .yaml, imported: copy.date ?? .now,
             recovered: true)
+        guard copy.reviewable else { throw LocalIssue.missingClient }
+        let installed: Catalog
+        do {
+            installed = try readIndex(index)
+        } catch CocoaError.fileReadNoSuchFile {
+            throw LocalIssue.missingIndex
+        } catch { throw LocalIssue.save }
+        guard installed == catalog else { throw LocalIssue.libraryChanged }
+        try Task.checkCancellation()
         updated.profiles.append(profile)
         if copy.unfinished {
             try files.moveItem(at: copy.file.deletingLastPathComponent(), to: directory(for: profile))
         }
-        do { try persist(updated, replacing: catalog) } catch {
+        do {
+            // Moving a recovered folder can change what a relative CA
+            // path resolves to. Recheck at its actual destination before
+            // indexing it. The original files stay byte-for-byte intact.
+            let current = try await prepare(.yaml(client(for: profile)))
+            defer { discard(current) }
+            guard review.candidate.document == current.document,
+                matchingCertificates(review.candidate, in: current.checked)
+            else { throw LocalIssue.recoveryChanged }
+            try Task.checkCancellation()
+            try persist(updated, replacing: catalog)
+        } catch {
             if copy.unfinished {
                 try? files.moveItem(at: directory(for: profile), to: copy.file.deletingLastPathComponent())
             }
@@ -245,31 +278,42 @@ struct ProfileLibrary: Sendable {
         return try await prepare(.ports(profile, ports), updating: profile, applyingPreferences: true)
     }
 
-    func preview(_ profile: Profile, showPins: Bool = false) async throws -> Preview {
+    func preview(_ profile: Profile, showPins: Bool = false, matching candidate: Candidate? = nil) async throws -> Preview {
+        let result: Preview
         if let review = try await preparedPreferences(for: profile) {
             defer { discard(review) }
-            return review.preview
+            result = review.preview
+        } else {
+            result = try await core.preview(client(for: profile), showPins: showPins)
         }
-        return try await core.preview(client(for: profile), showPins: showPins)
+        if let candidate, !matches(candidate, profile) { throw LocalIssue.matchChanged }
+        return result
     }
 
     // Compare only after selection of a full file save. Neither ordinary
     // preview nor one-time use takes a catalog or scans installed documents.
-    func duplicateName(for candidate: Candidate, in catalog: Catalog) async -> String? {
+    func duplicate(for candidate: Candidate, in catalog: Catalog) async -> Profile? {
         for profile in catalog.active {
             if Task.isCancelled { break }
-            guard candidate.document.matches(client(for: profile)) else { continue }
-            let installed = directory(for: profile)
-            var names = [String]()
-            if candidate.preview.trust.outerCa { names.append("server.pem") }
-            if candidate.preview.trust.originCa { names.append("origin.pem") }
-            if names.allSatisfy({ name in
-                files.contentsEqual(
-                    atPath: candidate.checked.appending(path: name).path,
-                    andPath: installed.appending(path: name).path)
-            }) { return profile.name }
+            if matches(candidate, profile) { return profile }
         }
         return nil
+    }
+
+    private func matches(_ candidate: Candidate, _ profile: Profile) -> Bool {
+        candidate.document.matches(client(for: profile))
+            && matchingCertificates(candidate, in: directory(for: profile))
+    }
+
+    private func matchingCertificates(_ candidate: Candidate, in directory: URL) -> Bool {
+        var names = [String]()
+        if candidate.preview.trust.outerCa { names.append("server.pem") }
+        if candidate.preview.trust.originCa { names.append("origin.pem") }
+        return names.allSatisfy { name in
+            files.contentsEqual(
+                atPath: candidate.checked.appending(path: name).path,
+                andPath: directory.appending(path: name).path)
+        }
     }
 
     func discard(_ candidate: Candidate) {

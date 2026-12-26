@@ -20,6 +20,7 @@ async fn doctor(dir: &Path, args: &[&str], reason: Option<&str>) -> Result<Value
         let text = String::from_utf8(bytes)?;
         for private in [
             "private-test-user",
+            "scheduled-private-id",
             "private-tunnel",
             "test-client.yaml",
             "private-key",
@@ -96,6 +97,12 @@ async fn practice_and_offline_check_keep_separate_claims() -> Result<()> {
         ("config", format!("{input}advanced:\n  connect_timeout_ms: 05000\n")),
         ("config", format!("{input}advanced:\n  connect_timeout_ms: 30\n  connect_timeout_ms: 50\n")),
         ("credential", input.replace(SecretString::PREFIX,"invalid-")),
+        ("credential", input.lines().filter(|line| !line.starts_with("  secret:")).collect::<Vec<_>>().join("\n")),
+        ("credential", input.replace("  credential_id: private-test-user\n", "")),
+        ("credential", format!("{input}auth:\n  rotation:\n    auto_switch: true\n")),
+        ("credential", format!("{input}auth:\n  rotation:\n    next:\n      id: scheduled-private-id\n      not_before: '2031-01-01T00:00:00Z'\n")),
+        ("credential", format!("{input}auth:\n  rotation:\n    next:\n      secret: '{}'\n      not_before: '2031-01-01T00:00:00Z'\n", SecretString::generate().expose_secret())),
+        ("config", input.replace("  server_name: private.example.invalid\n", "")),
         ("endpoint", input.replace("invalid:443","invalid:0")),
         ("endpoint", input.replace("invalid:443","invalid")),
         ("endpoint", input.replace("server_name: private.example.invalid","server_name: bad..example")),

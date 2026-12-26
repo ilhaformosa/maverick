@@ -58,8 +58,9 @@ final class ClientModel {
         return unsavedStarts.contains(id)
     }
     private(set) var recovery: [RecoveryCopy] = []
-    private(set) var recoveryPreview: Preview?
-    private(set) var recoveryItem: RecoveryCopy?
+    private var recoveryReview: RecoveryReview?
+    var recoveryPreview: Preview? { recoveryReview?.candidate.preview }
+    var recoveryItem: RecoveryCopy? { recoveryReview?.copy }
     private(set) var practiceChecks: [PathResult] = []
     private(set) var temporary = false
     // Offline checks can replace the message without resolving a saved profile's bind failure.
@@ -109,8 +110,10 @@ final class ClientModel {
     var showLibrary = false
     var showActivity = false
     var showVersions = false
+    private var failedSelection: String?
     var issue: LocalIssue? {
         didSet {
+            failedSelection = nil
             // A new failure supersedes older confirmations, never the reverse.
             if issue != nil { notice = nil }
         }
@@ -134,6 +137,10 @@ final class ClientModel {
     var message: String? {
         guard let issue else { return notice }
         var reason = issue.help
+        if let failedSelection {
+            let retained = catalog.selected.map { "“\($0.shortName)” remains selected." } ?? "No profile is selected."
+            reason = "Could not select “\(failedSelection)”. \(retained) The proxy is stopped.\n" + reason
+        }
         if issue == .onceFailed, let onceFailure { reason += " " + onceFailure.help }
         if let notice { reason += "\n" + notice }
         return reason
@@ -161,7 +168,7 @@ final class ClientModel {
     var canExportSummary: Bool { canShowActivity && !guide }
     var canRetryWithFreePorts: Bool { savedPortConflict && canStart }
     var canStop: Bool { phase == .running || phase == .starting }
-    var canQuitNow: Bool { !busy && session == nil && candidate == nil }
+    var canQuitNow: Bool { !busy && session == nil && candidate == nil && recoveryReview == nil }
 
     func reviewCurrent(announce: Bool = true) {
         guard canManage, let selected = catalog.selected else { return }
@@ -209,7 +216,9 @@ final class ClientModel {
         else { return }
         updating = original
         portRevision = ports
-        issueBeforeImport = issue
+        // A failed switch belongs to the attempted profile, never to the
+        // copy still selected behind a separate import.
+        issueBeforeImport = failedSelection == nil ? issue : nil
         issue = nil
         notice = nil
         importing = true
@@ -306,7 +315,7 @@ final class ClientModel {
             notice =
                 candidate.updating == nil
                 ? "Saved privately on this Mac. Start when you’re ready."
-                : "Trial revision saved. The previous files are unchanged."
+                : "Trial selected for the next start. The previous files are unchanged."
             return true
         } catch {
             issue = error as? LocalIssue ?? .save
@@ -396,29 +405,46 @@ final class ClientModel {
             // an error from a later, discarded link.
             if importing && issueBeforeImport == nil { issueBeforeImport = issue }
         } else {
-            notice = "Session ended. Nothing saved. Restore your app’s settings."
+            notice = "Session ended. No profile saved. Restore your app’s settings."
         }
     }
 
-    func select(_ profile: Profile?, confirmed: Bool = false) {
-        guard canManage, candidate == nil, profile?.id != catalog.selectedID else { return }
+    func select(_ profile: Profile?, confirmed: Bool = false, matching reviewID: UUID? = nil) {
+        guard canManage, profile?.id != catalog.selectedID else { return }
+        guard candidate?.id == reviewID, reviewID == nil || (importing && confirmed && profile != nil) else {
+            if reviewID != nil { issue = .confirmation }
+            return
+        }
         if let profile, catalog.needsReview(profile), !confirmed {
             issue = .confirmation
             return
         }
         perform {
-            var next = self.catalog
-            try next.select(profile?.id)
-            let newPreview: Preview?
-            if let profile, confirmed {
-                newPreview = try await self.library.preview(profile)
-            } else {
-                newPreview = nil
+            do {
+                var next = self.catalog
+                try next.select(profile?.id)
+                var checked: Preview?
+                if let selected = next.selected, confirmed {
+                    checked = try await self.library.preview(selected, showPins: true, matching: self.candidate)
+                    try Task.checkCancellation()
+                    guard self.candidate?.id == reviewID else { throw LocalIssue.confirmation }
+                }
+                try self.library.persist(next, replacing: self.catalog)
+                self.catalog = next
+                self.preview = checked
+                self.clearSession()
+                if reviewID != nil {
+                    self.discard()
+                    self.issueBeforeImport = nil
+                    self.importing = false
+                }
+                self.showLibrary = false
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                self.issue = error as? LocalIssue ?? .save
+                self.failedSelection = profile?.shortName
             }
-            try self.library.persist(next, replacing: self.catalog)
-            self.catalog = next
-            self.preview = newPreview
-            self.clearSession()
         }
     }
 
@@ -637,6 +663,7 @@ final class ClientModel {
         operation?.cancel()
         await operation?.value
         discard()
+        cancelRecovery()
         stop()
         await session?.stop()
     }
@@ -669,7 +696,8 @@ final class ClientModel {
         }
         return SummaryExport(
             data: try latest.report.summary(version: library.core.version, final: finalSample),
-            description: "\(source) Read \(latest.time.formatted(date: .abbreviated, time: .standard)).")
+            description: "\(source) Read \(latest.time.formatted(date: .abbreviated, time: .standard))."
+                + (usingOnce ? " This summary will remain after the one-time session ends." : ""))
     }
 
     func export(to file: URL, snapshot: SummaryExport? = nil) throws {
@@ -758,33 +786,42 @@ final class ClientModel {
             if issue == .save { issue = nil }
             cancelRecovery()
             scanCopies()
-            notice = "Index ready. Review a profile before choosing it."
+            notice = "Index ready. No profile selected. Review the private files and certificates before use."
         } catch { issue = .save }
     }
 
     func inspect(_ item: RecoveryCopy) {
         guard canManage else { return }
-        recoveryItem = item
-        recoveryPreview = nil
+        cancelRecovery()
+        let previous = catalog
         perform {
-            self.recoveryPreview = try await self.library.core.preview(item.file, showPins: true)
+            guard item.reviewable else { throw LocalIssue.missingClient }
+            let draft = try await self.library.prepare(.yaml(item.file))
+            self.recoveryReview = RecoveryReview(copy: item, catalog: previous, candidate: draft)
         }
     }
 
     func cancelRecovery() {
-        recoveryPreview = nil
-        recoveryItem = nil
+        if let review = recoveryReview { library.discard(review.candidate) }
+        recoveryReview = nil
     }
 
     func register(name: String) {
-        guard canManage, let item = recoveryItem, recoveryPreview != nil else { return }
-        do {
-            catalog = try library.register(item, name: name, in: catalog)
-            cancelRecovery()
-            notice = "Registered privately. Choose the profile to use it."
-            issue = nil
-        } catch { issue = error as? LocalIssue ?? .save }
-        scanCopies()
+        guard canManage, let review = recoveryReview else { return }
+        perform {
+            defer { self.scanCopies() }
+            do {
+                self.catalog = try await self.library.register(review, name: name, in: self.catalog)
+                self.cancelRecovery()
+                self.notice = "Registered privately. Choose the profile to use it."
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let issue = error as? LocalIssue ?? .save
+                if ![.save, .invalidName, .duplicateName].contains(issue) { self.cancelRecovery() }
+                throw issue
+            }
+        }
     }
 
     func rename(_ item: Profile, to name: String) {

@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.4.0 is an experimental local client for
+Maverick Menu 1.5.0 is an experimental local client for
 Apple Silicon and macOS 14 or later. Start a proxy for applications
 you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -188,13 +188,32 @@ Use the menu bar or the **Proxy** menu for daily controls. In Maverick,
 use Shift-Command-C to copy the SOCKS5 address or Option-Command-C for
 HTTP CONNECT when available. Check the port reminder in the window,
 menu or **Use in an App** after a restart.
-Long menu labels keep the end of the name so revision numbers stay visible.
+Long menu labels keep both ends of the name. In current builds, read
+the revision number and trial or preferred status separately. **Next start**
+identifies the saved choice. **Now and on restart** means the running
+revision is also selected for the next start. Temporary ports still
+apply only to this run. During **One-Time Session**, **Next start** refers
+to the saved choice that remains after stopping.
 Closing the window keeps the menu and active proxy running. Choose **Show Maverick**
 or open the app again to return. **Quit Maverick** (Command-Q) stops the
 child too. Reopening after quit restores the selection and starts stopped.
 
 ## Update or recover a profile
 
+* **Matching files.** Choosing **Save on This Mac** or **Full Copy**
+  checks for an existing copy with matching client and certificate files.
+  In current builds, compare any port changes from the incoming handoff
+  to the saved copy on this Mac. Choose **Select Saved Copy** and
+  **Recheck and Select** to discard the import and use the saved
+  settings on the next start. If that copy is already selected, just
+  cancel. **Cancel** always keeps your selection. Saving under a new
+  name keeps both copies, including their private credentials.
+* **Choosing a revision.** Stop the proxy and open **Manage Profiles**.
+  Choose **Select** and **Recheck and Select**. The current window stays
+  open if the review fails. Check the named revision and restore any
+  missing files before retrying. The previous selection stays in place.
+  Browsing the sidebar can select an ordinary profile without opening
+  its private file. Use **Recheck Profile** for an offline check.
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
   In builds from current source, a saved profile keeps this option after
   an offline recheck.
@@ -240,8 +259,10 @@ child too. Reopening after quit restores the selection and starts stopped.
   the proxy with the trial and check a fresh reply. Core 1.12.0 can
   confirm an unambiguous later reply. Core 1.13.0 and later track
   unresolved failures separately for each listener.
-  The sidebar shows one revision per profile. While a trial is selected
-  you see that trial. The **Profile** tab lists earlier revisions.
+  The sidebar shows one revision per profile. A selected trial is the
+  next start choice even when a different revision remains preferred.
+  **Also saved** identifies another available copy when no preferred
+  alternative is available. The **Profile** tab lists earlier revisions.
   Select a trial again from **Manage Profiles** after switching away.
 * **Failed update.** In **Manage Profiles** (Command-L), look for the
   most recent local reply, including across failed starts. **Previously
@@ -265,20 +286,61 @@ child too. Reopening after quit restores the selection and starts stopped.
   disk unchanged and stays stopped. Check which revision is selected.
   If the list changed while the app was open, reload before retrying.
   In Menu 1.3.1, quit and reopen the app after restoring access.
-* **Missing or damaged index.** Keep a private copy of the whole folder.
+* **Missing or damaged index.** [Back up the whole folder](#back-up-and-restore-the-complete-library).
   For an independent handoff choose **Use a File Once**. Review takes
   place in a fresh temporary directory. Saving and updates stay disabled.
   If the temporary directory cannot be created, the proxy stays stopped.
   Choose **Review Library**. Restore an available index backup or start an
   empty list. Repair retains the damaged index and starts with no selection.
+  In current builds, starting empty also keeps the old index backup as
+  `profiles.before-repair-<id>.json`. Later saves can rotate the usual backup.
   Review each unlisted installation, interrupted save or older preview
   offline before registering it. In current source builds, compare the
   certificate pins shown in the review with a trusted copy from the
-  operator. Registration does not test whether the server still accepts
-  the credential. Treat incomplete folders as private.
+  operator. **Register Copy** checks the profile and certificates again.
+  If their contents or the list changed, choose **Check Again** and
+  repeat the review. Registration keeps the current selection and
+  leaves the proxy stopped. Treat incomplete folders as private.
   If no checked client is available, import the original handoff.
   Registration cannot reconstruct earlier links or authorizations from
   the files alone. Check access and disk space before retrying saves.
+
+### Back up and restore the complete library
+
+1. While stopped, choose **Manage Profiles → Show in Finder**. Quit
+   Maverick. Copy the entire private library to a separate protected
+   location, including hidden folders, both indexes and every revision
+   folder. Keep the matching application and original handoffs. Saved
+   copies can contain plaintext credentials. Keep them out of shared
+   folders, reports and source control.
+2. Keep the backup and damaged library intact. Prepare a separate
+   working copy in a new folder. An index holds names, history and
+   port preferences. Each saved revision also needs its private
+   `client.yaml`, the current credential, any scheduled replacement
+   and every referenced public certificate. A bookmark, an index
+   backup or a credential reference alone cannot supply those files.
+3. With Maverick still closed, set the existing library aside under
+   a distinct private name. Put the complete working copy in the
+   original location only when it is vacant. Avoid merging directories
+   or replacing individual files in the only surviving copy. After
+   an interruption, keep all copies and check which folder is complete
+   before continuing. If you only have a preserved index, use a copy
+   as `profiles.backup.json` in a fresh working folder alongside the
+   matching revision folders. Follow the index repair steps above.
+4. Reopen Maverick. A complete index can remember a selection. Check
+   the revision, local ports and trial or preferred status. Choose
+   **Recheck Profile** or **Recheck and Select** for an offline review.
+   Confirm the address, certificate name, trust, pins, credential
+   schedule and current authorization with the operator. If files
+   are missing or invalid, restore the matching private copy or
+   request a complete handoff. Older cores may report only an invalid
+   configuration when a credential is missing.
+5. Only after checking authorization, choose **Start Proxy** and
+   confirm a new reply in your application. A saved reply or an
+   offline check cannot establish live access. For rollback, use the
+   earlier app with a separate copy of its matching library. Keep the
+   newer library intact. Never restore revoked or exposed credentials,
+   including scheduled ones, to the server's allowed list.
 
 ## Private files and diagnostics
 
@@ -305,6 +367,13 @@ Each revision contains owner-only plaintext credentials in its client configurat
 any public certificates. The index and its backup contain names, revision
 relationships, local addresses, port preferences and recent times. Protect the account, original
 files and backups. No automatic pruning or Keychain migration runs.
+
+If a one-time connection fails while the proxy is running, choose
+**View Activity** and inspect the error before stopping. Choose
+**Export Summary** there if you want to keep the reading. This never
+registers the profile. The exported file stays on disk after the
+session ends. If the helper has already exited, use a new session
+for a fresh reading. No private activity history is restored.
 
 **Export Summary** (Shift-Command-E) creates an owner-only JSON file.
 The save panel identifies the reading and when it was taken. If the
@@ -345,7 +414,7 @@ identity or guarantee credential access across upgrades.
 Keep the old application, zip and original private handoffs. Stop the proxy,
 quit the app and copy the entire private library to a protected backup.
 Compare the ZIP digest with the value retained by the trusted builder.
-From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.4.0.zip.sha256`.
+From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.5.0.zip.sha256`.
 The adjacent checksum alone cannot establish who supplied the files.
 Unpack into a new folder. Leave system protections enabled. Open the new app
 without running the old copy alongside it. Check the remembered selection,
@@ -376,7 +445,7 @@ reject a mismatched core, changed revisions and damaged signed resources.
 
 To package both app and core from source, run `./script/build_and_run.sh --package`
 from a clean, reviewed commit. This creates `Maverick.app`, its ZIP and a
-separate `.zip.sha256` file under `dist/Maverick-Mac-1.4.0/`. For another
+separate `.zip.sha256` file under `dist/Maverick-Mac-1.5.0/`. For another
 build use a fresh absolute `MAVERICK_MAC_OUTPUT` directory. The packager
 verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.

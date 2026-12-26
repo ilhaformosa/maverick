@@ -3,7 +3,7 @@ import Foundation
 
 /// The private document lives only between review and the user's decision.
 /// The command's JSON, the catalog and exported summaries never contain it.
-struct SessionDocument: Sendable {
+struct SessionDocument: Sendable, Equatable {
     private static let version: [UInt8] = [0x4D, 0x56, 0x53, 1]
     private static let maximum = 1024 * 1024
     private let bytes: Data
@@ -45,7 +45,7 @@ struct SessionDocument: Sendable {
     }
 }
 
-/// stdin carries a link, if any, followed by a half-close. The checked
+/// A link on stdin ends with a half-close. File reviews have no input. The checked
 /// document travels back on the same anonymous socket. No listening port.
 struct ReviewChannel {
     let child, parent: FileHandle
@@ -61,8 +61,12 @@ struct ReviewChannel {
     func exchange(_ link: Data?) throws -> SessionDocument? {
         try child.close()
         defer { try? parent.close() }
-        if let link { try parent.write(contentsOf: link) }
-        guard shutdown(parent.fileDescriptor, SHUT_WR) == 0 else { throw LocalIssue.session }
+        // A file review can finish before we get here. Shutting down an
+        // already disconnected socket would discard the queued response.
+        if let link {
+            try parent.write(contentsOf: link)
+            guard shutdown(parent.fileDescriptor, SHUT_WR) == 0 else { throw LocalIssue.session }
+        }
         return try SessionDocument.receive(from: parent)
     }
 }

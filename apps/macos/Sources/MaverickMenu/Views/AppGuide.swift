@@ -2,7 +2,7 @@ import SwiftUI
 
 struct AppGuide: View {
     @Bindable var client: ClientModel
-    @Environment(\.dismiss) private var dismiss
+    private enum Anchor { case check }
 
     var body: some View {
         ScrollViewReader { reader in
@@ -28,6 +28,12 @@ struct AppGuide: View {
                                     Text("SOCKS5").tag(ActivityCheck.Entry.socks)
                                     Text("HTTP CONNECT").tag(ActivityCheck.Entry.http)
                                 }.pickerStyle(.segmented).labelsHidden()
+                                if let checked = client.trafficCheck.entry, checked != entry {
+                                    Text(client.trafficCheck.phase.running
+                                        ? "Still checking \(checked.rawValue). End that check to start one for \(entry.rawValue)."
+                                        : "The last check was for \(checked.rawValue). The next check will use \(entry.rawValue).")
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             } else {
                                 Text("HTTP CONNECT is off for this profile. Use SOCKS5 in your app.")
                             }
@@ -52,24 +58,19 @@ struct AppGuide: View {
                                 }
                             }
                             Text("3. Check for traffic").font(.headline)
-                            Text("Start the optional check, then open a new connection. Confirm the result in your app.")
+                            Text("Start the optional check. When the countdown begins, switch to your app and open a new connection.")
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Label("Status unavailable. Refresh before changing settings or starting a new check.",
                                 systemImage: "clock")
                             HStack {
                                 Button("Refresh Status") { client.refresh() }
-                                Button("View Activity") {
-                                    dismiss()
-                                    client.showActivity = true
-                                }
                                 Button("Stop Proxy") { client.stop() }
                             }
                         }
-                        // Keep the interrupted check visible until the user starts another.
                         AppTrafficCheck(client: client, entry: entry) {
-                            reader.scrollTo(entry, anchor: .center)
-                        }.id(entry)
+                            reader.scrollTo(Anchor.check, anchor: .center)
+                        }.id(Anchor.check)
                         if let address {
                             DisclosureGroup("Examples for Firefox and curl") {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -110,7 +111,17 @@ struct AppGuide: View {
                     Label("Copied \(copied)", systemImage: "checkmark").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                if client.trafficCheck.phase.running {
+                    Button("End Check and Close") { client.guide = false }.keyboardShortcut(.cancelAction)
+                } else {
+                    if client.trafficCheck.endedAt != nil || client.statusOverdue {
+                        Button("View Activity") {
+                            client.guide = false
+                            client.showActivity = true
+                        }
+                    }
+                    Button("Done") { client.guide = false }.keyboardShortcut(.defaultAction)
+                }
             }
         }.padding(22).frame(minWidth: 430, idealWidth: 550, minHeight: 410, idealHeight: 580)
     }

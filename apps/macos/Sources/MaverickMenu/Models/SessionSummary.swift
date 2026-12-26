@@ -70,7 +70,27 @@ struct SessionSummary {
 
     var supportsPreference: Bool {
         guard let reply = report.latestReply, reply.follows(latestFailure) else { return false }
-        return waitingForReplyAfterFailure.isEmpty
+        return waitingForReplyAfterFailure.isEmpty && !tcpRecoveryUnknown
+    }
+
+    // A higher reply number alone cannot date the reply. A later global
+    // event could come from an older request or from the other listener.
+    var tcpRecoveryUnknown: Bool {
+        let a = report.activity
+        guard a.tcpFailed != nil || a.latestRelayFailure != nil else { return false }
+        guard let socks = report.local.socksTcp, let http = report.local.httpTcp else { return true }
+        if socks.unresolvedFailureRequest != nil && http.unresolvedFailureRequest != nil { return false }
+
+        // Core 1.12 reports the highest numbers per listener. After the
+        // ordinal check above, a single TCP reply has an unambiguous time.
+        guard let failure = a.tcpFailed, a.latestRelayFailure == nil,
+            a.tcpFirstReply?.follows(failure) == true
+        else { return true }
+        if report.tcp.flowsWithReply == 1 { return false }
+        // With several replies, the last request can still prove recovery
+        // if it began after failure and all requests used one listener.
+        return a.tcpRequested?.follows(failure) != true
+            || max(socks.newestRepliedRequest, http.newestRepliedRequest) != report.tcp.requests
     }
 
     var recentFailure: Event? {
@@ -173,11 +193,16 @@ struct SessionSummary {
             return plain("Request received · \(age(requested))")
         }
         if let reply, reply.sequence == last.sequence {
-            if let udpTotal, udpTotal > 1 { return sends(udpTotal) }
+            if let udpTotal {
+                if udpTotal > 1 { return sends(udpTotal) }
+                return Flow(
+                    text: "Sent locally \(age(reply))", warning: false,
+                    detail: "Check your app to confirm it received the UDP reply.")
+            }
             return Flow(
                 text: "Reply observed \(age(reply))", warning: false,
-                detail: active > 0 ? ongoing : nil)
+                detail: (active > 0 ? "\(ongoing). " : "") + "Check the full result in your app.")
         }
-        return plain("Accepted · no newer reply")
+        return plain(udpTotal == nil ? "Destination accepted · no newer reply" : "Session accepted · no newer reply")
     }
 }

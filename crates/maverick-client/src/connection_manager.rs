@@ -113,7 +113,7 @@ impl ClientTunnelPool {
     pub(crate) async fn open_until(
         &self,
         deadline: Deadline,
-        trace: TcpSetupTrace,
+        trace: &mut TcpSetupTrace,
     ) -> Result<ClientTunnel> {
         // Each stage uses the original absolute deadline. A single timer
         // around both stages obscures which one ran out of time.
@@ -158,7 +158,7 @@ impl ClientTunnelPool {
     #[cfg(feature = "experimental-h3")]
     pub(crate) async fn connect_auto_h3(
         &self,
-        trace: TcpSetupTrace,
+        trace: &mut TcpSetupTrace,
     ) -> Result<Option<maverick_quiche::Connected>> {
         let skip_h3 = self
             .h3_unavailable_until
@@ -166,16 +166,19 @@ impl ClientTunnelPool {
             .unwrap_or_else(|e| e.into_inner())
             .is_some_and(|until| until > Instant::now());
         if skip_h3 {
+            trace.path = Some(crate::diagnostics::AutomaticTcpPath::H2Cooldown);
             trace.stage("h3_cooldown");
             let mut counts = self.stats.counters();
             counts.h3_cooldown_skips += 1;
             counts.activity.h3_cooldown_skip = Some(counts.activity.stamp());
             return Ok(None);
         }
+        trace.path = Some(crate::diagnostics::AutomaticTcpPath::H3Connect);
         trace.stage("h3_connect");
         let connected =
             crate::h3_transport::auto_connect(&self.config, Some(&self.h3.counters)).await?;
         if connected.is_none() {
+            trace.path = Some(crate::diagnostics::AutomaticTcpPath::H2Fallback);
             let mut counts = self.stats.counters();
             counts.h3_unavailable += 1;
             counts.activity.h3_unavailable = Some(counts.activity.stamp());
@@ -192,7 +195,7 @@ impl ClientTunnelPool {
     pub(crate) async fn open_h2(
         &self,
         deadline: Deadline,
-        trace: TcpSetupTrace,
+        trace: &mut TcpSetupTrace,
     ) -> Result<ClientTunnel> {
         let mut last_error = None;
         let mut timeout_recovery_pending = false;
@@ -913,7 +916,7 @@ mod tests {
         assert!(snapshot.shutdown);
         assert!(!snapshot.cached_connection);
         assert!(pool
-            .open_until(pool.setup_deadline(), Default::default())
+            .open_until(pool.setup_deadline(), &mut Default::default())
             .await
             .is_err());
     }

@@ -30,13 +30,14 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
         case .unsupported:
             "This configuration needs features the bundled client cannot run. Choose an explicit proxy profile."
         case .endpoint: "The server address, port or certificate name is invalid. Request a corrected profile."
-        case .permission: "Choose an owner-only file. In Finder, review Sharing & Permissions in Get Info."
+        case .permission: "Check local access. In Finder, use Get Info to confirm only you can read the private file."
         case .save: "The private copy could not be saved. Check free space and folder permissions."
         case .conflict: "An entry already exists. Choose a different destination."
         case .preservation: "The client could not preserve all settings in a local copy. Request a new profile."
         case .addressInUse:
             "A local port is busy. Stop the other client or try temporary ports for this session."
-        case .localIO, .input: "The file is missing, inaccessible or unsuitable. Choose a readable local file."
+        case .localIO: "Check access to the profile and its files. If startup still fails, run Local Check."
+        case .input: "The file is missing, inaccessible or unsuitable. Choose a readable local file."
         case .listenerOverlap: "SOCKS and HTTP need different local TCP ports. Ask for a corrected client."
         case .listenerScope: "Choose a profile that listens only on this Mac."
         case .outerCA:
@@ -92,16 +93,27 @@ enum OpenIssue: String, Codable, Sendable {
 
     var help: String {
         switch self {
-        case .network, .proxyTimeout: "Could not reach the proxy. Check the server address and network."
-        case .tls: "Secure connection failed. Check the server name, date and certificate with the operator."
-        case .handshake, .handshakeTimeout: "Session setup failed. Check credentials and server compatibility."
+        case .network:
+            "The connection failed. Check your network and the connection address. If it persists, ask the operator to check the server."
+        case .proxyTimeout:
+            "Timed out waiting for a proxy connection. It may be busy or unreachable. Try a new request, then check server access with the operator."
+        case .tls:
+            "Secure setup failed. Check your Mac’s clock. Confirm the certificate name, issuer, pins and expiry with the operator."
+        case .handshake:
+            "The proxy handshake failed. Ask the operator to check access and protocol compatibility."
+        case .handshakeTimeout:
+            "The proxy handshake timed out. A busy connection can delay setup. Try a new request, then ask the operator to check capacity and compatibility."
         case .targetConnect:
-            "The proxy could not open this destination. Check its address and the server policy. Other requests can continue."
+            "The proxy could not open this destination. Other requests can continue. Check the address and ask the operator about server policy."
         case .targetTimeout:
-            "The proxy did not confirm the destination in time. Try a new request and check the result in Activity."
-        case .localCapacity, .remoteCapacity: "A connection limit was reached. Close unused sessions."
-        case .config, .unsupported: "Check profile support and the operator’s settings."
-        case .protocolError: "The peers could not complete the exchange. Check both versions."
+            "The proxy connected but did not confirm the destination in time. Try a new request. If it persists, ask the operator to check the destination."
+        case .localCapacity:
+            "This Mac reached its connection limit. Close unused sessions here, then try a new request."
+        case .remoteCapacity:
+            "The server reported a connection limit. Existing sessions can continue. Try later or ask the operator to check your limit."
+        case .config: "Review the local profile. Ask the operator to check its settings."
+        case .unsupported: "This route needs an unavailable feature. Ask the operator for a compatible profile."
+        case .protocolError: "The exchange failed. Confirm both versions with the operator."
         case .closed: "The app’s connection closed during setup. Retry the request in that app."
         case .other: "The request failed. Try local practice and review the profile."
         }

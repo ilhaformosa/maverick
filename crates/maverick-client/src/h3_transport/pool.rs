@@ -1,6 +1,6 @@
 //! An H3 pool belongs to exactly one immutable ClientConfig. Its lifetime
 //! never spans a profile change, another user, or another trust policy.
-use crate::diagnostics::{OpenFailure, TcpSetupTrace};
+use crate::diagnostics::{AutomaticTcpPath, OpenFailure, TcpSetupTrace};
 use crate::tunnel::ClientTunnel;
 use crate::ClientTunnelPool;
 use anyhow::{ensure, Context, Result};
@@ -70,10 +70,14 @@ impl Pool {
         &self,
         owner: &ClientTunnelPool,
         automatic: bool,
-        trace: TcpSetupTrace,
+        trace: &mut TcpSetupTrace,
     ) -> Result<Option<Checkout>> {
         let config = owner.config();
         let size = usize::from(config.advanced.h3_pool_size.unwrap_or(DEFAULT_POOL_SIZE));
+        // A second checkout belongs to the same replacement attempt.
+        if automatic {
+            trace.path = Some(AutomaticTcpPath::H3Pool);
+        }
         trace.stage("h3_pool");
         let _gate = if size > 0 {
             Some(self.gate.lock().await)
@@ -81,6 +85,9 @@ impl Pool {
             None
         };
         while let Some(entry) = self.choose(size)? {
+            if automatic {
+                trace.path = Some(AutomaticTcpPath::H3Reuse);
+            }
             trace.stage("h3_reuse");
             if let Some(open) = entry.open().await? {
                 owner.stats.counters().h3_streams_reused += 1;
@@ -142,7 +149,7 @@ impl Pool {
         owner: &ClientTunnelPool,
         deadline: Instant,
         automatic: bool,
-        trace: TcpSetupTrace,
+        trace: &mut TcpSetupTrace,
     ) -> Result<Option<ClientTunnel>> {
         let mut retry = false;
         loop {
@@ -171,6 +178,9 @@ impl Pool {
                 if entry.received() == received {
                     if self.retire(&entry) {
                         owner.stats.counters().h3_idle_replacements += 1;
+                    }
+                    if automatic {
+                        trace.path = Some(AutomaticTcpPath::H3Replacement);
                     }
                     trace.stage("h3_replacement");
                     retry = true;

@@ -516,6 +516,13 @@ only across samples from the same listener and client run. Comparing
 `newest_replied_request` with the earlier `requests` total excludes
 late replies to old requests. This does not identify an application.
 
+For automatic TCP, read `newest_admitted_path` and `newest_failure_path`
+with their own listener request numbers. These optional `AutomaticTcpPath`
+values describe the setup choice even when detailed tracing is off.
+For example, `H3Replacement` records another checkout after a silent
+reuse. Multiple callers can share a replacement. A later successful
+open has its own number and leaves the earlier failure intact.
+
 In 1.11.0, `activity.udp_first_delivery` records the first successful local
 socket send per SOCKS5 UDP association. The most recent `udp_first_reply`
 can come from a different association. An SDK-only session receives the

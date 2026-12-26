@@ -32,6 +32,10 @@ struct Overview: View {
                     if let http = ports.http {
                         Divider()
                         address("HTTP CONNECT", http)
+                    } else {
+                        Text("HTTP CONNECT is off. Use SOCKS5 in your app.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let dns = ports.dns {
                         Divider()
@@ -69,7 +73,7 @@ struct Overview: View {
                     Label("Profile checked offline", systemImage: "checkmark.circle")
                         .font(.headline)
                     Text(
-                        "Start the proxy, then choose Use in an App. The server is checked when you send a request."
+                        "Start the proxy, then choose Use in an App. Send a new request and check the result in that app."
                     )
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -81,19 +85,7 @@ struct Overview: View {
                     .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    DetailRow("Server", value: preview.identity.name)
-                    DetailRow("Connection", value: preview.policy.intermediary.title)
-                    if preview.policy.intermediary == .terminating {
-                        Label("The intermediary can read tunnel contents.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                    }
-                    DisclosureGroup("Trust and connection details") {
-                        ProfileSummary(preview: preview)
-                    }
-                }.padding(8)
-            }
+            ProfileSummary(preview: preview, compact: true)
         } else if client.catalog.selected != nil && !client.busy {
             Text("Choose Start Proxy to check and use this profile. Recheck Profile inspects it offline.")
             HStack {
@@ -159,11 +151,17 @@ private struct RevisionChoice: View {
         }
         if client.statusOverdue { return "Wait for a fresh status before confirming this revision." }
         if client.replySaveFailed { return "The reply time could not be saved. Review the history warning." }
-        if let listeners = client.summary(at: .now)?.waitingForReplyAfterFailure, !listeners.isEmpty {
-            let names = listeners.joined(separator: ", ")
-            return client.phase == .running
-                ? "Check for a new reply on \(names) after the failed request."
-                : "Start this revision again and check for a new reply on \(names)."
+        if !client.reportFromEarlierSession, let summary = client.summary(at: .now) {
+            let listeners = summary.waitingForReplyAfterFailure
+            if !listeners.isEmpty {
+                let names = listeners.joined(separator: ", ")
+                return client.phase == .running
+                    ? "Check for a new reply on \(names) after the failed request."
+                    : "Start this revision again and check for a new reply on \(names)."
+            }
+            if summary.tcpRecoveryUnknown {
+                return "This core cannot confirm recovery after the failure. Restart the proxy and check for a fresh reply."
+            }
         }
         if let earlier = item.lastLocalReply {
             let next = client.phase == .running
@@ -231,41 +229,29 @@ struct DetailRow: View {
 
 struct ProfileSummary: View {
     let preview: Preview
+    var compact = false
+
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
-                DetailRow("Server", value: preview.identity.address)
+                DetailRow("Connection address", value: preview.identity.address)
                 DetailRow("Certificate name", value: preview.identity.name)
+                DetailRow(
+                    "Server trust", value: preview.trust.roots.label + (preview.trust.outerPin ? " + pin" : "")
+                )
+                DetailRow("Route", value: preview.policy.intermediary.title)
                 if let origin = preview.identity.origin {
-                    DetailRow("Protected origin", value: origin)
+                    DetailRow("Origin certificate name", value: origin)
                     DetailRow(
                         "Origin trust",
                         value: (preview.trust.originCa ? "Supplied CA only" : "Built-in WebPKI roots")
                             + " + pin")
                 }
-                DetailRow(
-                    "Server trust", value: preview.trust.roots.label + (preview.trust.outerPin ? " + pin" : "")
-                )
                 if preview.identity.serverPin != nil || preview.identity.originPin != nil {
                     DisclosureGroup("Compare certificate pins") {
                         PinDetails(identity: preview.identity)
                     }
                 }
-                Divider()
-                DetailRow("Route", value: preview.policy.intermediary.title)
-                DetailRow("TCP preference", value: preview.policy.tcpPreference.title)
-                DetailRow("Allowed UDP", value: preview.policy.udpAllowed.title)
-                DetailRow("Key exchange", value: preview.exchange)
-                DetailRow("Channel binding", value: preview.binding)
-                if let schedule = preview.identity.credentialSchedule {
-                    CredentialReview(schedule: schedule)
-                } else {
-                    DetailRow("Credential schedule", value: "Unavailable from this core")
-                }
-                let endpoints = preview.identity.listeners
-                DetailRow("Configured SOCKS5", value: Listeners.setting(endpoints.socks))
-                DetailRow("HTTP CONNECT", value: Listeners.setting(endpoints.http))
-                DetailRow("Local DNS relay", value: Listeners.setting(endpoints.dns))
                 if preview.policy.intermediary == .terminating {
                     Label(
                         "Only continue if you trust the intermediary with the tunnel contents.",
@@ -273,12 +259,33 @@ struct ProfileSummary: View {
                     )
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Checked locally. Server identity still unverified.")
-                    .font(.callout).foregroundStyle(.secondary).padding(.top, 2)
+                if compact {
+                    DisclosureGroup("More profile settings") { settings }
+                } else {
+                    Divider()
+                    settings
+                }
             }.padding(10).accessibilityElement(children: .contain)
         }
     }
 
+    @ViewBuilder private var settings: some View {
+        DetailRow("TCP preference", value: preview.policy.tcpPreference.title)
+        DetailRow("Allowed UDP", value: preview.policy.udpAllowed.title)
+        DetailRow("Key exchange", value: preview.exchange)
+        DetailRow("Channel binding", value: preview.binding)
+        if let schedule = preview.identity.credentialSchedule {
+            CredentialReview(schedule: schedule)
+        } else {
+            DetailRow("Credential schedule", value: "Unavailable from this core")
+        }
+        let endpoints = preview.identity.listeners
+        DetailRow("Configured SOCKS5", value: Listeners.setting(endpoints.socks))
+        DetailRow("HTTP CONNECT", value: Listeners.setting(endpoints.http))
+        DetailRow("Local DNS relay", value: Listeners.setting(endpoints.dns))
+        Text("These are offline settings. Only a connection can verify the server.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 struct SessionEvidence: View {
@@ -294,10 +301,14 @@ struct SessionEvidence: View {
             } else if let problem = summary.currentLocalIssue {
                 Label(problem.title, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 Text(problem.help).font(.callout).fixedSize(horizontal: false, vertical: true)
-            } else if summary.report.activity.localAccepted != nil
-                && summary.report.activity.tcpRequested == nil && summary.report.udp.received == 0
+            } else if summary.report.tcp.requests == 0 && summary.report.udp.received == 0
+                && summary.report.activity.tcpRequested == nil
             {
-                Text("A local app connected. No TCP destination request or UDP datagram has been observed.")
+                if summary.report.activity.localAccepted != nil {
+                    Text("A local app connected without a destination request. Check its proxy type and port in Use in an App.")
+                } else if summary.report.local.dnsRequests > 0 {
+                    Text("Only DNS requests observed. Choose Use in an App and open a new connection in your app.")
+                }
             }
             if summary.waitingForFirstApp {
                 Label("Waiting for your first request", systemImage: "arrow.up.right.square")
@@ -308,6 +319,11 @@ struct SessionEvidence: View {
             } else {
                 flow("TCP", summary.tcp)
                 flow("UDP", summary.udp)
+            }
+            if !summary.stale, summary.report.udp.queueFull > 0 {
+                Label("UDP queue drops this run · \(summary.report.udp.queueFull). See Activity for details.",
+                    systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let label = summary.failureLabel,
                 !summary.tcp.warning, !summary.udp.warning, summary.currentLocalIssue == nil

@@ -58,6 +58,21 @@ not qualify as a clean end. Older reports can lack these counters.
 
 ## Desktop client
 
+The development client reviews the connection address, certificate
+name and source of trust before a one-time start or an explicit save.
+The 45-second check stays with its original listener when the guide
+changes type. Return leaves an active check open. Activity shows the
+last check or its interruption reason while the listener set remains
+active. Stopping a one-time run clears its results.
+
+For automatic TCP the core records the selection decision for the
+highest-numbered admission and open failure on each listener. Match
+[paths and request numbers](CONFIG.md#read-status-from-a-child-process)
+within a run. A later reply cannot change a failed request into a success.
+The app separates local and server limits, setup timeouts, UDP slot
+and byte pressure and interruptions after a reply. Where an older core
+cannot establish recovery, check a new run before preferring a revision.
+
 The local Menu 1.4.0 sources bind update confirmation to the reviewed
 candidate. A busy-port retry can retain the same candidate. A new one
 requires another review. The import sheet rechecks the selected input

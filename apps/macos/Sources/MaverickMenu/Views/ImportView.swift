@@ -32,6 +32,8 @@ struct ImportView: View {
                         ProgressView("Starting the proxy…")
                             .frame(maxWidth: .infinity).padding()
                     } else if let candidate = client.candidate {
+                        Label("Profile checked offline. No server was contacted.", systemImage: "checkmark.circle")
+                            .fixedSize(horizontal: false, vertical: true)
                         if client.libraryReady {
                             Picker("After review", selection: $choice) {
                                 Text("Use Once").tag(Choice.once)
@@ -93,9 +95,9 @@ struct ImportView: View {
                             }
                             RevisionReview(previous: previous, proposed: candidate.preview, changes: changes)
                         }
-                        ProfileSummary(preview: candidate.preview)
-                        Text("Confirm these details with the operator before continuing.")
+                        Text("Confirm the address, certificate name and trust settings with the operator before continuing.")
                             .fixedSize(horizontal: false, vertical: true)
+                        ProfileSummary(preview: candidate.preview)
                     } else if client.portRevision {
                         if let preview = client.preview {
                             PortFields(

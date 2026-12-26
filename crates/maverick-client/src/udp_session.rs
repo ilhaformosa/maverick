@@ -139,7 +139,12 @@ impl DatagramSession {
         if matches!(route, UdpRoute::H3Native | UdpRoute::PreferNative) {
             let tunnel = pool
                 .h3
-                .open(pool, deadline, config.advanced.auto_h3, Default::default())
+                .open(
+                    pool,
+                    deadline,
+                    config.advanced.auto_h3,
+                    &mut Default::default(),
+                )
                 .await?;
             let native = match tunnel {
                 Some(tunnel) => {
@@ -244,7 +249,7 @@ impl ReliableUdpAssociation {
         port: u16,
         deadline: Instant,
     ) -> Result<Self> {
-        let tunnel = pool.open_h2(deadline, Default::default()).await?;
+        let tunnel = pool.open_h2(deadline, &mut Default::default()).await?;
         let shutdown_timeout =
             std::time::Duration::from_millis(pool.config().advanced.connect_timeout_ms);
         Self::from_tunnel(tunnel, target, port, deadline, shutdown_timeout).await

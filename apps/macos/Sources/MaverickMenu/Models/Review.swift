@@ -85,7 +85,7 @@ enum Change: String, Decodable, Sendable {
 
     var label: String {
         switch self {
-        case .address: "Server address"
+        case .address: "Connection address"
         case .name: "Certificate name"
         case .tunnel: "Tunnel path"
         case .origin: "Protected origin"
@@ -145,7 +145,8 @@ extension Preview {
     var exchange: String { identity.keyExchange == "require_hybrid" ? "Hybrid required" : "Hybrid preferred" }
     var binding: String {
         if identity.bindingEnabled == false { return "Disabled" }
-        return identity.bindingRequired ? "Required" : "Optional"
+        if identity.bindingRequired { return "Required" }
+        return identity.bindingEnabled == true ? "Optional" : "Unknown"
     }
     var transportDescription: String { "\(policy.tcpPreference.title) · \(policy.udpAllowed.title)" }
 

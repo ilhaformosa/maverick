@@ -23,24 +23,24 @@ struct HistoryItem: Identifiable {
             a.dnsReply, "DNS relay reply",
             "The local socket accepted a response. Application DNS remains unverified.")
         add(a.tcpRequested, "TCP request", "A local app requested a connection.")
-        add(a.tcpAdmitted, "TCP accepted", report.tcp.lastAdmittedCarrier?.title ?? "Carrier unknown")
+        add(a.tcpAdmitted, "TCP destination accepted", report.tcp.lastAdmittedCarrier?.title ?? "Carrier unknown")
         add(
             a.tcpFailed, "TCP open failed", report.tcp.lastFailure?.help ?? "No additional detail.",
             warning: true)
-        add(a.tcpFirstReply, "TCP reply", "A connection delivered its first response.")
-        add(a.tcpReset, "TCP transfer reset", "The peer ended a transfer with a reset or error.", warning: true)
+        add(a.tcpFirstReply, "TCP reply", "The first reply bytes were written locally. Check the full result in your app.")
+        add(a.tcpReset, "TCP transfer reset", "The peer stopped a transfer. Check for a partial result in your app.", warning: true)
         add(
             a.tcpInterrupted, "TCP transfer interrupted",
             "Forwarding stopped unexpectedly. Verify any partial result in your app.", warning: true)
         add(a.tcpIdleTimeout, "TCP idle timeout", "An inactive stream expired.")
-        add(a.udpAdmitted, "UDP accepted", report.udp.lastRoute ?? "Carrier unknown")
+        add(a.udpAdmitted, "UDP session accepted", report.udp.lastRoute ?? "Carrier unknown")
         add(
             a.udpFailed, "UDP open failed", report.udp.lastFailure?.help ?? "No additional detail.",
             warning: true)
         add(a.udpFirstReply, "UDP target replied", "A response reached the proxy.")
         add(a.udpFirstDelivery, "UDP sent locally", "First successful local send for a session. An earlier reply may have stopped at the proxy.")
-        add(a.h3Unavailable, "H3 unavailable", "No initial response. An eligible request can try H2.")
-        add(a.h3CooldownSkip, "H3 cooldown", "A new request skipped H3 during the cooldown.")
+        add(a.h3Unavailable, "H3 unavailable", "Automatic mode could not connect over H3. Eligible requests can try H2.")
+        add(a.h3CooldownSkip, "H3 cooldown", "A new connection skipped H3 during the 30-second pause.")
         add(
             a.h3UdpUnsupported, "Peer lacked native UDP",
             "An eligible request can use reliable H2 before sending data.")
@@ -54,6 +54,18 @@ struct ActivityLog: View {
     var body: some View {
         if let report = client.report, let sample = client.sample {
             let items = HistoryItem.recent(report)
+            if let entry = client.trafficCheck.entry, let ended = client.trafficCheck.endedAt {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Last check · \(entry.rawValue)").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(ended.formatted(date: .abbreviated, time: .standard)).foregroundStyle(.secondary)
+                    if let result = client.trafficCheck.result {
+                        TrafficCheckResult(result: result, entry: entry, finished: true)
+                    } else if case .incomplete(let reason) = client.trafficCheck.phase {
+                        Text(reason.rawValue)
+                    }
+                }.fixedSize(horizontal: false, vertical: true)
+                Divider()
+            }
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(client.phase == .running ? "This session" : "Last session")
@@ -91,7 +103,7 @@ struct ActivityLog: View {
                         systemImage: "exclamationmark.triangle")
                 }
                 Text(
-                    "Latest event of each kind across all listeners, newest first. Reply times mark the first success at each step of a flow. The app may not have read them. Replies and failures can belong to different requests."
+                    "Latest event of each kind across all listeners, newest first. Requests can overlap. A reply does not prove that the transfer finished or that your app read it."
                 )
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -174,12 +186,26 @@ struct ActivityLog: View {
                 DetailRow("UDP replies at proxy", value: String(report.udp.targetReplies))
                 DetailRow("UDP sent locally", value: String(report.udp.deliveredToSocket))
                 DetailRow("UDP replies too large", value: String(report.udp.replyOversize))
-                DetailRow("UDP queue full", value: String(report.udp.queueFull))
+                DetailRow("UDP queue drops", value: String(report.udp.queueFull))
                 if report.udp.queueFull > 0 {
                     DetailRow("At UDP input", value: String(report.udp.ingressQueueFull))
+                    if report.udp.ingressQueueFull > 0 {
+                        DetailRow("Input drops at message limit", value: report.udp.ingressSlotsFull.map(String.init) ?? "Unknown")
+                        DetailRow("Input drops at byte limit", value: report.udp.ingressBytesFull.map(String.init) ?? "Unknown")
+                    }
                     DetailRow("In UDP sessions", value: String(report.udp.sessionQueueFull))
+                    Text("Some UDP messages could not be queued. Reduce bursts in the sending app and check which messages arrived.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                DetailRow("Reused H3 streams", value: String(report.h3Pool.streamsReused))
+                if report.h3Pool.connectionsCreated > 0 || report.configured.tcpPreference == .auto {
+                    DetailRow("New H3 connections", value: String(report.h3Pool.connectionsCreated))
+                    DetailRow("Streams on reused H3 connections", value: String(report.h3Pool.streamsReused))
+                    if report.h3Pool.idleReplacements > 0 {
+                        DetailRow("Silent H3 connections retired", value: String(report.h3Pool.idleReplacements))
+                        Text("A replacement can also time out. Check the next request in your app. These totals cannot identify which request recovered.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if report.configured.tcpPreference == .auto {
                     DetailRow("H3 unavailable", value: String(report.automaticSelection.h3Unavailable))
                     DetailRow("H3 cooldown skips", value: String(report.automaticSelection.h3CooldownSkips))
@@ -211,6 +237,17 @@ struct ActivityLog: View {
             DetailRow(
                 name + " resets / interruptions / failures after reply",
                 value: "\(ends.reset) / \(ends.interrupted) / \(ends.failuresAfterReply)")
+        }
+        if tcp.newestAdmittedRequest > 0, let path = tcp.newestAdmittedPath {
+            DetailRow("\(name) admitted #\(tcp.newestAdmittedRequest)", value: path.title)
+        }
+        if tcp.requests > 0 {
+            DetailRow(
+                "\(name) highest request with a TCP reply",
+                value: tcp.newestRepliedRequest > 0 ? "#\(tcp.newestRepliedRequest)" : "None")
+        }
+        if tcp.newestFailedRequest > 0, let path = tcp.newestFailurePath {
+            DetailRow("\(name) failed #\(tcp.newestFailedRequest)", value: path.title)
         }
         if tcp.newestFailedRequest > 0, let reason = tcp.newestFailureReason {
             Text("\(name) request #\(tcp.newestFailedRequest) failed. \(reason.help)")

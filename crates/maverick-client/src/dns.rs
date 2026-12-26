@@ -79,7 +79,8 @@ pub(crate) async fn serve_dns_with_pool(
                 let deadline = tunnel_pool.setup_deadline();
                 query_tasks.spawn(async move {
                     let _flow_permit = flow_permit;
-                    let opening = tunnel_pool.open_until(deadline, Default::default());
+                    let mut trace = Default::default();
+                    let opening = tunnel_pool.open_until(deadline, &mut trace);
                     match resolve_until(deadline, opening, query).await {
                         Ok(response) => {
                             if matches!(timeout_at(deadline, socket.send_to(&response, peer)).await,
@@ -135,7 +136,7 @@ async fn resolve_until(
 pub(crate) async fn resolve_via_pool(pool: &ClientTunnelPool, query: Bytes) -> Result<Bytes> {
     crate::reject_retired_v1_h3(pool.config())?;
     let tunnel = pool
-        .open_until(pool.setup_deadline(), Default::default())
+        .open_until(pool.setup_deadline(), &mut Default::default())
         .await?;
     resolve_with_tunnel(tunnel, query).await
 }

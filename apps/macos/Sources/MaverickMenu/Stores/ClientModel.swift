@@ -21,7 +21,10 @@ final class ClientModel {
     private(set) var oncePortConflict = false
     private(set) var listeners: Listeners? {
         didSet {
-            if listeners != oldValue { addressCopy = nil }
+            if listeners != oldValue {
+                addressCopy = nil
+                trafficCheck = TrafficCheckWindow()
+            }
             if listeners?.http == nil && guideEntry == .http { guideEntry = .socks }
         }
     }
@@ -93,7 +96,12 @@ final class ClientModel {
     }
     @ObservationIgnored private var firstSaveAttempted = false
     @ObservationIgnored private var savedReplySequence: UInt64?
-    var guide = false
+    // Keep one check for the current listener set, even when the guide
+    // changes type. Stop and replacement discard it, including Use Once.
+    var trafficCheck = TrafficCheckWindow()
+    var guide = false {
+        didSet { if !guide { trafficCheck.end(.guideClosed) } }
+    }
     var guideEntry = ActivityCheck.Entry.socks {
         didSet { if guideEntry != oldValue { addressCopy = nil } }
     }
@@ -564,7 +572,10 @@ final class ClientModel {
         let lines = current?.menuLines ?? []
         if statusOverdue != overdue {
             statusOverdue = overdue
-            if overdue { addressCopy = nil }
+            if overdue {
+                addressCopy = nil
+                trafficCheck.end(.status)
+            }
         }
         if menuLines != lines { menuLines = lines }
     }

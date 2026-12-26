@@ -187,6 +187,18 @@ test store. It verifies each build and route combination separately.
 
 ## Shared connection checks
 
+Current Mac server sources keep extra UDP work from moving the normal
+request cursor, make room for opening responses and check feedback
+during a large mixed burst. In the [paired study](docs/H3_RECOVERY.md#which-streams-wait-on-a-busy-mac-connection)
+the median difference between the first and last four of sixteen
+downloads fell from 12.94% to 1.58%. Short-request delays under load
+and intermittent four-client UDP gaps remain possible.
+
+Mac SOCKS5 associations eligible for native UDP can request 320 KiB
+before the [first local read](docs/H3_RECOVERY.md#intake-before-the-first-read).
+The normal fallback, per-target byte and message limits, and default
+carrier selection remain in place.
+
 The [1.13.0 package checks](docs/ACCEPTANCE_1_13.md#native-package-results)
 found gaps on a Mac in a four-client upload and during repeated service
 pauses. Three separate stages contributed to the latter. All follow-up
@@ -201,13 +213,12 @@ delays and early losses remain possible. Preserving one sending peer
 during concurrent connections reduced some loss indicators on macOS
 but slowed the least-served client. [New controls](docs/H3_RECOVERY.md)
 check retained streams, retained UDP targets and fresh work separately.
-A macOS or Linux SOCKS5 association with many native-capable targets can
-request more local receive space at eight destinations. On macOS a
-second increase at sixteen destinations addresses longer scheduling
+A Linux association, or a Mac association using the fallback, can request
+more receive space at eight native-capable targets. On macOS a further
+request at sixteen destinations addresses longer scheduling
 gaps. Bursts containing larger packets also caused Linux input drops.
 An application can still miss a reply after a successful local send.
-The startup queue limits have changed. Transport selection and the
-requirement to authorize every target are unchanged.
+Every target still requires authorization.
 
 A [Mac qualification window](docs/ACCEPTANCE_1_12.md#a-delayed-automatic-connection-on-macos)
 with one destination per association recorded a 799 ms gap in short

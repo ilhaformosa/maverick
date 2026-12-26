@@ -16,6 +16,7 @@ pub(super) struct Request {
     pub reset: bool,
     pub datagram_limit: Option<usize>,
     response_pending: bool,
+    opening_left: u8,
     can_send: bool,
     wire_in: BytesMut,
     pending_delivery: Option<Wake>,
@@ -48,6 +49,11 @@ impl Request {
             reset: false,
             datagram_limit: None,
             response_pending: false,
+            opening_left: if cfg!(target_os = "macos") && server {
+                2
+            } else {
+                0
+            },
             can_send: !server,
             wire_in: BytesMut::new(),
             pending_delivery: None,
@@ -130,10 +136,7 @@ impl Request {
 
     pub fn action(&mut self, action: Action, server: bool, max: usize) -> Result<Option<Bytes>> {
         match action {
-            Action::Frame(Some((frame, end))) => {
-                self.wire_out = frame.into_bytes(max)?;
-                self.end_out = end;
-            }
+            Action::Frame(Some((frame, end))) => self.prepare(frame, end, max)?,
             Action::Frame(None) => self.reset = true,
             Action::ReceiverClosed => {
                 self.receiver_done = true;
@@ -154,6 +157,25 @@ impl Request {
             Action::Datagram(Some(_)) => {}
         }
         Ok(None)
+    }
+
+    fn prepare(&mut self, frame: h3_channel::WireFrame, end: bool, max: usize) -> Result<()> {
+        self.wire_out = frame.into_bytes(max)?;
+        self.opening_left = self.opening_left.saturating_sub(1);
+        self.end_out = end;
+        Ok(())
+    }
+
+    // The first two frames normally carry the hello and admission reply.
+    // Use an empty output slot during a mixed turn. Padding consumes the
+    // same allowance. Never wait, skip a partial frame or read past FIN.
+    fn take_opening(&mut self, max: usize) -> Result<()> {
+        if self.opening_left > 0 && self.can_send && !self.end_out && self.wire_out.is_empty() {
+            if let Ok((frame, end)) = self.app.outbound.try_recv() {
+                self.prepare(frame, end, max)?;
+            }
+        }
+        Ok(())
     }
 
     fn deliver(&mut self, frame: Option<Frame>) {
@@ -182,6 +204,9 @@ impl Request {
         max: usize,
         burst: &mut super::driver::BulkBurst,
     ) -> Result<bool> {
+        if burst.competing {
+            self.take_opening(max)?;
+        }
         // Application wakes and cancellation are handled by poll_app.
         // With no pending HTTP work, skip the decoder on this turn.
         if !self.response_pending
@@ -298,6 +323,63 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opening_turn_shares_the_normal_slot_and_stops_at_two_frames() -> Result<()> {
+        let (app, transport) = h3_channel::channel();
+        let mut stream = Request::new(0, transport, true);
+        let frame = || {
+            let payload = Frame::new(maverick_core::FrameType::WindowUpdate, 0, 1, Bytes::new());
+            h3_channel::WireFrame::encode(payload, 1024).unwrap()
+        };
+        app.outbound.try_send((frame(), false)).unwrap();
+        stream.take_opening(1024)?;
+        assert_eq!(stream.app.outbound.len(), 1);
+        stream.can_send = true;
+        stream.take_opening(1024)?;
+        assert_eq!(stream.opening_left, 1);
+        assert!(!stream.wire_out.is_empty());
+
+        app.outbound.try_send((frame(), false)).unwrap();
+        stream.take_opening(1024)?;
+        assert_eq!(stream.app.outbound.len(), 1);
+        stream.wire_out = Bytes::new();
+        let normal = stream.app.outbound.try_recv().unwrap();
+        stream.action(Action::Frame(Some(normal)), true, 1024)?;
+        assert_eq!(stream.opening_left, 0);
+        stream.wire_out = Bytes::new();
+        app.outbound.try_send((frame(), false)).unwrap();
+        stream.take_opening(1024)?;
+        assert_eq!(stream.app.outbound.len(), 1);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opening_turn_preserves_the_normal_wake_and_fin_boundary() -> Result<()> {
+        let (app, transport) = h3_channel::channel();
+        let mut stream = Request::new(0, transport, true);
+        stream.can_send = true;
+        stream.take_opening(1024)?;
+        assert_eq!(stream.opening_left, 2);
+        let mut cx = TaskContext::from_waker(std::task::Waker::noop());
+        assert!(stream.poll_app(&mut cx, true, false).is_pending());
+        let frame = || {
+            let fin = Frame::new(maverick_core::FrameType::CloseFlow, 0, 1, Bytes::new());
+            h3_channel::WireFrame::encode(fin, 1024).unwrap()
+        };
+        app.outbound.try_send((frame(), true)).unwrap();
+        let Poll::Ready(action) = stream.poll_app(&mut cx, true, false) else {
+            panic!("opening response was not polled");
+        };
+        stream.action(action, true, 1024)?;
+        stream.wire_out = Bytes::new();
+        app.outbound.try_send((frame(), true)).unwrap();
+        stream.take_opening(1024)?;
+        assert_eq!(stream.app.outbound.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn reply_burst_waits_for_admission_and_yields_to_control() {

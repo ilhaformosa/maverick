@@ -321,6 +321,40 @@ fn poll_events(
     }
 }
 
+#[derive(Default)]
+struct PollOrder {
+    app: usize,
+    backlog: usize,
+}
+
+impl PollOrder {
+    fn take_queued(&mut self, streams: &mut [Request], server: bool) -> Option<(usize, Bytes)> {
+        // A backlog pass skips all TCP writers. On the Mac server, sharing
+        // its cursor with normal polling repeatedly jumped past the same
+        // ready writers, favoring the first streams after the UDP group.
+        let cursor = if cfg!(target_os = "macos") && server {
+            &mut self.backlog
+        } else {
+            &mut self.app
+        };
+        for offset in 0..streams.len() {
+            let index = (*cursor + offset) % streams.len();
+            if let Some(packet) = streams[index].take_queued_datagram(server) {
+                *cursor = index + 1;
+                return Some((index, packet));
+            }
+        }
+        None
+    }
+
+    fn rotate(&mut self, streams: &mut [Request], by: usize) {
+        streams.rotate_left(by);
+        let len = streams.len();
+        self.app = (self.app + len - by) % len;
+        self.backlog = (self.backlog + len - by) % len;
+    }
+}
+
 fn next_action(
     streams: &mut [Request],
     cursor: &mut usize,
@@ -414,7 +448,7 @@ pub(super) struct BulkBurst {
     until: Option<Instant>,
     paused: bool,
     short_burst: bool,
-    competing: bool,
+    pub(super) competing: bool,
     macos_upload: bool,
     linux_shared: bool,
 }
@@ -473,8 +507,14 @@ impl BulkBurst {
     // writer before checking ACKs. Recheck at the current burst boundary.
     // macOS uploads can use two ordinary bursts, or one overdue write.
     fn recheck_feedback(&self, overdue: bool) -> bool {
-        if self.paused || self.until.is_none() || !self.keep_outstanding() {
+        if self.paused || self.until.is_none() {
             return false;
+        }
+        if !self.keep_outstanding() {
+            // Only the server takes this path on macOS. Waiting after
+            // every short burst halves download service under mixed
+            // traffic. Check within a large turn after two full bursts.
+            return cfg!(target_os = "macos") && self.competing && self.bytes >= 2 * Self::LIMIT;
         }
         let checkpoint = if self.macos_upload {
             2 * self.limit()
@@ -595,7 +635,7 @@ impl Driver {
             Role::Server { .. } | Role::Single { server: true }
         );
         let mut streams = vec![Request::new(0, app, server)];
-        let mut cursor = 0;
+        let mut order = PollOrder::default();
         let mut pending = None;
         let mut idle_since = None;
         let mut burst = BulkBurst {
@@ -725,20 +765,14 @@ impl Driver {
                 && !closing
                 && !self.conn.is_dgram_send_queue_full()
             {
-                for offset in 0..streams.len() {
-                    let index = (cursor + offset) % streams.len();
-                    let stream = &mut streams[index];
-                    if let Some(packet) = stream.take_queued_datagram(server) {
-                        datagram::send_ready(
-                            &mut self.conn,
-                            stream,
-                            &packet,
-                            self.io.counters.as_deref(),
-                        )?;
-                        cursor = index + 1;
-                        progress = true;
-                        break;
-                    }
+                if let Some((index, packet)) = order.take_queued(&mut streams, server) {
+                    datagram::send_ready(
+                        &mut self.conn,
+                        &mut streams[index],
+                        &packet,
+                        self.io.counters.as_deref(),
+                    )?;
+                    progress = true;
                 }
             }
             let mut recovering = false;
@@ -792,10 +826,9 @@ impl Driver {
                 false
             });
             // The first blocked writer gets the next chance. Keep the
-            // application cursor on the same request across the rotation.
+            // next request for each poll across the rotation.
             if next != 0 && next < streams.len() {
-                streams.rotate_left(next);
-                cursor = (cursor + streams.len() - next) % streams.len();
+                order.rotate(&mut streams, next);
             }
             if streams.len() != count {
                 self.role.active(streams.len());
@@ -870,7 +903,7 @@ impl Driver {
                     }
                 }
                 _ = tokio::time::sleep(wait) => if protocol_timer {on_timeout(&mut self.conn, &mut self.io, validated)},
-                (index, action) = poll_fn(|cx| next_action(&mut streams, &mut cursor, server, datagram_space, cx)) => {
+                (index, action) = poll_fn(|cx| next_action(&mut streams, &mut order.app, server, datagram_space, cx)) => {
                     let stream = &mut streams[index];
                     match stream.action(action, server, self.max_frame_size) {
                         Ok(Some(packet)) => datagram::send_ready(&mut self.conn, stream, &packet, self.io.counters.as_deref())?,
@@ -1143,12 +1176,79 @@ mod tests {
     }
 
     #[test]
+    fn mixed_server_downloads_recheck_only_after_two_full_mac_bursts() {
+        let mut burst = BulkBurst {
+            competing: true,
+            ..BulkBurst::default()
+        };
+        let block = 64 * 1024;
+        for _ in 0..2 * BulkBurst::LIMIT as usize / block - 1 {
+            burst.record(block, 8192);
+            assert!(!burst.recheck_feedback(false));
+        }
+        burst.record(block, 8192);
+        assert_eq!(burst.recheck_feedback(false), cfg!(target_os = "macos"));
+        burst.competing = false;
+        assert!(!burst.recheck_feedback(false));
+        burst.competing = true;
+        burst.paused = true;
+        assert!(!burst.recheck_feedback(false));
+        burst.paused = false;
+        burst.update(burst.bytes, Some(Duration::from_micros(50)), Instant::now());
+        assert!(!burst.recheck_feedback(false));
+        assert!(burst.permits(block));
+    }
+
+    #[test]
     fn concurrent_server_connections_use_short_turns_on_macos() {
         let mut burst = BulkBurst::default();
         burst.observe_requests(&[], true);
         assert_eq!(burst.competing, cfg!(target_os = "macos"));
         burst.observe_requests(&[], false);
         assert!(!burst.competing);
+    }
+
+    #[test]
+    fn extra_udp_turn_preserves_the_next_mac_response_and_rotates_associations() {
+        let mut apps = Vec::new();
+        let mut streams = Vec::new();
+        for id in [0, 4, 8, 12] {
+            let (app, transport) = h3_channel::channel();
+            // Start with the send side ready, as it would be after headers.
+            let mut stream = Request::new(id, transport, false);
+            stream.headers = true;
+            if id < 8 {
+                let frame = Frame::new(maverick_core::FrameType::WindowUpdate, 0, 1, Bytes::new());
+                app.outbound
+                    .try_send((h3_channel::WireFrame::encode(frame, 1024).unwrap(), false))
+                    .unwrap();
+            } else {
+                app.datagrams.enable();
+                stream.datagram_limit = Some(1200);
+                for _ in 0..=datagram::READY_BURST {
+                    app.datagrams
+                        .outbound
+                        .try_send(Bytes::from_static(b"queued"))
+                        .unwrap();
+                }
+            }
+            streams.push(stream);
+            apps.push(app);
+        }
+        let mut order = PollOrder { app: 1, backlog: 0 };
+        let (i, _) = order.take_queued(&mut streams, true).unwrap();
+        assert_eq!(streams[i].id, 8);
+        order.rotate(&mut streams, 1);
+        let (i, _) = order.take_queued(&mut streams, true).unwrap();
+        assert_eq!(streams[i].id, 12);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let Poll::Ready((i, Action::Frame(Some(_)))) =
+            next_action(&mut streams, &mut order.app, true, true, &mut cx)
+        else {
+            panic!("expected a waiting response");
+        };
+        assert_eq!(streams[i].id, if cfg!(target_os = "macos") { 4 } else { 0 });
+        drop(apps);
     }
 
     #[test]

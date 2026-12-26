@@ -101,6 +101,19 @@ final class ClientTests: XCTestCase {
         }
     }
 
+    func testBuildLabelLeavesRoomForControlsInTheSmallestSidebar() {
+        // The split view probes the sidebar at zero size. Wrapping one
+        // character per line can push Start and Stop outside the window.
+        for core in ["1.13.0", ""] {
+            let label = NSHostingController(rootView: BuildLabel(core: core))
+            let minimum = label.sizeThatFits(in: .zero)
+            XCTAssertLessThanOrEqual(minimum.height, 100)
+            let narrow = label.sizeThatFits(in: CGSize(width: 142, height: 100))
+            XCTAssertLessThanOrEqual(narrow.width, 142)
+            XCTAssertLessThanOrEqual(narrow.height, 100)
+        }
+    }
+
     func testLibraryNoticeFitsTheSmallDashboard() throws {
         let fixture = try LocalFixture()
         let folder = fixture.library.root.appending(path: UUID().uuidString, directoryHint: .isDirectory)

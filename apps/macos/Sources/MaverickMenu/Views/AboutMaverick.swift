@@ -8,6 +8,7 @@ struct BuildLabel: View {
         Text("\(app) · Core \(core.isEmpty ? "unavailable" : core) · Experimental")
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 120, alignment: .leading)
             .help("About Maverick shows both source revisions and the signing method.")
     }
 }

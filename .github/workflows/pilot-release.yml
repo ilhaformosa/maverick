@@ -139,7 +139,7 @@ jobs:
                "Check H3 transport libraries, relay and connection setup",
                "Check H3 configuration, startup and runtime integration"] as $groups |
               [.steps[] | select(.name as $name | $groups | index($name) != null)] as $found |
-              if .name == "linux-gate" or .name == "macos-quiche-candidate" then
+              if .name == "linux-variants" or .name == "macos-quiche-candidate" then
                 ($found | map(.name) | sort) == ($groups | sort) and all($found[]; passed)
               else ($found | length) == 0 end;
             [.jobs[] | select(.name == "linux-gate" or .name == "macos-sbom-gate" or .name == "linux-variants" or .name == "macos-quiche-candidate")] as $required |

@@ -58,8 +58,8 @@ for check in quick load; do
 done
 printf 'Coverage tools: Bash %s and %s\n' "$BASH_VERSION" "$(jq --version)"
 
-# Keep live installations on the package hosts. All four H3 groups
-# run on the same platform, ahead of the isolated Mac experiment.
+# Keep live installations on the package hosts. Run all four H3 groups
+# on each platform's other host before its isolated candidate check.
 awk '
   /^  [a-z-]+:$/ { job=$1 }
   /^      - / { matrix=0 }
@@ -70,16 +70,17 @@ awk '
     live[job]++
   }
   /^      - &h3-(loopback|sdk|transport|cli)$/ {
-    if (job != "linux-gate:") exit 1
+    if (job != "linux-variants:" || candidate[job]) exit 1
     linux[substr($2,5)]++
   }
   /^      - [*]h3-(loopback|sdk|transport|cli)$/ {
-    if (job != "macos-quiche-candidate:" || isolated) exit 1
+    if (job != "macos-quiche-candidate:" || candidate[job]) exit 1
     mac[substr($2,5)]++
   }
-  job == "macos-quiche-candidate:" && /check[.]sh quiche-candidate/ { isolated++ }
+  /check[.]sh quiche-candidate/ { candidate[job]++ }
   END {
-    if (live["linux-gate:"] != 1 || live["macos-sbom-gate:"] != 1 || isolated != 1) exit 1
+    if (live["linux-gate:"] != 1 || live["macos-sbom-gate:"] != 1) exit 1
+    if (candidate["linux-variants:"] != 1 || candidate["macos-quiche-candidate:"] != 1) exit 1
     split("loopback sdk transport cli", groups, " ")
     for (i in groups) if (mac[groups[i]] != 1 || linux[groups[i]] != 1) exit 1
   }

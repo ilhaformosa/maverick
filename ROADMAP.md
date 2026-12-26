@@ -13,20 +13,25 @@ the [separate local app guide](apps/macos/README.md) for Menu.
 Keep native artifact identity, application delivery, relay completion
 and independent recovery visible. Retain the full compatibility matrix.
 
-1. Improve busy-connection responsiveness when paired controls can
-   identify a delay in admission or a first reply. Keep the slowest
-   stream, throughput, CPU and actual receiver in the comparison.
-   Revisit the four-client startup gap separately from socket overflow.
-2. Measure changes to the full delivery path, including failed attempts,
-   live installation and the last analysis to arrive. Keep the
-   real-time failure cases and the security and release gates.
+1. Test the first datagram after idle and cancellation while an upstream
+   reply is pending. Verify recovery after a stop or a failed switch.
+   Help desktop users distinguish a local check, a listening proxy,
+   a new request, a reply and a clean end.
+2. Locate delays through the last byte and end of a busy H3 stream.
+   Investigate four-client startup separately from receiver overflow.
+   Compare client and server scheduling on Linux. Keep the slowest
+   stream and client, total throughput, CPU and delivery in the comparison.
 3. Preserve one-time use, private file recovery and rollback. Before
    changing desktop identity or credential storage, verify cross-build
    access, interrupted writes, older revisions, upgrade and downgrade.
    Do not migrate saved credentials as part of a routine upgrade.
-4. Keep independent SDK examples and operator procedures current.
-   Require evidence of repeated user impact before changing H2 flow
-   control, retry behavior or the SDK compatibility scope.
+4. Exercise user revocation, certificate renewal, temporary local
+   listeners and independent SDK upgrades. Review the combined results
+   before qualifying a release.
+
+Throughout, measure the full delivery path, including failed attempts,
+live installation and the last analysis to arrive. Preserve real-time
+failure cases and all security and release gates.
 
 A new platform, public app release, deployment, system routing or
 large transport rewrite is outside this work.

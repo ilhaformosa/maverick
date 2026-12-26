@@ -50,11 +50,20 @@ if [[ -z "$cargo_bin" ]]; then
   fi
 fi
 
-echo "==> native CI and consumer coverage checks"
-./scripts/test-ci-coverage.sh
+echo "==> shell syntax and lint"
+git diff --check
+for script in scripts/*.sh script/*.sh; do
+  bash -n "$script"
+done
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -s bash scripts/*.sh script/*.sh
+fi
 
 echo "==> formatting"
 "$cargo_bin" fmt --all -- --check
+
+echo "==> native CI and consumer coverage checks"
+./scripts/test-ci-coverage.sh
 
 echo "==> clippy"
 "$cargo_bin" clippy --locked --workspace --all-targets -- -D warnings
@@ -230,13 +239,5 @@ for required_line in \
     exit 1
   }
 done
-
-git diff --check
-for script in scripts/*.sh script/*.sh; do
-  bash -n "$script"
-done
-if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -s bash scripts/*.sh script/*.sh
-fi
 
 echo "local harness OK"

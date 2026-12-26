@@ -18,7 +18,7 @@ readonly TEST_RELEASE_NOTE_VERSION="1.2.0-beta.3"
 readonly TEST_REVISION="1111111111111111111111111111111111111111"
 readonly TEST_MARKER="SYNTH_PRIVATE_MARKER_DO_NOT_ECHO"
 readonly FEATURES_LINE="features: tls13,h2,browser-tls-default,cdn-fronted-h2,socks5,http-connect,tcp-relay,dns-relay,udp-relay,static-fallback,reverse-proxy-fallback,local-metrics,config-uri,key-inventory,rotation-lint,user-smoke"
-readonly PILOT_RELEASE_WORKFLOW_SHA256="7f1bf4fe3bc346b0548c7b50dd83ef906dedc2885d658accdb62d5ed1c492e02"
+readonly PILOT_RELEASE_WORKFLOW_SHA256="5d313b0e1aab3c7f799505028c2bf5f9ae0c2e2bc8ab18414d3a466153c8bb59"
 readonly LINUX_TOOL_INSTALLER_SHA256="aaa6a73ccae364fc82972a240851a7565d20d4348978cb094929f2aa7ed94b00"
 readonly PILOT_RELEASE_PUBLISH_STEP_SHA256="0e45d06ca05f55900189324ecd492ec149ed69b2f206db90d0829291476a0ae5"
 
@@ -760,11 +760,11 @@ jq -n --arg sha "$TEST_REVISION" '
            step("Check H3 transport libraries, relay and connection setup"),
            step("Check H3 configuration, startup and runtime integration")];
   {total_count:4,jobs:[
-    (native("linux-gate") | .steps += h3),
+    native("linux-gate"),
     native("macos-sbom-gate"),
     (auxiliary("linux-variants") | .steps += [step("Check delivery and publication fixtures"),
                                              step("Verify the latest Stable consumer source with the current SDK"),
-                                             step("Run the local product harness")]),
+                                             step("Run the local product harness")] + h3),
     (auxiliary("macos-quiche-candidate") | .steps += h3)]}
 ' >"$qualification_jobs"
 
@@ -1099,15 +1099,15 @@ for invalid in '.jobs[0].conclusion = "skipped"' '.jobs[1].conclusion = "failure
   'del(.jobs[2].steps[3])' '.jobs[2].steps[3].conclusion = "skipped"' \
   'del(.jobs[3]) | .total_count = 3' '.jobs[3].conclusion = "cancelled"' \
   'del(.jobs[3].steps[0])' '.jobs[3].steps[1].conclusion = "failure"' \
-  '.jobs[0].steps[1].conclusion = "skipped"' '.jobs[3].steps[2].conclusion = "skipped"' \
-  '.jobs[1].steps += [.jobs[3].steps[2]]' '.jobs[2].steps += [.jobs[0].steps[1]]'; do
+  '.jobs[2].steps[5].conclusion = "skipped"' '.jobs[3].steps[2].conclusion = "skipped"' \
+  '.jobs[1].steps += [.jobs[3].steps[2]]' '.jobs[0].steps += [.jobs[2].steps[5]]'; do
   jq "$invalid" "$qualification_jobs" >"$bad_jobs"
   publication_case 1.2.1 "$TEST_REVISION" unqualified "$qualification_runs" \
     "$qualification_artifacts" "$bad_jobs"
 done
 trace_test qualification-requires-all-four-h3-groups-on-each-assigned-host
 # The last four entries in both fixture jobs are the independent H3 groups.
-for job in 0 3; do
+for job in 2 3; do
   for offset in 1 2 3 4; do
     entry=".jobs[$job].steps[-$offset]"
     for invalid in "del($entry)" "$entry.conclusion = \"failure\"" ".jobs[$job].steps += [$entry]"; do

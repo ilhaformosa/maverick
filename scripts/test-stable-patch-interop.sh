@@ -348,18 +348,18 @@ test_baseline() {
         "$h3_driver" --exact bulk::startup_controls --ignored --nocapture --test-threads=1 |
         tee "$scratch/app-buffers"
       grep -Fq 'test result: ok. 1 passed; 0 failed;' "$scratch/app-buffers"
-      jq -eRn '
-        [inputs | capture("buffer_window (?<data>[{].*[}])$").data | fromjson] |
-        (map(.order)==[range(8)]) and
-        (group_by([.case,.sample.app_buffer_goal])
-         | map([.[0].case,.[0].sample.app_buffer_goal,length])) ==
-          [["buffer-many",212992,2],["buffer-many",1048576,2],
-           ["buffer-one",212992,2],["buffer-one",1048576,2]] and
-        all(.[]; .sample.associations==(if .case=="buffer-one" then 1 else 16 end) and
-          (.sample.app_buffers | length)==.sample.associations and
-          all(.sample.app_buffers[]; type=="number" and .>0) and
-          .sample.retained_progress.recovery_after_load==true and .sample.delivery.recovery_replies==1)
-      ' "$scratch/app-buffers" >/dev/null
+      summary="$(jq -cenR --arg mode buffers -f scripts/summarize-h3.jq "$scratch/app-buffers")" || return 1
+      echo "H3 application receive buffers $summary"
+      if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        jq -r '
+          "\n### Linux application receive buffers\n",
+          "| Case | Separation | Goal (B) | Reported sizes (B) | Status | Missing replies | Affected socket drops |",
+          "|---|---|---:|---|---|---:|---:|",
+          (.[] as $group | $group.levels[] |
+            [$group.case, $group.separation, .goal_bytes, (.actual_bytes | map(tostring) | join(", ")),
+             .status, .missing_replies, (.app_socket_drops // "n/a")] | "| " + (map(tostring) | join(" | ")) + " |")
+        ' <<<"$summary" >>"$GITHUB_STEP_SUMMARY"
+      fi
     fi
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh

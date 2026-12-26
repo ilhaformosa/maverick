@@ -9,6 +9,11 @@ not a field qualification or a promise about Internet performance.
 
 ## What the local checks cover
 
+The mixed application run on current source verifies normal TCP relay
+completion after checking the payloads. A successful local send or the
+presence of a reply alone does not prove an orderly end. Keep the
+intentional termination probes in the sustained run separate.
+
 See the [1.13.0 acceptance record](ACCEPTANCE_1_13.md) for the release
 and [H3 recovery measurements](H3_RECOVERY.md) for the controlled tests.
 Compare the [1.12.0](ACCEPTANCE_1_12.md) and [1.11.0](ACCEPTANCE_1_11.md) baselines.
@@ -146,6 +151,12 @@ The count does not identify individual messages. Compare it with the
 last observed handoff. A host-wide receive overflow alone cannot
 identify the affected socket. Reading counters after a missed deadline
 can add work to the driver tail.
+
+Timed windows, including four independent clients, record the reported
+receive limits of the synthetic application and echo target in each
+`samples[].udp.app_buffer_bytes` and `target_buffer_bytes`. They are read
+after the numbered exchanges, before closing the sockets. These figures
+do not measure the proxy input or the space left in any receive queue.
 
 The installed comparison emits an **H3 recovery and endpoint observations**
 summary for the current platform. To replay one saved native job, run
@@ -285,6 +296,13 @@ order. Use `fair-shuffle-open`, `fair-shuffle-spawn` or `fair-shuffle-both`
 to permute them reproducibly within a block. Keep the window as the
 unit of observation and group results by job.
 
+Use `fair-scheduled`, `fair-scheduled-open` and `fair-scheduled-mixed`
+to repeat the forward, reversed opening and dual shuffle cases with
+independent short arrivals. Offer 32 exchanges 35 ms apart, starting
+150 ms into the final 1400 ms. Keep submission delay separate from
+time to admission, first byte and completion. A serial sender can start
+fewer requests during the load if a previous request was slow.
+
 #### Receiving applications on Linux
 
 After the normal installed checks the Linux job runs `buffer-one` and
@@ -293,10 +311,19 @@ socket between 16 destinations and the latter uses 16 sockets. These
 eight extra `buffer_window` records stay separate from the historical
 matrix. The two positions target 212,992 and 1,048,576 reported bytes
 respectively. Linux doubles the requested SO_RCVBUF value and can cap
-it. Compare `app_buffers` with `app_buffer_goal` and label capped or
-indistinguishable cases before interpreting losses. These settings
-apply only to synthetic receiving sockets. No host limit or proxy
-configuration changes.
+it. Replay these eight raw log lines separately with
+`jq -cenR --arg mode buffers -f scripts/summarize-h3.jq app-buffers.log`.
+Each level lists the distinct reported sizes from both windows, including
+every application socket. A uniform result is `achieved`, `capped` or
+`above` the goal. `mixed` retains all sizes. Compare the actual ranges
+within a case only. `identical`, `overlap` or `reversed` cannot establish
+the intended lower-versus-higher comparison. Even `distinct` may cover a
+smaller range than requested. Missing replies cover the full path. The
+drop total counts each affected application socket once per window and
+stays unavailable if none were sampled or a reading is missing or
+conflicting. The two cases also differ in the number of SOCKS inputs.
+These settings apply only to synthetic receiving sockets.
+No host limit or proxy configuration changes.
 
 #### Default startup cases
 
@@ -400,7 +427,13 @@ original endpoint timestamps for the longest reversed run.
 `app` indexes the local socket. Multiple targets may report the same
 Linux application counter. Count that socket only once. The separate
 `socket_drops_by_role` distinguishes client QUIC, client SOCKS, server
-QUIC and server target sockets. An unavailable reading is null.
+QUIC and server target sockets. `live_sockets_by_role` counts matching
+Linux sockets at observation. If a role has fewer sockets than expected,
+its drop count is null. Per-client `socket_drops.live` records the same
+coverage by client. The original client and server totals still sum the
+observed sockets only. Extra clients are sampled at their own completion,
+so the totals are not a simultaneous snapshot. Older reports lack these
+coverage fields. Treat their coverage as unknown.
 
 The `coverage` rows keep the load interval [0, 1,400 ms), the actual
 retained probe send and the receive cutoff at 2,400 ms distinct. Each
@@ -1107,8 +1140,12 @@ primed phase. Short trials and the native package profiles also record
 `cpu_ms` with total, user and system time for each process. The native
 samples group these values by direction, client first and server second.
 The macOS driver uses `proc_pidinfo` as a test-only dependency to read
-the task counters. It queries `hw.tbfrequency` once, outside transfer
-timing. A separate test compares these readings with the rounded
+the task counters. The same sample now supplies `task_counts` deltas
+for Unix calls, Mach calls and context switches. These count all work
+in that process during the interval, including control traffic. They
+cannot identify individual socket reads. Missing or decreasing counters
+are unavailable. Earlier reports omit them. The driver queries
+`hw.tbfrequency` once, outside transfer timing. A separate test compares these readings with the rounded
 process listing. Linux uses
 process ticks. Manual comparisons and installed CI profiles record cgroup CPU limits,
 throttling and aggregate UDP errors on Linux when available. Other

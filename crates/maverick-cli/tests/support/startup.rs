@@ -504,10 +504,17 @@ async fn measure(
         sample["app_driver"] = evidence;
     }
     sample["host_delta"] = delta;
-    sample["clients_server_socket_drops"] = json!(sockets.map(|(c, s)| [c.total(), s.total()]));
-    sample["socket_drops_by_role"] = json!(sockets.map(|(client, server)| json!({
-        "client_quic":client.connected,"client_socks":client.unconnected,
-        "server_quic":server.unconnected,"server_target":server.connected})));
+    record_sockets(
+        &mut sample,
+        sockets,
+        1,
+        if with_udp && !case.one_association {
+            TARGETS
+        } else {
+            1
+        },
+        if with_udp { TARGETS } else { 1 },
+    );
     sample["cpu_including_recovery_ms"] =
         json!({"driver":cpu[0],"server":cpu[1],"client":cpu[2],"elapsed_us":elapsed_us});
     let probes = endpoints

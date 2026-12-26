@@ -413,6 +413,37 @@ jq -c 'del(.window[0].samples[0].recovery) |
     .unknown_recovery == 1 and .failed_recovery == 2 and
     .unknown_app_readings == 1 and .app_socket_drops == null' >/dev/null
 
+# Identical missing replies can belong to one shared socket or two
+# independent sockets. The nominal high setting may be capped or overlap.
+jq -r '
+  range(8) as $i |
+  (if $i < 2 or $i >= 6 then 1 else 16 end) as $n |
+  (if $i % 4 == 0 or $i % 4 == 3 then 212992 else 1048576 end) as $goal |
+  .startup[if $n==16 and $goal==1048576 then 1 else 0 end].sample as $s |
+  {order:$i, case:(if $n==1 then "buffer-one" else "buffer-many" end),
+   sample:($s + {associations:$n, app_buffer_goal:$goal,
+     app_buffers:[range($n) | if $n==1 then ([$goal,425984] | min) else $goal end]}
+     | .samples |= (to_entries | map(.key as $index | .value | .app=($index % $n)))
+     | if $i==2 then .app_buffers[15]=212992
+       elif $i==1 then .samples[0].udp.endpoint_socket_drops.app=null
+       else . end)}
+  | "buffer_window " + tojson
+' "$work/pressure" >"$work/buffers"
+jq -cenR --arg mode buffers -f scripts/summarize-h3.jq "$work/buffers" |
+  jq -e '(.[] | select(.case=="buffer-one")) as $one |
+    (.[] | select(.case=="buffer-many")) as $many |
+    $one.separation=="distinct" and $one.levels[0].status=="achieved" and
+    $one.levels[0].missing_replies==4 and $one.levels[0].app_socket_drops==4 and
+    $one.levels[1].status=="capped" and $one.levels[1].actual_bytes==[425984] and
+    $one.levels[1].unknown_app_readings==1 and $one.levels[1].app_socket_drops==null and
+    $many.levels[0].app_socket_drops==8 and $many.levels[1].status=="mixed" and
+    $many.levels[1].affected_app_sockets==0 and $many.levels[1].app_socket_drops==null and
+    $many.separation=="overlap"' >/dev/null
+if sed '1d' "$work/buffers" | jq -enR --arg mode buffers -f scripts/summarize-h3.jq >/dev/null 2>&1; then
+  echo "Incomplete application buffer comparison accepted" >&2
+  exit 1
+fi
+
 # The first window starts late and must remain in the comparison.
 app_sha="$(printf '%064d' 1)"
 jq -nr --arg sha "$app_sha" '

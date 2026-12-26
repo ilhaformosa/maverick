@@ -341,6 +341,8 @@ pub(super) fn cpu_seconds(text: &str) -> Result<f64> {
 pub(super) struct ProcessTime {
     pub total: f64,
     system: Option<f64>,
+    // macOS returns these task-wide counts with the CPU observation.
+    counters: Option<[i32; 3]>,
 }
 
 impl ProcessTime {
@@ -350,12 +352,35 @@ impl ProcessTime {
             .system
             .zip(before.system)
             .map(|(end, start)| (end - start) * 1000.0);
-        json!({"total":total,"user":system.map(|t| (total-t).max(0.0)),"system":system})
+        let counters = self.counters.zip(before.counters).map(|(end, start)| {
+            let delta = |i: usize| (start[i] >= 0 && end[i] >= start[i]).then(|| end[i] - start[i]);
+            json!({"unix_calls":delta(0),"mach_calls":delta(1),"context_switches":delta(2)})
+        });
+        json!({"total":total,"user":system.map(|t| (total-t).max(0.0)),"system":system,
+            "task_counts":counters})
     }
 }
 
 pub(super) fn process_times<const N: usize>(ids: [u32; N]) -> Result<[f64; N]> {
     Ok(process_clocks(ids)?.map(|time| time.total))
+}
+
+#[test]
+fn task_counts_keep_unavailable_samples_distinct_from_zero() {
+    let sample = |values| ProcessTime {
+        counters: Some(values),
+        ..ProcessTime::default()
+    };
+    let before = sample([5, 3, 7]);
+    let end = sample([5, 4, 6]);
+    assert_eq!(
+        end.elapsed_ms(before)["task_counts"],
+        json!({"unix_calls":0,"mach_calls":1,"context_switches":null})
+    );
+    assert_eq!(
+        end.elapsed_ms(ProcessTime::default()).get("task_counts"),
+        Some(&Value::Null)
+    );
 }
 
 // Query the scale once per driver. Starting an extra process for every
@@ -381,22 +406,36 @@ fn ticks_per_second() -> Result<f64> {
 // Linux ps rounds short process CPU times to whole seconds. Read just the
 // two process tick counts from /proc (stat fields 14 and 15).
 #[cfg(target_os = "linux")]
-fn process_ticks(pid: u32) -> Result<[u64; 2]> {
+fn process_clock(pid: u32, hz: f64) -> Result<ProcessTime> {
     let raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let (_, fields) = raw.rsplit_once(')').context("missing process counters")?;
     let mut counters = fields.split_whitespace().skip(11);
-    let user = counters.next().context("missing user time")?.parse()?;
-    let sys = counters.next().context("missing system time")?.parse()?;
-    Ok([user, sys])
+    let user = counters
+        .next()
+        .context("missing user time")?
+        .parse::<u64>()?;
+    let sys = counters
+        .next()
+        .context("missing system time")?
+        .parse::<u64>()?;
+    Ok(ProcessTime {
+        total: (user + sys) as f64 / hz,
+        system: Some(sys as f64 / hz),
+        counters: None,
+    })
 }
 
 // libproc gives the whole task's user and system time in Mach ticks.
 // The task-only flavor avoids reading arguments or filesystem paths.
 #[cfg(target_os = "macos")]
-fn process_ticks(pid: u32) -> Result<[u64; 2]> {
+fn process_clock(pid: u32, hz: f64) -> Result<ProcessTime> {
     use proc_pidinfo::{proc_pidinfo, Pid, ProcTaskInfo};
     let t = proc_pidinfo::<ProcTaskInfo>(Pid(pid))?.context("missing task CPU counters")?;
-    Ok([t.pti_total_user, t.pti_total_system])
+    Ok(ProcessTime {
+        total: (t.pti_total_user + t.pti_total_system) as f64 / hz,
+        system: Some(t.pti_total_system as f64 / hz),
+        counters: Some([t.pti_syscalls_unix, t.pti_syscalls_mach, t.pti_csw]),
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -404,11 +443,7 @@ pub(super) fn process_clocks<const N: usize>(ids: [u32; N]) -> Result<[ProcessTi
     let hz = ticks_per_second()?;
     let mut measured = [ProcessTime::default(); N];
     for (pid, time) in ids.into_iter().zip(&mut measured) {
-        let [user, system] = process_ticks(pid)?;
-        *time = ProcessTime {
-            total: (user + system) as f64 / hz,
-            system: Some(system as f64 / hz),
-        };
+        *time = process_clock(pid, hz)?;
     }
     Ok(measured)
 }
@@ -426,12 +461,20 @@ fn mach_cpu_matches_independent_process_accounting() -> Result<()> {
         block[..4].copy_from_slice(&(n as u32).to_le_bytes());
         std::hint::black_box(Sha256::digest(block.as_slice()));
     }
-    let [before] = process_times([pid])?;
+    let [first] = process_clocks([pid])?;
     let out = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "time="])
         .output()?;
-    let [after] = process_times([pid])?;
+    let [last] = process_clocks([pid])?;
     ensure!(out.status.success());
+    let counts = last.elapsed_ms(first);
+    for key in ["unix_calls", "mach_calls", "context_switches"] {
+        ensure!(
+            counts["task_counts"][key].is_u64(),
+            "missing task count for {key}"
+        );
+    }
+    let (before, after) = (first.total, last.total);
     let rounded = cpu_seconds(std::str::from_utf8(&out.stdout)?.trim())?;
     ensure!(
         before > 0.0 && before <= after && before - 0.011 <= rounded && rounded <= after + 0.011
@@ -465,6 +508,7 @@ pub(super) fn process_clocks<const N: usize>(ids: [u32; N]) -> Result<[ProcessTi
     Ok(times.map(|t| ProcessTime {
         total: t.unwrap(),
         system: None,
+        counters: None,
     }))
 }
 

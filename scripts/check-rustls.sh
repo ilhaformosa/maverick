@@ -26,8 +26,11 @@ cargo test --locked -p maverick-tests --no-default-features --test tls_record_fr
 cargo test --locked -p maverick-sdk --no-default-features --test connector
 cargo run --locked --quiet -p maverick-sdk --no-default-features --example connector_loopback -- h2
 cargo test --locked -p maverick-cli --no-default-features --test config_handoff
+cargo test --locked -p maverick-cli -p maverick-sdk --no-default-features --test server_startup
+# The SDK retry test releases the selected SOCKS and DNS ports before
+# startup. Keep the other local clients from taking them in that gap.
 cargo test --locked -p maverick-cli -p maverick-sdk \
-  --no-default-features --test server_startup --test gui_readiness
+  --no-default-features --test gui_readiness -- --test-threads=1
 cargo test --locked -p maverick-client --no-default-features tunnel::relay_tests
 cargo test --locked -p maverick-client --no-default-features udp::tests
 cargo test --locked -p maverick-client --no-default-features --lib bind_failure_

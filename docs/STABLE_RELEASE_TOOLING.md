@@ -82,18 +82,19 @@ Cargo selects the installed-comparison and matrix test programs once
 for their original locked feature sets. Keep the workspace, compiler
 and dependency checks unchanged. Each baseline gets separate processes,
 independent fixtures, all route checks and both rollback directions.
-On macOS the silent UDP fallback runs while the other five routes run
-in sequence. The Mac CI job sets `MAVERICK_STABLE_JOBS=2` only for this step.
-Two older versions can share the host, each with private files and its own
-log. Both must finish successfully before the next pair. The latest peer
-and its performance trials run alone.
+Both platforms run one version and one route at a time, including
+the silent UDP fallback. Keep the offline client and server checks
+concurrent. The latest peer owns the performance trials.
 
 In the [first main run after pairing](https://github.com/ilhaformosa/maverick/actions/runs/51638343684/attempts/1)
 the 1.6.0 dual server reported a busy address at its first restart on
 Linux. The original port was unreserved through file replacement and
-offline checks. The identity of the other socket is unknown. Linux CI
-now runs the live versions and their routes in sequence. Archive
-inspection remains parallel.
+offline checks. The identity of the other socket is unknown.
+A [later Mac run](https://github.com/ilhaformosa/maverick/actions/runs/51912658147)
+failed to start the upgraded direct H3 server against 1.6.2. The
+reservation before startup succeeded. We could not identify the other
+socket. Serializing live versions and routes removes a source of
+competition for ephemeral ports. Static archive inspection stays parallel.
 
 On both hosts, reclaim the original server address after every stop that
 precedes another installation. Release it only for the next server start.

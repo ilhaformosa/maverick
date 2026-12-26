@@ -80,6 +80,7 @@ async fn mixed_versions(old: &OsStr, new: &OsStr, new_client: bool) -> Result<()
         let stats: serde_json::Value =
             serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
         ensure!(stats["tcp"]["h3_admitted"] == 3 && stats["udp"]["h3_native_admitted"] == 2);
+        soak::check_relay_ends(&stats, 3)?;
         let pool = &stats["h3_pool"];
         if pool["single_stream_peers"]
             .as_u64()
@@ -124,7 +125,13 @@ fn transport_metrics(state: &serde_json::Value) -> serde_json::Value {
     )
 }
 
-async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Workers) -> Result<()> {
+async fn profile(
+    exe: &OsStr,
+    route: LoadRoute,
+    candidate: bool,
+    workers: Workers,
+    upload_first: bool,
+) -> Result<()> {
     println!(
         "package trial: profile carrier={} candidate={candidate} workers={workers:?}",
         route.label()
@@ -161,15 +168,24 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     let before = cpu(&p)?;
     let n = 64 * MIB;
     let mut samples = Vec::new();
-    for _ in 0..3 {
-        let (setup, down, download_cpu) = measured(0, n).await?;
+    // Change the relative order of the unidirectional transfers only in
+    // the manual H2 comparison. Retain the installed H3 counter boundaries.
+    let (first_up, first_down) = if upload_first { (n, 0) } else { (0, n) };
+    for round in 0..3 {
+        let first = measured(first_up, first_down).await?;
         sample_drops().await?;
-        let (_, up, upload_cpu) = measured(n, 0).await?;
+        let second = measured(first_down, first_up).await?;
         sample_drops().await?;
-        let (_, duplex, duplex_cpu) = measured(n, n).await?;
+        let ((setup, down, download_cpu), (upload_setup, up, upload_cpu)) = if upload_first {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        let (duplex_setup, duplex, duplex_cpu) = measured(n, n).await?;
         sample_drops().await?;
         samples.push(json!({
-            "setup_ms":setup,
+            "round":round,"setup_ms":setup,"upload_setup_ms":upload_setup,
+            "duplex_setup_ms":duplex_setup,
             "download_mbps":n as f64*8.0/1e6/down,
             "upload_mbps":n as f64*8.0/1e6/up,
             "duplex_mbps":n as f64*16.0/1e6/duplex,
@@ -197,6 +213,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
     } else {
         None
     };
+    soak::wait_for_flows(p.metrics).await?;
     p.client.stop("-INT").await?;
     soak::wait_for_drained(p.metrics, true).await?;
     let closed = soak::metrics(p.metrics).await?;
@@ -209,6 +226,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
         "h2_admitted"
     };
     ensure!(stats["tcp"][carrier] == expected && stats["tcp"]["open_failures"] == 0);
+    soak::check_relay_ends(&stats, expected)?;
     if route.uses_h3() {
         ensure!(
             stats["h3_pool"]["streams_reused"]
@@ -227,6 +245,7 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
             "socket_after_download_upload_duplex":kernel,
             "quic":transport_metrics(&closed),
             "cold_open_ms":first, "samples":samples, "eight_flows_ms":burst_ms, "h2_requests":h2_requests,
+            "upload_first":upload_first,"relay_ends":stats["tcp"]["relay_ends"],
             "client_cpu_per_gib":(after[0]-before[0])/gib,
             "server_cpu_per_gib":(after[1]-before[1])/gib,
             "queue_drops":state["h3_packet_queue_drops"],
@@ -234,6 +253,53 @@ async fn profile(exe: &OsStr, route: LoadRoute, candidate: bool, workers: Worker
         })
     );
     Ok(())
+}
+
+// Run separately from the installation matrix. Both orders use fresh
+// processes, a 64 KiB warm-up and the same eight trials per order. A prior
+// upload can trigger window growth but does not prove the server granted it.
+pub(super) async fn compare_h2_order() -> Result<()> {
+    let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
+    let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
+    ensure!(
+        Path::new(&old).is_absolute() && Path::new(&new).is_absolute(),
+        "use absolute CLI paths"
+    );
+    ensure!(
+        std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
+        "use default workers"
+    );
+    let hashes = || -> Result<_> {
+        Ok([
+            controls::executable_hash(&old)?,
+            controls::executable_hash(&new)?,
+        ])
+    };
+    let initial = hashes()?;
+    println!(
+        "h2_order_begin {}",
+        json!({"baseline":initial[0],"candidate":initial[1],
+        "same":initial[0]==initial[1],"debug_assertions":cfg!(debug_assertions)})
+    );
+    let result = timeout(Duration::from_secs(150), async {
+        for outer in [false, true] {
+            for upload_first in [outer, !outer] {
+                println!("h2_order_before {}", host_context::sample()?);
+                for role in [outer, !outer, !outer, outer] {
+                    let exe = if role { &new } else { &old };
+                    profile(exe, LoadRoute::H2, role, [None; 2], upload_first).await?;
+                }
+                println!("h2_order_after {}", host_context::sample()?);
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    ensure!(
+        hashes()? == initial,
+        "program changed during H2 order controls"
+    );
+    result.context("H2 order controls exceeded budget")?
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -283,7 +349,7 @@ async fn compare_packages() -> Result<()> {
             for route in [LoadRoute::H2, LoadRoute::H3] {
                 for candidate in [outer, !outer, !outer, outer] {
                     let exe = if candidate { &new } else { &old };
-                    profile(exe, route, candidate, [None; 2]).await?;
+                    profile(exe, route, candidate, [None; 2], false).await?;
                 }
             }
         }
@@ -295,7 +361,7 @@ async fn compare_packages() -> Result<()> {
             for workers in [[1, host], [host, 1], [1, 1], [1, 2], [2, 1], [2, 2], [4, 4]] {
                 if !tested.contains(&workers) {
                     tested.push(workers);
-                    profile(&new, LoadRoute::H3, true, workers.map(Some)).await?;
+                    profile(&new, LoadRoute::H3, true, workers.map(Some), false).await?;
                 }
             }
         }
@@ -489,7 +555,7 @@ async fn pressure(
             fixture.directory.path(),
             "client",
             "client.yaml",
-            if sustained { &flags } else { &[] },
+            &flags,
             None,
         )?;
         proxies.push((client.ready(SOCKS_READY).await?, Some(client.child.id())));
@@ -621,6 +687,7 @@ async fn pressure(
         }
     }
     drop(controls);
+    soak::wait_for_flows(p.metrics).await?;
     for client in &mut extra {
         client.stop("-INT").await?;
     }
@@ -632,17 +699,23 @@ async fn pressure(
     let tcp = count * 2 + 32 + if plan.short.is_some() { 32 } else { 0 };
     ensure!(state["tcp_flows"] == tcp);
     let mut reports = vec![stats];
+    for i in 1..clients {
+        let path = fixture.directory.path().join(format!("peer-{i}.json"));
+        reports.push(serde_json::from_slice(&std::fs::read(path)?)?);
+    }
     if sustained {
         ensure!(ended["tcp_flows"] == tcp + clients);
-        for i in 1..clients {
-            let path = fixture.directory.path().join(format!("peer-{i}.json"));
-            reports.push(serde_json::from_slice(&std::fs::read(path)?)?);
-        }
         delivery::annotate(&mut sample, &reports, &ended, plan, count)?;
     } else {
-        ensure!(
-            reports[0]["udp"]["h3_native_admitted"] == 1 && reports[0]["tcp"]["open_failures"] == 0
-        );
+        ensure!(reports[0]["udp"]["h3_native_admitted"] == 1);
+        // One warm-up and one transfer per client. Only the first client
+        // runs the two series of short requests in the fixed-byte case.
+        for (i, report) in reports.iter().enumerate() {
+            let expected = if i == 0 { 2 + 2 * 32 } else { 2 };
+            ensure!(report["tcp"]["h3_admitted"] == expected);
+            soak::check_relay_ends(report, expected)
+                .with_context(|| format!("fixed transfer client {i}"))?;
+        }
     }
     let stats = &reports[0];
     let queue_drops = if sustained {

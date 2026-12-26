@@ -658,13 +658,10 @@ async fn stable_patch_package_interop() -> Result<()> {
         }
         Ok::<_, anyhow::Error>(passed)
     };
-    // No other live installation should request an ephemeral port during
-    // a Linux restart. Still check both groups, including on failure.
-    let (fallback, others) = if cfg!(target_os = "linux") {
-        (fallback.await, others.await)
-    } else {
-        tokio::join!(fallback, others)
-    };
+    // Neither group may request an ephemeral port while the other
+    // restarts its server. Run both even if the first group fails.
+    let fallback = fallback.await;
+    let others = others.await;
     let passed = fallback? + others?;
     ensure!(passed == 30, "incomplete package matrix: {passed}/30");
     println!("Stable patch package matrix: {passed}/30 passed");

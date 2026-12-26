@@ -209,6 +209,7 @@ pub(super) fn annotate(
                 && report["tcp"]["open_failures"] == 0,
             "incomplete transport evidence or failed setup for client {i}, expected {tcp} TCP and {udp} UDP admissions"
         );
+        soak::check_relay_ends(report, tcp).with_context(|| format!("pressure client {i}"))?;
         // Require one original connection, including the fresh TCP and
         // UDP replies. A successful reconnect would not establish reuse.
         ensure!(
@@ -410,7 +411,8 @@ fn independent_recovery_is_subtracted_once_per_connection() -> Result<()> {
     };
     for (i, report) in reports.iter_mut().enumerate() {
         let tcp = if i == 0 || i == 2 { 35 } else { 3 };
-        report["tcp"] = json!({"h3_admitted":tcp,"open_failures":0});
+        report["version"] = json!("1.12.0");
+        report["tcp"] = json!({"h3_admitted":tcp,"open_failures":0,"active_relays":0,"idle_timeouts":0,"requests":tcp});
         report["udp"]["h3_native_admitted"] = json!(2);
         report["h3_datagrams"]["finished_traffic"] = json!(true);
         report["h3_pool"] = json!({"connections_created":1,"streams_reused":tcp+1});

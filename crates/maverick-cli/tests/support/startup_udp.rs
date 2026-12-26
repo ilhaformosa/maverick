@@ -331,11 +331,25 @@ async fn receive(
 }
 
 impl Endpoints {
-    pub(super) async fn prepare(socks: SocketAddr, case: Case) -> Result<Self> {
+    pub(super) async fn prepare(
+        socks: SocketAddr,
+        case: Case,
+        app_buffer: Option<usize>,
+    ) -> Result<Self> {
         let mut leases = Vec::new();
         let mut apps = Vec::new();
         for _ in 0..if case.one_association { 1 } else { TARGETS } {
             let (lease, app) = native_udp::socks_udp(socks).await?;
+            if let Some(bytes) = app_buffer {
+                // Linux doubles SO_RCVBUF requests for bookkeeping and
+                // may cap them. Never change the host limit to hit a goal.
+                let request = if cfg!(target_os = "linux") {
+                    bytes / 2
+                } else {
+                    bytes
+                };
+                socket2::SockRef::from(&app).set_recv_buffer_size(request)?;
+            }
             leases.push(lease);
             apps.push(Arc::new(app));
         }
@@ -504,6 +518,8 @@ impl Endpoints {
         Ok(
             json!({"samples":rows,"associations":self.apps.len(),"opening":format!("{:?}",self.opening),
             "app_buffer_bytes":socket2::SockRef::from(self.apps[0].as_ref()).recv_buffer_size()?,
+            "app_buffers":self.apps.iter().map(|a| socket2::SockRef::from(a.as_ref()).recv_buffer_size())
+                .collect::<std::io::Result<Vec<_>>>()?,
             "target_buffer_bytes":socket2::SockRef::from(&self.targets[0].socket).recv_buffer_size()?,
             "peak_sends_1ms":window::peak_sends(&sends,Duration::from_millis(1)),
             "peak_sends_10ms":window::peak_sends(&sends,Duration::from_millis(10))}),

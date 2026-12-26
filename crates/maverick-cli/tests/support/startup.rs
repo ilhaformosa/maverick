@@ -5,6 +5,8 @@ use serde_json::Value;
 use tokio::time::sleep_until;
 use window::{us, LOAD, WARM};
 
+#[path = "startup_fairness.rs"]
+mod fairness;
 #[path = "startup_udp.rs"]
 mod udp;
 #[cfg(unix)]
@@ -57,6 +59,7 @@ struct Case {
     short: Short,
     driver: Driver,
     spread: bool,
+    order: Option<[fairness::Order; 2]>,
 }
 
 const COLD: Case = Case {
@@ -70,6 +73,7 @@ const COLD: Case = Case {
     short: Short::Serial,
     driver: Driver::Standard,
     spread: false,
+    order: None,
 };
 const ONE: Case = Case {
     one_association: true,
@@ -194,6 +198,8 @@ fn schedule(names: &str, repeats: usize) -> Result<Vec<Trial>> {
                 let choice = CASES
                     .iter()
                     .chain(APP_CASES)
+                    .chain(fairness::CASES)
+                    .chain(&[("buffer-one", AUTO_ONE), ("buffer-many", AUTO)])
                     .find(|(label, _)| *label == name)
                     .context("unknown startup case")?;
                 ensure!(
@@ -235,6 +241,15 @@ fn schedule(names: &str, repeats: usize) -> Result<Vec<Trial>> {
 }
 
 impl Trial {
+    // Compare two requested receive limits on the application only. Both
+    // positions must use the same proxy. Record the actual kernel limits.
+    fn app_buffer(self) -> Option<usize> {
+        match self.name {
+            "buffer-one" | "buffer-many" => Some(if self.candidate { 1_048_576 } else { 212_992 }),
+            _ => None,
+        }
+    }
+
     fn emit(self, label: &str, order: usize, sample: &Value) {
         println!(
             "{label} {}",
@@ -256,6 +271,7 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
         .unwrap_or_else(|_| "1".into())
         .parse()?;
     let trials = schedule(&names, blocks)?;
+    let control = fairness::Control::selected(&trials)?;
     let count = trials.len();
     ensure!(
         Path::new(&old).is_absolute() && Path::new(&new).is_absolute(),
@@ -273,6 +289,12 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     } else {
         "different"
     };
+    if trials.iter().any(|p| p.app_buffer().is_some()) {
+        ensure!(
+            comparison == "same" && trials.iter().all(|p| p.app_buffer().is_some()),
+            "run receive-buffer controls separately with identical programs"
+        );
+    }
     if let Some(expected) = std::env::var_os("MAVERICK_STARTUP_PAIR") {
         ensure!(
             expected == OsStr::new(comparison),
@@ -292,7 +314,7 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
                 println!("startup_before {}", host_context::sample()?);
             }
             let exe = if plan.candidate { &new } else { &old };
-            let sample = timeout(Duration::from_secs(20), measure(exe, plan, order))
+            let sample = timeout(Duration::from_secs(20), measure(exe, plan, order, control))
                 .await
                 .context("startup window exceeded 20 seconds")
                 .and_then(|result| result)
@@ -301,7 +323,12 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
                     format!("startup window {order}, {} slot {}", plan.name, plan.slot)
                 })?;
             comparable += usize::from(sample["comparable"] == true);
-            plan.emit("startup_window", order, &sample);
+            let label = if plan.app_buffer().is_some() {
+                "buffer_window"
+            } else {
+                "startup_window"
+            };
+            plan.emit(label, order, &sample);
             if !order.is_multiple_of(2) {
                 println!("startup_after {}", host_context::sample()?);
             }
@@ -321,8 +348,7 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     Ok(())
 }
 
-fn check_admissions(report: &Value, end: &Value, tcp: usize) -> Result<()> {
-    let udp = TARGETS + 1;
+fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Result<()> {
     let pool = &report["h3_pool"];
     ensure!(
         end["tcp_flows"] == tcp
@@ -335,6 +361,7 @@ fn check_admissions(report: &Value, end: &Value, tcp: usize) -> Result<()> {
             && report["h3_datagrams"]["finished_traffic"] == true,
         "missing H3 evidence, fallback or unexpected admission"
     );
+    soak::check_relay_ends(report, tcp)?;
     ensure!(
         pool["connections_created"] == 1
             && pool["streams_reused"] == tcp + udp - 1
@@ -344,8 +371,15 @@ fn check_admissions(report: &Value, end: &Value, tcp: usize) -> Result<()> {
     Ok(())
 }
 
-async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
+async fn measure(
+    exe: &OsStr,
+    plan: Trial,
+    order: usize,
+    control: Option<fairness::Control>,
+) -> Result<Value> {
     let case = plan.case;
+    let layout = control.map(|setting| setting.layout(plan));
+    let with_udp = control.is_none_or(|setting| setting.udp);
     let fixture = Fixture::for_transport(true, 64)?;
     let route = if case.automatic {
         LoadRoute::Auto
@@ -382,20 +416,32 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     marker(&mut retained, 1).await?;
     let mut pairs = Vec::new();
     if case.bulk != Bulk::None {
-        for _ in 0..TARGETS {
-            pairs.push(pressure_pair(socks, TARGETS).await?);
+        for index in 0..control.map_or(TARGETS, |setting| setting.streams) {
+            let id = layout.as_ref().map_or(index, |l| l.open[index]);
+            // Keep the per-writer buffer fixed at the 16-stream reference.
+            pairs.push((id, pressure_pair(socks, TARGETS).await?));
         }
+    }
+    if let Some(l) = &layout {
+        pairs.sort_unstable_by_key(|(id, _)| l.spawn_rank(*id));
     }
     // Warm-up, idle series, reference transfer, retained stream, pressure and fresh recovery.
     let loaded = if case.short == Short::None { 0 } else { SHORT };
     let tcp = TARGETS + SHORT + 2 + pairs.len() + loaded + 1;
-    let mut endpoints = udp::Endpoints::prepare(socks, case).await?;
+    let mut endpoints = if with_udp {
+        Some(udp::Endpoints::prepare(socks, case, plan.app_buffer()).await?)
+    } else {
+        None
+    };
     let host = delivery::Host::sample();
     let ids = [std::process::id(), p.server.child.id(), p.client.child.id()];
     let before = soak::process_clocks(ids)?;
     let measured = Instant::now();
-    let start = measured + Duration::from_millis(20);
-    let end = start + LOAD;
+    let bulk_start = measured + Duration::from_millis(20);
+    let end = bulk_start + control.map_or(LOAD, |setting| setting.duration);
+    // Keep all short, UDP and recovery probes aligned to the final 1.4 s,
+    // including when the long streams have already been active for a while.
+    let start = end - LOAD;
     let fresh = async {
         sleep_until(end.into()).await;
         let began = Instant::now();
@@ -407,6 +453,9 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     // A missing probe must leave the numbered evidence intact. Wait for
     // the other probes even if one fails, including the final resume.
     let udp = async {
+        let Some(endpoints) = endpoints.as_mut() else {
+            return Ok((true, Vec::new(), Vec::new(), Vec::new()));
+        };
         let (records, workers) = endpoints.measure(start).await?;
         let (valid, coverage) = endpoints.audit(&records, start)?;
         if !valid {
@@ -416,7 +465,7 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     };
     let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
         udp,
-        transfers(start, pairs, case.bulk),
+        transfers(bulk_start, pairs, case.bulk, layout.as_ref()),
         short_series(socks, start, case.short),
         check_stream(retained, start),
         fresh,
@@ -442,11 +491,14 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
         .map(|stops| udp::resumption(&records, stops));
     let app_driver = (case.driver != Driver::Standard)
         .then(|| udp::app_evidence(start, &records, case, workers));
-    let mut sample = if complete {
+    let mut sample = if let Some(endpoints) = endpoints.as_ref().filter(|_| complete) {
         endpoints.summarize(records, start)?
     } else {
         json!({})
     };
+    if let Some(bytes) = plan.app_buffer() {
+        sample["app_buffer_goal"] = json!(bytes);
+    }
     sample["coverage"] = json!(coverage);
     if let Some(evidence) = app_driver {
         sample["app_driver"] = evidence;
@@ -458,7 +510,10 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
         "server_quic":server.unconnected,"server_target":server.connected})));
     sample["cpu_including_recovery_ms"] =
         json!({"driver":cpu[0],"server":cpu[1],"client":cpu[2],"elapsed_us":elapsed_us});
-    let probes = complete.then(|| endpoints.verified_probe_count());
+    let probes = endpoints
+        .as_ref()
+        .filter(|_| complete)
+        .map(udp::Endpoints::verified_probe_count);
     drop(endpoints);
     // Keep the transfer out of the pressure and first-reply measurements.
     // The preceding tail may be longer than usual when a packet is missing.
@@ -468,6 +523,10 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     } else {
         None
     };
+    if recovery.as_ref().is_some_and(Result::is_ok) {
+        // Both retained TCP halves and all UDP leases have closed.
+        soak::wait_for_flows(p.metrics).await?;
+    }
     p.client.stop("-INT").await?;
     soak::wait_for_drained(p.metrics, true).await?;
     let ended = soak::metrics(p.metrics).await?;
@@ -488,7 +547,14 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     // If an earlier check failed, a skipped transfer is not a failed admission.
     let transfer_ok = recovery.as_ref().map(Result::is_ok);
     let expected = tcp + usize::from(transfer_ok.is_some());
-    let admission = check_admissions(&stats, &ended, expected);
+    // Even the TCP-only pressure control verifies one fresh UDP exchange
+    // after the end of the timed load.
+    let admission = check_admissions(
+        &stats,
+        &ended,
+        expected,
+        if with_udp { TARGETS + 1 } else { 1 },
+    );
     if transfer_ok != Some(true) || admission.is_err() {
         sample["complete"] = json!({"markers":valid,"bulk":files.is_ok(),"short":requests.is_ok(),"transfer":transfer_ok,
             "retained_tcp":old_tcp.is_ok(),"fresh":new_paths.is_ok(),"pauses":pauses.is_ok(),"admission":admission.is_ok()});
@@ -513,23 +579,39 @@ async fn measure(exe: &OsStr, plan: Trial, order: usize) -> Result<Value> {
     admission?;
     sample["duplex_probe"] = json!({"bytes_each_way":PROBE_BYTES,"after_load_us":recovery_start,
         "setup_ms":[reference.0,recovered.0],"seconds":[reference.1,recovered.1]});
-    let probes = probes.context("unverified probes")?;
-    let rows = sample["samples"]
-        .as_array()
-        .context("missing target evidence")?;
-    let delivery =
-        delivery::account_with_probes(rows, std::slice::from_ref(&stats), Some(&ended), probes)?;
+    if with_udp {
+        let probes = probes.context("unverified probes")?;
+        let rows = sample["samples"]
+            .as_array()
+            .context("missing target evidence")?;
+        sample["delivery"] = delivery::account_with_probes(
+            rows,
+            std::slice::from_ref(&stats),
+            Some(&ended),
+            probes,
+        )?;
+        sample["excluded_udp_exchanges"] = json!(probes);
+    } else {
+        sample["associations"] = json!(0);
+        sample["excluded_udp_exchanges"] = json!(1);
+    }
+    if control.is_some() {
+        // Keep valid but slow samples. Timing success is separate from
+        // integrity, admission and post-load recovery.
+        sample["tcp_in_window"] = json!(
+            sample["short"]["in_window"] == SHORT
+                && sample["retained_progress"]["completed_in_load"] == true
+        );
+    }
     // This flag describes delivery accounting and retained TCP progress.
     // Consult app_driver for uncertainty on cross-process timestamps.
     // A probe started under load is still timing evidence if its reply
     // finished late. Only an in-window completion proves progress there.
     sample["comparable"] = json!(
-        delivery["ordered"] == true
+        (!with_udp || sample["delivery"]["ordered"] == true)
             && sample["retained_progress"]["started_in_load"] == true
             && sample["retained_progress"]["recovery_after_load"] == true
     );
-    sample["delivery"] = delivery;
-    sample["excluded_udp_exchanges"] = json!(probes);
     Ok(sample)
 }
 
@@ -684,13 +766,23 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
 
 // Keep both endpoints independently schedulable. The paced control sends
 // 112 blocks over 1.4 seconds per direction on each of the 16 streams.
-async fn transfers(start: Instant, pairs: Vec<Pair>, load: Bulk) -> Result<Value> {
+async fn transfers(
+    start: Instant,
+    pairs: Vec<(usize, Pair)>,
+    load: Bulk,
+    layout: Option<&fairness::Layout>,
+) -> Result<Value> {
     if load == Bulk::None {
         return Ok(Value::Null);
     }
+    let count = layout.map_or(TARGETS, |l| l.control.streams);
+    ensure!(pairs.len() == count, "missing admitted TCP stream");
+    let active = layout.map_or([true; 2], |l| l.control.send);
+    let deadline = start + layout.map_or(LOAD, |l| l.control.duration);
     let mut jobs = JoinSet::new();
-    for (i, (a, b)) in pairs.into_iter().enumerate() {
+    for (i, (a, b)) in pairs {
         for (stream, direction) in [(a, 2 * i), (b, 2 * i + 1)] {
+            let send = active[direction % 2];
             jobs.spawn(async move {
                 sleep_until(start.into()).await;
                 let began = Instant::now();
@@ -711,7 +803,10 @@ async fn transfers(start: Instant, pairs: Vec<Pair>, load: Bulk) -> Result<Value
                         .with_context(|| format!("paced stream {i}, {side}"))?;
                     (n, n)
                 } else {
-                    window::transfer(stream, start + LOAD, direction as u8, false).await?
+                    // An expired write deadline half-closes this endpoint
+                    // immediately. Its reader still verifies every peer block.
+                    let until = if send { deadline } else { began };
+                    window::transfer(stream, until, direction as u8, false).await?
                 };
                 Ok::<_, anyhow::Error>((direction, counts, began, Instant::now()))
             });
@@ -721,31 +816,75 @@ async fn transfers(start: Instant, pairs: Vec<Pair>, load: Bulk) -> Result<Value
     while let Some(done) = jobs.join_next().await {
         results.push(done??);
     }
-    ensure!(results.len() == TARGETS * 2);
+    ensure!(results.len() == count * 2);
     results.sort_unstable_by_key(|r| r.0);
     let mut rows = Vec::new();
     let mut bytes = 0;
     let mut end = start;
-    for pair in results.as_chunks::<2>().0 {
-        let (_, (up, down), a, sent) = pair[0];
-        let (_, (sent_back, received), b, back) = pair[1];
+    for (id, pair) in results.as_chunks::<2>().0.iter().enumerate() {
+        let (app, (up, down), a, sent) = pair[0];
+        let (target, (sent_back, received), b, back) = pair[1];
         ensure!(
-            up == received && down == sent_back && up > 0 && down > 0,
+            app == id * 2
+                && target == app + 1
+                && up == received
+                && down == sent_back
+                && [up > 0, down > 0] == active,
             "incomplete TCP transfer"
         );
         let stopped = sent.max(back);
         bytes += up + down;
         end = end.max(stopped);
-        rows.push(json!({"up":up,"down":down,
+        let mut row = json!({"up":up,"down":down,
             "started_us":[us(a,start),us(b,start)], "ended_us":us(stopped,start),
-            "mbps":(up+down) as f64*8e-6/stopped.duration_since(start).as_secs_f64()}));
+            "mbps":(up+down) as f64*8e-6/stopped.duration_since(start).as_secs_f64()});
+        if let Some(l) = layout {
+            ensure!(
+                (start..deadline).contains(&a) && (start..deadline).contains(&b),
+                "TCP endpoint missed its load window"
+            );
+            row["id"] = json!(id);
+            row["opened"] = json!(l
+                .open
+                .iter()
+                .position(|&n| n == id)
+                .context("missing stream")?);
+            row["spawned"] = json!(l.spawn_rank(id));
+            row["finished_us"] = json!([us(sent, start), us(back, start)]);
+        }
+        rows.push(row);
     }
-    Ok(json!({"streams":rows,"mbps":bytes as f64*8e-6/end.duration_since(start).as_secs_f64()}))
+    let mut result =
+        json!({"streams":rows,"mbps":bytes as f64*8e-6/end.duration_since(start).as_secs_f64()});
+    if let Some(l) = layout {
+        result["load_us"] = json!(us(deadline, start));
+        result["probe_start_us"] = json!(us(deadline - LOAD, start));
+        result["udp_pressure"] = json!(l.control.udp);
+        result["drain_us"] = json!(us(end, deadline));
+    }
+    Ok(result)
 }
 
 #[test]
 fn all_target_controls_have_both_orders_and_bounded_selection() -> Result<()> {
+    let buffers = schedule("buffer-one,buffer-many", 1)?;
+    for shared in [true, false] {
+        let sizes = buffers
+            .iter()
+            .filter(|t| t.case.one_association == shared)
+            .map(|t| t.app_buffer().unwrap())
+            .collect::<Vec<_>>();
+        ensure!(
+            sizes
+                == if shared {
+                    [212_992, 1_048_576, 1_048_576, 212_992]
+                } else {
+                    [1_048_576, 212_992, 212_992, 1_048_576]
+                }
+        );
+    }
     let full = schedule("all", 1)?;
+    ensure!(full.iter().all(|t| t.app_buffer().is_none()));
     ensure!(full.len() == CASES.len() * 4);
     ensure!(full.iter().all(|t| t.case.driver == Driver::Standard));
     for &(name, case) in APP_CASES {
@@ -779,17 +918,23 @@ fn all_target_controls_have_both_orders_and_bounded_selection() -> Result<()> {
 fn automatic_controls_require_native_admission_and_original_pool() -> Result<()> {
     let ended = json!({"tcp_flows":100});
     let mut report = json!({
-        "tcp":{"h3_admitted":100,"h2_admitted":0,"open_failures":0},
+        "version":"1.12.0",
+        "tcp":{"h3_admitted":100,"h2_admitted":0,"open_failures":0,"active_relays":0,"idle_timeouts":0,"requests":100},
         "udp":{"h3_native_admitted":17,"h2_reliable_admitted":0,"open_failures":0},
         "h3_datagrams":{"finished_traffic":true},
         "h3_pool":{"connections_created":1,"streams_reused":116,"idle_replacements":0}
     });
-    check_admissions(&report, &ended, 100)?;
+    check_admissions(&report, &ended, 100, 17)?;
     report["udp"]["h2_reliable_admitted"] = json!(1);
-    ensure!(check_admissions(&report, &ended, 100).is_err());
+    ensure!(check_admissions(&report, &ended, 100, 17).is_err());
     report["udp"]["h2_reliable_admitted"] = json!(0);
     report["h3_pool"]["connections_created"] = json!(2);
-    ensure!(check_admissions(&report, &ended, 100).is_err());
+    ensure!(check_admissions(&report, &ended, 100, 17).is_err());
+    report["h3_pool"]["connections_created"] = json!(1);
+    report["udp"]["h3_native_admitted"] = json!(1);
+    report["h3_pool"]["streams_reused"] = json!(100);
+    check_admissions(&report, &ended, 100, 1)?;
+    ensure!(check_admissions(&report, &ended, 100, 17).is_err());
     Ok(())
 }
 

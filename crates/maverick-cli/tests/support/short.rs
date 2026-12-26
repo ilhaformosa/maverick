@@ -128,6 +128,7 @@ async fn finish(
             && state["h3_packet_queue_drops"] == 0,
         "unexpected short transfer delivery, connection count or queue drops"
     );
+    soak::wait_for_flows(p.metrics).await?;
     p.client.stop("-INT").await?;
     soak::wait_for_drained(p.metrics, true).await?;
     p.server.stop("-INT").await?;
@@ -140,6 +141,7 @@ async fn finish(
             "h2_admitted"
         };
         ensure!(stats["tcp"][carrier] == work && stats["tcp"]["open_failures"] == 0);
+        soak::check_relay_ends(&stats, work)?;
         if route.uses_h3() {
             let expected = if reconnect { 2 } else { 1 };
             ensure!(

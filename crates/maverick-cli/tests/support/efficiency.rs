@@ -24,6 +24,59 @@ fn routes() -> Result<Vec<Option<LoadRoute>>> {
         .collect()
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual matched H2 download-first and upload-first controls"]
+async fn h2_profile_order() -> Result<()> {
+    installed::compare_h2_order().await
+}
+
+// The resource soak deliberately uses constant payloads. Independently
+// exercise its 16-flow, 64 KiB, 100 ms shape with a distinct tag per
+// direction and flow, and a verified byte offset in every block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paced_blocks_preserve_flow_direction_and_order() -> Result<()> {
+    const FLOWS: usize = 16;
+    const SIZE: usize = 8 * BLOCK;
+    const RATE: u64 = 10 * BLOCK as u64;
+    timeout(Duration::from_secs(45), async {
+        for route in [LoadRoute::H2, LoadRoute::H3, LoadRoute::Auto] {
+            let fixture = Fixture::for_transport(route.uses_h3(), 2 * FLOWS)?;
+            let mut p = soak::start_observed_pair(&fixture, route, true).await?;
+            let mut pairs = Vec::new();
+            for _ in 0..FLOWS {
+                pairs.push(socks_pair(p.socks).await?);
+            }
+            let mut tasks = JoinSet::new();
+            let start = Instant::now();
+            for (i, (app, target)) in pairs.into_iter().enumerate() {
+                let tag = i as u8;
+                tasks.spawn(endpoint(app, SIZE, SIZE, RATE, BLOCK, start, tag));
+                tasks.spawn(endpoint(target, SIZE, SIZE, RATE, BLOCK, start, !tag));
+            }
+            while let Some(done) = tasks.join_next().await {
+                done??;
+            }
+            soak::wait_for_flows(p.metrics).await?;
+            p.client.stop("-TERM").await?;
+            soak::wait_for_drained(p.metrics, true).await?;
+            p.server.stop("-TERM").await?;
+            let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
+                fixture.directory.path().join("stats.json"),
+            )?)?;
+            let carrier = if route.uses_h3() {
+                "h3_admitted"
+            } else {
+                "h2_admitted"
+            };
+            ensure!(report["tcp"][carrier] == FLOWS && report["tcp"]["flows_with_reply"] == FLOWS);
+            soak::check_relay_ends(&report, FLOWS)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("numbered TCP transfers exceeded budget")?
+}
+
 // Every cell transfers the same number of verified bytes at the same rate.
 // Vary the write boundary and phase without assuming how TCP will split it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -100,6 +153,7 @@ async fn single_streams() -> Result<()> {
             let socks = pair.as_ref().map(|p| p.socks);
             let label = route.map_or("direct", LoadRoute::label);
             trial(label, socks, &tls, BLOCK, BLOCK, 0).await?;
+            let mut completed = 1;
             for (mib, rate) in [(1024, 0), (4096, 0), (128, 2500), (128, 5000), (128, 10000)] {
                 let n = mib * MIB;
                 for (direction, up, down) in
@@ -110,6 +164,7 @@ async fn single_streams() -> Result<()> {
                     }
                     let before = pair.as_ref().map(cpu).transpose()?;
                     let (setup_ms, seconds) = trial(label, socks, &tls, up, down, rate).await?;
+                    completed += 1;
                     let gib = (up + down) as f64 / (1024. * MIB as f64);
                     let after = pair.as_ref().map(cpu).transpose()?;
                     let usage = after
@@ -131,8 +186,13 @@ async fn single_streams() -> Result<()> {
                 }
             }
             if let Some(p) = &mut pair {
+                soak::wait_for_flows(p.metrics).await?;
                 p.client.stop("-INT").await?;
                 soak::wait_for_drained(p.metrics, true).await?;
+                let report = serde_json::from_slice(&std::fs::read(
+                    fixture.directory.path().join("stats.json"),
+                )?)?;
+                soak::check_relay_ends(&report, completed)?;
             }
         }
         Ok::<_, anyhow::Error>(())
@@ -161,6 +221,7 @@ async fn file_interval(
     bytes: u64,
 ) -> Result<(Instant, Instant, serde_json::Value)> {
     use std::io::{Read, Seek};
+    let prepare = Instant::now();
     let chunk = bytes.min(BLOCK as u64) as usize;
     let mut out = tempfile::tempfile()?;
     let mut input = source.try_clone()?;
@@ -218,7 +279,8 @@ async fn file_interval(
     Ok((
         start,
         end,
-        json!({"read_us":reads.as_micros(),"write_us":writes.as_micros(),"sync_us":sync.as_micros()}),
+        json!({"read_us":reads.as_micros(),"write_us":writes.as_micros(),"sync_us":sync.as_micros(),
+            "prepare_us":start.duration_since(prepare).as_micros(),"readback_us":end.elapsed().as_micros()}),
     ))
 }
 
@@ -514,6 +576,7 @@ async fn request_window(route: LoadRoute, streams: u8, load: &str, timing: &str)
         drained = drained.max(at);
     }
     let state = soak::metrics(pair.metrics).await?;
+    soak::wait_for_flows(pair.metrics).await?;
     pair.client.stop("-TERM").await?;
     soak::wait_for_drained(pair.metrics, true).await?;
     pair.server.stop("-TERM").await?;
@@ -521,6 +584,7 @@ async fn request_window(route: LoadRoute, streams: u8, load: &str, timing: &str)
         serde_json::from_slice(&std::fs::read(f.directory.path().join("stats.json"))?)?;
     let tcp = &report["tcp"];
     let expected = 1 + usize::from(streams) + count;
+    soak::check_relay_ends(&report, expected)?;
     let carrier = if route.uses_h3() {
         "h3_admitted"
     } else {
@@ -667,6 +731,10 @@ async fn paused_readers() -> Result<()> {
             p.client.stop("-TERM").await?;
             soak::wait_for_drained(p.metrics, true).await?;
             p.server.stop("-TERM").await?;
+            let report =
+                serde_json::from_slice(&std::fs::read(f.directory.path().join("stats.json"))?)?;
+            // Each direction uses two blocked writers and two successful probes.
+            soak::check_relay_ends(&report, 2 * (2 + 2))?;
         }
         Ok::<_, anyhow::Error>(())
     })

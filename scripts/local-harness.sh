@@ -191,7 +191,7 @@ rg -q "$active_privacy_pattern" \
   "${active_docs[@]}" deploy/maverick.service scripts/check-local-load.sh scripts/validation-budget.sh \
   scripts/test-stable-patch-interop.sh scripts/test-n-minus-one-release-drill.sh \
   scripts/linux-transport-context.sh scripts/compare-transport.sh scripts/compare-transport.jq \
-  scripts/check-shared-window.jq scripts/check-app-window.jq scripts/user-smoke.sh \
+  scripts/check-shared-window.jq scripts/check-app-window.jq scripts/summarize-h3.jq scripts/user-smoke.sh \
   scripts/verify-release-proof.sh scripts/test-release-proof.sh \
   scripts/build-pilot.sh scripts/verify-download.sh scripts/generate-cyclonedx-sbom.sh \
   scripts/prepare-test-server.sh scripts/test-cyclonedx-sbom.sh \

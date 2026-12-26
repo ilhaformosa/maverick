@@ -133,11 +133,21 @@ jobs:
             def passed: .status == "completed" and .conclusion == "success";
             def passed_step($name):
               [.steps[] | select(.name == $name)] | length == 1 and all(.[]; passed);
+            def assigned_h3_steps:
+              ["Verify H3 and automatic connections through the CLI and SDK",
+               "Run H3 SDK examples and lint the public API",
+               "Check H3 transport libraries, relay and connection setup",
+               "Check H3 configuration, startup and runtime integration"] as $groups |
+              [.steps[] | select(.name as $name | $groups | index($name) != null)] as $found |
+              if .name == "linux-gate" or .name == "macos-quiche-candidate" then
+                ($found | map(.name) | sort) == ($groups | sort) and all($found[]; passed)
+              else ($found | length) == 0 end;
             [.jobs[] | select(.name == "linux-gate" or .name == "macos-sbom-gate" or .name == "linux-variants" or .name == "macos-quiche-candidate")] as $required |
             .total_count == (.jobs | length) and
             ($required | map(.name) | sort) == ["linux-gate", "linux-variants", "macos-quiche-candidate", "macos-sbom-gate"] and
             all($required[];
               .run_id == $run and .run_attempt == 1 and .head_sha == $sha and passed and
+              assigned_h3_steps and
               if .name == "linux-variants" or .name == "macos-quiche-candidate" then
                 passed_step("Verify upstream QUIC authentication, logging and local proxy") and
                 passed_step("Evaluate the default-off quiche candidate") and
@@ -149,7 +159,7 @@ jobs:
                 passed_step("Verify published Stable baselines, credential rollover, upgrade and restore")
               end)
           ' "$jobs_file" >/dev/null || {
-            echo "missing successful native qualification, product or delivery tests for the tagged commit" >&2
+            echo "missing successful native qualification, H3, product or delivery tests for the tagged commit" >&2
             exit 1
           }
           gh api --method GET \

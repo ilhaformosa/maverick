@@ -179,6 +179,27 @@ pub(super) async fn wait_for_idle(
     address: SocketAddr,
     permits_per_connection: Option<u64>,
 ) -> Result<()> {
+    // A protected H2 connection holds an outer and an inner permit
+    // while pooled. Every request permit must still be released.
+    wait_for_release(
+        address,
+        |connections, admission| match permits_per_connection {
+            None => connections == 0 && admission == 0,
+            Some(0) => connections <= 1 && admission == 0,
+            Some(layers) => admission == layers * connections,
+        },
+    )
+    .await
+}
+
+// Wait outside the transfer clock, before signalling a reporting client.
+// Several idle connections may still be pooled. Their release is checked
+// separately after shutdown. Only the final client report proves how TCP ended.
+pub(super) async fn wait_for_flows(address: SocketAddr) -> Result<()> {
+    wait_for_release(address, |_, _| true).await
+}
+
+async fn wait_for_release(address: SocketAddr, released: impl Fn(u64, u64) -> bool) -> Result<()> {
     let mut last_observed = None;
     timeout(Duration::from_secs(3), async {
         loop {
@@ -190,14 +211,7 @@ pub(super) async fn wait_for_idle(
                 .as_u64()
                 .context("missing admission gauge")?;
             last_observed = Some((state["active_flows"].clone(), connections, admission));
-            // A protected H2 connection holds an outer and an inner permit
-            // while pooled. Every request permit must still be released.
-            let admission_released = match permits_per_connection {
-                None => connections == 0 && admission == 0,
-                Some(0) => connections <= 1 && admission == 0,
-                Some(layers) => admission == layers * connections,
-            };
-            if state["active_flows"] == 0 && admission_released {
+            if state["active_flows"] == 0 && released(connections, admission) {
                 return Ok::<_, anyhow::Error>(());
             }
             sleep(Duration::from_millis(25)).await;
@@ -205,6 +219,116 @@ pub(super) async fn wait_for_idle(
     })
     .await
     .with_context(|| format!("completed flows retained server admission; last (flows, connections, admission): {last_observed:?}"))?
+}
+
+// An application can observe EOF before a proxy receives its trailers.
+// Only fault-free runs are expected to end every admitted relay normally.
+pub(super) fn check_relay_ends(report: &Value, expected: usize) -> Result<()> {
+    check_tcp_outcomes(report, expected, 0)
+}
+
+fn check_tcp_outcomes(report: &Value, clean: usize, fault_probes: usize) -> Result<()> {
+    let tcp = &report["tcp"];
+    let total = clean + fault_probes;
+    ensure!(
+        tcp["open_failures"] == 0 && tcp["idle_timeouts"] == 0,
+        "unexpected TCP open failure, idle timeout or missing counts"
+    );
+    if tcp.get("relay_ends").is_none() {
+        let minor = report["version"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("1."))
+            .and_then(|s| s.split_once('.'))
+            .and_then(|(minor, _)| minor.parse::<u32>().ok())
+            .context("missing TCP outcomes without a legacy CLI version")?;
+        ensure!(minor < 13, "missing TCP outcomes on a current CLI");
+        ensure!(
+            tcp["requests"] == total || (minor < 10 && tcp.get("requests").is_none()),
+            "unexpected or missing TCP request count on a legacy CLI"
+        );
+        ensure!(
+            tcp["active_relays"] == 0 || (minor < 9 && tcp.get("active_relays").is_none()),
+            "missing or active TCP relays on a legacy CLI"
+        );
+        eprintln!("TCP completion unknown for legacy report without relay outcomes");
+        return Ok(());
+    }
+    let ends = &tcp["relay_ends"];
+    let accounted = [
+        "graceful",
+        "reset",
+        "interrupted",
+        "idle_timeouts",
+        "cancelled",
+    ]
+    .into_iter()
+    .try_fold(0u64, |sum, key| sum.checked_add(ends[key].as_u64()?));
+    // No test induces an idle timeout. Only one probe is held through
+    // shutdown. Its task can be cancelled or observe the driver closing.
+    // The other one-way probes may finish with a normal TCP half-close.
+    let shutdown = usize::from(fault_probes != 0);
+    ensure!(
+        tcp["active_relays"] == 0
+            && tcp["requests"] == total
+            && accounted == Some(total as u64)
+            && ends["graceful"].as_u64().is_some_and(|n| (clean as u64..=(total - shutdown) as u64).contains(&n))
+            && ends["idle_timeouts"] == 0
+            && ends["cancelled"].as_u64().is_some_and(|n| n <= shutdown as u64)
+            && ends["failures_after_reply"] == 0,
+        "incomplete TCP outcomes for {clean} clean flows and {fault_probes} fault probes: active {:?}, graceful {:?}, reset {:?}, interrupted {:?}, idle {:?}, cancelled {:?}, failed after reply {:?}",
+        tcp["active_relays"].as_u64(), ends["graceful"].as_u64(), ends["reset"].as_u64(),
+        ends["interrupted"].as_u64(), ends["idle_timeouts"].as_u64(), ends["cancelled"].as_u64(),
+        ends["failures_after_reply"].as_u64()
+    );
+    Ok(())
+}
+
+#[test]
+fn relay_completion_distinguishes_legacy_missing_and_failed_ends() -> Result<()> {
+    let mut report = json!({"version":"1.8.0","tcp":{"open_failures":0,"idle_timeouts":0}});
+    check_relay_ends(&report, 2)?;
+    report["version"] = json!("1.12.0");
+    report["tcp"]["active_relays"] = json!(0);
+    ensure!(check_relay_ends(&report, 2).is_err());
+    report["tcp"]["requests"] = json!(2);
+    check_relay_ends(&report, 2)?;
+    ensure!(check_relay_ends(&report, 1).is_err());
+    report["tcp"]["idle_timeouts"] = json!(1);
+    ensure!(check_relay_ends(&report, 2).is_err());
+    report["tcp"]["idle_timeouts"] = json!(0);
+    report["version"] = json!("1.13.0");
+    ensure!(check_relay_ends(&report, 2).is_err());
+    report["tcp"]["relay_ends"] = json!({"graceful":2,"reset":0,"interrupted":0,"idle_timeouts":0,
+        "cancelled":0,"failures_after_reply":0});
+    check_relay_ends(&report, 2)?;
+    report["tcp"]["active_relays"] = json!(1);
+    ensure!(check_relay_ends(&report, 2).is_err());
+    report["tcp"]["active_relays"] = json!(0);
+    for key in ["reset", "interrupted", "idle_timeouts", "cancelled"] {
+        let mut failed = report.clone();
+        failed["tcp"]["relay_ends"]["graceful"] = json!(1);
+        failed["tcp"]["relay_ends"][key] = json!(1);
+        ensure!(check_relay_ends(&failed, 2).is_err());
+        if key == "idle_timeouts" {
+            ensure!(check_tcp_outcomes(&failed, 1, 1).is_err());
+        } else {
+            check_tcp_outcomes(&failed, 1, 1)?;
+        }
+        failed["tcp"]["relay_ends"]["failures_after_reply"] = json!(1);
+        ensure!(check_tcp_outcomes(&failed, 1, 1).is_err());
+    }
+    ensure!(check_tcp_outcomes(&report, 1, 1).is_err());
+    let mut excess = report.clone();
+    excess["tcp"]["requests"] = json!(8);
+    excess["tcp"]["relay_ends"]["graceful"] = json!(6);
+    excess["tcp"]["relay_ends"]["cancelled"] = json!(2);
+    ensure!(check_tcp_outcomes(&excess, 2, 6).is_err());
+    excess["tcp"]["relay_ends"]["cancelled"] = json!(1);
+    excess["tcp"]["relay_ends"]["interrupted"] = json!(1);
+    check_tcp_outcomes(&excess, 2, 6)?;
+    report["tcp"]["relay_ends"]["cancelled"] = Value::Null;
+    ensure!(check_relay_ends(&report, 2).is_err());
+    Ok(())
 }
 
 pub(super) fn cpu_seconds(text: &str) -> Result<f64> {
@@ -676,6 +800,7 @@ async fn exercise(
         resources,
     )
     .await?;
+    let mut clean_flows = 0;
     for cycle in 0..cycles {
         let setup_started = Instant::now();
         let mut pairs = Vec::with_capacity(concurrency);
@@ -692,6 +817,10 @@ async fn exercise(
             starts: (0..seconds * 1000).map(|_| AtomicU32::new(0)).collect(),
             ..Default::default()
         });
+        // The historical CPU interval includes setup, cancellation and
+        // recovery. Keep that series and measure the transfer separately.
+        let ids = [client.child.id(), server.child.id(), std::process::id()];
+        let cpu_before = resources.then(|| process_clocks(ids)).transpose()?;
         let load_started = Instant::now();
         let end = Deadline::from_std(load_started) + Duration::from_secs(seconds);
         for (i, (local, origin)) in pairs.into_iter().enumerate() {
@@ -770,11 +899,18 @@ async fn exercise(
         .await
         .context("long-flow completion timed out")??;
         let transfer_seconds = load_started.elapsed().as_secs_f64();
+        let transfer_cpu_ms = if let Some(before) = cpu_before {
+            let after = process_clocks(ids)?;
+            Some([0, 1, 2].map(|i| after[i].elapsed_ms(before[i])))
+        } else {
+            None
+        };
         pacing.report(route, cycle, load_started, short_flows);
         let timing = pacing.summary(block_bytes, long_bytes)?;
         cancelled_local_flow(proxy).await?;
         interrupt_flows(proxy, 4).await?;
         flow_batch(proxy, &target, 8, 64 * 1024).await?;
+        clean_flows += concurrency + short_flows + 8;
         wait_for_drained(address, h3).await?;
         snapshot(
             route,
@@ -788,7 +924,7 @@ async fn exercise(
         .await?;
         println!(
             "soak {}",
-            json!({"carrier":route.label(), "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "timing":timing, "recovery":"passed"})
+            json!({"carrier":route.label(), "cycle":cycle, "load_seconds":seconds, "setup_seconds":setup_seconds, "transfer_seconds":transfer_seconds, "transfer_cpu_ms":transfer_cpu_ms, "concurrency":concurrency, "block_bytes":block_bytes, "long_bytes":long_bytes, "short_flows":short_flows, "timing":timing, "recovery":"passed"})
         );
         if resources {
             sleep(Duration::from_secs(15)).await;
@@ -833,10 +969,19 @@ async fn exercise(
             tcp["open_failures"] == 0 && tcp["h2_admitted"] == 0 && tcp["h3_admitted"] == total,
             "healthy automatic path did not admit all TCP flows through H3"
         );
+        // A client drop and four target drops per cycle can look orderly
+        // on TCP. The last probe stays active through client shutdown.
+        let fault_probes = cycles * 5 + 1;
+        ensure!(
+            total == (clean_flows + fault_probes) as u64 && tcp["flows_with_reply"] == clean_flows,
+            "unexpected automatic probe or reply count"
+        );
+        check_tcp_outcomes(&report, clean_flows, fault_probes)?;
         println!(
             "soak {}",
             json!({"carrier":"auto","h3_admitted":total,
-            "h2_admitted":tcp["h2_admitted"], "flows_with_reply":tcp["flows_with_reply"]})
+            "h2_admitted":tcp["h2_admitted"], "flows_with_reply":tcp["flows_with_reply"],
+            "fault_probes":fault_probes,"relay_ends":tcp["relay_ends"]})
         );
     }
     drop(client);

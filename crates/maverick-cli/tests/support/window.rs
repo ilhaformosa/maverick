@@ -7,6 +7,7 @@ pub(super) const MESSAGES: usize = 1_000;
 pub(super) const SIZES: [usize; 4] = [4, 256, 1024, 1100];
 pub(super) const WARM: Duration = Duration::from_millis(100);
 pub(super) const LOAD: Duration = Duration::from_millis(1400);
+const REPLY_TAIL: Duration = Duration::from_secs(1);
 
 pub(in crate::bulk) async fn transfer(
     stream: TcpStream,
@@ -419,27 +420,39 @@ async fn numbered(
 ) -> Result<(serde_json::Value, Vec<Instant>)> {
     // Separate target and application readers from the traffic source. Use
     // absolute deadlines, and count the packets actually sent under load.
-    let end = Deadline::from_std(start + LOAD + Duration::from_secs(1));
+    let cutoff = start + LOAD + REPLY_TAIL;
+    let end = Deadline::from_std(cutoff);
     let echo = async {
         let mut buf = [0; 1201];
         let mut got = vec![None; MESSAGES];
         let mut n = 0;
         while let Ok(result) = tokio::time::timeout_at(end, target.recv_from(&mut buf)).await {
             let (len, peer) = result?;
+            let arrived = Instant::now();
             ensure!(len >= 4);
             let seq = u32::from_be_bytes(buf[..4].try_into()?).wrapping_sub(source) as usize;
             ensure!(
                 seq < MESSAGES && got[seq].is_none() && buf[..len] == packets[seq][10..],
                 "bad UDP request"
             );
-            let arrived = Instant::now();
+            // A ready socket can win timeout_at after the physical deadline.
+            // Reject that observation before sending an out-of-window echo.
             ensure!(
-                target.send_to(&buf[..len], peer).await? == len,
+                arrived < cutoff,
+                "expired target read for source {source} packet {seq} at {} us",
+                us(arrived, start)
+            );
+            ensure!(
+                tokio::time::timeout_at(end, target.send_to(&buf[..len], peer))
+                    .await
+                    .context("UDP echo exceeded the receive cutoff")??
+                    == len,
                 "partial target reply"
             );
-            got[seq] = Some((arrived, Instant::now()));
+            let back = Instant::now();
+            got[seq] = Some((arrived, back));
             n += 1;
-            if n == MESSAGES {
+            if n == MESSAGES || back >= cutoff {
                 break;
             }
         }
@@ -454,14 +467,18 @@ async fn numbered(
                 break;
             };
             let len = res?;
+            let received = Instant::now();
             ensure!(len >= 14);
             let seq = u32::from_be_bytes(buf[10..14].try_into()?).wrapping_sub(source) as usize;
             ensure!(
                 seq < MESSAGES && got[seq].is_none() && buf[..len] == packets[seq],
                 "bad UDP reply"
             );
-            got[seq] = Some(Instant::now());
+            got[seq] = Some(received);
             n += 1;
+            if received >= cutoff {
+                break;
+            }
         }
         Ok::<_, anyhow::Error>(got)
     };
@@ -530,6 +547,9 @@ pub(super) fn summarize(
     let mut sender_late = Runs::default();
     let mut missing = [0usize; 4];
     let mut missed_upload = [0usize; 4];
+    let end = start + LOAD;
+    let cutoff = end + REPLY_TAIL;
+    let mut in_load = 0;
     for (n, v) in replies.iter().enumerate() {
         let planned = pace.due(start, n);
         let slip = us(sent[n], planned);
@@ -538,6 +558,12 @@ pub(super) fn summarize(
             sender_late.push(n);
         }
         if let Some((at, back)) = received[n] {
+            ensure!(
+                (start..cutoff).contains(&at) && (start..cutoff).contains(&back),
+                "target outside window for source {source} packet {n}, read {} us, echo {} us",
+                us(at, start),
+                us(back, start)
+            );
             if legs_in_order(sent[n], at, back, *v) {
                 upload.push(us(at, sent[n]));
                 echo.push(us(back, at));
@@ -549,6 +575,12 @@ pub(super) fn summarize(
             }
         }
         if let Some(t) = v {
+            ensure!(
+                (start..cutoff).contains(t),
+                "reply outside window for source {source} packet {n} at {} us",
+                us(*t, start)
+            );
+            in_load += usize::from(*t < end);
             let (at, back) = received[n].context("reply without target receipt")?;
             late.observe(planned, sent[n], at, back, *t);
             scheduled.push(us(*t, planned));
@@ -596,7 +628,7 @@ pub(super) fn summarize(
     let mut arrivals: Vec<_> = replies.into_iter().flatten().collect();
     arrivals.sort_unstable();
     let reply_gap = arrivals.windows(2).map(|p| us(p[1], p[0])).max();
-    let overlapped = sent.iter().filter(|t| **t < start + LOAD).count();
+    let overlapped = sent.iter().filter(|&&t| (start..end).contains(&t)).count();
     let max_gap_us = sent
         .windows(2)
         .map(|p| (p[1] - p[0]).as_micros())
@@ -627,6 +659,7 @@ pub(super) fn summarize(
     }
     Ok((
         json!({"sizes":SIZES,"max_gap_us":max_gap_us,"sent_in_window":overlapped,"at_target":at_target,"replies":delivered,
+        "in_load":in_load,"in_tail":delivered-in_load,"unanswered":MESSAGES-delivered,
         "timing_samples":timing_samples,
         "unanswered_by_size":missing,"missing_up_by_size":missed_upload,"p95_us":rtt[(rtt.len()*95).div_ceil(100)-1],
         "p99_us":rtt[(rtt.len()*99).div_ceil(100)-1],"over_100ms":rtt.iter().filter(|v|**v>LATE_US).count(),
@@ -803,6 +836,44 @@ pub(super) async fn run(
         start,
         start + LOAD,
     ))
+}
+
+#[test]
+fn pressure_deadlines_separate_load_tail_and_unanswered() -> Result<()> {
+    let start = Instant::now();
+    let end = start + LOAD;
+    let cutoff = end + REPLY_TAIL;
+    let tick = Duration::from_nanos(1);
+    let pace = Pace::new(Plan::STANDARD, 0, 1, false);
+    let trace = || {
+        let sent: Vec<_> = (0..MESSAGES).map(|i| pace.due(start, i)).collect();
+        Trace {
+            received: sent.iter().map(|&t| Some((t, t))).collect(),
+            replies: sent.iter().copied().map(Some).collect(),
+            sent,
+        }
+    };
+    let check = |data| summarize(start, 0, pace, || None, data);
+    let mut data = trace();
+    data.replies[..4].copy_from_slice(&[Some(end - tick), Some(end), Some(cutoff - tick), None]);
+    let (row, _) = check(data)?;
+    ensure!(row["in_load"] == MESSAGES - 3 && row["in_tail"] == 2);
+    ensure!(row["unanswered"] == 1 && row["replies"] == MESSAGES - 1);
+    ensure!(row["over_100ms"] == 3 && row["scheduled_over_100ms"] == 3);
+
+    let mut data = trace();
+    data.replies[0] = Some(cutoff);
+    ensure!(check(data).is_err());
+    for at in [cutoff - tick, cutoff] {
+        let mut data = trace();
+        data.received[0] = Some((at, cutoff));
+        data.replies[0] = None;
+        ensure!(check(data).is_err());
+    }
+    let mut data = trace();
+    data.sent[MESSAGES - 1] = end;
+    ensure!(check(data).is_err());
+    Ok(())
 }
 
 #[test]

@@ -15,6 +15,17 @@ pub(in crate::bulk) async fn transfer(
     direction: u8,
     one_block: bool,
 ) -> Result<(usize, usize)> {
+    let (sent, received, _) = transfer_until(stream, end, end, direction, one_block).await?;
+    Ok((sent, received))
+}
+
+pub(super) async fn transfer_until(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoff: Instant,
+    direction: u8,
+    one_block: bool,
+) -> Result<(usize, usize, usize)> {
     let side = if direction & 1 == 0 {
         "application"
     } else {
@@ -24,7 +35,7 @@ pub(in crate::bulk) async fn transfer(
     let tx = async {
         let mut block = vec![direction; BLOCK];
         let mut bytes = 0usize;
-        while Instant::now() < end {
+        while Instant::now() < write_until {
             block[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             let writing = Instant::now();
             w.write_all(&block).await.with_context(|| {
@@ -47,8 +58,14 @@ pub(in crate::bulk) async fn transfer(
         let mut data = vec![0; BLOCK];
         let mut expected = vec![direction ^ 1; BLOCK];
         let mut bytes = 0usize;
+        let mut in_load = 0;
         loop {
             let reading = Instant::now();
+            // The next read (including the one returning EOF) follows
+            // verification of the previous whole block. Reuse its clock.
+            if reading < read_cutoff {
+                in_load = bytes;
+            }
             let n = r.read(&mut data).await.with_context(|| {
                 format!(
                     "{side} reading after {bytes} verified bytes, waiting {} ms",
@@ -71,15 +88,36 @@ pub(in crate::bulk) async fn transfer(
             );
             bytes += BLOCK;
         }
-        Ok::<_, anyhow::Error>(bytes)
+        Ok::<_, anyhow::Error>((bytes, in_load))
     };
-    tokio::try_join!(tx, rx)
+    let (sent, (received, in_load)) = tokio::try_join!(tx, rx)?;
+    Ok((sent, received, in_load))
+}
+
+#[tokio::test]
+async fn read_cutoff_is_independent_of_the_local_half_close() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        for expected in [BLOCK, 0] {
+            let (app, target) = local_pair().await?;
+            let now = Instant::now();
+            let end = now + Duration::from_secs(5);
+            let cutoff = if expected == 0 { now } else { end };
+            let (client, peer) = tokio::try_join!(
+                transfer_until(app, now, cutoff, 0, false),
+                transfer(target, end, 1, true)
+            )?;
+            assert_eq!(client, (0, BLOCK, expected));
+            assert_eq!(peer, (BLOCK, 0));
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
 }
 
 // Check that batching large responses leaves room for a short request
 // on the same H2 pool. A slow host may finish the sample after the load.
 pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_json::Value> {
-    let idle = short_requests("h2", socks, tls).await?;
+    let idle = short_requests("h2", socks, None).await?;
     let (a, b) = open("h2", Some(socks), tls, &mut JoinSet::new()).await?;
     let start = Instant::now();
     let end = start + LOAD;
@@ -91,7 +129,7 @@ pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_js
         Ok::<_, anyhow::Error>((left.0 + left.1) as f64 * 8e-6 / start.elapsed().as_secs_f64())
     });
     sleep_until((start + WARM).into()).await;
-    let loaded = short_requests("h2", socks, tls).await?;
+    let loaded = short_requests("h2", socks, Some(start + WARM)).await?;
     let count = loaded.within(start, end);
     let rate = bulk
         .join_next()
@@ -773,6 +811,9 @@ pub(super) async fn run(
     // Sample only the task collecting results, off the data path.
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Retain the due and observed times of the existing collector ticks
+    // so a long completion gap can be aligned with the observer's delay.
+    let mut ticks_us = Vec::with_capacity(16);
     let mut last = start;
     let mut max_gap = Duration::ZERO;
     // Only the manual comparison suspends its own child. Leave time for
@@ -784,7 +825,13 @@ pub(super) async fn run(
     while !jobs.is_empty() {
         let event = tokio::select! {
             row = jobs.join_next() => row,
-            _ = tick.tick() => None,
+            due = tick.tick() => {
+                let due = due.into_std();
+                if due <= start + LOAD {
+                    ticks_us.push([us(due, start), us(Instant::now(), start)]);
+                }
+                None
+            },
             _ = sleep_until(Deadline::from_std(next_stop)), if pause.is_some() && pauses_us.len() < 8 => {
                 let server = pause.unwrap();
                 let ms = plan.pause_ms;
@@ -835,6 +882,7 @@ pub(super) async fn run(
         json!({"peak_sends_1ms":peak_sends(&sends, Duration::from_millis(1)),
             "peak_sends_10ms":peak_sends(&sends, Duration::from_millis(10)),
             "bulk_mbps":bytes as f64*8e-6/elapsed,"samples":by_client,"driver_gap_us":max_gap.as_micros(),
+            "collector_ticks_us":ticks_us,
             "requested_pause_ms":pause.map(|_|plan.pause_ms), "server_pauses_us":pauses_us,
             "server_stop_lag_us":stop_lag_us,"server_stop_offsets_us":stop_offsets_us}),
         others,

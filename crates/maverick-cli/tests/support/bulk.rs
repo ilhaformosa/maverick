@@ -24,6 +24,12 @@ async fn startup_controls() -> Result<()> {
     installed::startup::compare().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual comparison of Linux client and server worker counts"]
+async fn role_comparison() -> Result<()> {
+    installed::startup::compare_roles().await
+}
+
 // Only a subprocess of the opt-in single-association control runs this
 // helper. Keep its name outside the installed release test prefix.
 #[cfg(unix)]
@@ -35,6 +41,17 @@ async fn startup_udp_endpoint() -> Result<()> {
 
 const MIB: usize = 1024 * 1024;
 const BLOCK: usize = 64 * 1024;
+const SHORT: usize = 32;
+
+struct ShortRequest {
+    id: u64,
+    events: [Instant; 5], // due, start, connected, first reply byte, done
+    setup: [Instant; 5],
+    // Each endpoint records its first write, full read and read EOF.
+    // A duplex target may write before it reads. An echo target cannot.
+    target: [Instant; 3],
+    app: [Instant; 3],
+}
 
 struct Tls(TlsConnector, TlsAcceptor);
 
@@ -180,6 +197,30 @@ async fn endpoint(
     started: Instant,
     sender: u8,
 ) -> Result<()> {
+    endpoint_observed(
+        stream,
+        [send, receive],
+        bytes_per_second,
+        chunk,
+        started,
+        sender,
+        None,
+    )
+    .await
+}
+
+// Only the 4 KiB duplex probes request timestamps. Keep the same numbered
+// data, independent halves, buffers and checks as the larger transfers.
+async fn endpoint_observed(
+    stream: TcpStream,
+    [send, receive]: [usize; 2],
+    bytes_per_second: u64,
+    chunk: usize,
+    started: Instant,
+    sender: u8,
+    stamps: Option<&mut [Instant; 4]>,
+) -> Result<()> {
+    let (mut write, mut reads) = stamps.map(|s| s.split_at_mut(1)).unzip();
     let side = match sender {
         0xa5 => "application",
         0x5a => "target",
@@ -196,6 +237,9 @@ async fn endpoint(
                 if started.elapsed() < due {
                     tokio::time::sleep_until((started + due).into()).await;
                 }
+            }
+            if let Some(at) = write.take() {
+                at[0] = Instant::now();
             }
             writer
                 .write_all(&block[..n])
@@ -214,9 +258,25 @@ async fn endpoint(
         for offset in (0..receive).step_by(chunk) {
             let n = chunk.min(receive - offset);
             expected[..8].copy_from_slice(&(offset as u64).to_be_bytes());
-            reader.read_exact(&mut block[..n]).await.with_context(|| {
-                format!("{side} reading block after {offset} verified bytes of {receive}")
-            })?;
+            // Observe the first positive read without forcing a one-byte
+            // syscall or waiting for all 4 KiB before taking the sample.
+            let prefix = if let Some(at) = reads.as_mut().filter(|_| offset == 0) {
+                let bytes = reader.read(&mut block[..n]).await?;
+                ensure!(bytes > 0, "{side} closed before the first byte");
+                at[0] = Instant::now();
+                bytes
+            } else {
+                0
+            };
+            reader
+                .read_exact(&mut block[prefix..n])
+                .await
+                .with_context(|| {
+                    format!("{side} reading block after {offset} verified bytes of {receive}")
+                })?;
+            if let Some(at) = &mut reads {
+                at[1] = Instant::now();
+            }
             ensure!(block[..n] == expected[..n], "wrong payload or order");
         }
         ensure!(
@@ -225,10 +285,38 @@ async fn endpoint(
             ))? == 0,
             "unexpected extra data"
         );
+        if let Some(at) = reads {
+            at[2] = Instant::now();
+        }
         Ok::<_, anyhow::Error>(())
     };
     tokio::try_join!(tx, rx)?;
     Ok(())
+}
+
+#[tokio::test]
+async fn duplex_timing_requires_the_full_block_and_eof() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        for bytes in [4095, 4096, 4097] {
+            let (app, mut target) = local_pair().await?;
+            let mut reply = vec![0x5a; bytes];
+            reply[..8].fill(0); // First block starts at offset zero.
+            target.write_all(&reply).await?;
+            target.shutdown().await?;
+            let start = Instant::now();
+            let mut stamps = [start; 4];
+            let result =
+                endpoint_observed(app, [4096; 2], 0, BLOCK, start, 0xa5, Some(&mut stamps)).await;
+            if bytes == 4096 {
+                result?;
+                assert!(stamps[1..].is_sorted());
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
 }
 
 async fn trial(

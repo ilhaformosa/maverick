@@ -210,6 +210,49 @@ CPU covers pressure setup and the tail, ending before recovery. Keep
 process, driver, socket and host counts separate. Results without a
 reproducible cause warrant investigation, never a change to delivery policy.
 
+### Linux client and server workers
+
+For a selected Linux native job, set `MAVERICK_ROLE_COMPARISON=forward`
+or `reverse` on `test-stable-patch-interop.sh` with the latest baseline.
+The extra `bulk::role_comparison` uses only the verified candidate for
+both roles. The usual installation and recovery matrix runs unchanged.
+Leave `TOKIO_WORKER_THREADS` unset on the driver.
+
+Each position starts fresh processes. A uses the normal defaults, S
+requests one server worker and C requests one worker per client.
+Worker pairs are in client, server order. A null entry leaves that
+process at its default, which can differ between fixed H3 and automatic
+operation. These are settings, not measurements of active threads.
+
+| Order | First four positions | Last four positions |
+|---|---|---|
+| `forward` | A S S A | C A A C |
+| `reverse` | A C C A | S A A S |
+
+Keep all four workloads separate. `role_four` uses four independent
+clients and serial duplex probes on the first one. `role_profile` checks
+three rounds of download, upload and duplex at 64 MiB per direction.
+Both use fixed H3. `role_fixed` and `role_auto` use one client with 16
+streams, 16 UDP targets and 32 echo requests scheduled 35 ms apart.
+The automatic case requires H3 on the dual listener.
+
+Compare neighboring pairs within each job and check variation between
+A positions. Reserve another job for confirmation. For timed work,
+divide CPU time by verified upload plus download bytes. Preserve both
+directions, the slowest participant, driver cost, short-request tail,
+delivery differences, socket counters and recovery. Startup CPU includes
+the first recovery probes. Four-client CPU excludes recovery. Keep slow
+and incomplete observations separate from missing evidence. No rate
+or CPU threshold controls the result.
+
+The Linux `buffer-one` controls use the same numbered traffic to record
+peak bytes sent, echoed and read over rolling 1 ms and 10 ms intervals
+in `app_driver`. Echoes include the equivalent SOCKS header for comparison.
+The longest gap between reads includes counts of bytes sent and echoed
+during the gap. These observations cannot time a proxy write or establish
+when a reply reached the socket. Compare local handoffs with actual
+reads and the affected socket's own drop count before assigning loss.
+
 ### Isolating target startup on a warm H3 connection
 
 The [manual startup controls](../crates/maverick-cli/tests/support/startup.rs)
@@ -284,6 +327,17 @@ short exchanges use the final 1400 ms. TCP-only pressure still requires
 a fresh UDP reply after load. The Mac test writer buffer stays at the
 16-stream reference size. Ordinary startup cases keep their original
 parameters.
+
+For every unpaced startup stream, compare `up_verified_in_load` at the
+target and `down_verified_in_load` at the app with the final `up` and
+`down` byte totals. A whole 64 KiB block counts when the next read
+begins before the common cutoff, even if the local write half closed
+earlier. Subtract to find bytes confirmed during drain. A delayed
+reader can undercount in-window service. The sample cannot say when
+bytes reached a socket. All blocks and EOF are still checked.
+`app_send_buffer_bytes` and `target_send_buffer_bytes` report each test
+writer's SO_SNDBUF before load. Missing readings and paced observations
+are unknown.
 
 Order each window by `opened`, by `spawned` and by observed start
 times. Compare the last quarter to the first on each active direction
@@ -383,12 +437,9 @@ Each window records `app_driver`. Examine these fields together.
   `ambiguous_boundaries` before interpreting timing differences.
   Preserve all delivered, missing and late counts even if clock order
   precludes attribution. A late message is a received message.
-- In all startup comparisons, match each `short.local_setup_us` row with the same row of
-  `short.events_us`. Read the five timestamps as target listener bound,
-  connected to the local proxy, greeting received, SOCKS request written
-  and SOCKS reply read. The final interval includes waiting for the
-  proxy and the target. Neither that interval nor a host-wide socket
-  counter identifies a single cause.
+- The final `short.local_setup_us` interval includes waiting for the proxy
+  and the target. Neither that interval nor a host-wide socket counter
+  identifies a single cause.
 
 The first of the 16 `initial_tcp_setup_ms` samples opens the outer
 connection. The rest reuse it. These are complete local TCP setup
@@ -407,12 +458,42 @@ receive cutoff. Missing observations are null.
 
 Read times relative to a common start in microseconds. `timer_lag_us`
 measures excess delay at the collector's 100 ms deadlines. The older
-`driver_gap_us` measures time between collector events. Neither records
-the scheduling delay inside the proxy. `server_pauses` records planned
-stop, stop signal and resume signal. `short.events_us` records due time,
-actual start, connection, first response byte and completion. The idle
-reference still uses duplex transfers. Compare serial and scheduled
-echoes within this new series.
+`driver_gap_us` measures time between collector events. In timed
+pressure runs, each `collector_ticks_us` row gives the scheduled and
+observed time of a collector tick in the load interval. The existing
+timer can skip missed ticks. These observations cannot establish
+scheduling delays inside either proxy process. `server_pauses` records planned
+stop, stop signal and resume signal.
+
+Read `short` in startup trials and `short_progress` in timed pressure
+trials by request number. Row 1 in all three arrays belongs to request
+1, even if another request finishes first.
+
+| Array | Driver observations in order |
+|---|---|
+| `events_us` | Due time, actual start, connected pair, first response byte, completed exchange |
+| `local_setup_us` | Target bound, local TCP connected, greeting received, SOCKS request written, success reply read |
+| `payload_us` | Request number, app write start, target read full, target read EOF, target write start, app read full, app read EOF |
+
+The startup echo waits for the whole request and EOF before replying.
+Its scheduled variant keeps the original 35 ms spacing. Serial probes
+are due on demand after the first one. In the shared pressure workload
+and idle reference, both sides independently write 4 KiB. The target
+can write before reading. Compare the same workload and driver build
+in both positions. Keep `work_cpu_ms` and `cpu_including_recovery_ms`
+separate since only the latter includes recovery work.
+
+For each 32-request window, `from_plan` and `from_start` measure through
+completion, including the count and fraction over 100 ms. Nearest-rank
+p99 here is the maximum. Check `started_in_window` and `in_window`
+separately. A late completion still has a row. The first failed
+exchange aborts the series. `short_failure` counts collected results
+and leaves outstanding or unstarted requests unobserved. A cancelled
+window or an older record can lack these fields. Keep them unknown.
+The SOCKS acknowledgement bounds admission from above.
+`flows_observed_idle_us` records the existing server check after all
+flows, including recovery. Neither provides a per-request timestamp
+inside the proxy.
 
 `samples[].udp` uses the existing five timestamps. `first_250` covers
 sequence numbers 0 through 249. `inversions` counts a target read

@@ -132,6 +132,18 @@ async fn profile(
     workers: Workers,
     upload_first: bool,
 ) -> Result<()> {
+    let sample = measure_profile(exe, route, candidate, workers, upload_first).await?;
+    println!("native_profile {sample}");
+    Ok(())
+}
+
+async fn measure_profile(
+    exe: &OsStr,
+    route: LoadRoute,
+    candidate: bool,
+    workers: Workers,
+    upload_first: bool,
+) -> Result<serde_json::Value> {
     println!(
         "package trial: profile carrier={} candidate={candidate} workers={workers:?}",
         route.label()
@@ -165,7 +177,8 @@ async fn profile(
             [0, 1].map(|i| after[i].elapsed_ms(before[i])),
         ))
     };
-    let before = cpu(&p)?;
+    let clocks = || soak::process_times([ids[0], ids[1], std::process::id()]);
+    let before = clocks()?;
     let n = 64 * MIB;
     let mut samples = Vec::new();
     // Change the relative order of the unidirectional transfers only in
@@ -192,7 +205,7 @@ async fn profile(
             "cpu_ms":{"download":download_cpu,"upload":upload_cpu,"duplex":duplex_cpu}
         }));
     }
-    let after = cpu(&p)?;
+    let after = clocks()?;
     let target = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
     let started = Instant::now();
     flow_batch(p.socks, &target, 8, 128 * 1024).await?;
@@ -235,24 +248,23 @@ async fn profile(
                 >= 8
         );
     }
-    let gib = (12 * n) as f64 / (1024. * 1024. * 1024.);
-    println!(
-        "native_profile {}",
-        json!({
-            "candidate":candidate, "carrier":route.label(), "client_workers":workers[0], "server_workers":workers[1],
-            "parallelism":std::thread::available_parallelism()?.get(),
-            "queue_after_download_upload_duplex":queue, "socket_drops":socket_drops,
-            "socket_after_download_upload_duplex":kernel,
-            "quic":transport_metrics(&closed),
-            "cold_open_ms":first, "samples":samples, "eight_flows_ms":burst_ms, "h2_requests":h2_requests,
-            "upload_first":upload_first,"relay_ends":stats["tcp"]["relay_ends"],
-            "client_cpu_per_gib":(after[0]-before[0])/gib,
-            "server_cpu_per_gib":(after[1]-before[1])/gib,
-            "queue_drops":state["h3_packet_queue_drops"],
-            "h3_pool":stats["h3_pool"]
-        })
-    );
-    Ok(())
+    // The endpoints checked n bytes in each one-way transfer and 2n in duplex.
+    let verified_bytes = samples.len() * 4 * n;
+    let gib = verified_bytes as f64 / (1024. * 1024. * 1024.);
+    Ok(json!({
+        "candidate":candidate, "carrier":route.label(), "client_workers":workers[0], "server_workers":workers[1],
+        "parallelism":std::thread::available_parallelism()?.get(),
+        "queue_after_download_upload_duplex":queue, "socket_drops":socket_drops,
+        "socket_after_download_upload_duplex":kernel,
+        "quic":transport_metrics(&closed),
+        "cold_open_ms":first, "samples":samples, "eight_flows_ms":burst_ms, "h2_requests":h2_requests,
+        "upload_first":upload_first,"relay_ends":stats["tcp"]["relay_ends"],
+        "client_cpu_per_gib":(after[0]-before[0])/gib,
+        "server_cpu_per_gib":(after[1]-before[1])/gib,
+        "driver_cpu_per_gib":(after[2]-before[2])/gib,"verified_bytes":verified_bytes,
+        "queue_drops":state["h3_packet_queue_drops"],
+        "h3_pool":stats["h3_pool"]
+    }))
 }
 
 // Run separately from the installation matrix. Both orders use fresh
@@ -526,32 +538,59 @@ fn socket_drops(p: &ObservedPair) -> Result<Option<[u64; 2]>> {
 
 struct ShortRequests {
     p95_ms: f64,
-    times: Vec<(Instant, Instant)>,
+    times: Vec<ShortRequest>,
 }
 
 impl ShortRequests {
     fn within(&self, start: Instant, end: Instant) -> usize {
         self.times
             .iter()
-            .filter(|(a, b)| *a >= start && *b <= end)
+            .filter(|t| t.events[1] >= start && t.events[4] <= end)
             .count()
     }
 }
 
-async fn short_requests(route: &str, socks: SocketAddr, tls: &Tls) -> Result<ShortRequests> {
-    let mut total = Vec::new();
-    let mut times = Vec::with_capacity(32);
-    for request in 1..=32 {
-        let start = Instant::now();
-        let (setup, seconds) = trial(route, Some(socks), tls, 4096, 4096, 0)
+// This workload sends both ways at once, unlike the startup echo.
+async fn short_requests(
+    route: &str,
+    socks: SocketAddr,
+    mut first: Option<Instant>,
+) -> Result<ShortRequests> {
+    let mut total = Vec::with_capacity(SHORT);
+    let mut times = Vec::with_capacity(SHORT);
+    for id in 1..=SHORT as u64 {
+        let due = first.take().unwrap_or_else(Instant::now);
+        let exchange = async {
+            let mut setup = [due; 5];
+            let start = Instant::now();
+            let (a, b) = socks_pair_observed(socks, Some(&mut setup)).await?;
+            let connected = Instant::now();
+            let mut app = [due; 4];
+            let mut target = [due; 4];
+            let data = Instant::now();
+            tokio::try_join!(
+                endpoint_observed(a, [4096; 2], 0, BLOCK, data, 0xa5, Some(&mut app)),
+                endpoint_observed(b, [4096; 2], 0, BLOCK, data, 0x5a, Some(&mut target))
+            )?;
+            let done = Instant::now();
+            total.push(((connected - start) + (done - data)).as_secs_f64() * 1000.);
+            Ok::<_, anyhow::Error>(ShortRequest {
+                id,
+                events: [due, start, connected, app[1], done],
+                setup,
+                target: [target[0], target[2], target[3]],
+                app: [app[0], app[2], app[3]],
+            })
+        };
+        let request = exchange
             .await
-            .with_context(|| format!("{route} short request {request} of 32"))?;
-        times.push((start, Instant::now()));
-        total.push(setup + 1000. * seconds);
+            .inspect_err(|_| delivery::short_failure("duplex", id, times.len()))
+            .with_context(|| format!("{route} short request {id} of {SHORT}"))?;
+        times.push(request);
     }
     total.sort_by(f64::total_cmp);
     Ok(ShortRequests {
-        p95_ms: total[30],
+        p95_ms: total[(SHORT * 95).div_ceil(100) - 1],
         times,
     })
 }
@@ -560,6 +599,7 @@ async fn short_requests(route: &str, socks: SocketAddr, tls: &Tls) -> Result<Sho
 enum Pressure {
     FixedBytes,
     Timed,
+    Role,
     CatchUp,
     Shared(u64),
     Control(Plan),
@@ -632,11 +672,11 @@ async fn pressure(
     }
     let tls = identity()?;
     let endpoints: Vec<_> = proxies.iter().take(clients).map(|p| p.0).collect();
-    let small = |addr| short_requests("h3", addr, &tls);
+    let small = |addr, first| short_requests("h3", addr, first);
     for &(addr, _) in &proxies {
         trial("h3", Some(addr), &tls, BLOCK, BLOCK, 0).await?;
     }
-    let idle = small(endpoints[plan.idle])
+    let idle = small(endpoints[plan.idle], None)
         .await
         .context("idle short requests")?;
     let mut controls = Vec::new();
@@ -670,8 +710,9 @@ async fn pressure(
                 let Some(index) = plan.short else {
                     return Ok(None);
                 };
-                tokio::time::sleep_until((start + Duration::from_millis(150)).into()).await;
-                small(endpoints[index])
+                let due = start + Duration::from_millis(150);
+                tokio::time::sleep_until(due.into()).await;
+                small(endpoints[index], Some(due))
                     .await
                     .context("short requests during the pressure window")
                     .map(Some)
@@ -679,7 +720,7 @@ async fn pressure(
         )
     } else {
         tokio::try_join!(fixed_bytes(proxies, p.socks), async {
-            small(p.socks)
+            small(p.socks, None)
                 .await
                 .context("short requests during fixed transfer")
                 .map(Some)
@@ -725,9 +766,10 @@ async fn pressure(
     if let Some(before) = host {
         sample["workload"] = plan.describe(count);
         sample["host_delta"] = before.delta(delivery::Host::sample());
-        sample["short_progress"] = loaded.as_ref().map_or(serde_json::Value::Null, |series| {
-            delivery::progress(&series.times, start, end)
-        });
+        sample["short_progress"] = match &loaded {
+            Some(series) => delivery::short_progress(&series.times, start, end, false)?,
+            None => serde_json::Value::Null,
+        };
     }
     let os = live_udp_drops(p.client.child.id())?
         .zip(live_udp_drops(p.server.child.id())?)
@@ -759,6 +801,7 @@ async fn pressure(
     }
     drop(controls);
     soak::wait_for_flows(p.metrics).await?;
+    sample["flows_observed_idle_us"] = json!(window::us(Instant::now(), start));
     for client in &mut extra {
         client.stop("-INT").await?;
     }
@@ -807,6 +850,7 @@ async fn pressure(
     let label = match mode {
         Pressure::FixedBytes => "native_pressure",
         Pressure::Timed => "native_window",
+        Pressure::Role => "role_four",
         Pressure::CatchUp => "native_catchup",
         Pressure::Shared(_) => "native_shared",
         Pressure::Control(_) => "native_control",

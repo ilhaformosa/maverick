@@ -124,6 +124,7 @@ pub(super) fn app_evidence(
     }
     sends.sort_unstable();
     reads.sort_unstable();
+    echoes.sort_unstable();
     let gap = reads.windows(2).max_by_key(|w| w[1].0 - w[0].0).map(|w| {
         let (from, to) = (w[0].0, w[1].0);
         let during = |rows: &[(Instant, usize)]| {
@@ -140,6 +141,7 @@ pub(super) fn app_evidence(
     json!({"layout":format!("{:?}",case.driver), "spread":case.spread,"workers":workers,
         "rtt_uncertainty_ns":uncertainty.as_nanos(),"ambiguous_over_100ms":uncertain,
         "socks_send_bytes_1ms_10ms":peaks(&sends),"socks_read_bytes_1ms_10ms":peaks(&reads),
+        "echo_as_socks_bytes_1ms_10ms":peaks(&echoes),
         "ambiguous_plan_over_100ms":uncertain_plan,"ambiguous_boundaries":boundary,
         "first_send_us":sends.first().map(|v| us(v.0,start)),
         "first_read_us":reads.first().map(|v| us(v.0,start)),
@@ -743,6 +745,10 @@ fn socket_evidence_excludes_the_retained_probe_and_counts_bytes_inside_the_gap()
     assert_eq!(evidence["ambiguous_boundaries"], 0);
     assert_eq!(evidence["socks_send_bytes_1ms_10ms"], json!([1034, 1314]));
     assert_eq!(evidence["socks_read_bytes_1ms_10ms"], json!([1034, 1048]));
+    assert_eq!(
+        evidence["echo_as_socks_bytes_1ms_10ms"],
+        json!([1034, 1314])
+    );
     assert_eq!(
         evidence["longest_inter_read_gap"]["interval_us"],
         json!([3000, 6000])

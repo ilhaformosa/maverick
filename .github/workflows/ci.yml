@@ -244,6 +244,8 @@ jobs:
             --source-root .
       - name: Verify published Stable baselines, credential rollover, upgrade and restore
         env:
+          # Pair the Linux worker study with its reverse-order confirmation on main.
+          MAVERICK_ROLE_COMPARISON: ${{ github.event_name == 'pull_request' && 'forward' || 'reverse' }}
           MAVERICK_PACKAGE_VERSION: ${{ steps.pilot.outputs.version }}
         run: |
           ./scripts/test-stable-patch-interop.sh --all-published \

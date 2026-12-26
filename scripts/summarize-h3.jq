@@ -1,5 +1,6 @@
 # Use -nR --arg os linux|macos for the installed and startup logs together,
 # or replay a saved job object with the same five arrays and native profiles.
+# Use -nR --arg mode buffers for the separate Linux buffer_window controls.
 def job:
   if . != null then . else
     reduce (inputs | capture("(?<kind>native_pressure|native_window|native_catchup|native_shared|native_profile|startup_window) (?<data>[{].*[}])$")) as $line
@@ -37,6 +38,10 @@ def app_drops($kind):
         if (.[0].socket | count) and ($values | length) == 1 and ($values[0] | count)
         then $values[0] else null end);
 
+def app_readings:
+  {affected_app_sockets:length, unknown_app_readings:([.[] | nulls] | length),
+   app_socket_drops:(if length > 0 and all(.[]; count) then add else null end)};
+
 def timed($kind):
   (if $kind == "startup" or $kind == "shared" then 16 else .clients end) as $targets |
   {recovery:recovery($kind), sockets:app_drops($kind),
@@ -45,6 +50,7 @@ def timed($kind):
      .sent_in_window == 1000 and .in_load + .in_tail == .replies and
      .replies + .unanswered == .sent_in_window))};
 
+def native:
 job |
 (.os == "linux") as $linux |
 (if $linux and .profile[0].parallelism > 1 then 7 else 4 end) as $fixed |
@@ -63,8 +69,44 @@ job |
   recovery_windows:($passed | length), recovery_pairs:($passed | add // 0),
   unknown_recovery:([$rows[] | select(.recovery == "unknown")] | length),
   failed_recovery:([$rows[] | select(.recovery == "failed")] | length),
-  timing_complete:all($rows[]; .timing),
-  affected_app_sockets:($sockets | length),
-  unknown_app_readings:([$sockets[] | nulls] | length),
-  app_socket_drops:(if all($sockets[]; count) then ($sockets | add) else null end)
-}
+  timing_complete:all($rows[]; .timing)
+} + ($sockets | app_readings);
+
+# A request can be capped. Keep all reported sizes for each topology and
+# count each affected socket once per window, even when its index recurs.
+def buffer_level:
+  .[0].sample.app_buffer_goal as $goal |
+  ([.[].sample.app_buffers[]] | unique) as $actual |
+  {goal_bytes:$goal, actual_bytes:$actual, windows:length,
+   status:(if ($actual | length) != 1 then "mixed"
+           elif $actual[0] == $goal then "achieved"
+           elif $actual[0] < $goal then "capped"
+           else "above" end),
+   missing_replies:([.[].sample.samples[].udp.unanswered] | add)}
+  + ([.[].sample | app_drops("startup")[]] | app_readings);
+
+def buffers:
+  [inputs | capture("buffer_window (?<data>[{].*[}])$").data | fromjson] |
+  if (map(.order)==[range(8)]) and
+     (group_by([.case,.sample.app_buffer_goal])
+      | map([.[0].case,.[0].sample.app_buffer_goal,length])) ==
+       [["buffer-many",212992,2],["buffer-many",1048576,2],
+        ["buffer-one",212992,2],["buffer-one",1048576,2]] and
+     all(.[]; (.case == "buffer-one") as $shared | .sample |
+         .associations == (if $shared then 1 else 16 end) and
+         (.app_buffers | type == "array") and (.app_buffers | length) == .associations and
+         all(.app_buffers[]; count and . > 0) and
+         all(.samples | to_entries[]; .value.app == (if $shared then 0 else .key end)) and
+         (timed("startup") | .timing and .recovery == 1))
+  then group_by(.case) | map(
+    .[0].case as $case |
+    group_by(.sample.app_buffer_goal) | map(buffer_level) |
+    .[0].actual_bytes as $low | .[1].actual_bytes as $high |
+    {case:$case, levels:., separation:
+      (if $low[-1] < $high[0] then "distinct"
+       elif $high[-1] < $low[0] then "reversed"
+       elif $low == $high and ($low | length) == 1 then "identical"
+       else "overlap" end)})
+  else error("Incomplete H3 receive-buffer observations") end;
+
+if $ARGS.named.mode == "buffers" then buffers else native end

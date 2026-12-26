@@ -499,7 +499,7 @@ async fn numbered(
         Ok::<_, anyhow::Error>(stamps)
     };
     let (sent, received, replies) = tokio::try_join!(send, echo, receive)?;
-    summarize(
+    let (mut row, stamps) = summarize(
         start,
         source,
         pace,
@@ -509,7 +509,12 @@ async fn numbered(
             received,
             replies,
         },
-    )
+    )?;
+    // Read the effective limits while these two fixture endpoints are
+    // still alive. Neither is the proxy's own SOCKS or QUIC socket.
+    row["app_buffer_bytes"] = json!(socket2::SockRef::from(&app).recv_buffer_size()?);
+    row["target_buffer_bytes"] = json!(socket2::SockRef::from(&target).recv_buffer_size()?);
+    Ok((row, stamps))
 }
 
 pub(super) struct Trace {

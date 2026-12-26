@@ -384,24 +384,90 @@ async fn compare_packages() -> Result<()> {
 // In this fixture a client connects only its QUIC socket and the server
 // connects only its upstream sockets. Keep both parts of each total.
 #[derive(Default, Clone, Copy)]
+struct LiveSockets {
+    sockets: usize,
+    drops: u64,
+}
+
+impl LiveSockets {
+    fn merge(&mut self, other: Self) {
+        self.sockets += other.sockets;
+        self.drops += other.drops;
+    }
+
+    fn observed(self, minimum: usize) -> Option<u64> {
+        (self.sockets >= minimum).then_some(self.drops)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
 struct SocketDrops {
-    connected: u64,
-    unconnected: u64,
+    connected: LiveSockets,
+    unconnected: LiveSockets,
 }
 
 impl SocketDrops {
     fn merge(&mut self, other: Self) {
-        self.connected += other.connected;
-        self.unconnected += other.unconnected;
+        self.connected.merge(other.connected);
+        self.unconnected.merge(other.unconnected);
     }
 
     fn by_client(self) -> serde_json::Value {
-        json!({"quic":self.connected,"socks":self.unconnected})
+        json!({"quic":self.connected.observed(1),"socks":self.unconnected.observed(1),
+            "live":{"quic":self.connected.sockets,"socks":self.unconnected.sockets}})
     }
 
     fn total(self) -> u64 {
-        self.connected + self.unconnected
+        self.connected.drops + self.unconnected.drops
     }
+}
+
+// The original pair of totals covers all observed live sockets. A role
+// missing an expected socket cannot establish a zero for that role.
+fn record_sockets(
+    sample: &mut serde_json::Value,
+    sockets: Option<(SocketDrops, SocketDrops)>,
+    clients: usize,
+    associations: usize,
+    targets: usize,
+) {
+    sample["clients_server_socket_drops"] = json!(sockets.map(|(c, s)| [c.total(), s.total()]));
+    sample["live_sockets_by_role"] = json!(sockets.map(|(c, s)| json!({
+        "client_quic":c.connected.sockets,"client_socks":c.unconnected.sockets,
+        "server_quic":s.unconnected.sockets,"server_target":s.connected.sockets})));
+    sample["socket_drops_by_role"] = json!(sockets.map(|(c,s)| json!({
+        "client_quic":c.connected.observed(clients),"client_socks":c.unconnected.observed(associations),
+        "server_quic":s.unconnected.observed(1),"server_target":s.connected.observed(targets)})));
+}
+
+#[test]
+fn missing_socket_roles_do_not_report_zero_drops() {
+    let mut sample = json!({});
+    let client = SocketDrops {
+        connected: LiveSockets {
+            sockets: 1,
+            drops: 0,
+        },
+        unconnected: LiveSockets {
+            sockets: 1,
+            drops: 3,
+        },
+    };
+    let mut clients = client;
+    clients.merge(SocketDrops {
+        connected: client.connected,
+        ..SocketDrops::default()
+    });
+    record_sockets(&mut sample, Some((clients, client)), 2, 2, 2);
+    assert_eq!(sample["clients_server_socket_drops"], json!([3, 3]));
+    assert_eq!(sample["live_sockets_by_role"]["client_socks"], 1);
+    assert_eq!(
+        sample["socket_drops_by_role"],
+        json!({
+        "client_quic":0,"client_socks":null,"server_quic":3,"server_target":null})
+    );
+    record_sockets(&mut sample, None, 1, 1, 1);
+    assert!(sample["live_sockets_by_role"].is_null() && sample["socket_drops_by_role"].is_null());
 }
 
 // Match live sockets by inode. No address or port goes into the report.
@@ -420,7 +486,6 @@ fn live_udp_drops(pid: u32) -> Result<Option<SocketDrops>> {
         }
     }
     let mut drops = SocketDrops::default();
-    let mut found = false;
     // All installed test endpoints use IPv4 loopback.
     for line in std::fs::read_to_string(format!("/proc/{pid}/net/udp"))?
         .lines()
@@ -428,20 +493,23 @@ fn live_udp_drops(pid: u32) -> Result<Option<SocketDrops>> {
     {
         let mut fields = line.split_whitespace();
         let remote = fields.nth(2).context("missing UDP peer column")?;
-        if fields.nth(6).is_some_and(|id| inodes.contains(id)) {
-            found = true;
+        if fields.nth(6).is_some_and(|id| inodes.remove(id)) {
             let counter = if remote.ends_with(":0000") {
                 &mut drops.unconnected
             } else {
                 &mut drops.connected
             };
-            *counter += fields
+            counter.sockets += 1;
+            counter.drops += fields
                 .next_back()
                 .context("missing UDP drop counter")?
                 .parse::<u64>()?;
         }
     }
-    ensure!(found, "no live UDP counter for measured process");
+    ensure!(
+        drops.connected.sockets + drops.unconnected.sockets > 0,
+        "no live UDP counter for measured process"
+    );
     Ok(Some(drops))
 }
 
@@ -661,15 +729,18 @@ async fn pressure(
             delivery::progress(&series.times, start, end)
         });
     }
-    let os = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?).map(|(mut clients,server)| {
-        if sustained && !shared {
-            sample["samples"][0]["socket_drops"] = clients.by_client();
-        }
-        clients.merge(others);
-        sample["socket_drops_by_role"]=json!({"client_quic": clients.connected, "client_socks":clients.unconnected,
-            "server_quic":server.unconnected, "server_target":server.connected});
-        [clients.total(), server.total()]
-    });
+    let os = live_udp_drops(p.client.child.id())?
+        .zip(live_udp_drops(p.server.child.id())?)
+        .map(|(mut clients, server)| {
+            if sustained && !shared {
+                sample["samples"][0]["socket_drops"] = clients.by_client();
+            }
+            clients.merge(others);
+            (clients, server)
+        });
+    // The fixed-byte UDP exchange belongs only to the primary client.
+    let inputs = if sustained { count } else { 1 };
+    record_sockets(&mut sample, os, clients, inputs, inputs);
     if sustained {
         for (i, addr) in endpoints.into_iter().enumerate() {
             let recovery = match delivery::verify_recovery(addr, &tls).await {
@@ -727,7 +798,7 @@ async fn pressure(
         "idle_p95_ms":idle.p95_ms,"loaded_p95_ms":loaded.as_ref().map(|s|s.p95_ms),
         "short_in_window":loaded.as_ref().map(|s|s.within(start,end)),"client_queue_drops":queue_drops,
         "primary_udp":stats["udp"],"primary_datagrams":stats["h3_datagrams"],
-        "clients_server_socket_drops":os,"queue_drops":state["h3_packet_queue_drops"],
+        "queue_drops":state["h3_packet_queue_drops"],
         "quic":transport_metrics(&ended)});
     sample
         .as_object_mut()

@@ -146,14 +146,17 @@ async fn concurrent_applications() -> Result<()> {
             client.stop("-TERM").await?;
             let stats: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("stats.json"))?)?;
             let udp = &stats["udp"];
-            ensure!(stats["tcp"]["flows_with_reply"] == external + 1 + 8 * duration);
-            ensure!(stats["tcp"][if h3 { "h3_admitted" } else { "h2_admitted" }] == external + 1 + 8 * duration);
+            let requests = external + 1 + 8 * duration;
+            soak::check_relay_ends(&stats, requests)?;
+            ensure!(stats["tcp"]["flows_with_reply"] == requests);
+            ensure!(stats["tcp"][if h3 { "h3_admitted" } else { "h2_admitted" }] == requests);
             ensure!(stats["tcp"]["open_failures"] == 0 && udp["open_failures"] == 0);
             ensure!(udp[if h3 { "h3_native_admitted" } else { "h2_reliable_admitted" }] == 1);
             ensure!(udp["last_session_carrier"] == if h3 { "h3_native" } else { "h2_reliable" });
             println!("mixed_load {}", serde_json::json!({
                 "configured":route.label(), "external_replies":external, "carrier":udp["last_session_carrier"],
-                "tcp_replies":stats["tcp"]["flows_with_reply"], "sent":count, "send_seconds":sample.send_seconds,
+                "tcp_replies":stats["tcp"]["flows_with_reply"], "relay_ends":stats["tcp"]["relay_ends"],
+                "sent":count, "send_seconds":sample.send_seconds,
                 "first_target_ms":sample.first_target_ms, "first_missing_upload":sample.first_missing,
                 "last_missing_upload":sample.last_missing,
                 "local_received":udp["received"], "queued":udp["queued"], "queue_full":udp["queue_full"],

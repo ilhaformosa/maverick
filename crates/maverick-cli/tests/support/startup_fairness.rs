@@ -28,6 +28,19 @@ pub(super) const CASES: &[(&str, Case)] = {
         ("fair-shuffle-open", ordered(Shuffle, Forward)),
         ("fair-shuffle-spawn", ordered(Forward, Shuffle)),
         ("fair-shuffle-both", ordered(Shuffle, Shuffle)),
+        // Keep the offered short-request schedule independent of latency.
+        (
+            "fair-scheduled",
+            ordered(Forward, Forward).requests(Short::Scheduled),
+        ),
+        (
+            "fair-scheduled-open",
+            ordered(Reverse, Forward).requests(Short::Scheduled),
+        ),
+        (
+            "fair-scheduled-mixed",
+            ordered(Shuffle, Shuffle).requests(Short::Scheduled),
+        ),
     ]
 };
 
@@ -136,6 +149,15 @@ impl Control {
 fn only_explicit_orders_change_the_reference_workload() -> Result<()> {
     ensure!(Control::selected(&schedule("all", 1)?)?.is_none());
     ensure!(Control::selected(&schedule("fair-forward,one", 1)?).is_err());
+    for (serial, scheduled) in [
+        ("fair-forward", "fair-scheduled"),
+        ("fair-open", "fair-scheduled-open"),
+        ("fair-shuffle-both", "fair-scheduled-mixed"),
+    ] {
+        let before = schedule(serial, 1)?[0].case;
+        let after = schedule(scheduled, 1)?[0].case;
+        ensure!(before.short != Short::Scheduled && after == before.requests(Short::Scheduled));
+    }
     for invalid in [
         "0:1400:down:tcp",
         "8:1399:up:udp",

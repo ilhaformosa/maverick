@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.3.1 is an experimental local client for
+Maverick Menu 1.4.0 is an experimental local client for
 Apple Silicon and macOS 14 or later. Start a proxy for applications
 you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -14,6 +14,9 @@ The steps describe a build from this checkout. In the earlier local
 1.3.1 build, choose the proxy type again each time you open the guide.
 It always opens on SOCKS5. Some newer recovery and activity details
 also require the matching core built from these sources.
+In current source builds, use **Proxy → Import Profile** (Command-I)
+or **Proxy → Manage Profiles** (Command-L) even with the window closed or
+the sidebar hidden. These actions are available while stopped.
 
 ## First use
 
@@ -33,8 +36,13 @@ also require the matching core built from these sources.
      certificates in the relative locations supplied with it.
    * **Portable Link or QR** takes a link file, one QR image, a Maverick
      text QR or a pasted v2 link. The app decodes it locally and shows
-     which public CA files are required. Choose the credential from
-     that exact export. Never supply a server private key. For v1 links
+     which public CA files are required. After the check, choose the
+     credential from that exact export. A file takes priority over pasted
+     text. Clear the file to check the pasted link again. **Check Again**
+     checks the indicated source locally, including a file you corrected
+     at the same path. Replacing or rechecking the link clears credential
+     and certificate selections. Choose the matching files again before
+     review. Never supply a server private key. For v1 links
      use the [CLI](../../CONFIG.md#portable-client-handoff).
 3. Choose **Review**. Confirm the endpoint, certificate name, trusted
    issuers, pin requirements and any intermediary with the operator.
@@ -53,7 +61,9 @@ also require the matching core built from these sources.
    For repeat use, choose **Save on This Mac**, name the copy, choose
    **Save Profile**, then **Start Proxy** (Command-Return). Saved
    credentials are plaintext in private files. Listening confirms only
-   local startup.
+   local startup. **Waiting for your first request** means this run
+   has not observed app activity yet. Check the other app’s address
+   and port, then make a fresh request there.
 5. Open **Use in an App** (Command-U). Each run starts with SOCKS5.
    The guide remembers the proxy type you select. Using Maverick’s
    buttons or menus to copy a proxy host, port or address also
@@ -159,6 +169,8 @@ child too. Reopening after quit restores the selection and starts stopped.
   an offline recheck.
   A one-time import keeps the review open on a bind conflict. Choose
   **Retry with Free Ports** or cancel to discard the pending session.
+  The retry keeps your confirmation for that exact review. A new
+  review requires its own confirmation, including after a failed start.
   Cancelling a review does not undo a completed save.
   A session reminder stays visible. Compare the previous and new ports
   across revisions and use **Copy Port** for the number alone. To keep
@@ -184,7 +196,9 @@ child too. Reopening after quit restores the selection and starts stopped.
   reading or missing history prevents confirmation. After a failed
   recheck, restore the file and confirm a new reply. The same rule
   applies if **Import Update** or **Change Ports** cannot read the
-  selected copy. Cancelling the review keeps the last activity report.
+  selected copy. Cancelling the review keeps the last activity report
+  and the warning about the unreadable copy. Restore the file and
+  choose **Recheck Profile** to check it again.
   An invalid new handoff alone leaves the selected copy unchanged.
   After switching revisions or relaunching, check a new request.
   Earlier replies remain history
@@ -251,6 +265,10 @@ relationships, local addresses, port preferences and recent times. Protect the a
 files and backups. No automatic pruning or Keychain migration runs.
 
 **Export Summary** (Shift-Command-E) creates an owner-only JSON file.
+The save panel identifies the reading and when it was taken. If the
+latest start produced no status, the previous session is labelled in
+Overview, Activity and the save panel. The summary uses the reading
+from when the panel opened. Its local date stays out of the JSON.
 Review it before sharing. It contains policy categories, counters and
 relative event ages. A missing final sample can leave incomplete totals.
 Names, addresses, certificate names, paths, credentials and raw logs
@@ -258,6 +276,8 @@ stay outside the summary. No report is uploaded automatically.
 
 ## Identify your build
 
+The welcome screen and sidebar show the Menu and core versions together.
+Installing a newer CLI separately leaves the embedded core unchanged.
 Choose **About Maverick** on the welcome screen or in the menu bar.
 With a profile, choose **Options → About Maverick** in the dashboard.
 No profile or connection is needed. The window lists the
@@ -283,7 +303,7 @@ identity or guarantee credential access across upgrades.
 Keep the old application, zip and original private handoffs. Stop the proxy,
 quit the app and copy the entire private library to a protected backup.
 Compare the ZIP digest with the value retained by the trusted builder.
-From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.3.1.zip.sha256`.
+From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.4.0.zip.sha256`.
 The adjacent checksum alone cannot establish who supplied the files.
 Unpack into a new folder. Leave system protections enabled. Open the new app
 without running the old copy alongside it. Check the remembered selection,
@@ -314,7 +334,7 @@ reject a mismatched core, changed revisions and damaged signed resources.
 
 To package both app and core from source, run `./script/build_and_run.sh --package`
 from a clean, reviewed commit. This creates `Maverick.app`, its ZIP and a
-separate `.zip.sha256` file under `dist/Maverick-Mac-1.3.1/`. For another
+separate `.zip.sha256` file under `dist/Maverick-Mac-1.4.0/`. For another
 build use a fresh absolute `MAVERICK_MAC_OUTPUT` directory. The packager
 verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.
@@ -361,5 +381,12 @@ the app's minimal child environment can differ.
 
 A [local test with synthetic items](../../docs/LOCAL_VALIDATION.md#one-time-sessions-and-credential-storage)
 found that a rebuilt probe could not read the previous build's Keychain
-items. Keychain storage is disabled. Independent usability, sleep or
+items. Keychain storage is disabled. The
+[identity and recovery plan](../../docs/LOCAL_VALIDATION.md#choosing-an-application-identity)
+requires successful access after an upgrade and a rollback before any
+protected save. Simulated denial of the scheduled credential must leave
+both the previous revision and the new record recoverable. Restoring a
+file cannot restore server authorization for a retired credential.
+
+Independent usability, sleep or
 roaming, real networks and public desktop distribution remain unverified.

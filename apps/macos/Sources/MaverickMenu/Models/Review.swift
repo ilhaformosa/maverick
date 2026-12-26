@@ -4,6 +4,48 @@ struct LinkRequirements: Equatable, Sendable {
     let outer, origin: Bool
 }
 
+// A file takes precedence over pasted text until it is cleared. Selecting
+// the same path again can supply different bytes and a different credential.
+struct PortableSelection {
+    var file: URL? { didSet { recheck() } }
+    var text = "" { didSet { if oldValue != text { recheck() } } }
+    var credential: URL?
+    var issuer: URL?
+    var origin: URL?
+    private(set) var revision = UUID()
+    private(set) var requirements: LinkRequirements?
+    private var checked: Data?
+
+    var sourceTitle: String? {
+        if file != nil { return "Selected file" }
+        return text.isEmpty ? nil : "Pasted link"
+    }
+
+    // Changing the revision asks the import sheet for one fresh local check.
+    mutating func recheck() {
+        revision = UUID()
+        requirements = nil
+        checked = nil
+        credential = nil
+        issuer = nil
+        origin = nil
+    }
+
+    mutating func accept(_ data: Data, needs: LinkRequirements, for revision: UUID) {
+        guard revision == self.revision else { return }
+        requirements = needs
+        checked = data
+    }
+
+    var source: ImportSource? {
+        guard let checked, let requirements, let credential,
+            !requirements.outer || issuer != nil,
+            !requirements.origin || origin != nil
+        else { return nil }
+        return .link(checked, credential: credential, issuer: issuer, origin: origin)
+    }
+}
+
 struct PortableResult: Decodable, Sendable {
     let interface: Int
     let version: String

@@ -1,5 +1,17 @@
 import SwiftUI
 
+struct BuildLabel: View {
+    let core: String
+    var body: some View {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let app = version.map { "Menu \($0)" } ?? "Menu version unavailable"
+        Text("\(app) · Core \(core.isEmpty ? "unavailable" : core) · Experimental")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .help("About Maverick shows both source revisions and the signing method.")
+    }
+}
+
 struct AboutMenuButton: View {
     @Environment(\.openWindow) private var openWindow
 

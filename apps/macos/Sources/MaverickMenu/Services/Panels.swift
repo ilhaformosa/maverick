@@ -52,14 +52,18 @@ extension ClientModel {
 
     func saveReport() {
         guard canExportSummary else { return }
+        guard let snapshot = try? prepareExport() else {
+            issue = .report
+            return
+        }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "Maverick-summary.json"
-        panel.message =
-            "Choose a new file. Includes transport counts, timing and error categories. Excludes addresses, names and credentials."
+        panel.message = snapshot.description
+            + "\nChoose a new file. Includes counts, timing and error categories. Excludes addresses, names and credentials."
         if panel.runModal() == .OK, let destination = panel.url {
-            do { try export(to: destination) } catch { issue = .report }
+            do { try export(to: destination, snapshot: snapshot) } catch { issue = .report }
         }
     }
 }

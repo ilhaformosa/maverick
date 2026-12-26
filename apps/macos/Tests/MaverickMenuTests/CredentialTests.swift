@@ -7,6 +7,7 @@ import XCTest
 final class MemoryVault: RevisionStore {
     enum Failure: Error { case denied, locked, missing, duplicate, unacknowledged }
     var failRead: Failure?
+    var deniedRead: RevisionVault.Key?
     var denyNextWrite = false
     var loseNextAcknowledgement = false
     var denyRemoval = false
@@ -21,6 +22,7 @@ final class MemoryVault: RevisionStore {
 
     func read(_ key: RevisionVault.Key) throws -> Data {
         if let failRead { throw failRead }
+        if key == deniedRead { throw Failure.denied }
         guard let data = entries[key] else { throw Failure.missing }
         return data
     }
@@ -32,6 +34,38 @@ final class MemoryVault: RevisionStore {
 }
 
 final class CredentialTests: XCTestCase {
+    func testScheduledReadDenialAfterReopenPreservesBothRevisions() throws {
+        let store = MemoryVault()
+        let current = RevisionVault(store: store)
+        let installed = UUID()
+        let update = UUID()
+        func pair() -> RevisionVault.Pair {
+            .init(active: Data(UUID().uuidString.utf8), next: Data(UUID().uuidString.utf8))
+        }
+        let earlier = pair()
+        let later = pair()
+        let saved = try current.stage(earlier, for: installed)
+        let initial = store.entries
+        store.deniedRead = .init(revision: update, slot: .next)
+        XCTAssertThrowsError(try current.stage(later, for: update))
+        XCTAssertTrue(store.entries == initial)
+        store.deniedRead = nil
+        let candidate = try current.stage(later, for: update)
+        let intact = store.entries
+        let replacement = RevisionVault(store: store)
+        store.deniedRead = try XCTUnwrap(candidate.next)
+        // Access to active material alone cannot authorize a scheduled profile.
+        XCTAssertNoThrow(try store.read(candidate.active))
+        XCTAssertThrowsError(try replacement.resolve(candidate, for: update, scheduled: true)) {
+            XCTAssertEqual($0 as? MemoryVault.Failure, .denied)
+        }
+        XCTAssertTrue(try current.resolve(saved, for: installed, scheduled: true) == earlier)
+        XCTAssertTrue(store.entries == intact)
+        store.deniedRead = nil
+        XCTAssertTrue(try replacement.resolve(candidate, for: update, scheduled: true) == later)
+        XCTAssertTrue(store.entries == intact)
+    }
+
     func testIsolatedRevisionLifecycle() throws {
         let store = MemoryVault()
         let vault = RevisionVault(store: store)

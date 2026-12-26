@@ -67,7 +67,7 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
         case .session: "Private transfer failed. Use a matching core and a profile of at most 1 MiB after review."
         case .unchangedPorts: "These ports are already configured. Use the current profile or change a port."
         case .invalidPort: "Use a port from 1 to 65535, or 0 for an automatic port."
-        case .confirmation: "Review and confirm the changes before saving a new revision."
+        case .confirmation: "Review and confirm this revision before continuing."
         case .portable:
             "Check that the link, private credential and any public CA files came from the same export."
         case .report: "Choose a new report filename in a writable folder."
@@ -95,8 +95,10 @@ enum OpenIssue: String, Codable, Sendable {
         case .network, .proxyTimeout: "Could not reach the proxy. Check the server address and network."
         case .tls: "Secure connection failed. Check the server name, date and certificate with the operator."
         case .handshake, .handshakeTimeout: "Session setup failed. Check credentials and server compatibility."
-        case .targetConnect, .targetTimeout:
-            "The proxy could not reach a destination. Check the destination and server policy."
+        case .targetConnect:
+            "The proxy could not open this destination. Check its address and the server policy. Other requests can continue."
+        case .targetTimeout:
+            "The proxy did not confirm the destination in time. Try a new request and check the result in Activity."
         case .localCapacity, .remoteCapacity: "A connection limit was reached. Close unused sessions."
         case .config, .unsupported: "Check profile support and the operator’s settings."
         case .protocolError: "The peers could not complete the exchange. Check both versions."

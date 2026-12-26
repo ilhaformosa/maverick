@@ -6,16 +6,10 @@ struct ImportView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var portable = false
     @State private var yaml: URL?
-    @State private var linkFile: URL?
-    @State private var link = ""
-    @State private var credential: URL?
-    @State private var issuer: URL?
-    @State private var origin: URL?
+    @State private var link = PortableSelection()
     @State private var name = ""
     @State private var cancelling = false
-    @State private var requirements: LinkRequirements?
-    @State private var checkedLink: Data?
-    @State private var confirmed = false
+    @State private var confirmedID: UUID?
     private enum Choice { case once, ports, copy }
     @State private var choice = Choice.once
     @State private var duplicateName: String?
@@ -27,7 +21,7 @@ struct ImportView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.title2.bold())
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             if let previous = client.updating {
                 Text("Compare with “\(previous.name)”").foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -116,9 +110,15 @@ struct ImportView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(2)
             }
-            if client.updating != nil && client.candidate != nil {
-                Toggle("I verified the changes and trust this revision.", isOn: $confirmed)
-                    .toggleStyle(.checkbox)
+            if let candidate = client.candidate, candidate.updating != nil {
+                Toggle(
+                    "I verified the changes and trust this revision.",
+                    isOn: Binding(
+                        get: { confirmedID == candidate.id },
+                        set: { confirmedID = $0 ? candidate.id : nil })
+                )
+                .toggleStyle(.checkbox)
+                .fixedSize(horizontal: false, vertical: true)
             }
             MessageBar(client: client)
             Divider()
@@ -134,7 +134,7 @@ struct ImportView: View {
                 .disabled(cancelling)
                 if client.candidate != nil {
                     Button("Back") {
-                        confirmed = false
+                        confirmedID = nil
                         freePorts = false
                         choice = .once
                         duplicateName = nil
@@ -151,21 +151,22 @@ struct ImportView: View {
                 }
                 if client.usingOnce {
                     EmptyView()
-                } else if client.candidate != nil {
-                    let allowed = client.canImport && (client.updating == nil || confirmed) && !cancelling
+                } else if let candidate = client.candidate {
+                    let trusted = candidate.updating == nil || confirmedID == candidate.id
+                    let allowed = client.canImport && trusted && !cancelling
                     if choice == .ports {
                         Button("Save Ports") {
-                            if client.savePorts(confirmed: confirmed) { dismiss() }
+                            if client.savePorts(confirmedID: confirmedID) { dismiss() }
                         }.keyboardShortcut(.defaultAction).disabled(!allowed || !client.canManage)
                     } else if choice == .copy {
                         Button(client.updating == nil ? "Save Profile" : "Save Revision") {
-                            if client.save(name: name, confirmed: confirmed) { dismiss() }
+                            if client.save(name: name, confirmedID: confirmedID) { dismiss() }
                         }.keyboardShortcut(.defaultAction)
                             .disabled(!allowed || !client.canManage || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } else {
                         let retry = client.oncePortConflict
                         Button(retry ? "Retry with Free Ports" : "Start Once") {
-                            _ = client.useOnce(confirmed: confirmed, freePorts: freePorts || retry)
+                            _ = client.useOnce(confirmedID: confirmedID, freePorts: freePorts || retry)
                         }
                         .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(.borderedProminent).disabled(!allowed || cancelling)
@@ -189,16 +190,27 @@ struct ImportView: View {
                 }
             }
             .onChange(of: client.candidate?.id) { _, id in
-                if id != nil, client.portRevision && !client.oncePortConflict { choice = .ports }
+                guard id != nil, !client.oncePortConflict else { return }
+                freePorts = false
+                choice = client.portRevision ? .ports : .once
             }
-            .task(id: linkFile) { if portable && linkFile != nil { readLink() } }
-            .task(id: link) {
-                guard portable, linkFile == nil else { return }
-                do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-                readLink()
+            .task(id: portable ? link.revision : nil) {
+                guard portable, link.requirements == nil else { return }
+                let revision = link.revision
+                if link.file == nil {
+                    guard !link.text.isEmpty else { return }
+                    do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+                }
+                guard !Task.isCancelled, !cancelling, revision == link.revision else { return }
+                client.checkLink(file: link.file, text: link.text) { data, needed in
+                    link.accept(data, needs: needed, for: revision)
+                }
             }
-            .onChange(of: link) { clearLink() }
-            .onChange(of: linkFile) { clearLink() }
+            .onChange(of: link.revision) {
+                confirmedID = nil
+                client.issue = nil
+            }
+            .onChange(of: portable) { client.issue = nil }
             .interactiveDismissDisabled(client.busy || client.usingOnce || cancelling)
     }
 
@@ -210,10 +222,7 @@ struct ImportView: View {
 
     private var canReview: Bool {
         if client.portRevision { return client.preview != nil }
-        if portable {
-            guard let requirements, credential != nil, checkedLink != nil else { return false }
-            return (!requirements.outer || issuer != nil) && (!requirements.origin || origin != nil)
-        }
+        if portable { return link.source != nil }
         return yaml != nil
     }
 
@@ -224,29 +233,42 @@ struct ImportView: View {
                 Text("Portable Link or QR").tag(true)
             }.pickerStyle(.segmented).labelsHidden()
             if portable {
-                choose("Link file or QR", file: $linkFile)
-                if linkFile == nil {
-                    SecureField("Or paste a portable v2 link", text: $link)
+                choose("Link file or QR", file: $link.file)
+                if link.file == nil {
+                    SecureField("Or paste a portable v2 link", text: $link.text)
                         .textFieldStyle(.roundedBorder)
-                }
-                if checkedLink != nil {
-                    Label("Link read on this Mac", systemImage: "checkmark.circle")
+                } else if !link.text.isEmpty {
+                    Text("Using the selected file. Clear it to check the pasted link again.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                choose("Credential file", file: $credential)
-                if let requirements {
-                    if requirements.outer { choose("Server CA", file: $issuer) }
-                    if requirements.origin { choose("Origin CA", file: $origin) }
+                if let title = link.sourceTitle {
+                    HStack {
+                        if link.requirements != nil {
+                            Label("\(title) checked on this Mac", systemImage: "checkmark.circle")
+                        } else {
+                            Text("Source · \(title)")
+                        }
+                        Spacer()
+                        Button("Check Again") { link.recheck() }
+                            .controlSize(.small)
+                            .accessibilityLabel("Check \(title.lowercased()) again")
+                            .help("Check this source again and clear the matching file selections")
+                    }.font(.callout)
+                }
+                if let requirements = link.requirements {
+                    Text("Choose the private credential from the same export. Rechecking clears these selections.")
+                    choose("Credential file", file: $link.credential)
+                    if requirements.outer { choose("Server CA", file: $link.issuer) }
+                    if requirements.origin { choose("Origin CA", file: $link.origin) }
                     Label(
                         requirements.outer || requirements.origin
                             ? "The certificates shown above are required. Use public PEM files."
                             : "No additional CA files are required.", systemImage: "doc.badge.gearshape"
                     )
                     .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("Choose a link file, a Maverick text QR or a QR image. Matching files come next.")
                 }
-                Text(
-                    "Use the matching private credential from the same export. Choose a link file, a text QR from Maverick or a QR image. Decoding stays on this Mac."
-                )
             } else {
                 choose("Private YAML", file: $yaml)
                 Text(
@@ -284,23 +306,6 @@ struct ImportView: View {
         }
     }
 
-    private func clearLink() {
-        requirements = nil
-        checkedLink = nil
-        credential = nil
-        issuer = nil
-        origin = nil
-        client.issue = nil
-    }
-
-    private func readLink() {
-        guard !Task.isCancelled, !cancelling else { return }
-        client.checkLink(file: linkFile, text: link) { data, needed in
-            requirements = needed
-            checkedLink = data
-        }
-    }
-
     private func review() {
         if client.portRevision, let old = client.updating, let current = client.preview?.identity.listeners {
             guard let socks = UInt16(socksPort), let http = UInt16(httpPort), let dns = UInt16(dnsPort)
@@ -316,8 +321,8 @@ struct ImportView: View {
                         dns: current.dns == nil ? nil : dns)))
         } else if !portable, let yaml {
             client.prepare(.yaml(yaml))
-        } else if let data = checkedLink, let credential {
-            client.prepare(.link(data, credential: credential, issuer: issuer, origin: origin))
+        } else if portable, let source = link.source {
+            client.prepare(source)
         }
     }
 }
@@ -331,7 +336,7 @@ private struct ImportFileButton: View {
 
     var body: some View {
         Button(file == nil ? "Choose…" : "Replace…") { choosing = true }
-            .accessibilityLabel("Choose \(label)")
+            .accessibilityLabel(file == nil ? "Choose \(label)" : "Replace \(label)")
             .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
                 switch result {
                 case .success(let selected):

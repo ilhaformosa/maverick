@@ -14,9 +14,9 @@ completion after checking the payloads. A successful local send or the
 presence of a reply alone does not prove an orderly end. Keep the
 intentional termination probes in the sustained run separate.
 
-See the [1.13.0 acceptance record](ACCEPTANCE_1_13.md) for the release
+See the [1.14.0 acceptance record](ACCEPTANCE_1_14.md) for the release
 and [H3 recovery measurements](H3_RECOVERY.md) for the controlled tests.
-Compare the [1.12.0](ACCEPTANCE_1_12.md) and [1.11.0](ACCEPTANCE_1_11.md) baselines.
+Compare the [1.13.0](ACCEPTANCE_1_13.md), [1.12.0](ACCEPTANCE_1_12.md) and [1.11.0](ACCEPTANCE_1_11.md) baselines.
 For 1.10.0 see the [published packages](#published-1100-packages) and
 [acceptance record](ACCEPTANCE_1_10.md). For the individual checks, see
 [SDK and workflow checks](#sdk-and-workflow-checks),

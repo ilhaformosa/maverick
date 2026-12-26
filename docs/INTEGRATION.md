@@ -3,7 +3,7 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.13.0.
+interoperability on real networks remains unverified for 1.14.0.
 
 ## Use the Rust SDK
 
@@ -21,7 +21,7 @@ The metadata still identifies the server and credential references.
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.13.0.
+The following is the supported Rust source surface for 1.14.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
@@ -108,10 +108,10 @@ anyhow = "1"
 ```
 
 After publication, pin the Git dependency to the tag for your package.
-For a 1.13.0 Stable binary, use this dependency.
+For a 1.14.0 Stable binary, use this dependency.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.13.0", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.14.0", features = ["experimental-h3"] }
 ```
 
 The CLI's Apple
@@ -153,7 +153,7 @@ repeat the cases against the previous trusted server.
 Snapshot mode was introduced in 1.10.0. Before publication, run
 `./scripts/test-sdk-consumer.sh --snapshot FULL_COMMIT` with the reviewed
 40-character commit ID in place of `FULL_COMMIT`. After verifying the
-published tag locally, run `./scripts/test-sdk-consumer.sh --snapshot v1.13.0`.
+published tag locally, run `./scripts/test-sdk-consumer.sh --snapshot v1.14.0`.
 The script exports that tree, moves the consumer
 outside it and changes only the path to the SDK. Cargo checks the separate
 application workspace, direct dependencies and original lock. The current
@@ -164,7 +164,7 @@ product cache. Native package jobs retain their in-checkout builds.
 Run the detached check for release qualification and again for the tag.
 
 To check an older application's source against the current SDK, run
-`./scripts/test-sdk-consumer.sh --upgrade-from v1.12.0` with a trusted
+`./scripts/test-sdk-consumer.sh --upgrade-from v1.13.0` with a trusted
 local revision. Only the example source comes from that revision. The
 invoking checkout supplies its application manifest, independent lock
 and SDK. A verified `MAVERICK_BASELINE_CLI` repeats each case with the
@@ -408,12 +408,21 @@ before data, may select H2 under auto + `allow_reliable`. Identity, auth, protoc
 target and admission failures are terminal. Fixed H3 never selects H2;
 `native_required` never does. Protected intermediaries remain fixed H2.
 
-`open_native_udp` remains a strict native convenience API. With omitted policy,
-`exchange_udp` retains old H2 request/response or H3 native behavior. With an
-explicit policy it uses the selected session for one exchange. In current
-source, a WebSocket exchange returns `OpenFailure::Unsupported` locally,
-without a remote attempt or a change in admission counters. Use `open_udp`
-for general bidirectional application traffic. No performance ranking,
+`open_native_udp` requires an H3-enabled build and either H3 or
+automatic transport. Even if reliable fallback is allowed, this call
+only attempts native UDP. A fixed H2 profile returns
+`OpenFailure::Unsupported` locally. Use `open_udp` with an explicit
+policy for general bidirectional traffic. On an eligible H2, H3 or
+automatic profile a missing policy for that call is a local
+`OpenFailure::Config`. With omitted policy, `exchange_udp` retains the
+legacy H2 exchange or H3 native behavior. With a policy it uses the
+selected session for one exchange.
+
+WebSocket cannot carry UDP. On this version all three connector
+calls return `OpenFailure::Unsupported` for that route. A closed connector
+or an occupied last slot can reject an open first. Local refusals do
+not attempt a connection or update remote admission counters. A failure
+after attempting the remote open still counts. No performance ranking,
 background probes or live-session migration are provided.
 
 The low-level legacy `UdpAssociation` rejects explicit UDP policy before opening
@@ -522,7 +531,7 @@ parsing or sharing error strings. The enum is non-exhaustive.
 | `local_capacity`, `remote_capacity` | Local slots are occupied or the peer reported its flow limit. |
 | `closed` | For an SDK connector, new opens have stopped and existing sessions remain caller-owned. For SOCKS5 or HTTP CONNECT, the local app socket reported an error during setup. A normal upload half-close still allows a response. |
 | `network`, `tls`, `handshake` | Transport failed, TLS setup or verification failed, or the proxy handshake did not complete. A handshake failure alone does not identify a bad password. |
-| `proxy_timeout` | The client exhausted the TCP setup budget while selecting or acquiring the transport. |
+| `proxy_timeout` | The client ran out of time selecting or acquiring a transport, opening a legacy UDP association without a target, or waiting for H3 datagram readiness. |
 | `handshake_timeout` | The transport was available but opening and authenticating the tunnel did not finish in time. This can include waiting for stream capacity. |
 | `target_timeout` | The authenticated tunnel was ready. The client did not receive target admission within the time left. |
 | `target_connect` | The peer reported that the target connection failed. This can include name resolution and policy decisions. |

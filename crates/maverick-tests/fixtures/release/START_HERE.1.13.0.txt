@@ -1,0 +1,217 @@
+Maverick 1.13.0
+
+This Stable release provides the command-line program (CLI) for Apple
+Silicon macOS and Linux x86_64. The archives contain no desktop app.
+Maverick remains experimental. Qualification used local loopback. Real
+networks and separate devices were unavailable. Keep your existing program
+and private files. There is no production-readiness or anonymity guarantee.
+
+1. Verify the package, then run the local checks
+
+Use the archive, SHA-256 file and software bill of materials for the same
+platform. Check the archive before extracting it into a fresh directory.
+Compare SOURCE.txt with the v1.13.0 Git tag from a trusted checkout.
+Checksums detect changes. Use the trusted checkout and matching manifest
+for download verification. For optional GitHub release verification,
+see docs/DEPLOYMENT.md.
+
+Open a terminal in the extracted maverick-pilot folder and run the block.
+
+(
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 -c SHA256SUMS
+  else
+    sha256sum -c SHA256SUMS
+  fi
+) &&
+./maverick version &&
+./maverick doctor
+
+This local check uses temporary identities and listeners on this computer.
+It checks 19 steps on H2, H3 and automatic selection. Expect a rejected
+login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
+The local DNS relay runs on H2. No system network setting changes.
+The check cannot tell you whether an external server will accept requests.
+
+The earlier local build of Maverick Menu 1.3.1 includes the 1.12.0 core.
+Installing this CLI leaves that app unchanged. Keep the app together
+with its bundled program. To try a profile in Menu,
+choose "Import Profile" and review the server and trust settings with your
+operator. Choose "Use Once", then "Start Once". The app keeps the checked
+credentials in memory for that session and leaves your originals untouched.
+Saving a profile with "Save on This Mac" creates an owner-only file with
+plaintext credentials. Open "Use in an App" for the local address. The
+optional "Start 45s Check" watches the chosen SOCKS5 or HTTP CONNECT
+listener. Wait for the countdown, then open a new TCP connection from
+the other app. Wait for the final reading. Confirm the reply in that app.
+
+To change ports for a saved revision, stop the proxy. Open Profile,
+choose "Change Ports", enter the ports and choose "Review". Choose
+"Ports Only". Check the changes and confirm that you trust the revision.
+Choose "Save Ports" to keep the preference without copying credentials.
+Restart and update the other app with the addresses shown. "Use Original Ports"
+resets this preference. See apps/macos/README.md in the source.
+
+Using the CLI with a private file from a trusted operator? Skip to step 4.
+For a portable link or QR with a separate credential, see docs/CLIENT_SETUP.md
+in the trusted source. Keep any public CA files with the profile.
+
+2. Optional practice for operators
+
+For a service with a verified TLS identity, read docs/OPERATOR.md at
+the matching tag. Use prepare-pair for a pinned direct pair, server-check
+for offline preflight and rotate-credential --prepare for a planned update.
+Keep the original pair private for recovery. Deliver only the client folder
+through an authenticated private channel. The server key stays at the service.
+If a credential is exposed, stop affected services and close existing
+sessions. Preparing a replacement offline cannot revoke running access.
+Follow the emergency procedure in docs/OPERATOR.md before restarting.
+
+Use a new directory. The practice files contain a matching client and
+server credential. Never upload them, paste their contents into a bug
+report or distribute the practice configurations.
+
+(
+  cli="$PWD/maverick" &&
+  mkdir -m 700 maverick-practice &&
+  cd maverick-practice &&
+  "$cli" gen-config &&
+  "$cli" check-config --kind client -c client.generated.yaml --privacy --explain &&
+  "$cli" check-config --kind server -c server.generated.yaml &&
+  "$cli" config-uri export --portable --client client.generated.yaml \
+    --credential-file transfer.credential --output transfer.uri &&
+  "$cli" config-uri import --uri - --credential-file transfer.credential \
+    --output restored.yaml --dry-run < transfer.uri &&
+  "$cli" config-uri import --uri - --credential-file transfer.credential \
+    --output restored.yaml < transfer.uri &&
+  "$cli" check-pair --client restored.yaml --server server.generated.yaml
+)
+
+The example endpoints and certificate paths need replacement before any
+authorized deployment. A successful offline check does not prove reachability.
+The link and QR code omit the credential secret but include identifying
+information. Keep both private and deliver the matching plaintext credential
+file separately. Send only public certificate files in PEM format.
+The CLI checks the expected file bytes and certificate contents. Confirm
+the trust source independently before use. A portable profile has no
+HTTP CONNECT listener. Ask for a private client file if you need one.
+For custom settings, keep the original private YAML. A portable v2
+profile imports with SOCKS5 port 1080. If the source uses a different
+port, add --use-starter-port only when the recipient accepts this change.
+
+3. Optional transport settings for operators
+
+Automatic selection tries H3 first for new connections. Compatible H3
+peers can share an outer connection across multiple TCP and UDP targets.
+No configuration change is required. For a comparison with a fresh
+connection per request, set h3_pool_size to 0 under advanced on an H3 or
+automatic client. The default is 1. Larger limits of 2 and 4 are optional.
+For large TCP transfers you can also try fixed H2 with gen-config --h2.
+Native UDP requires H3. Add --udp-policy native_required to automatic or
+fixed H3 generation to forbid reliable UDP compatibility. Failed identity
+or authentication checks never authorize fallback.
+
+On macOS, an IPv4 H3 or dual server can bind a second UDP socket on the
+same port. It briefly enables port reuse during startup, then restores
+exclusive binding before reporting readiness. A local program requesting
+reuse at the same time could divert encrypted traffic. Avoid starting
+another service on that port. No extra port or firewall change is needed.
+
+Only traffic explicitly sent to the proxy uses it. DNS lookups performed
+by the application beforehand remain outside the tunnel. Keep using HTTPS.
+Read CONFIG.md and THREAT_MODEL.md at the matching tag before relying on
+an intermediary or on a mode name.
+
+4. Observe an authorized connection
+
+Use only a verified, private configuration for a destination you control.
+Start in the directory that contains client.yaml and its public CA files.
+If the CLI is elsewhere, replace ./maverick with its absolute path.
+When working from a different directory, use the actual path. For example,
+replace -c client.yaml with -c handoff/client.yaml --relative-to-config
+in both doctor and client. Only relative CA paths resolve beside the client
+file. Relative report paths still start in your working directory.
+Choose a fresh report filename for every run. In a private terminal, use
+the following command to review the identity. Keep the output local.
+
+./maverick doctor -c client.yaml --json --private-preview --show-certificate-pins
+
+Confirm the address, certificate name and pins with the operator through
+a trusted channel. Continue only if the results match.
+
+./maverick doctor -c client.yaml &&
+./maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
+
+Choose SOCKS5 in one app and enter the printed host and port. Ask that
+app to forward names through the proxy. Try a request and look for its
+reply. Restore the app's settings before stopping the proxy. Stop the
+client with Control-C to write the report.
+
+A listening socket, admission through the proxy and a reply from the
+target are separate events. The activity section orders observations per
+session. Check the local section for protocol mismatch, capacity and
+handshake failures. Within one client run, use local.socks_tcp for
+SOCKS5 or local.http_tcp for HTTP CONNECT. Compare requests and
+flows_with_reply on the chosen listener. A reply to an older request can
+arrive after a newer request fails. Compare newest_replied_request and
+newest_failed_request to tell them apart. Check unresolved_failure_request
+for an outstanding warning on that listener. Zero means none is pending.
+An older core may omit the field.
+
+A first reply can be followed by a reset or interruption. Check
+tcp.relay_ends including failures_after_reply. An H2 response that ends
+before the TCP flow finishes is incomplete. A graceful relay close cannot
+confirm that the receiving application read or saved all of the data.
+
+For SOCKS5 UDP, activity.udp_first_reply records a first reply from a
+target. The separate activity.udp_first_delivery records a first successful
+send to the local socket. These events can come from different associations.
+Compare udp.target_replies and udp.delivered_to_socket. Only the receiving
+app can confirm it read the reply. If it misses messages despite successful
+local sends, check that it keeps reading during bursts. Look for receive
+drops on that app's own socket where the operating system reports them.
+
+Compare h3_datagrams with the SOCKS UDP totals. On the client, check
+inbound_datagram_drops for undelivered replies. Check h3_pool for
+outer connections and reused streams. A dropped connection interrupts all
+its streams. Active requests are never moved or replayed on another carrier.
+Review counts and timings before sharing. Keep normal logs and private
+configuration files local. See docs/QUICKSTART.md for setup help.
+
+For aggregate server counters on clean shutdown, use server --report
+with a new file in a private writable folder. No extra listener is needed.
+For an H3 server with local metrics enabled, compare the queue peak,
+packet drops and native datagram drops. Check h3_inbound_datagram_drops
+for uploads lost between QUIC and target forwarding. Each endpoint can
+hold up to 192 inbound native datagrams per admitted request. Longer
+stalls can still cause drops. If the server receives fewer datagrams than
+the client sent, check client datagrams_lost alongside the target totals.
+The macOS client uses feedback from the server to limit bursts of large
+writes on very fast H3 connections. When several transfers share one
+connection, the client checks for delayed acknowledgments during the
+upload and rotates between writers. UDP delivery is still best effort.
+Compare both endpoints after the connection closes, when QUIC totals
+include the completed driver. Check actual replies at the application too.
+
+5. Roll back
+
+Before upgrading, save the 1.12.0 client and server executables, their
+original private YAML and the matching TLS materials. Stop both programs
+before switching binaries. On macOS stage a fresh file and rename it
+into place. Use the 1.12.0 guide with that CLI.
+
+Restore a matching set only if it is still authorized and valid. Never
+restore revoked or exposed access. After emergency replacement, keep the
+safe replacement files even if you return to an earlier executable.
+For emergency replacement without overlap, use the 1.13.0 CLI to check
+that the candidate omits the old client's credentials.
+
+./maverick check-retired --server retired.yaml --client old-client.yaml
+
+The check compares credential slots in the supplied files only. A running
+service or an open connection may still retain access.
+Recheck the pair before restart, then confirm a fresh TCP response and
+UDP reply. For the separate Mac app, restore the matching app and private
+library backup together only while their credentials remain authorized.
+Menu 1.2.0 reads the original ports and ignores newer port preferences.
+Keep system proxy, DNS, routes, VPN and firewall settings unchanged.

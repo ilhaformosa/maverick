@@ -1,7 +1,7 @@
 # Use a client someone prepared for you
 
-Use these steps with the 1.13.0 CLI. For 1.12.0, use its
-[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.12.0.txt).
+Use these steps with the 1.14.0 CLI. For 1.13.0, use its
+[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.13.0.txt).
 Maverick is experimental.
 
 Using a separate [local Menu build](../apps/macos/README.md#first-use)?

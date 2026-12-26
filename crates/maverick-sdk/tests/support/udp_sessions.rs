@@ -97,14 +97,9 @@ async fn timing_out_reliable_udp_close_releases_the_h2_stream() -> Result<()> {
     stalled_reliable_udp_close(false).await
 }
 
-#[tokio::test]
-async fn websocket_exchange_rejects_udp_without_contact_or_slot_leak() -> Result<()> {
-    let trap = std::net::TcpListener::bind("127.0.0.1:0")?;
-    trap.set_nonblocking(true)?;
-    let target = UdpSocket::bind("127.0.0.1:0").await?;
-    let port = target.local_addr()?.port();
+fn websocket_client(address: std::net::SocketAddr) -> Result<ClientConfig> {
     let mut config = client_config_builder()
-        .server_address(trap.local_addr()?.to_string())
+        .server_address(address.to_string())
         .server_name("localhost")
         .credential("sdk-test", SecretString::generate())
         .build()?;
@@ -116,7 +111,16 @@ async fn websocket_exchange_rejects_udp_without_contact_or_slot_leak() -> Result
     front.enabled = true;
     front.carrier = config::CdnFrontingCarrier::WebSocket;
     front.trusted_tls_terminating_provider = true;
-    let connector = ProxyConnector::new(config)?;
+    Ok(config)
+}
+
+#[tokio::test]
+async fn websocket_exchange_rejects_udp_without_contact_or_slot_leak() -> Result<()> {
+    let trap = std::net::TcpListener::bind("127.0.0.1:0")?;
+    trap.set_nonblocking(true)?;
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+    let port = target.local_addr()?.port();
+    let connector = ProxyConnector::new(websocket_client(trap.local_addr()?)?)?;
     // A leaked permit would make the second exchange fail with LocalCapacity.
     for _ in 0..2 {
         let packet = UdpPacketPayload::new(
@@ -129,11 +133,80 @@ async fn websocket_exchange_rejects_udp_without_contact_or_slot_leak() -> Result
             .err()
             .context("WebSocket accepted UDP")?;
         ensure!(OpenFailure::classify(&error) == OpenFailure::Unsupported);
+        let session = connector.open_udp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST), port);
+        let error = timeout(Duration::from_secs(1), session)
+            .await?
+            .err()
+            .context("WebSocket opened a UDP session")?;
+        let kind = OpenFailure::classify(&error);
+        ensure!(
+            kind == OpenFailure::Unsupported,
+            "WebSocket session returned {kind:?}"
+        );
     }
     ensure!(connector.connection_snapshot() == ConnectionSnapshot::default());
     ensure!(connector.h2_pool_snapshot().connections_created == 0);
     ensure!(trap
         .accept()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
+    Ok(())
+}
+
+#[cfg(feature = "experimental-h3")]
+#[tokio::test]
+async fn native_udp_rejects_ineligible_routes_before_remote_accounting() -> Result<()> {
+    let (tcp, udp) = port_guard::with_port_guard(
+        async || {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let address = tcp.local_addr()?;
+            Ok((tcp, address))
+        },
+        async |address| std::net::UdpSocket::bind(address),
+        async |_| Ok(()),
+    )
+    .await?;
+    tcp.set_nonblocking(true)?;
+    udp.set_nonblocking(true)?;
+    let address = tcp.local_addr()?;
+    let mut h2 = client_config_builder()
+        .server_address(address.to_string())
+        .server_name("localhost")
+        .credential("sdk-test", SecretString::generate())
+        .build()?;
+    h2.advanced.max_concurrent_flows = 1;
+    let mut reliable = h2.clone();
+    reliable.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
+    for config in [h2, reliable, websocket_client(address)?] {
+        let connector = ProxyConnector::new(config)?;
+        for expected in [
+            OpenFailure::Unsupported,
+            OpenFailure::Unsupported,
+            OpenFailure::Closed,
+        ] {
+            if expected == OpenFailure::Closed {
+                connector.close();
+            }
+            let open =
+                connector.open_native_udp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST), address.port());
+            let error = timeout(Duration::from_secs(1), open)
+                .await?
+                .err()
+                .context("a non-native carrier accepted native UDP")?;
+            let kind = OpenFailure::classify(&error);
+            let snapshot = connector.connection_snapshot();
+            ensure!(
+                kind == expected && snapshot == ConnectionSnapshot::default(),
+                "expected {expected:?} locally, got {kind:?} with {} remote failures",
+                snapshot.udp_open_failures
+            );
+        }
+        ensure!(connector.h2_pool_snapshot().connections_created == 0);
+    }
+    ensure!(tcp
+        .accept()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
+    ensure!(udp
+        .recv_from(&mut [0; 1])
         .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
     Ok(())
 }
@@ -534,6 +607,17 @@ async fn native_required_and_security_failures_never_choose_h2() -> Result<()> {
                     fixture.client.server.ca_cert = Some(path);
                 }
                 _ => unreachable!(),
+            }
+            if fault == "pin" {
+                let native = ProxyConnector::new(fixture.client.clone())?;
+                let error = native
+                    .open_native_udp(address.clone(), target.local_addr()?.port())
+                    .await
+                    .err()
+                    .context("strict native UDP accepted the wrong certificate pin")?;
+                let observed = native.connection_snapshot();
+                ensure!(observed.udp_open_failures == 1 && observed.udp_h3_native == 0);
+                ensure!(observed.last_udp_failure == Some(OpenFailure::classify(&error)));
             }
             let connector = ProxyConnector::new(fixture.client)?;
             ensure!(connector

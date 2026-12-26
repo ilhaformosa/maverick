@@ -362,16 +362,25 @@ pub struct NativeUdpAssociation {
 }
 
 impl NativeUdpAssociation {
+    fn require_native(config: &ClientConfig) -> Result<()> {
+        use crate::transport::UdpRoute;
+        anyhow::ensure!(
+            matches!(
+                UdpRoute::configured(config),
+                UdpRoute::H3Native | UdpRoute::PreferNative
+            ),
+            OpenFailure::Unsupported
+        );
+        Ok(())
+    }
+
     pub async fn open(
         config: &ClientConfig,
         target: maverick_core::frame::TargetAddr,
         port: u16,
     ) -> Result<Self> {
         config.validate()?;
-        anyhow::ensure!(
-            config.advanced.quiche_h3 || config.advanced.auto_h3,
-            "native UDP requires explicit H3"
-        );
+        Self::require_native(config)?;
         let deadline =
             tokio::time::Instant::now() + Duration::from_millis(config.advanced.connect_timeout_ms);
         let connected = tokio::time::timeout_at(deadline, crate::h3_transport::connect(config))
@@ -384,25 +393,30 @@ impl NativeUdpAssociation {
         Self::from_tunnel(tunnel, target, port, false, deadline).await
     }
 
-    pub(crate) async fn open_pooled(
-        pool: &crate::ClientTunnelPool,
-        target: maverick_core::frame::TargetAddr,
-        port: u16,
-    ) -> Result<Self> {
-        Self::open_pooled_until(pool, target, port, pool.setup_deadline()).await
-    }
-
     pub(crate) async fn open_pooled_until(
         pool: &crate::ClientTunnelPool,
         target: maverick_core::frame::TargetAddr,
         port: u16,
         deadline: tokio::time::Instant,
     ) -> Result<Self> {
-        let config = pool.config();
-        anyhow::ensure!(
-            config.advanced.quiche_h3 || config.advanced.auto_h3,
-            "native UDP requires explicit H3"
+        // Only an eligible route can attempt a remote open. Both the connector
+        // and the legacy native SOCKS path count that attempt here.
+        Self::require_native(pool.config())?;
+        let opened = Self::open_native_stream(pool, target, port, deadline).await;
+        pool.stats.udp(
+            opened
+                .as_ref()
+                .map(|_| crate::udp_session::UdpCarrier::H3Native),
         );
+        opened
+    }
+
+    async fn open_native_stream(
+        pool: &crate::ClientTunnelPool,
+        target: maverick_core::frame::TargetAddr,
+        port: u16,
+        deadline: tokio::time::Instant,
+    ) -> Result<Self> {
         // Explicit native API and legacy native SOCKS sessions never select H2.
         let tunnel = pool
             .h3

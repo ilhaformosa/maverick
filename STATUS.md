@@ -15,85 +15,20 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.13.0
+## Maverick 1.14.0 qualification
 
-[Maverick 1.13.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0) is Stable and Latest.
-It covers the CLI for Apple Silicon and x86-64 Linux. There is no
-public desktop download. See the [release notes](docs/releases/v1.13.0.md),
-[manifest](docs/releases/v1.13.0.manifest) and
-[acceptance record](docs/ACCEPTANCE_1_13.md).
+The [release notes](docs/releases/v1.14.0.md) describe the CLI candidate
+for Apple Silicon and x86-64 Linux. Check the [published releases](https://github.com/ilhaformosa/maverick/releases)
+and the installed version before using new options. Publication requires
+a qualified main revision, both native artifacts and the separate
+release checks. There is no public desktop download.
 
-The [main check](https://github.com/ilhaformosa/maverick/actions/runs/51721433623) qualified
-[d345c27](https://github.com/ilhaformosa/maverick/commit/d345c27c4199abf5bb8544a570a0befe60a4dc64) against 24 earlier releases.
-Each native platform checked 720 cases. The
-[publication job](https://github.com/ilhaformosa/maverick/actions/runs/51723866800) reused those two builds.
-All six downloads matched the qualified files and verified release
-statement. The one-commit approval was retired. Including 1.13.0,
-the baseline list now covers 25 versions and 750 cases per platform.
+The 25 earlier releases include [1.13.0](docs/ACCEPTANCE_1_13.md).
+Each native task checks 750 installation cases before publication.
+Keep the matching [1.13.0 guide](crates/maverick-tests/fixtures/release/START_HERE.1.13.0.txt)
+and [manifest](docs/releases/v1.13.0.manifest) for that build.
 
-The TCP relay now rejects an H2 response body or WebSocket connection
-that ends before TCP flow completion. A reply can precede an interruption.
-Client reports, SDK snapshots and local Menu builds distinguish normal
-completion, explicit reset, interruption, idle timeout and cancellation.
-Only a failure on the same relay counts as a failure after a reply.
-A failed final flush to the application no longer counts as a normal close.
-Older reports leave the new counts unknown.
-
-Local Menu builds re-read the profile index before repair and check
-for a restored list before saving or starting a cached selection.
-A readable list can return without a write. Offline review can show the
-pins on an unlisted copy. Native credential storage remains disabled.
-
-In source builds the guide follows the chosen SOCKS5 or HTTP CONNECT
-listener. It explains mixed traffic, interruptions and unavailable UDP.
-A failed profile recheck invalidates the prior trial for preference.
-A new launch of the same saved revision keeps its previous diagnosis
-until a new reading arrives. Menu now observes helper exit directly
-and still waits for the last status on standard output.
-
-Portable export and paired import now require usable certificate-only
-PEM files. Operators can check whether an old client's current or
-scheduled secret is still present in a server configuration with
-`check-retired`. A clean file alone says nothing about live sessions.
-Review [the handoff](docs/OPERATOR.md) and the
-[service-account preflight](docs/DEPLOYMENT.md#check-an-upgrade-before-stopping-the-service).
-
-If the installed copy becomes unreadable, cancelling an update or port
-review keeps the warning and the earlier session. **Check Again** can
-reload the profile list without starting the proxy. The setup guide
-shows the selected listener's result when a check starts. An offline
-check cannot establish that the server accepts new credentials.
-
-The independent SDK client checks overlapping traffic, a released slot
-and interrupted credential writes. Product CI also builds the earlier
-published application's source with the current SDK. The two Linux
-harness steps run on the existing variants runner. Both outcomes remain
-required alongside the native packages and security analyses.
-
-The installed [H3 checks](docs/H3_RECOVERY.md) now compare a separate
-application reader and independent sender and reader processes with
-the original local driver on both platforms. Extra timings separate
-test setup from the wait for the proxy. The earlier 799 ms observation
-remains unexplained.
-
-On a Mac, an H3 client sharing at least 16 concurrent requests with
-native UDP can request an additional 512 KiB for incoming packets.
-TCP-only connections and the server retain the previous behavior.
-See the [return traffic study](docs/H3_RECOVERY.md#return-traffic-on-a-busy-mac-connection).
-
-Native-only UDP drops oversized first messages before target admission.
-Both H3-capable queues can hold 256 small messages per target.
-Native-only inputs allow up to 150 KiB of payload. Automatic selection
-with reliable fallback keeps its previous byte cap. With 16 destinations
-sharing an eligible [Mac input](docs/H3_RECOVERY.md#when-a-shared-input-stalls-during-transfer),
-the client can request 1 MiB, with smaller requests on refusal. These
-changes preserve route selection and never resend a missed datagram.
-A silent reused H3 connection and an unavailable replacement can still
-consume the setup time of simultaneous requests.
-
-The earlier 1.12.0 programs and local Menu 1.3.1 retain their previous behavior.
-
-## TCP relay changes in source builds
+## TCP relay completion
 
 A reset during H2 target lookup or connection releases the request slot.
 An upload cannot keep a blocked H2 response alive indefinitely. The
@@ -101,6 +36,10 @@ compatibility WebSocket path bounds relay writes. A SOCKS negotiation
 failure no longer produces an extra target refusal. TCP half-close,
 full close and error handling are exercised with live local peers
 on H2, H3 and WebSocket.
+
+A reply can precede an interruption. Check the end of the same flow.
+An early carrier EOF or a failed final write to the application does
+not qualify as a clean end. Older reports can lack these counters.
 
 ## Desktop client
 
@@ -129,6 +68,11 @@ A stale or earlier reply cannot promote a trial after a failed run.
 A target reply and a successful local UDP socket send have separate
 records. Neither identifies the receiving app or proves it read the data.
 
+The app rechecks the profile index before repair. If an installed
+copy becomes unreadable, cancelling its review preserves the warning.
+A failed recheck invalidates the earlier trial for preference.
+**Check Again** can reload a restored list without starting the proxy.
+
 The dashboard measures the scrolling area separately to reduce work
 during status updates. The polling interval is unchanged. Each section
 opens at the top. In a narrow window an address can move below its
@@ -150,6 +94,12 @@ restoring it. Keep each application together with a compatible copy of
 its library.
 
 ## Server and operator
+
+A complete portable handoff checks public certificate files and their
+pinned bytes. Use [check-retired](docs/OPERATOR.md) for the old current
+and scheduled secrets. A file check cannot close a live session.
+Verify the [service account](docs/DEPLOYMENT.md#check-an-upgrade-before-stopping-the-service)
+with the intended files.
 
 Source builds validate destination ports and certificate names before
 issuing a complete handoff. Operators can request a loopback HTTP
@@ -173,7 +123,9 @@ was deployed.
 
 Source builds distinguish proxy setup from UDP target admission, bound
 legacy association and DNS waits, and discard incomplete exchanges.
-Unsupported WebSocket datagrams fail locally. Automatic TCP diagnostics
+WebSocket datagrams and strict native requests on fixed H2 fail
+locally. These refusals leave remote admission counters unchanged.
+Automatic TCP diagnostics
 can show how the connection budget was spent and whether the final
 local reply succeeded. The UDP report separates byte and
 slot limits. See [connection observations](docs/INTEGRATION.md#connection-observations).
@@ -198,6 +150,13 @@ Mac SOCKS5 associations eligible for native UDP can request 320 KiB
 before the [first local read](docs/H3_RECOVERY.md#intake-before-the-first-read).
 The normal fallback, per-target byte and message limits, and default
 carrier selection remain in place.
+
+The local input allowance is separate from the connection's
+[return path](docs/H3_RECOVERY.md#return-traffic-on-a-busy-mac-connection).
+The [larger input at 16 targets](docs/H3_RECOVERY.md#when-a-shared-input-stalls-during-transfer)
+still requests 1 MiB where eligible. A silent reused H3 connection and
+its replacement can consume the entire setup budget. A later request
+can recover. The original request is never replayed.
 
 The [1.13.0 package checks](docs/ACCEPTANCE_1_13.md#native-package-results)
 found gaps on a Mac in a four-client upload and during repeated service
@@ -235,7 +194,11 @@ The [trust tests](docs/LOCAL_VALIDATION.md#local-trust-and-listener-checks)
 distinguish additive browser H2 trust from the file-only behavior of
 rustls H2 and H3.
 
-## Previous release
+## Earlier releases
+
+[1.13.0](docs/releases/v1.13.0.md) has its own
+[acceptance record](docs/ACCEPTANCE_1_13.md) and
+[original guide](crates/maverick-tests/fixtures/release/START_HERE.1.13.0.txt).
 
 [1.12.0](docs/releases/v1.12.0.md) remains available with its
 [manifest](docs/releases/v1.12.0.manifest), [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.12.0.txt)

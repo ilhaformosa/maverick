@@ -329,13 +329,17 @@ async fn sdk_native_udp_is_independent_and_retains_its_flow_permit() -> Result<(
                 target.local_addr()?.port(),
             )
             .await?;
-        ensure!(connector
+        let full = connector
             .open_native_udp(
                 TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
-                target.local_addr()?.port()
+                target.local_addr()?.port(),
             )
             .await
-            .is_err());
+            .err()
+            .context("second native open exceeded the local flow limit")?;
+        ensure!(OpenFailure::classify(&full) == OpenFailure::LocalCapacity);
+        let snapshot = connector.connection_snapshot();
+        ensure!(snapshot.udp_h3_native == 1 && snapshot.udp_open_failures == 0);
         connector.close();
         ensure!(!session.send(vec![0; session.max_payload() + 1].into())?);
         ensure!(session.send(Bytes::from_static(b"udp"))?);

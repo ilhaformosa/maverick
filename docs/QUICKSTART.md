@@ -19,7 +19,7 @@ Some older source tags describe the preceding download. Verify the files
 against the selected release, using its own [manifest](releases/) when
 available. Follow `START_HERE.txt` inside the verified archive.
 
-For the steps below, open the [1.13.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0).
+After publication, open the [1.14.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0).
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
 are for building from source.
@@ -38,7 +38,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.13.0-pilot-$target"
+  base="maverick-1.14.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -53,7 +53,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-[1.13.0 manifest](releases/v1.13.0.manifest) to
+matching manifest, added after publication, to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -61,13 +61,13 @@ private configuration for recovery. If the OS blocks execution, stop and
 keep its protections in place.
 
 ```sh
-mkdir -m 700 maverick-1.13.0 &&
-tar -xzf "$base.tar.gz" -C maverick-1.13.0 &&
-cd maverick-1.13.0/maverick-pilot &&
+mkdir -m 700 maverick-1.14.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.14.0 &&
+cd maverick-1.14.0/maverick-pilot &&
 ./maverick version
 ```
 
-Expect `maverick 1.13.0` on the first line. From that directory, save
+Expect `maverick 1.14.0` on the first line. From that directory, save
 the executable path for the next steps in this terminal.
 
 ```sh
@@ -205,6 +205,5 @@ write the report.
 | Upgrade fails | Restore a previous setup only if still authorized. Keep revoked credentials retired. Recheck the pair and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
-error category. See the [release notes](releases/v1.13.0.md),
-[macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
-and [acceptance record](ACCEPTANCE_1_13.md).
+error category. See the [release notes](releases/v1.14.0.md) and
+[macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets).

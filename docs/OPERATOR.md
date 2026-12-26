@@ -1,6 +1,6 @@
 # Prepare a server and hand off access
 
-Use 1.13.0 to check a candidate for retired credentials.
+Use the 1.14.0 CLI for these steps. The offline retirement check is available since 1.13.0.
 Since 1.12.0 the CLI supports client-relative CA paths and a portable starter
 port choice. Credential windows and certificate lifetime checks have
 been available since 1.10.0. Version 1.11.0 distinguishes scheduled
@@ -116,7 +116,7 @@ Nothing else can be discarded with this option. If any other setting
 cannot be preserved, deliver the private client directory. Keep both
 outputs private. Send the matching credential separately. Include the
 required public CA files. Use PEM files containing public certificates
-only. Version 1.13.0 checks their contents and exact bytes on export and
+only. Starting with 1.13.0 the CLI checks their contents and exact bytes on export and
 paired import. Older tools can match the bytes of an unusable file.
 Run `doctor` on the delivered client before starting. Confirm the expected
 address, certificate names and any pins with the recipient independently.
@@ -162,7 +162,7 @@ checks the inner origin only. An unprotected intermediary cannot establish
 an endpoint's public TLS identity from the server files.
 
 Read the listener policy separately. An operator may check a pair that
-explicitly permits non-loopback listeners. In 1.13.0, stop a normal
+explicitly permits non-loopback listeners. Stop a normal
 handoff if `server-check` prints **operator-only listener policy**.
 A pair can pass that check even though `doctor` and Maverick Menu reject
 it. For ordinary recipients use a loopback-only handoff and review the
@@ -281,7 +281,7 @@ stopped if the replacement cannot be verified.
 
 ### Check a candidate for old credential material
 
-Use the 1.13.0 CLI for this offline check. Supply the **old** client
+Use the 1.14.0 CLI for this offline check. Supply the **old** client
 file and the proposed **new** server file. The 1.12.0 release lacks
 this command.
 

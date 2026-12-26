@@ -6,29 +6,17 @@ Use [status](STATUS.md) for current capabilities, [the development guide](docs/D
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## After 1.13.0
+## Qualifying the 1.14.0 CLI
 
-Use the [1.13.0 evidence](docs/ACCEPTANCE_1_13.md) for the CLI and the
-[Mac guide](apps/macos/README.md) for the separate local app. Distinguish
-a build made from current source from the earlier Menu 1.3.1 with the
-1.12.0 helper. Retain matching backups, including revision history.
-
-1. Preserve the verified executables, measured job costs and original
-   failure evidence. Check TCP completion, application delivery, timing
-   and recovery separately. Retain the complete installation matrix.
-2. Align TCP cancellation, half-close and full termination across carriers.
-   Bound DNS and UDP setup and classify the failed stage without replay.
-   Apply the same transport and storage contracts to the SDK example.
-3. Validate complete operator handoffs before writing files. Exercise
-   consecutive rotations, failure recovery and offline review.
-4. In Menu tie confirmation to the reviewed revision, preserve useful
-   warnings and identify stale reports. Keep one-time use available.
-5. Isolate H3 stream order, receive capacity and short-request delay on
-   the same executable before changing scheduling. Separate H2 startup,
-   reuse, paced traffic and file costs. Retain unfavorable controls.
-6. Qualify any CLI milestone on both platforms, check upgrade and
-   rollback, review actual delivery costs and record outstanding limits.
-   Preserve useful evidence and reclaim disposable outputs.
+1. Keep the complete compatibility matrix and both platforms' required
+   checks. Verify the historical upgrades, credential retirement and
+   rollback, both artifact inventories, independent SDK builds and
+   separate analyses against the reviewed revision.
+2. Qualify the CLI only if the release rules pass. Verify all six assets
+   and the release statement against the actual tag and main artifacts.
+3. Record the published manifest, extend the historical matrix, and
+   verify a separate local Menu package. Preserve the measurement
+   controls, unsuccessful trials and release evidence.
 
 No deployment, new routing mode, large performance rewrite or public
 desktop release is scheduled.

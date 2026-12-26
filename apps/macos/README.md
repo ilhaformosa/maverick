@@ -30,6 +30,7 @@ the sidebar hidden. These actions are available while stopped.
    relay is available with H2 only. This exercise leaves your own
    profile untouched. A pass confirms local operation only. If a check
    fails, follow its guidance and choose **Check Again**.
+   Choose **Done** to close the check before importing a profile.
 2. Choose **Import Profile** (Command-I). Use one of these handoffs
    from a trusted operator.
    * **Client File** takes an owner-only client YAML file. Keep public
@@ -187,9 +188,11 @@ child too. Reopening after quit restores the selection and starts stopped.
   the earlier and proposed settings. Verify any change to trust, pins,
   credentials or intermediary protection independently before confirming.
   **Use Once** leaves the saved selection and history alone. To keep
-  a trial revision, choose **Save on This Mac**. The old files remain
-  available. Start the trial and check a
-  fresh reply in your own app. **Make Preferred** requires both a local
+  a trial revision, choose **Save on This Mac** and check the profile
+  name. After checking the changes, tick the trust checkbox.
+  Choose **Save Revision**, then **Start Proxy**. The old files
+  remain available. Check for a fresh reply
+  in your own app. **Make Preferred** requires both a local
   reply record and your confirmation. It uses the current run or its
   clean final reading while this revision stays selected. A subsequent
   failed start, failed profile recheck, newer failed request, stale
@@ -258,8 +261,13 @@ or an exposed original file. After a one-time session ends, import the
 original again to retry. The previous saved selection remains stopped.
 
 The private library is in **Application Support → Maverick Menu**.
-Use **Options → Show Profiles in Finder** to locate it. Each revision
-contains owner-only plaintext credentials in its client configuration and
+Debug builds normally use **Maverick Development** instead.
+Choose **Options → Show Profiles in Finder** to locate it. If the
+welcome screen has no **Options** menu, stop the proxy and choose
+**Proxy → Manage Profiles** (Command-L), then **Show in Finder**.
+Keep a private backup of the entire library before repair or rollback.
+
+Each revision contains owner-only plaintext credentials in its client configuration and
 any public certificates. The index and its backup contain names, revision
 relationships, local addresses, port preferences and recent times. Protect the account, original
 files and backups. No automatic pruning or Keychain migration runs.

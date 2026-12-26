@@ -93,15 +93,18 @@ impl ProxyConnector {
         Ok(reply)
     }
 
-    /// Opens an independent, fixed-target native datagram session. Requires H3/auto.
+    /// Opens a fixed-target native datagram session over H3 or automatic transport.
+    /// H2 and WebSocket return [OpenFailure::Unsupported] before a remote attempt.
     #[cfg(feature = "experimental-h3")]
     pub async fn open_native_udp(&self, target: TargetAddr, port: u16) -> Result<NativeUdpSession> {
         let permit = self.permit()?;
-        let opened = crate::h3::NativeUdpAssociation::open_pooled(&self.pool, target, port).await;
-        self.pool
-            .stats
-            .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
-        let inner = opened?;
+        let inner = crate::h3::NativeUdpAssociation::open_pooled_until(
+            &self.pool,
+            target,
+            port,
+            self.pool.setup_deadline(),
+        )
+        .await?;
         Ok(NativeUdpSession {
             inner,
             first_reply: Some(Arc::clone(&self.pool.stats)),
@@ -118,7 +121,8 @@ impl ProxyConnector {
         self.pool.h2_snapshot()
     }
 
-    /// Opens a persistent fixed-target UDP session using the configured policy.
+    /// Opens a persistent fixed-target UDP session using an explicit policy.
+    /// WebSocket returns [OpenFailure::Unsupported] locally.
     /// Carrier choice is complete before this returns; sends are never replayed.
     pub async fn open_udp(&self, target: TargetAddr, port: u16) -> Result<UdpSession> {
         let permit = self.permit()?;

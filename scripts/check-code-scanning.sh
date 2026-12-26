@@ -5,7 +5,7 @@ export LC_ALL=C
 
 fail() { echo "Code scanning check failed ($1)" >&2; exit 1; }
 waits=0
-if [[ "${1-}" == --wait ]]; then waits=36; shift; fi
+if [[ "${1-}" == --wait ]]; then waits=48; shift; fi
 [[ $# == 1 || $# == 2 ]] || fail 'expected [--wait] COMMIT [PR_NUMBER]'
 sha="$1"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail 'revision'

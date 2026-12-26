@@ -9,7 +9,9 @@ and its evidence. This guide explains the procedure.
 
 The public gate requires the native Linux and macOS jobs, the Linux
 rustls and experimental builds, and the isolated macOS research job.
-Both auxiliary jobs verify upstream QUIC and the isolated candidate.
+Both auxiliary jobs run the four H3 groups, verify upstream QUIC and
+check the isolated candidate. Each H3 group must pass exactly once on
+each auxiliary host. The native jobs retain the installed H3 comparisons.
 The Linux variants job runs both the product harness and the offline
 delivery and publication fixtures.
 It checks the latest release tag against its manifest and compiles

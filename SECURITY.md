@@ -120,7 +120,7 @@ squash commit respectively.
 Check the current remote reference and the newest Rust, Swift and Actions
 analysis for that exact commit. An older commit's results can arrive later.
 A new failure for the requested commit still blocks qualification.
-The product gate uses `--wait` for up to thirty-six 10-second intervals when
+The product gate uses `--wait` for up to forty-eight 10-second intervals when
 an analysis has not arrived. It checks the live reference again on every
 poll. A reported failure, moved reference or unavailable API stops the
 check immediately. Manual and publication checks do not wait. Review

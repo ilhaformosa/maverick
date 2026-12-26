@@ -160,8 +160,9 @@ more files or building in the same target directory. Use the build tree
 for disposable source copies. A full copy in a results folder can bring
 archived tools into the active source check.
 
-The standalone product command runs the whole harness. The full local
-check starts the eight independent offline fixtures alongside the product,
+The standalone product command runs the whole harness. It checks shell
+syntax, lint, formatting and workflow coverage before compiling Rust.
+The full local check starts the eight independent offline fixtures alongside the product,
 rustls and H3 groups. It requires both results before checking the isolated
 backend and Mac client. In CI the Linux variants job runs the product portion
 and all eight delivery fixtures as separate required steps. It shares
@@ -267,8 +268,8 @@ a failed step in an eventually cancelled run), queue time, last native
 completion, each analysis record, first successful poll, final required
 check and final verification. Compare time to a mergeable revision and
 total worker time. A faster native job can expose a late Swift scan.
-The gate waits only for missing evidence (up to six minutes of polling
-intervals within its seven-minute job). API errors and failed analyses stop
+The gate waits only for missing evidence (up to eight minutes of polling
+intervals within its ten-minute job). API errors and failed analyses stop
 the gate immediately.
 A service timestamp is not the first instant a record was readable.
 
@@ -373,11 +374,9 @@ profilers out of timed runs.
 
 ### Diagnosing a stalled H3 check
 
-The first four groups run on `linux-gate` and
-`macos-quiche-candidate`. On Mac they run before the independent
-`upstream` group and the isolated candidate experiment. On Linux
-`upstream` runs in `linux-variants`. The native jobs fetch its
-locked packages for the offline rehearsal. Read the last started step
+All five groups run on `linux-variants` and `macos-quiche-candidate`
+before each host's isolated candidate experiment. The native jobs fetch
+the upstream fixture's locked packages for the offline rehearsal. Read the last started step
 and its conclusion even when the job archive is unavailable. Use
 `./scripts/check.sh h3 GROUP` to isolate that group locally.
 

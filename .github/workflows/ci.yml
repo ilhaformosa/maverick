@@ -137,11 +137,6 @@ jobs:
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    outputs:
-      h3: &h3-result >-
-        ${{ steps.h3-loopback.outcome == 'success' && steps.h3-sdk.outcome == 'success' &&
-            steps.h3-transport.outcome == 'success' && steps.h3-cli.outcome == 'success' &&
-            'true' || 'false' }}
     env:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -197,26 +192,8 @@ jobs:
         run: ./scripts/install-linux-tools.sh
       - name: Install the SBOM generator
         run: cargo install cargo-cyclonedx --version 0.5.10 --locked
-      - &h3-loopback
-        name: Verify H3 and automatic connections through the CLI and SDK
-        id: h3-loopback
-        timeout-minutes: 12
-        run: ./scripts/check.sh h3 loopback
-      - &h3-sdk
-        name: Run H3 SDK examples and lint the public API
-        id: h3-sdk
-        timeout-minutes: 12
-        run: ./scripts/check.sh h3 sdk
-      - &h3-transport
-        name: Check H3 transport libraries, relay and connection setup
-        id: h3-transport
-        timeout-minutes: 12
-        run: ./scripts/check.sh h3 transport
-      - &h3-cli
-        name: Check H3 configuration, startup and runtime integration
-        id: h3-cli
-        timeout-minutes: 12
-        run: ./scripts/check.sh h3 cli
+      # The H3 suites run elsewhere. Warm the full workspace for offline SBOM checks.
+      - run: cargo fetch --locked --target "$MAVERICK_PILOT_TARGET"
       - &fixture-fetch
         name: Fetch locked packages for the offline rehearsal
         run: cargo fetch --locked --manifest-path crates/maverick-tests/fixtures/quiche-tls-auth/Cargo.toml
@@ -381,6 +358,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
+      h3: &h3-result >-
+        ${{ steps.h3-loopback.outcome == 'success' && steps.h3-sdk.outcome == 'success' &&
+            steps.h3-transport.outcome == 'success' && steps.h3-cli.outcome == 'success' &&
+            'true' || 'false' }}
       product: ${{ steps.product.outcome }}
       delivery: ${{ steps.delivery.outcome }}
       consumer: ${{ steps.consumer.outcome }}
@@ -407,6 +388,26 @@ jobs:
         id: delivery
         timeout-minutes: 12
         run: ./scripts/local-harness.sh --ci-delivery
+      - &h3-loopback
+        name: Verify H3 and automatic connections through the CLI and SDK
+        id: h3-loopback
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 loopback
+      - &h3-sdk
+        name: Run H3 SDK examples and lint the public API
+        id: h3-sdk
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 sdk
+      - &h3-transport
+        name: Check H3 transport libraries, relay and connection setup
+        id: h3-transport
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 transport
+      - &h3-cli
+        name: Check H3 configuration, startup and runtime integration
+        id: h3-cli
+        timeout-minutes: 12
+        run: ./scripts/check.sh h3 cli
       - &h3-upstream
         name: Verify upstream QUIC authentication, logging and local proxy
         id: upstream
@@ -701,13 +702,14 @@ jobs:
       contents: read
       security-events: read
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    # Native checks may finish several minutes before Swift analysis.
+    timeout-minutes: 10
     steps:
       - name: Require all applicable checks
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
-          LINUX_H3: ${{ needs.linux-gate.outputs.h3 }}
+          LINUX_H3: ${{ needs.linux-variants.outputs.h3 }}
           MACOS_H3: ${{ needs.macos-quiche-candidate.outputs.h3 }}
           LINUX_UPSTREAM: ${{ needs.linux-variants.outputs.upstream }}
           MACOS_UPSTREAM: ${{ needs.macos-quiche-candidate.outputs.upstream }}

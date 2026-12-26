@@ -1,4 +1,4 @@
-Maverick 1.13.0
+Maverick 1.14.0
 
 This Stable release provides the command-line program (CLI) for Apple
 Silicon macOS and Linux x86_64. The archives contain no desktop app.
@@ -10,7 +10,7 @@ and private files. There is no production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.13.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.14.0 Git tag from a trusted checkout.
 Checksums detect changes. Use the trusted checkout and matching manifest
 for download verification. For optional GitHub release verification,
 see docs/DEPLOYMENT.md.
@@ -33,7 +33,8 @@ login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
 The local DNS relay runs on H2. No system network setting changes.
 The check cannot tell you whether an external server will accept requests.
 
-The earlier local build of Maverick Menu 1.3.1 includes the 1.12.0 core.
+The separate local Menu 1.4.0 sources can use this CLI. About Maverick
+identifies both builds. The earlier Menu 1.3.1 includes the 1.12.0 core.
 Installing this CLI leaves that app unchanged. Keep the app together
 with its bundled program. To try a profile in Menu,
 choose "Import Profile" and review the server and trust settings with your
@@ -49,6 +50,9 @@ To change ports for a saved revision, stop the proxy. Open Profile,
 choose "Change Ports", enter the ports and choose "Review". Choose
 "Ports Only". Check the changes and confirm that you trust the revision.
 Choose "Save Ports" to keep the preference without copying credentials.
+In Menu 1.4.0, a different update requires a new confirmation. A retry
+on free ports keeps the same review only for that document. If a link
+file changes, choose "Check Again" and select the matching private files.
 Restart and update the other app with the addresses shown. "Use Original Ports"
 resets this preference. See apps/macos/README.md in the source.
 
@@ -61,6 +65,11 @@ in the trusted source. Keep any public CA files with the profile.
 For a service with a verified TLS identity, read docs/OPERATOR.md at
 the matching tag. Use prepare-pair for a pinned direct pair, server-check
 for offline preflight and rotate-credential --prepare for a planned update.
+To offer an HTTP CONNECT listener too, add --http-port 0 to prepare-pair.
+This stays off by default. Use the private client folder to keep both
+listeners. A portable import creates a SOCKS5 profile.
+For a separate new user record, gen-user --output writes to a new private
+file. Keep the result out of shell history, build logs and public reports.
 Keep the original pair private for recovery. Deliver only the client folder
 through an authenticated private channel. The server key stays at the service.
 If a credential is exposed, stop affected services and close existing
@@ -142,10 +151,17 @@ a trusted channel. Continue only if the results match.
 ./maverick doctor -c client.yaml &&
 ./maverick client -c client.yaml --diagnose-tcp --diagnose-udp --report summary.json
 
+Use the local addresses printed on this start. Port zero in a profile
+requests a new port from the operating system on each launch.
 Choose SOCKS5 in one app and enter the printed host and port. Ask that
 app to forward names through the proxy. Try a request and look for its
 reply. Restore the app's settings before stopping the proxy. Stop the
 client with Control-C to write the report.
+
+With automatic selection, --diagnose-tcp includes setup stages and times
+for each new listener request. A failed request is never replayed. If a
+connection stops responding, test recovery with a fresh request. A local
+write cannot prove that the receiving application used the data.
 
 A listening socket, admission through the proxy and a reply from the
 target are separate events. The activity section orders observations per
@@ -195,15 +211,15 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Before upgrading, save the 1.12.0 client and server executables, their
+Before upgrading, save the 1.13.0 client and server executables, their
 original private YAML and the matching TLS materials. Stop both programs
 before switching binaries. On macOS stage a fresh file and rename it
-into place. Use the 1.12.0 guide with that CLI.
+into place. Use the 1.13.0 guide with that CLI.
 
 Restore a matching set only if it is still authorized and valid. Never
 restore revoked or exposed access. After emergency replacement, keep the
 safe replacement files even if you return to an earlier executable.
-For emergency replacement without overlap, use the 1.13.0 CLI to check
+For emergency replacement without overlap, use the 1.14.0 CLI to check
 that the candidate omits the old client's credentials.
 
 ./maverick check-retired --server retired.yaml --client old-client.yaml

@@ -21,8 +21,8 @@ command. Keep the latest trusted release as the application baseline.
 
 | Command | Application source | SDK, application manifest and lock |
 |---|---|---|
-| `./scripts/test-sdk-consumer.sh --snapshot v1.13.0` | 1.13.0 | 1.13.0 |
-| `./scripts/test-sdk-consumer.sh --upgrade-from v1.12.0` | 1.12.0 | Invoking checkout |
+| `./scripts/test-sdk-consumer.sh --snapshot v1.14.0` | 1.14.0 | 1.14.0 |
+| `./scripts/test-sdk-consumer.sh --upgrade-from v1.13.0` | 1.13.0 | Invoking checkout |
 
 Both modes move the example outside the workspace, adjust the relative
 SDK path and keep the chosen lockfile unchanged. All modes check that

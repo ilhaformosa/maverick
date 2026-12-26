@@ -74,11 +74,14 @@ impl DatagramSession {
         target: TargetAddr,
         port: u16,
     ) -> Result<Self> {
-        pool.config()
-            .advanced
-            .udp_policy
-            .context(OpenFailure::Config)
-            .context("UDP sessions require an explicit udp_policy")?;
+        if pool.config().advanced.udp_policy.is_none() {
+            anyhow::ensure!(
+                UdpRoute::configured(pool.config()) != UdpRoute::Unsupported,
+                OpenFailure::Unsupported
+            );
+            return Err(anyhow::Error::new(OpenFailure::Config)
+                .context("UDP sessions require an explicit udp_policy"));
+        }
         Self::open_until(pool, target, port, pool.setup_deadline()).await
     }
 
@@ -106,13 +109,11 @@ impl DatagramSession {
         } else {
             #[cfg(feature = "experimental-h3")]
             {
-                let opened = crate::h3::NativeUdpAssociation::open_pooled_until(
+                let native = crate::h3::NativeUdpAssociation::open_pooled_until(
                     pool, target, port, deadline,
                 )
-                .await;
-                pool.stats
-                    .udp(opened.as_ref().map(|_| UdpCarrier::H3Native));
-                Self::Native(Box::new(opened?))
+                .await?;
+                Self::Native(Box::new(native))
             }
             #[cfg(not(feature = "experimental-h3"))]
             bail!("legacy H2 UDP uses its request/response path")

@@ -21,11 +21,22 @@ path.
 
 ## Credentials and Configs
 
-Generate credentials with:
+On a CLI with the new `--output` option, use an empty private directory
+and choose a new filename for the generated user record.
 
 ```sh
-maverick gen-user
+maverick gen-user --output new-user.yaml
 ```
+
+The file contains the plaintext credential. On supported Unix builds it
+starts with owner-only permissions. Protect it from other processes
+running as that user and from unintended copies in backups. A write failure does not fall back to
+terminal output. Check `maverick gen-user --help` first on earlier builds.
+
+Without `--output`, the explicit generator command returns the credential
+on standard output for existing integrations. A terminal recorder, build
+log or redirected stream can retain a copy. Do not run it under output
+capture. Normal client and server diagnostics must never print this data.
 
 Keep client/server configs owner-readable only. Do not paste generated secrets,
 private keys, bearer tokens, HMAC material, or real endpoint details into logs,

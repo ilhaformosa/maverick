@@ -89,6 +89,9 @@ the sidebar hidden. These actions are available while stopped.
    close during it without completing a handshake. The guide shows
    incomplete or invalid handshakes separately, even when a new TCP
    request gets a reply. A SOCKS5 UDP send can come from an existing session.
+   With matching development builds of the app and core, the guide can
+   tell when the newest request ended without a reply. Check your app
+   before repeating any action, especially after a partial reply.
    Core 1.11.0 lacks separate TCP reply counts by listener.
    In that case the guide reports that the evidence is unavailable.
    Wait for the final reading after 45 seconds. Changing the guide’s
@@ -138,6 +141,8 @@ The server can see destinations and plaintext. Use HTTPS.
 | Secure setup failed | Check the clock, certificate name, issuer, pins and expiry with the operator. Keep verification enabled. |
 | Destination timeout or refusal | Check the destination and ask the operator about access policy. Other requests may still work. |
 | Accepted with no newer reply | The server accepted a TCP destination or a UDP session. Confirm replies in the app. |
+| Local connection response failed | The server accepted the destination, but the proxy could not tell the app. Check the local connection and try a new request on that listener. |
+| Idle expiry or normal end without a reply | The request has ended. Confirm what the app received and open a new connection if needed. |
 | TCP reset or interruption | Check for a partial result in your app before repeating an action. See **Activity → Transport details** for failures after a reply. |
 | Some requests failed | Find the affected listener under **Activity → Transport details**. One destination can fail while others still work. |
 | UDP · Unavailable for this profile | This profile supports TCP only. Use a profile that allows UDP if your app needs it. |
@@ -251,8 +256,15 @@ child too. Reopening after quit restores the selection and starts stopped.
   clean final reading while this revision stays selected. A subsequent
   failed start, failed profile recheck, newer failed request, stale
   reading or missing history prevents confirmation. After a local
-  handshake warning, make a fresh request and wait for a later local
-  reply before choosing **Make Preferred**. After a failed
+  handshake warning, open a new TCP request on that same listener
+  and check its reply before choosing **Make Preferred**. A late UDP
+  reply cannot confirm that the handshake issue cleared.
+  After a UDP session fails to open, restart the proxy and check a
+  fresh request. A first UDP reply can belong to an earlier session.
+  In development builds the app checks the saved settings, credentials
+  and certificates against the materials used for the run. If they
+  changed, start the revision again and confirm a fresh reply.
+  Earlier replies stay in history. After a failed
   recheck, restore the file and confirm a new reply. The same rule
   applies if **Import Update** or **Change Ports** cannot read the
   selected copy. Cancelling the review keeps the last activity report

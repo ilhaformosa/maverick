@@ -164,8 +164,11 @@ private struct RevisionChoice: View {
                     ? "Check for a new reply on \(names) after the failed request."
                     : "Start this revision again and check for a new reply on \(names)."
             }
+            if summary.udpRecoveryUnknown {
+                return "A UDP session failed to open. Other replies cannot confirm recovery. Restart the proxy and check a fresh request."
+            }
             if summary.tcpRecoveryUnknown {
-                return "This core cannot confirm recovery after the failure. Restart the proxy and check for a fresh reply."
+                return "This core cannot confirm the outcome. Restart the proxy and check for a fresh reply."
             }
         }
         if let earlier = item.lastLocalReply {

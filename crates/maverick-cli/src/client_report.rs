@@ -121,6 +121,9 @@ pub(super) fn summary(mut report: Value, stats: ConnectionSnapshot) -> Value {
     let listener_tcp = |tcp: ListenerTcpSnapshot| {
         json!({
             "requests":tcp.requests,
+            "latest_request_state":tcp.latest_request_state.map(|state| state.as_str()),
+            "newest_local_write_error_request":tcp.newest_local_write_error_request,
+            "handshake_recovery_pending":tcp.handshake_recovery_pending(),
             "admitted":tcp.admitted,
             "flows_with_reply":tcp.flows_with_reply,
             "open_failures":tcp.open_failures,

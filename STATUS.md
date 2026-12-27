@@ -27,6 +27,14 @@ Cancelled work can release its flow slot without refunding the user's
 reserved bandwidth. A reset cannot recall data already sent upstream.
 See the [loopback checks](docs/DEVELOPMENT.md#check-idle-recovery-and-cancellation).
 
+The development Mac app checks the reviewed profile and trust
+materials again before making a revision preferred. History survives a
+change, but confirmation requires a new run and reply. With the matching
+core, the app distinguishes a request that ended without a reply from
+one still waiting, and tracks recovery on the affected TCP listener.
+See the [listener report](CONFIG.md#read-status-from-a-child-process)
+and the [Mac guide](apps/macos/README.md).
+
 ## Maverick 1.15.0
 
 [Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0)

@@ -523,6 +523,8 @@ async fn local_idle_expiry_is_counted_after_admission() -> Result<()> {
         );
         ensure!(stats["local"]["socks_tcp"]["relay_ends"] == *ends);
         ensure!(stats["local"]["socks_tcp"]["newest_interrupted_request"] == 0);
+        ensure!(stats["local"]["socks_tcp"]["latest_request_state"] == "idle_timeout");
+        ensure!(stats["local"]["socks_tcp"]["newest_replied_request"] == 0);
         ensure!(
             tcp["flows_with_reply"] == 0
                 && tcp["open_failures"] == 0
@@ -603,6 +605,8 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(refused["report"]["local"]["last_failure"] == "socks_request");
             ensure!(refused["report"]["tcp"]["requests"] == 0);
             ensure!(refused["report"]["local"]["socks_tcp"]["requests"] == 0);
+            ensure!(refused["report"]["local"]["socks_tcp"]["handshake_recovery_pending"] == true);
+            ensure!(refused["report"]["local"]["socks_tcp"]["latest_request_state"].is_null());
             ensure!(refused["report"]["activity"]["tcp_requested"].is_null());
             // Reserve a non-listening port for a real, failed TCP open.
             let unused = tokio::net::TcpSocket::new_v4()?;
@@ -619,6 +623,7 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(rejected["newest_failed_request"] == 1);
             ensure!(rejected["unresolved_failure_request"] == 1);
             ensure!(rejected["newest_failure_reason"] == "target_connect");
+            ensure!(rejected["latest_request_state"] == "open_failed");
             ensure!(failed["report"]["local"]["http_tcp"]["requests"] == 0);
 
             // The local sockets predate the next status sample. Closing
@@ -653,11 +658,15 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             let closed = read_control(&mut lines, &fixture).await?;
             let local = &closed["report"]["local"];
             ensure!(local["http_invalid"] == 1 && local["socks_invalid"] == 2);
-            ensure!(local["http_tcp"] == active["report"]["local"]["http_tcp"]);
+            let mut expected = active["report"]["local"]["http_tcp"].clone();
+            ensure!(expected["handshake_recovery_pending"] == false);
+            expected["handshake_recovery_pending"] = true.into();
+            ensure!(local["http_tcp"] == expected);
             ensure!(&local["socks_tcp"] == rejected);
             ensure!(closed["report"]["tcp"]["requests"] == 2);
             let connected = &active["report"]["local"]["http_tcp"];
             ensure!(connected["requests"] == 1 && connected["admitted"] == 1);
+            ensure!(connected["latest_request_state"] == "admitted");
             ensure!(connected["active_relays"] == 1 && connected["newest_admitted_request"] == 1);
             ensure!(connected["newest_replied_request"] == 0);
             ensure!(connected["relay_ends"]["graceful"] == 0);
@@ -681,6 +690,10 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(now["tcp_reset"].is_null() && now["tcp_interrupted"].is_null());
             ensure!(answered["newest_replied_request"] == 1 && answered["flows_with_reply"] == 1);
             ensure!(answered["unresolved_failure_request"] == 0);
+            ensure!(answered["latest_request_state"] == "graceful");
+            ensure!(answered["newest_local_write_error_request"] == 0);
+            // This request predates the malformed HTTP handshake.
+            ensure!(answered["handshake_recovery_pending"] == true);
             ensure!(answered["open_failures"] == 0 && answered["newest_failure_reason"].is_null());
             ensure!(&success["report"]["local"]["socks_tcp"] == rejected);
             ensure!(now["tcp_failed"]["sequence"] == failure);
@@ -695,11 +708,36 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(
                 success["report"]["tcp"]["last_admitted_carrier"] == if h3 { "h3" } else { "h2" }
             );
+            // A clean EOF with no payload also ends a request. It cannot
+            // establish a recovery, even when an older request has replied.
+            let mut empty = http_connect(http, target.local_addr()?).await?;
+            let mut empty_peer = target.accept().await?.0;
+            empty.shutdown().await?;
+            ensure!(empty_peer.read(&mut [0]).await? == 0);
+            empty_peer.shutdown().await?;
+            ensure!(empty.read(&mut [0]).await? == 0);
+            loop {
+                tx.write_all(b"\n").await?;
+                let status = read_control(&mut lines, &fixture).await?;
+                let http = &status["report"]["local"]["http_tcp"];
+                if http["active_relays"] == 0 {
+                    ensure!(http["requests"] == 2 && http["newest_replied_request"] == 1);
+                    ensure!(http["latest_request_state"] == "graceful");
+                    ensure!(http["handshake_recovery_pending"] == true);
+                    break;
+                }
+            }
+            let stream = http_connect(http, target.local_addr()?).await?;
+            let peer = target.accept().await?.0;
+            tokio::try_join!(echo(peer), exchange_payload(stream, b"recovered"))?;
             drop(tx);
             let end = read_control(&mut lines, &fixture).await?;
             ensure!(end["state"] == "stopped" && end["report"]["tcp"]["active_relays"] == 0);
-            ensure!(end["report"]["tcp"]["flows_with_reply"] == 1);
+            ensure!(end["report"]["tcp"]["flows_with_reply"] == 2);
             ensure!(end["report"]["local"]["http_tcp"]["active_relays"] == 0);
+            ensure!(end["report"]["local"]["http_tcp"]["newest_replied_request"] == 3);
+            ensure!(end["report"]["local"]["http_tcp"]["handshake_recovery_pending"] == false);
+            ensure!(&end["report"]["local"]["socks_tcp"] == rejected);
             ensure!(child.wait().await?.success());
             ensure!(lines.next_line().await?.is_none());
             let mut err = Vec::new();

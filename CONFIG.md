@@ -965,6 +965,28 @@ different requests. A missing group in an earlier report leaves listener
 attribution unknown. Keep invalid handshakes, general capacity refusals,
 UDP deliveries and DNS events separate.
 
+In development builds, each listener also reports `latest_request_state`
+for its highest request number (`requests`). An older connection finishing
+later cannot change that state. With no valid request the value is null.
+
+| State | What the listener observed |
+|---|---|
+| `opening`, `admitted` | Opening the route, or the destination has been accepted. Neither proves a reply. |
+| `open_failed` | The request failed before admission. Check `newest_failure_reason`. |
+| `local_write_error` | After admission, the listener could not write the success response to the app. The relay did not start. |
+| `replied` | The proxy wrote target data to the local socket. The relay can still fail later. |
+| `graceful`, `idle_timeout`, `reset`, `interrupted`, `cancelled` | The request ended. Cancellation can also occur before forwarding starts. |
+
+For an ended request, a nonzero `newest_replied_request` equal to
+`requests` confirms a local write of target data on that request.
+`newest_local_write_error_request` identifies the highest request
+with a failed local success response. An incomplete or invalid handshake
+has no request number. It sets `handshake_recovery_pending` on its
+listener until a TCP request begun there after the warning gets a local
+reply. This also applies to handshake timeouts. A UDP delivery or a
+reply on the other listener cannot clear it.
+Treat fields omitted by older cores as unknown.
+
 Current clients also report `relay_ends` in `tcp` and in each listener
 group. Each started relay eventually counts in one category. Missing
 fields on older clients leave the corresponding outcomes unknown.
@@ -983,6 +1005,7 @@ Each listener's `newest_interrupted_request` is the greatest request
 number with either failure, or zero. This can equal
 `newest_replied_request`. The listener keeps its highest unresolved
 open failure, reset or interruption in `unresolved_failure_request`.
+Development builds also include failed local success responses here.
 Only a subsequent first reply on a higher-numbered request on that same
 listener clears it to zero. The historical request numbers stay intact.
 `activity.tcp_reset` and

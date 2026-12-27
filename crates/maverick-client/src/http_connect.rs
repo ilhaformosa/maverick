@@ -108,7 +108,7 @@ async fn handle_http_connect(
             Err(_) => {
                 tunnel_pool
                     .stats
-                    .local_failure(crate::diagnostics::LocalFailure::HandshakeTimeout);
+                    .handshake_timeout(ConnectReply::HttpConnect);
                 let _ = stream
                     .write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n")
                     .await;

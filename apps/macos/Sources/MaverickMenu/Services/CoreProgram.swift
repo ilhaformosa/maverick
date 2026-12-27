@@ -121,9 +121,10 @@ struct CoreProgram: Sendable {
     }
 
     func prepare(
-        _ source: ImportSource, stage: URL, previous: URL?, compare: Bool = true
+        _ source: ImportSource, stage: URL, previous: URL?, compare: Bool = true, showPins: Bool = true
     ) async throws -> (Preview, SessionDocument) {
-        var options = ["--private-preview", "--show-certificate-pins", "--stage", stage.path, "--session-preview"]
+        var options = ["--private-preview", "--stage", stage.path, "--session-preview"]
+        if showPins { options.append("--show-certificate-pins") }
         var directory = stage.deletingLastPathComponent()
         var link: Data?
         var ports: Ports?

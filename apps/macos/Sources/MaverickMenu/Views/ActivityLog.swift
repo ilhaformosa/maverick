@@ -244,6 +244,18 @@ struct ActivityLog: View {
         DetailRow(
             name + " TCP requests / replies / open failures",
             value: "\(tcp.requests) / \(tcp.flowsWithReply) / \(tcp.openFailures)")
+        if tcp.requests > 0 {
+            DetailRow(
+                "\(name) latest request #\(tcp.requests)",
+                value: tcp.latestResult?.title(finished: true) ?? "State unavailable from this core")
+        }
+        if let number = tcp.newestLocalWriteErrorRequest, number > 0 {
+            Text("\(name) #\(number) was accepted remotely. The local connection confirmation failed.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        if tcp.handshakeRecoveryPending == true {
+            Text("Check a new TCP connection on \(name) after the handshake issue.").font(.callout)
+        }
         if let ends = tcp.relayEnds, ends.reset > 0 || ends.interrupted > 0 {
             DetailRow(
                 name + " resets / interruptions / failures after reply",

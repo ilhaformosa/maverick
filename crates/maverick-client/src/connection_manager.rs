@@ -175,8 +175,12 @@ impl ClientTunnelPool {
         }
         trace.path = Some(crate::diagnostics::AutomaticTcpPath::H3Connect);
         trace.stage("h3_connect");
-        let connected =
-            crate::h3_transport::auto_connect(&self.config, Some(&self.h3.counters)).await?;
+        let connected = crate::h3_transport::auto_connect(
+            &self.config,
+            Some(&self.h3.counters),
+            Some(self.lifetime()),
+        )
+        .await?;
         if connected.is_none() {
             trace.path = Some(crate::diagnostics::AutomaticTcpPath::H2Fallback);
             let mut counts = self.stats.counters();
@@ -283,6 +287,7 @@ impl ClientTunnelPool {
         H2ConnectionLease {
             inner: Arc::downgrade(&self.h2.inner),
             generation: 0,
+            _lifetime: self.lifetime(),
         }
     }
 
@@ -297,6 +302,16 @@ impl ClientTunnelPool {
         self.h2.shutdown();
         #[cfg(feature = "experimental-h3")]
         self.h3.shutdown();
+    }
+
+    // Only idle maintenance acts on the signal. Sessions and drivers keep
+    // receivers until they finish, even after their connection leaves the pool.
+    pub(crate) fn lifetime(&self) -> watch::Receiver<bool> {
+        self.h2.inner.shutdown_tx.subscribe()
+    }
+
+    pub(crate) async fn wait_closed(&self) {
+        self.h2.inner.shutdown_tx.closed().await;
     }
 }
 
@@ -503,6 +518,9 @@ pub(crate) struct ManagedH2TunnelRequestSender {
 pub(crate) struct H2ConnectionLease {
     inner: Weak<H2ConnectionManagerInner>,
     generation: u64,
+    // A cancelled reliable UDP worker can outlive both its session and
+    // the connection driver. Release this after Drop returns its stream.
+    _lifetime: watch::Receiver<bool>,
 }
 
 impl Drop for H2ConnectionLease {
@@ -608,7 +626,11 @@ impl H2ConnectionManager {
         }
 
         let connection_setup_started_at = Instant::now();
-        let connection = crate::h2_transport::connect_with_status(&self.inner.config).await?;
+        let connection = crate::h2_transport::connect_with_status(
+            &self.inner.config,
+            Some(self.inner.shutdown_tx.subscribe()),
+        )
+        .await?;
         self.record_connection_setup_duration(connection_setup_started_at.elapsed());
         self.install_and_checkout(connection)
     }
@@ -648,6 +670,7 @@ impl H2ConnectionManager {
             lease: H2ConnectionLease {
                 inner: Arc::downgrade(&self.inner),
                 generation,
+                _lifetime: self.inner.shutdown_tx.subscribe(),
             },
         }))
     }
@@ -693,6 +716,7 @@ impl H2ConnectionManager {
             lease: H2ConnectionLease {
                 inner: Arc::downgrade(&self.inner),
                 generation,
+                _lifetime: self.inner.shutdown_tx.subscribe(),
             },
         })
     }
@@ -966,6 +990,7 @@ mod tests {
         let lease = H2ConnectionLease {
             inner: Arc::downgrade(&manager.inner),
             generation: 0,
+            _lifetime: manager.inner.shutdown_tx.subscribe(),
         };
         lease.record_runtime_stream_reset();
         lease.record_runtime_send_stall();

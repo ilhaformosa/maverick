@@ -22,6 +22,10 @@ pub struct ProxyConnector {
     flows: Arc<Semaphore>,
 }
 
+// The permit bounds concurrency. The receiver keeps shutdown aware of
+// the open or returned session even if the peer has already disconnected.
+type FlowPermit = (OwnedSemaphorePermit, tokio::sync::watch::Receiver<bool>);
+
 impl ProxyConnector {
     pub fn new(config: ClientConfig) -> Result<Self> {
         config.validate()?;
@@ -41,10 +45,14 @@ impl ProxyConnector {
         })
     }
 
-    fn permit(&self) -> Result<OwnedSemaphorePermit> {
+    fn permit(&self) -> Result<FlowPermit> {
         use tokio::sync::TryAcquireError;
+        // Subscribe before admission. Once close() stops admissions, no
+        // previously admitted open can still be missing from the wait.
+        let lifetime = self.pool.lifetime();
         Arc::clone(&self.flows)
             .try_acquire_owned()
+            .map(|permit| (permit, lifetime))
             .map_err(|e| match e {
                 TryAcquireError::Closed => {
                     anyhow::Error::new(OpenFailure::Closed).context("connector closed")
@@ -140,12 +148,28 @@ impl ProxyConnector {
         self.flows.close();
         self.pool.shutdown();
     }
+
+    /// Calls [Self::close] and waits up to `timeout` for this connector's
+    /// opens, caller-owned sessions and local pool drivers to finish.
+    ///
+    /// Finish or drop sessions and pending opens first, or arrange for
+    /// another task to do so. Keep the Tokio runtime running while waiting.
+    /// This never forces an active session to end. A timeout returns
+    /// [tokio::time::error::Elapsed] with context. After timeout or
+    /// cancellation the connector stays closed and the wait can be repeated.
+    /// Local completion cannot confirm delivery or remote capacity release.
+    pub async fn close_and_wait(&self, timeout: Duration) -> Result<()> {
+        self.close();
+        tokio::time::timeout(timeout, self.pool.wait_closed())
+            .await
+            .context("timed out waiting for local connector shutdown")
+    }
 }
 
 pub struct UdpSession {
     first_reply: Option<Arc<Observations>>,
     inner: crate::udp_session::DatagramSession,
-    _permit: OwnedSemaphorePermit,
+    _permit: FlowPermit,
 }
 
 impl UdpSession {
@@ -183,7 +207,7 @@ impl Drop for ProxyConnector {
 pub struct TcpSession {
     stats: Arc<Observations>,
     tunnel: ClientTunnel,
-    _permit: OwnedSemaphorePermit,
+    _permit: FlowPermit,
     idle_timeout: Duration,
 }
 
@@ -227,7 +251,7 @@ impl TcpSession {
 pub struct NativeUdpSession {
     first_reply: Option<Arc<Observations>>,
     inner: crate::h3::NativeUdpAssociation,
-    _permit: OwnedSemaphorePermit,
+    _permit: FlowPermit,
 }
 
 #[cfg(feature = "experimental-h3")]

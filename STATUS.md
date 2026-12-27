@@ -226,6 +226,12 @@ was deployed.
 
 ## Independent SDK checks
 
+Current source after 1.15.0 adds a bounded
+[`ProxyConnector::close_and_wait`](docs/INTEGRATION.md#close-an-application-and-retain-its-profiles)
+for applications about to stop their Tokio runtime. It waits for local
+opens, sessions and pool drivers. Applications still control active work.
+Completion does not confirm a free slot at the server.
+
 Version 1.14.0 distinguishes proxy setup from UDP target admission,
 bounds legacy association and DNS waits, and discards incomplete exchanges.
 WebSocket datagrams and strict native requests on fixed H2 fail

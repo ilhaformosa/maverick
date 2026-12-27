@@ -114,6 +114,7 @@ impl Pool {
                 &config.server.address,
                 Duration::from_millis(config.advanced.connect_timeout_ms),
                 Some(&self.counters),
+                Some(owner.lifetime()),
             )
             .await?
         };

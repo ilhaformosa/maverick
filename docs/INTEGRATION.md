@@ -230,6 +230,14 @@ before updating a stored profile.
 4. Close the connector. This stops new opens. If another owner already
    closed it, release any sessions you still hold. Create a new connector
    to resume. Keep the last observation separate from current readiness.
+5. With current source after 1.15.0, before stopping Tokio, use
+   `connector.close_and_wait(Duration::from_secs(3)).await?` in place of
+   or after `connector.close()`. Choose a deadline that fits your application.
+   The wait includes pending opens, returned sessions and local pool
+   drivers. It cannot finish while you hold a session. A timeout
+   (`error.is::<tokio::time::error::Elapsed>()`) or cancelling a started
+   wait leaves the connector closed. You can release remaining work and
+   wait again. Neither operation forces a session to end.
 
 The [application example](../examples/connector-client/src/main.rs)
 tests a one-flow limit, successful reuse after cancellation, UDP refusal
@@ -371,8 +379,9 @@ returned sessions remain caller-owned; close does not terminate them. Cancel
 their relay futures or drop them when the embedding application shuts down.
 Opens already in progress remain caller-owned too.
 
-Closing the connector does not wait for the server to release a
-connection slot. If you stop the Tokio runtime immediately, the H3
+Neither shutdown method waits for the server to release a
+connection slot. If you stop the Tokio runtime immediately after
+`close()` without waiting for local shutdown, the H3
 driver may have no chance to send its final close. A server can then
 show zero active flows while the idle connection still counts against
 the global and per-source limits. Reuse a connector for related work.

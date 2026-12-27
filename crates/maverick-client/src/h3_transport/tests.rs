@@ -224,6 +224,63 @@ impl Peer {
 }
 
 #[tokio::test]
+async fn retired_requester_keeps_the_driver_tracked_until_socket_release() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let mut peer = Peer::start().await?;
+        let config = peer.config();
+        let (shutdown, lifetime) = watch::channel(false);
+        let counters = Arc::new(TransportCounters::default());
+        let mut connected = connect_with_budget(
+            &config,
+            peer.address,
+            Duration::from_secs(5),
+            Some(&counters),
+            Some(lifetime),
+        )
+        .await?;
+        let remote = peer
+            .accepted
+            .recv()
+            .await
+            .context("H3 peer was not accepted")?;
+        // Pool shutdown retires the requester without stopping the active stream.
+        drop(
+            connected
+                .requester
+                .take()
+                .context("expected a pooled H3 peer")?,
+        );
+        shutdown.send(true)?;
+        assert!(timeout(Duration::from_millis(10), shutdown.closed())
+            .await
+            .is_err());
+        let data = Bytes::from_static(b"after retirement");
+        remote
+            .channel
+            .send(
+                Frame::new(FrameType::TcpData, 0, 1, data.clone()),
+                false,
+                MAX_FRAME,
+            )
+            .await?;
+        let reply = connected
+            .channel
+            .read(MAX_FRAME)
+            .await?
+            .context("missing retained stream data")?;
+        assert_eq!(reply.payload, data);
+        drop(connected);
+        shutdown.closed().await;
+        assert!(counters.received.load(std::sync::atomic::Ordering::Acquire) > 0);
+        let _rebound = std::net::UdpSocket::bind(remote.peer)?;
+        drop(remote);
+        peer.shutdown().await
+    })
+    .await
+    .context("retired H3 driver did not finish")?
+}
+
+#[tokio::test]
 async fn listener_shutdown_notifies_established_peer() -> Result<()> {
     timeout(Duration::from_secs(15), async {
         let mut peer = Peer::start().await?;

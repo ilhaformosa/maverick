@@ -7,7 +7,9 @@
 //! does not establish delivery. Use [OpenFailure::classify] for session
 //! setup errors and [ProxyConnector::connection_snapshot] for observations.
 //! [TcpIdleTimeout] identifies local idle expiration during a TCP relay.
-//! Close sessions before [ProxyConnector::close] when stopping an application.
+//! Finish sessions before [ProxyConnector::close] when stopping an application.
+//! Use [ProxyConnector::close_and_wait] before tearing down the runtime
+//! when you need to wait for local connection drivers to exit.
 //! Packet runtime, platform helpers and experimental features have separate
 //! support boundaries. Pin the same source revision as the application CLI.
 

@@ -6,6 +6,8 @@ use maverick_core::{
 };
 use std::net::SocketAddr;
 
+const STARTER_PATH: &str = "/assets/upload";
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct Prepare {
     /// Address and port reachable by the client. No resolution is performed.
@@ -59,7 +61,7 @@ impl Prepare {
         let mut client = gen_config::starter(ClientServerConfig {
             address: self.address,
             server_name: self.name,
-            tunnel_path: "/assets/upload".into(),
+            tunnel_path: STARTER_PATH.into(),
             credential_id: format!("u_{}", crate::random_id()),
             secret: SecretString::generate(),
             ca_cert: self.ca_cert,
@@ -126,6 +128,118 @@ No remote connection, DNS resolution, port binding or deployment was attempted.
         } else {
             println!("Keep the private YAML for the configured port. Only if SOCKS5 port 1080 is acceptable, export with --portable --use-starter-port.");
         }
+        Ok(())
+    }
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct PrepareUser {
+    /// Working server YAML. Run from the service working directory.
+    #[arg(long)]
+    server: PathBuf,
+    /// Active pinned direct starter. Copy this account's limits and connection policy.
+    #[arg(long)]
+    client: PathBuf,
+    /// New private directory for server.yaml and the new user's client directory.
+    #[arg(long, value_name = "NEW_DIRECTORY")]
+    output: PathBuf,
+}
+
+impl PrepareUser {
+    pub(crate) fn run(self) -> Result<()> {
+        use maverick_core::config::{
+            select_client_credential, ClientCredentialSelection, UserConfig,
+        };
+
+        let (yaml, mut server) = read_server(&self.server)?;
+        let (_, mut client) = read_client(&self.client)?;
+        let now = OffsetDateTime::now_utc();
+        ensure_outside_public(&server, &self.output)?;
+        ensure!(
+            client.server.cert_pin.is_some()
+                && client.server.tunnel_path == STARTER_PATH
+                && client.advanced.end_to_end.is_none()
+                && !client.advanced.stealth.cdn_fronting.enabled
+                && !client.advanced.allow_non_loopback_listeners,
+            "use a pinned direct prepare-pair client or follow the manual steps in docs/OPERATOR.md"
+        );
+        let current = select_client_credential(&client.server, &client.auth.rotation, now)
+            .map_err(|_| anyhow!("cannot select the active credential"))?;
+        ensure!(
+            current.selection == ClientCredentialSelection::Active,
+            "supply a current client outside a credential switch"
+        );
+        let source = server
+            .users
+            .iter()
+            .find(|user| user.enabled && user.id == current.id && &user.secret == current.secret)
+            .context("supply the current client of an enabled account")?;
+        let user = UserConfig {
+            id: format!("u_{}", crate::random_id()),
+            secret: SecretString::generate(),
+            enabled: true,
+            max_concurrent_flows: source.max_concurrent_flows,
+            rate_limit: source.rate_limit.clone(),
+            name: None,
+            rotation: None,
+        };
+        let rotation = &client.auth.rotation;
+        ensure!(
+            !server
+                .users
+                .iter()
+                .flat_map(credential_ids)
+                .any(|id| id == user.id)
+                && retained_slots(&server, &user.secret).is_empty()
+                && rotation.next_credential_id.as_ref() != Some(&user.id)
+                && rotation
+                    .next
+                    .as_ref()
+                    .is_none_or(|next| next.id != user.id && next.secret != user.secret),
+            "new access is not independent"
+        );
+
+        // Only append to the original document. Compare the rendered result
+        // with a separately updated typed configuration before writing.
+        let mut document = editable(&yaml)?;
+        let mut record = serde_json::to_value(&user)?;
+        record["secret"] = json!(user.secret.expose_secret());
+        document["users"]
+            .as_array_mut()
+            .context("expected a users list")?
+            .push(record);
+        server.users.push(user);
+        let candidate = render_server(&document, &server)?;
+        preflight(&server, now)?;
+        println!("Checking the existing client against the candidate.");
+        pair(&server, &client, now)?;
+
+        // Rebuild the handoff from typed settings. No source YAML, comments,
+        // account name, old secret or scheduled credential are copied.
+        let added = server.users.last().context("missing new user")?;
+        client.server.credential_id.clone_from(&added.id);
+        client.server.secret = added.secret.clone();
+        client.auth.rotation = Default::default();
+        let local = SocketAddr::from(([127, 0, 0, 1], 0));
+        client.local.socks5.listen = local;
+        if let Some(http) = client.local.http_connect.as_mut() {
+            http.listen = Some(local);
+        }
+        let starter = gen_config::client_yaml(&client)
+            .map_err(|_| anyhow!("custom client policy cannot be preserved. Follow the manual steps in docs/OPERATOR.md"))?;
+        println!("Checking the new client against the candidate.");
+        pair(&server, &client, now)?;
+
+        create_output(&self.output)?;
+        handoff(&self.output, &starter, &client)?;
+        write(&self.output, "README.txt", "Keep server.yaml and the original server files private. Use the same service working directory.
+The last account is new. Review its inherited flow and rate limits before installation.
+Deliver only the new client directory over an authenticated private channel.
+Check both clients after installation. Never restore revoked credentials.
+")?;
+        // Never leave an installable grant if the handoff could not be written.
+        write(&self.output, "server.yaml", &candidate)?;
+        println!("Added one independent account to a private server copy. Existing accounts and policy unchanged. The new account inherits the selected limits. Deliver only the client directory. Nothing deployed.");
         Ok(())
     }
 }

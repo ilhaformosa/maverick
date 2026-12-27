@@ -91,6 +91,8 @@ enum Commands {
     },
     /// Prepare a pinned direct pair and private client handoff offline.
     PreparePair(operator::Prepare),
+    /// Add an independent user to a new server copy and prepare a private handoff offline.
+    PrepareUser(operator::PrepareUser),
     /// Check server readiness and supplied clients without binding or dialing.
     ServerCheck(operator::Check),
     /// Check old client secrets or verify one user removal against a prior server file.
@@ -303,6 +305,7 @@ fn main() -> Result<()> {
             }
         }
         Commands::PreparePair(options) => options.run(),
+        Commands::PrepareUser(options) => options.run(),
         Commands::ServerCheck(options) => options.run(),
         Commands::CheckRetired(options) => options.run(),
         Commands::GenUser {

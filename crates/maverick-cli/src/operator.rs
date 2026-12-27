@@ -19,7 +19,7 @@ use time::OffsetDateTime;
 pub(crate) mod inspect;
 mod prepare;
 mod rotate;
-pub(super) use prepare::Prepare;
+pub(super) use prepare::{Prepare, PrepareUser};
 pub(super) use rotate::Rotate;
 
 #[derive(Debug, clap::Args)]
@@ -268,6 +268,26 @@ fn same_server(actual: &ServerConfig, expected: &ServerConfig) -> Result<bool> {
                         .all(|(x, y)| x.secret == y.secret)
             }),
     )
+}
+
+// Edit a versioned document so that omitted fields and stored secrets
+// survive. The typed comparison also checks every previous key.
+fn editable(yaml: &str) -> Result<Value> {
+    let data =
+        material::document(yaml).map_err(|_| anyhow!("cannot preserve this YAML document"))?;
+    ensure!(data["version"] == 1, "prepare requires version 1 YAML");
+    Ok(data)
+}
+
+fn render_server(document: &Value, expected: &ServerConfig) -> Result<String> {
+    let yaml = serde_json::to_string_pretty(document)?;
+    let parsed = ServerConfig::from_yaml_str(&yaml)
+        .map_err(|_| anyhow!("replacement server configuration rejected"))?;
+    ensure!(
+        same_server(&parsed, expected)?,
+        "preparation would change unrelated server settings"
+    );
+    Ok(yaml)
 }
 
 fn read_client(path: &Path) -> Result<(String, ClientConfig)> {

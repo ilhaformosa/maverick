@@ -198,22 +198,3 @@ No file was deployed. Certificate renewal, service restarts and client delivery 
         Ok(())
     }
 }
-
-// Only edit an actual v1 document. Validate both rendered candidates.
-fn editable(yaml: &str) -> Result<Value> {
-    let data =
-        material::document(yaml).map_err(|_| anyhow!("cannot preserve this YAML document"))?;
-    ensure!(data["version"] == 1, "prepare requires version 1 YAML");
-    Ok(data)
-}
-
-fn render_server(document: &Value, expected: &ServerConfig) -> Result<String> {
-    let yaml = serde_json::to_string_pretty(document)?;
-    let parsed = ServerConfig::from_yaml_str(&yaml)
-        .map_err(|_| anyhow!("replacement server configuration rejected"))?;
-    ensure!(
-        same_server(&parsed, expected)?,
-        "rotation would change unrelated server settings"
-    );
-    Ok(yaml)
-}

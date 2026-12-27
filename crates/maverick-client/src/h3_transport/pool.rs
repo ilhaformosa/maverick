@@ -4,6 +4,7 @@ use crate::diagnostics::{AutomaticTcpPath, OpenFailure, TcpSetupTrace};
 use crate::tunnel::ClientTunnel;
 use crate::ClientTunnelPool;
 use anyhow::{ensure, Context, Result};
+use futures_util::future::select_all;
 use maverick_core::{auth::TlsChannelBinding, h3_channel::FrameChannel};
 use maverick_quiche::Requester;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -56,14 +57,31 @@ impl Pool {
         Ok(())
     }
 
-    fn choose(&self, size: usize) -> Result<Option<Requester>> {
-        let mut state = self.entries();
-        let entries = state.as_mut().context("H3 pool closed")?;
-        entries.retain(|entry| !entry.is_closed());
-        let best = entries.iter().min_by_key(|e| e.active());
-        Ok(best
-            .filter(|e| e.active() == 0 || entries.len() >= size)
-            .cloned())
+    async fn choose(&self, size: usize) -> Result<Option<Requester>> {
+        loop {
+            let full = {
+                let mut state = self.entries();
+                let entries = state.as_mut().context("H3 pool closed")?;
+                entries.retain(|entry| !entry.is_closed());
+                if size <= 1 || entries.len() < size {
+                    return Ok(entries
+                        .iter()
+                        .find(|e| size == 1 || e.active() == 0)
+                        .cloned());
+                }
+                let best = entries
+                    .iter()
+                    .filter(|e| e.has_capacity())
+                    .min_by_key(|e| e.active());
+                if best.is_some() {
+                    return Ok(best.cloned());
+                }
+                entries.clone()
+            };
+            // All configured connections are full. Wait for any driver,
+            // then recheck the pool before making just one stream offer.
+            select_all(full.iter().map(|e| Box::pin(e.wait_for_capacity()))).await;
+        }
     }
 
     async fn checkout(
@@ -84,7 +102,7 @@ impl Pool {
         } else {
             None
         };
-        while let Some(entry) = self.choose(size)? {
+        while let Some(entry) = self.choose(size).await? {
             if automatic {
                 trace.path = Some(AutomaticTcpPath::H3Reuse);
             }

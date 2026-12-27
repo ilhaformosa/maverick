@@ -3,7 +3,7 @@
 use super::*;
 use crate::stream::{Action, Request};
 use std::future::poll_fn;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::task::Poll;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -26,6 +26,21 @@ pub struct Requester {
 pub(super) struct ConnectionState {
     active: AtomicUsize,
     received: AtomicUsize,
+    available: AtomicBool,
+    capacity: Notify,
+}
+
+impl ConnectionState {
+    // Only the driver changes this flag. The pool serializes assignment,
+    // so at most one waiter needs a permit, including across cancellation.
+    fn set_available(&self, available: bool) {
+        if self.available.load(Ordering::Relaxed) != available {
+            self.available.store(available, Ordering::Release);
+            if available {
+                self.capacity.notify_one();
+            }
+        }
+    }
 }
 
 /// The stream is new, even when its underlying connection is reused.
@@ -50,6 +65,21 @@ impl Requester {
 
     pub fn received(&self) -> usize {
         self.state.received.load(Ordering::Acquire)
+    }
+
+    /// A selection hint. Only the driver can allocate a stream.
+    pub fn has_capacity(&self) -> bool {
+        self.state.available.load(Ordering::Acquire)
+    }
+
+    /// Wait for capacity or retirement without submitting an open.
+    pub async fn wait_for_capacity(&self) {
+        while !self.has_capacity() {
+            tokio::select! {
+                _ = self.offers.closed() => return,
+                _ = self.state.capacity.notified() => {}
+            }
+        }
     }
 
     /// Listener shutdown owns the sessions and may stop their packet driver.
@@ -105,6 +135,8 @@ impl Role {
         let state = Arc::new(ConnectionState {
             active: AtomicUsize::new(1),
             received: AtomicUsize::new(0),
+            available: AtomicBool::new(conn.peer_streams_left_bidi() > 0),
+            capacity: Notify::new(),
         });
         (
             Self::Client {
@@ -237,6 +269,8 @@ fn open_request(
     let (channel, app) = h3_channel::channel();
     let mut stream = Request::new(id, app, false);
     role.active(streams.len() + 1);
+    // Publish exhaustion before handing the stream to the next caller.
+    state.set_available(streams.len() + 1 < MAX_REQUESTS && conn.peer_streams_left_bidi() > 0);
     if reply
         .send(Ok(Reused {
             channel,
@@ -874,6 +908,11 @@ impl Driver {
                 && pending.is_none()
                 && streams.len() < MAX_REQUESTS
                 && self.conn.peer_streams_left_bidi() > 0;
+            if can_open {
+                if let Role::Client { state, .. } = &self.role {
+                    state.set_available(true);
+                }
+            }
             // The driver is the queue's sole consumer. Take one ready
             // batch under pressure, then always offer a normal turn to
             // timers, cancellation and application data.
@@ -1303,5 +1342,61 @@ mod tests {
                 assert!(burst.until.is_none());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_can_be_cancelled_and_wakes_on_driver_close() -> Result<()> {
+        let (offers, mut opens) = mpsc::channel(1);
+        let requester = Requester {
+            offers,
+            state: Arc::new(ConnectionState {
+                active: AtomicUsize::new(MAX_REQUESTS),
+                received: AtomicUsize::new(0),
+                available: AtomicBool::new(false),
+                capacity: Notify::new(),
+            }),
+            stop: Arc::default(),
+        };
+        let wait = || {
+            let request = requester.clone();
+            let (started, ready) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                // On the current-thread runtime the test resumes only after
+                // this task has polled the capacity wait.
+                started.send(()).unwrap();
+                request.wait_for_capacity().await;
+                if request.has_capacity() {
+                    assert!(request.open().await.unwrap().is_none());
+                } else {
+                    assert!(request.is_closed());
+                }
+            });
+            (task, ready)
+        };
+        let (cancelled, ready) = wait();
+        ready.await?;
+        assert!(!cancelled.is_finished());
+        assert_eq!(requester.offers.capacity(), 1);
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+
+        let (next, ready) = wait();
+        ready.await?;
+        assert_eq!(requester.offers.capacity(), 1);
+        requester.state.set_available(true);
+        let budget = Duration::from_secs(1);
+        let offer = tokio::time::timeout(budget, opens.recv()).await?.unwrap();
+        assert!(!offer.is_closed());
+        // Only the live waiter submitted an open. Release its reply channel.
+        drop(offer);
+        tokio::time::timeout(budget, next).await??;
+
+        requester.state.set_available(false);
+        let (pending, ready) = wait();
+        ready.await?;
+        assert!(!pending.is_finished());
+        drop(opens);
+        tokio::time::timeout(budget, pending).await??;
+        Ok(())
     }
 }

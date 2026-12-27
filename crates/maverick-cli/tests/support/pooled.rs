@@ -1,4 +1,4 @@
-//! Loopback evidence for independent requests on the same HTTP/3 connection.
+//! Loopback evidence for independent requests on pooled HTTP/3 connections.
 use super::*;
 use maverick_core::config::MetricsConfig;
 use std::net::Ipv4Addr;
@@ -29,6 +29,85 @@ async fn check_pair((local, remote): &mut (TcpStream, TcpStream), byte: u8) -> R
     remote.write_u8(!byte).await?;
     ensure!(local.read_u8().await? == !byte);
     Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_connection_capacity_turn() -> Result<()> {
+    use maverick_client::connector::{ProxyConnector, TargetAddr};
+
+    timeout(Duration::from_secs(30), async {
+        let fixture = Fixture::new()?;
+        let mut config = selection::server_config(&fixture)?;
+        config.metrics = Some(MetricsConfig {
+            enabled: true,
+            listen: "127.0.0.1:0".parse()?,
+        });
+        let server = maverick_server::start_server(config).await?;
+        let metrics = server.metrics_addr.context("metrics unavailable")?;
+        let mut config = selection::client_config(&fixture, server.local_addr, Fault::None, 0)?;
+        config.advanced.auto_h3 = false;
+        config.advanced.quiche_h3 = true;
+        config.advanced.h3_pool_size = Some(2);
+        let client = ProxyConnector::new(config)?;
+        let target = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
+        let fill = TcpListener::bind("127.0.0.1:0").await?;
+        let first = TcpListener::bind("127.0.0.1:0").await?;
+        let second = TcpListener::bind("127.0.0.1:0").await?;
+
+        // Serial opens alternate between A and B until both hold 128 streams.
+        let mut held = Vec::new();
+        for _ in 0..256 {
+            let session = client
+                .connect_tcp(target.clone(), fill.local_addr()?.port())
+                .await?;
+            held.push((session, fill.accept().await?.0));
+        }
+        let full = soak::metrics(metrics).await?;
+        ensure!(full["active_connections"] == 2 && full["active_flows"] == 256);
+
+        // Return two SDK permits on B. On this runtime neither driver runs
+        // until both new opens have been polled. A still wins a tie by load,
+        // but only B can make progress. Keep both new sessions open together.
+        tokio::task::yield_now().await;
+        drop(held.swap_remove(3));
+        drop(held.swap_remove(1));
+        let (left, right) = tokio::try_join!(
+            client.connect_tcp(target.clone(), first.local_addr()?.port()),
+            client.connect_tcp(target, second.local_addr()?.port()),
+        )
+        .context("queued opens failed to use the other H3 connection")?;
+        for (session, listener, tag) in [(left, first, 17), (right, second, 29)] {
+            let mut peer = listener.accept().await?.0;
+            let (mut local, app) = tokio::io::duplex(32);
+            let exchange = async {
+                local.write_u8(tag).await?;
+                local.shutdown().await?;
+                ensure!(peer.read_u8().await? == tag && peer.read(&mut [0]).await? == 0);
+                peer.write_u8(!tag).await?;
+                peer.shutdown().await?;
+                ensure!(local.read_u8().await? == !tag && local.read(&mut [0]).await? == 0);
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::try_join!(session.relay(app), exchange)?;
+        }
+        let stats = client.connection_snapshot();
+        ensure!(stats.h3_connections == 2 && stats.h3_streams_reused == 256);
+        ensure!(stats.tcp_requests == 258 && stats.tcp_h3 == 258 && stats.tcp_with_reply == 2);
+        // Let the drivers handle outstanding resets in batches.
+        while !held.is_empty() {
+            held.truncate(held.len().saturating_sub(16));
+            tokio::task::yield_now().await;
+        }
+        soak::wait_for_flows(metrics).await?;
+        client.close();
+        soak::wait_for_drained(metrics, true).await?;
+        let end = soak::metrics(metrics).await?;
+        ensure!(end["authenticated_sessions"] == 258 && end["tcp_flows"] == 258);
+        ensure!(end["flow_limit_rejections"] == 0 && end["h3_packet_queue_drops"] == 0);
+        server.shutdown().await
+    })
+    .await
+    .context("two-connection H3 capacity test timed out")?
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

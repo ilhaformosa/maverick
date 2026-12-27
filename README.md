@@ -10,7 +10,7 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 
 | I want to… | Start here |
 |---|---|
-| Try Maverick without a server | [Verify the download](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction), then run `./maverick doctor` in the extracted directory. |
+| Try Maverick without a server | [Verify the download](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction), then run `./maverick doctor` inside the extracted `maverick-pilot` directory. |
 | Use a profile someone gave me | [Choose the correct files](docs/CLIENT_SETUP.md#choose-one-delivery-method) and keep credentials private. |
 | Use the native Mac client | [Install a trusted local build](apps/macos/README.md#install-and-upgrade-a-local-build). Review a profile, choose **Use Once** or **Save on This Mac**, then follow [the setup steps](apps/macos/README.md#first-use). |
 | Understand a failed request | Check the proxy type, current port and [activity](apps/macos/README.md#read-a-session). Confirm a reply in the application. |
@@ -20,10 +20,15 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 
 ## Which version do I have?
 
-[Maverick 1.14.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0) is Stable and Latest.
-See the [release notes](docs/releases/v1.14.0.md), [download manifest](docs/releases/v1.14.0.manifest),
-[installation guide](docs/STABLE_START_HERE.txt) and [acceptance record](docs/ACCEPTANCE_1_14.md).
-Check `./maverick version` before following instructions for a specific version.
+Check `./maverick version` before following a guide. After publication,
+use [Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0),
+the [release notes](docs/releases/v1.15.0.md) and the
+[installation guide](docs/STABLE_START_HERE.txt). Until then, use the
+published 1.14.0 CLI.
+
+For 1.14.0 use its [release](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0),
+[original guide](crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt),
+[manifest](docs/releases/v1.14.0.manifest) and [acceptance record](docs/ACCEPTANCE_1_14.md).
 
 For 1.13.0 use its [release](https://github.com/ilhaformosa/maverick/releases/tag/v1.13.0),
 [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.13.0.txt),

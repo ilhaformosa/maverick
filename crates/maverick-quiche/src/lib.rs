@@ -45,6 +45,7 @@ mod batch;
 pub use batch::ServerSocket;
 mod datagram;
 mod driver;
+mod service;
 mod stream;
 
 use driver::{Driver, Role};

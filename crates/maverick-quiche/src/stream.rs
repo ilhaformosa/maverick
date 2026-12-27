@@ -28,6 +28,7 @@ pub(super) struct Request {
     fin_sent: bool,
     datagrams_open: bool,
     large_tcp: bool,
+    pub service: Option<Box<service::Summary>>,
 }
 
 pub(super) enum Action {
@@ -65,6 +66,7 @@ impl Request {
             fin_sent: false,
             datagrams_open: true,
             large_tcp: false,
+            service: service::Summary::start(id, server),
         }
     }
 
@@ -161,6 +163,9 @@ impl Request {
 
     fn prepare(&mut self, frame: h3_channel::WireFrame, end: bool, max: usize) -> Result<()> {
         self.wire_out = frame.into_bytes(max)?;
+        if let Some(s) = self.service.as_mut() {
+            s.prepare(&self.wire_out);
+        }
         self.opening_left = self.opening_left.saturating_sub(1);
         self.end_out = end;
         Ok(())
@@ -179,6 +184,9 @@ impl Request {
     }
 
     fn deliver(&mut self, frame: Option<Frame>) {
+        if let (Some(s), Some(f)) = (&mut self.service, &frame) {
+            s.received(f);
+        }
         self.eof_delivered = frame.is_none();
         self.large_tcp = frame.as_ref().is_some_and(|f| {
             f.frame_type == maverick_core::FrameType::TcpData && f.payload.len() >= 16 * 1024
@@ -187,11 +195,31 @@ impl Request {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Closed(_)) => self.eof_delivered = true,
             Err(mpsc::error::TrySendError::Full(frame)) => {
+                if let Some(s) = self.service.as_mut() {
+                    s.full();
+                }
                 let sender = self.app.inbound.clone();
                 self.pending_delivery = Some(Box::pin(async move {
                     let _ = sender.send(frame).await;
                 }));
             }
+        }
+    }
+
+    pub fn observe(&mut self, turn: &mut service::Turn, burst: &super::driver::BulkBurst) {
+        if let Some(s) = &mut self.service {
+            let held =
+                self.can_send && !self.wire_out.is_empty() && !burst.permits(self.wire_out.len());
+            s.visit(
+                turn,
+                held,
+                !self.app.outbound.is_empty(),
+                [
+                    self.pending_delivery.is_some(),
+                    self.app.inbound.capacity() == 0,
+                    self.readable,
+                ],
+            );
         }
     }
 
@@ -232,6 +260,9 @@ impl Request {
             let len = self.wire_out.len();
             match h3.send_body_zc(conn, self.id, &mut self.wire_out, self.end_out) {
                 Ok(written) => {
+                    if let Some(s) = &mut self.service {
+                        s.wrote(written, len);
+                    }
                     burst.record(written, conn.max_send_udp_payload_size());
                     // quiche 0.30 leaves the input intact on a full write
                     // and replaces it with the remainder on a partial write.
@@ -246,7 +277,11 @@ impl Request {
                     }
                     progress = written != 0 && !self.wire_out.is_empty();
                 }
-                Err(h3::Error::Done | h3::Error::StreamBlocked) => {}
+                Err(h3::Error::Done | h3::Error::StreamBlocked) => {
+                    if let Some(s) = &mut self.service {
+                        s.wrote(0, len);
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
         }

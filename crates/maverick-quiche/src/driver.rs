@@ -635,6 +635,7 @@ impl Driver {
             Role::Server { .. } | Role::Single { server: true }
         );
         let mut streams = vec![Request::new(0, app, server)];
+        let observe = service::enabled();
         let mut order = PollOrder::default();
         let mut pending = None;
         let mut idle_since = None;
@@ -791,6 +792,7 @@ impl Driver {
                 || (burst.keep_outstanding() && resume.is_none() && burst.bytes >= burst.limit());
             let mut kept = 0;
             let mut next = 0;
+            let mut turn = observe.then(|| service::Turn::begin(&self.conn, burst.paused));
             streams.retain_mut(|stream| {
                 if !stream.reset {
                     if let Ok(advanced) = stream.pump(
@@ -800,6 +802,9 @@ impl Driver {
                         &mut burst,
                     ) {
                         progress |= advanced;
+                        if let Some(t) = &mut turn {
+                            stream.observe(t, &burst);
+                        }
                         let keep = (closing && advanced) || !stream.drained(&mut self.conn);
                         kept += usize::from(keep);
                         let short_turn = recovering
@@ -825,6 +830,14 @@ impl Driver {
                 reset(&mut self.conn, stream.id, CANCELLED);
                 false
             });
+            if turn.is_some_and(|t| t.retry) {
+                let mut later = false;
+                for stream in streams.iter_mut().rev() {
+                    if let Some(s) = &mut stream.service {
+                        s.follow(&mut later);
+                    }
+                }
+            }
             // The first blocked writer gets the next chance. Keep the
             // next request for each poll across the rotation.
             if next != 0 && next < streams.len() {

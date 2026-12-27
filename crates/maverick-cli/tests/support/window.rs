@@ -26,16 +26,150 @@ pub(super) async fn transfer_until(
     direction: u8,
     one_block: bool,
 ) -> Result<(usize, usize, usize)> {
-    let side = if direction & 1 == 0 {
-        "application"
+    let (sent, received, [verified]) = transfer_at(
+        stream,
+        write_until,
+        [read_cutoff],
+        direction,
+        one_block,
+        None,
+    )
+    .await?;
+    Ok((sent, received, verified))
+}
+
+pub(super) async fn transfer_segments(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoff: Instant,
+    direction: u8,
+    one_block: bool,
+) -> Result<(usize, usize, [usize; 3])> {
+    let cutoffs = segment_cutoffs(read_cutoff);
+    transfer_at(stream, write_until, cutoffs, direction, one_block, None).await
+}
+
+fn segment_cutoffs(end: Instant) -> [Instant; 3] {
+    [end - 2 * LOAD, end - LOAD, end]
+}
+
+// Only the target supplies the first six fields (cumulative completed bytes
+// and per-segment write_all time). Only the application supplies the final
+// three (per-segment time from a full read to the next read). Both clocks
+// include descheduling. Neither measures delivery inside the proxy.
+pub(super) async fn transfer_study(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoff: Instant,
+    direction: u8,
+) -> Result<(usize, usize, [usize; 3], [u64; 9])> {
+    let cutoffs = segment_cutoffs(read_cutoff);
+    let mut study = DownloadStudy::new(cutoffs);
+    let (sent, received, verified) = transfer_at(
+        stream,
+        write_until,
+        cutoffs,
+        direction,
+        false,
+        Some(&mut study),
+    )
+    .await?;
+    Ok((sent, received, verified, study.finish(direction)))
+}
+
+struct DownloadStudy {
+    cutoffs: [Instant; 3],
+    next: usize,
+    written: [u64; 3],
+    elapsed: [Duration; 3],
+}
+
+impl DownloadStudy {
+    fn new(cutoffs: [Instant; 3]) -> Self {
+        Self {
+            cutoffs,
+            next: 0,
+            written: [0; 3],
+            elapsed: [Duration::ZERO; 3],
+        }
+    }
+
+    fn observe(&mut self, from: Instant, to: Instant, written: usize) {
+        // Split elapsed time across boundaries, but credit a completed
+        // block only to the interval containing its completion.
+        while let Some(&end) = self.cutoffs.get(self.next) {
+            self.elapsed[self.next] += to.min(end).saturating_duration_since(from.max(end - LOAD));
+            if to < end {
+                self.written[self.next] += written as u64;
+                break;
+            }
+            self.next += 1;
+        }
+    }
+
+    fn finish(self, direction: u8) -> [u64; 9] {
+        let [x, y, z] = self.elapsed.map(|d| d.as_micros() as u64);
+        if direction.is_multiple_of(2) {
+            [0, 0, 0, 0, 0, 0, x, y, z]
+        } else {
+            let [a, b, c] = self.written;
+            [a, a + b, a + b + c, x, y, z, 0, 0, 0]
+        }
+    }
+}
+
+// Each cutoff records the last whole-block count observed strictly before it.
+// Advance the cursor at most N times over the entire transfer.
+struct VerifiedBytes<const N: usize> {
+    cutoffs: [Instant; N],
+    counts: [usize; N],
+    next: usize,
+    previous: usize,
+}
+
+impl<const N: usize> VerifiedBytes<N> {
+    fn new(cutoffs: [Instant; N]) -> Self {
+        Self {
+            cutoffs,
+            counts: [0; N],
+            next: 0,
+            previous: 0,
+        }
+    }
+
+    fn observe(&mut self, reading: Instant, bytes: usize) {
+        while self.next < N && reading >= self.cutoffs[self.next] {
+            self.counts[self.next] = self.previous;
+            self.next += 1;
+        }
+        self.previous = bytes;
+    }
+
+    fn finish(mut self) -> [usize; N] {
+        self.counts[self.next..].fill(self.previous);
+        self.counts
+    }
+}
+
+async fn transfer_at<const N: usize>(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoffs: [Instant; N],
+    direction: u8,
+    one_block: bool,
+    study: Option<&mut DownloadStudy>,
+) -> Result<(usize, usize, [usize; N])> {
+    let (side, mut supply, mut verification) = if direction & 1 == 0 {
+        ("application", None, study)
     } else {
-        "target"
+        ("target", study, None)
     };
     let (mut r, mut w) = stream.into_split();
     let tx = async {
         let mut block = vec![direction; BLOCK];
         let mut bytes = 0usize;
-        while Instant::now() < write_until {
+        let mut ready = Instant::now();
+        while ready < write_until {
             block[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             let writing = Instant::now();
             w.write_all(&block).await.with_context(|| {
@@ -48,6 +182,11 @@ pub(super) async fn transfer_until(
             if one_block {
                 break;
             }
+            // Reuse the next loop's deadline check as the completion clock.
+            ready = Instant::now();
+            if let Some(study) = &mut supply {
+                study.observe(writing, ready, BLOCK);
+            }
         }
         w.shutdown()
             .await
@@ -58,13 +197,15 @@ pub(super) async fn transfer_until(
         let mut data = vec![0; BLOCK];
         let mut expected = vec![direction ^ 1; BLOCK];
         let mut bytes = 0usize;
-        let mut in_load = 0;
+        let mut verified = VerifiedBytes::new(read_cutoffs);
+        let mut checking = None;
         loop {
             let reading = Instant::now();
             // The next read (including the one returning EOF) follows
             // verification of the previous whole block. Reuse its clock.
-            if reading < read_cutoff {
-                in_load = bytes;
+            verified.observe(reading, bytes);
+            if let (Some(study), Some(from)) = (&mut verification, checking) {
+                study.observe(from, reading, 0);
             }
             let n = r.read(&mut data).await.with_context(|| {
                 format!(
@@ -81,6 +222,9 @@ pub(super) async fn transfer_until(
                     reading.elapsed().as_millis()
                 )
             })?;
+            if verification.is_some() {
+                checking = Some(Instant::now());
+            }
             expected[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             ensure!(
                 data == expected,
@@ -88,10 +232,48 @@ pub(super) async fn transfer_until(
             );
             bytes += BLOCK;
         }
-        Ok::<_, anyhow::Error>((bytes, in_load))
+        Ok::<_, anyhow::Error>((bytes, verified.finish()))
     };
     let (sent, (received, in_load)) = tokio::try_join!(tx, rx)?;
     Ok((sent, received, in_load))
+}
+
+#[test]
+fn download_study_splits_time_and_excludes_late_blocks() {
+    let cutoffs = segment_cutoffs(Instant::now() + 3 * LOAD);
+    let [first, second, last] = cutoffs;
+    let tick = Duration::from_micros(1);
+    let mut supply = DownloadStudy::new(cutoffs);
+    supply.observe(first - tick, first, BLOCK);
+    supply.observe(second - tick, second + tick, BLOCK);
+    supply.observe(last - tick, last + tick, BLOCK);
+    let b = BLOCK as u64;
+    assert_eq!(supply.finish(1), [0, b, 2 * b, 1, 1, 2, 0, 0, 0]);
+
+    let mut check = DownloadStudy::new(cutoffs);
+    check.observe(first - tick, second + tick, 0);
+    assert_eq!(
+        check.finish(0),
+        [0, 0, 0, 0, 0, 0, 1, LOAD.as_micros() as u64, 1]
+    );
+}
+
+#[test]
+fn verified_bytes_exclude_each_segment_boundary() {
+    let start = Instant::now();
+    let cutoffs = [start + LOAD, start + 2 * LOAD, start + 3 * LOAD];
+    let mut counts = VerifiedBytes::new(cutoffs);
+    counts.observe(start, BLOCK);
+    counts.observe(cutoffs[0], 2 * BLOCK);
+    counts.observe(cutoffs[1], 3 * BLOCK);
+    counts.observe(cutoffs[2], 4 * BLOCK);
+    assert_eq!(counts.finish(), [BLOCK, 2 * BLOCK, 3 * BLOCK]);
+
+    // One read spans two cutoffs. EOF precedes the last cutoff.
+    let mut counts = VerifiedBytes::new(cutoffs);
+    counts.observe(start, BLOCK);
+    counts.observe(cutoffs[1], 2 * BLOCK);
+    assert_eq!(counts.finish(), [BLOCK, BLOCK, 2 * BLOCK]);
 }
 
 #[tokio::test]

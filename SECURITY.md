@@ -172,12 +172,11 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-needs a manifest from a trusted checkout. The 1.15.0 tag will precede
-its manifest. Until verification, use the published CLI with the
-unsigned [1.14.0 manifest](docs/releases/v1.14.0.manifest).
-See the [acceptance record](docs/ACCEPTANCE_1_14.md) for release evidence.
+uses the unsigned [1.15.0 manifest](docs/releases/v1.15.0.manifest).
+See the [acceptance record](docs/ACCEPTANCE_1_15.md) for release evidence.
 
-Earlier unsigned [1.13.0](docs/releases/v1.13.0.manifest),
+Earlier unsigned [1.14.0](docs/releases/v1.14.0.manifest),
+[1.13.0](docs/releases/v1.13.0.manifest),
 [1.12.0](docs/releases/v1.12.0.manifest),
 [1.11.0](docs/releases/v1.11.0.manifest),
 [1.10.0](docs/releases/v1.10.0.manifest),

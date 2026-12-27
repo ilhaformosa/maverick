@@ -458,10 +458,10 @@ verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.
 
 To use a published core, the checkout and the archive must have matching
-core versions. For this checkout, use a source build until the 1.15.0
-CLI is published. Installing the CLI leaves existing apps and their
+core versions. For this checkout, use the [published 1.15.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0).
+Installing the CLI leaves existing apps and their
 bundled cores unchanged.
-Keep its local Git tag and [download manifest](../../docs/releases/).
+Keep its local Git tag and [download manifest](../../docs/releases/v1.15.0.manifest).
 The manifest is added after publication and is absent at the tag itself.
 [Verify all three Mac files](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and keep them together. For a sibling `downloads` directory, run

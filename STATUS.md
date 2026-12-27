@@ -15,19 +15,31 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
-## Maverick 1.15.0 candidate
+## Maverick 1.15.0
 
-The [candidate](docs/releases/v1.15.0.md) covers the CLI and Rust SDK.
-It keeps unsent datagrams when retiring an idle session, releases H2
-capacity on cancelled DNS or UDP waits and helps operators check a user's
-removal. The handoff checks and listener options are available from
-source. See the [candidate guide](docs/STABLE_START_HERE.txt).
-Publication requires a qualified main commit and verified downloads.
+[Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0)
+is the Stable CLI for Apple Silicon macOS and x86-64 Linux. See the
+[installation guide](docs/STABLE_START_HERE.txt), [release notes](docs/releases/v1.15.0.md),
+[unsigned manifest](docs/releases/v1.15.0.manifest) and
+[acceptance record](docs/ACCEPTANCE_1_15.md).
+
+[Qualification](https://github.com/ilhaformosa/maverick/actions/runs/52056472895) covered 26
+prior Stable releases and 780 cases per platform. The
+[publication workflow](https://github.com/ilhaformosa/maverick/actions/runs/52058439724) reused
+the six qualified files. The public downloads and their individual
+proofs were verified. Including this release, the baseline list has
+27 versions and 810 installed cases per platform.
+
+UDP handoff after idle and cancellation of H2 upstream waits are
+[separate repairs](docs/ACCEPTANCE_1_15.md#recovery-in-ordinary-use).
+Missing datagrams and delayed short exchanges remain possible under
+[heavy load](docs/H3_RECOVERY.md#short-requests-and-four-clients-after-1140).
+Maverick remains experimental. Menu is a separate local app.
 
 ## Maverick 1.14.0
 
 [Maverick 1.14.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0)
-is the published Stable CLI for Apple Silicon macOS and x86-64 Linux.
+was the previous Stable CLI for Apple Silicon macOS and x86-64 Linux.
 See the [guide](crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt), [release notes](docs/releases/v1.14.0.md),
 [manifest](docs/releases/v1.14.0.manifest) and
 [acceptance record](docs/ACCEPTANCE_1_14.md).
@@ -38,10 +50,10 @@ against 25 previous releases, 750 cases per platform. The
 [publication job](https://github.com/ilhaformosa/maverick/actions/runs/51969486799)
 used the same native artifacts. The six downloads match the release
 statement and the reviewed bytes. The one-commit approval was removed.
-Including this release, the installed matrix now covers 26 versions and
+After that release, the installed matrix covered 26 versions and
 780 cases per platform.
 
-## Datagram recovery in current source
+## Datagram recovery in 1.15.0
 
 A SOCKS5 target going idle can still be closing when the next packet
 arrives. The client keeps unsent packets in the same bounded queue
@@ -103,9 +115,9 @@ a static reading. Export describes and freezes one reading, including
 a warning when only a previous session is available. The
 summary format stays unchanged. There is no public desktop release.
 
-Menu 1.4.0 used the published 1.14.0 core. A local build from this
-checkout needs a source build or the 1.15.0
-[matching CLI archive and manifest](apps/macos/README.md#build-from-a-trusted-source-checkout).
+Menu 1.4.0 used the published 1.14.0 core. Build Menu 1.5.0 locally
+from source or use the
+[matching 1.15.0 CLI archive and manifest](apps/macos/README.md#build-from-a-trusted-source-checkout).
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
 the same 1.12.0 core as Menu 1.3.0. **About Maverick** shows the app and core revisions,
 build, channel, signing method and embedded core digest. The app is

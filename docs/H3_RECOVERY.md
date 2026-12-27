@@ -1,14 +1,173 @@
 # H3 target startup and recovery
 
-The [Mac scheduling study](#which-streams-wait-on-a-busy-mac-connection)
-and [startup reserve](#intake-before-the-first-read) describe the later
-source changes. The studies below retain their original baselines.
+See the [short request and four-client checks](#short-requests-and-four-clients-after-1140) for recent results.
+The earlier [Mac scheduling study](#which-streams-wait-on-a-busy-mac-connection)
+and [startup reserve](#intake-before-the-first-read) describe the
+previous changes. The studies below retain their original baselines.
 
 The earlier experiments used synthetic traffic on Apple Silicon and
 hosted x86_64 Linux with the 1.11.0 release as a control. They do
 not establish field delivery or behavior on other systems. The [reproduction guide](LOCAL_VALIDATION.md#isolating-target-startup-on-a-warm-h3-connection)
 describes the retained controls. The [earlier evidence](ACCEPTANCE_1_11.md#h3-delivery-and-transfer-costs)
 includes the historical outliers.
+
+## Short requests and four clients after 1.14.0
+
+The installed 1.14.0 CLI is the reference for the driver study. The
+[clock changes](https://github.com/ilhaformosa/maverick/pull/264)
+keep two exercises distinct. The echo waits for a whole request and
+its end before replying. The duplex peer can send its own data while
+it receives a request. Overlapping times must not be added together.
+The SOCKS response is an upper bound on the time to remote admission.
+It includes work required to return that answer.
+
+### Which part of the request was late?
+
+Across 288 local same-program windows, 9,216 short exchanges finished
+during load and all 4,608,000 original datagrams arrived. The reverse
+order did not confirm an initial decrease in speed. Some windows had
+late datagrams. The private frame observer could itself alter the
+latency distribution and is absent from the product.
+
+* In five hosted echoes the delay after the first byte exceeded
+  40 ms. Reading the rest of the bytes took under 0.1 ms. Waiting
+  for the application to observe EOF took 45.8–183.2 ms.
+* In a [separate hosted Mac run](https://github.com/ilhaformosa/maverick/actions/runs/52032006066/job/160880655679),
+  a 1.14.0 duplex request took 667.0 ms including 451.1 ms waiting for
+  the SOCKS response. Only 6 of 32 completed during load. UDP still
+  progressed through the same connection. All 16,000 replies arrived,
+  13,326 over 100 ms from submission. A development build in another
+  position had a 164.7 ms gap. These positions do not establish an
+  improvement or identify the cause of the original 411 ms gap.
+* A [development build](https://github.com/ilhaformosa/maverick/actions/runs/52045887335/job/160925647409)
+  had a 771.3 ms echo on one fixed H3 connection. The target read all
+  request bytes, then waited 647.6 ms for EOF before replying. At least
+  one fully timed UDP exchange per destination finished within this
+  wait. Only 19 of 32 short requests finished during load, all 32
+  eventually completed. The clocks do not identify the delayed task.
+
+In that last window, 3,251 of 16,000 sends did not reach the local
+proxy. All 12,749 remaining messages arrived at the application, 6,242
+over 100 ms from send. In a separate automatic H3 window with a
+dedicated reader, all 16,000 reached the target and were sent back to
+the application socket, but the reader missed 313. The Mac host
+receive-full counter rose by the corresponding amount in each window.
+It covers all sockets on the host. Both single-client windows had
+complete, timely replies to the first 250 messages per destination
+and successful new TCP and UDP checks after load. Keep these
+observations separate from the four-client losses below.
+
+Offering more work to a new stream helped ordinary waits under 16
+bulk transfers. With 32, the pooled p95 moved from 20.8 to 14.5 ms
+while the p99 rose from 25.7 to 234.2 ms. Fourteen short requests in
+two consecutive windows took over 100 ms. Other host work can affect
+those counts. Keep the existing service order.
+
+### Protect individual uploads as well as downloads
+
+The 16-stream local controls compared eight combinations of opening
+and service order. All 64 windows had first and last download quarter
+means within 3.53% of each other when normalized by the overall mean.
+The weakest download reached at least 94.23% of that mean at completion.
+The same statistic on data received before the cutoff reached at least
+94.12%. At 32 duplex streams an ordinary first-to-last comparison
+could still hide a weak upload in the middle.
+
+Two private comparisons used matched Apple Silicon release builds on
+[ccd20625](https://github.com/ilhaformosa/maverick/commit/ccd20625176d2276caae3f9853ca4d203ed2b92d).
+Each primary comparison started with 16 same-program windows followed
+by 32 matched windows per treatment. Each of these 80 windows used
+a 1.4 s load, 32 short probes (serial or requested at 35 ms intervals)
+and 16 UDP targets with 1,000 messages each. We reversed program
+positions and kept the final half separate. Additional server checks
+included traffic without UDP. Aggregate bytes varied with speed.
+No fixed-volume cost claim follows from these observations.
+
+* **Mac server.** Give each client-initiated upload the same initial
+  credit as the 128 KiB total. In the duplex comparison the weakest
+  upload missed 90% of the mean in 17 windows with the old setting
+  and none with this change. Its median paired rate rose 9.61% across
+  16 blocks, 8.38% in the second half. But the unpaused shared
+  workload in a different driver lost 3.02% in aggregate at the
+  median of two opposite orders. Some short waits rose and the
+  upload-only deficits remained.
+* **Mac client.** Accept a ready 64 KiB upload in one read when the
+  frame limit permits. In upload-only comparisons the weakest rate
+  improved in 15 of 16 blocks. However, the median short wait increased
+  in all 16. Among 1,024 short exchanges on each side the median moved
+  from 5.77 to 6.97 ms, p95 from 9.00 to 10.04 ms and p99 from 24.47
+  to 23.25 ms. Both the wait for admission and the time for the target
+  to receive the request and its end increased.
+
+Neither change is in the product.
+
+### Four clients with their own targets
+
+A later comparison used one UDP target and one connection per
+client, with four simultaneous bulk transfers and short requests.
+Each client sent 1,000 numbered messages. We tracked the first ten
+on both inputs without retaining packet contents. Anonymous sender
+positions include other traffic from the same client. A position
+difference does not measure elapsed time, packets accepted by the
+transport or their order inside the kernel.
+
+* In a traced automatic H3 window, a client's messages 0–9 occupied
+  seven segments. The operating system accepted the single send and
+  returned both entries for each of the other six two-entry batches.
+  All seven reached the primary and were handed to QUIC. The companion
+  had already progressed 145–215 positions further in the client's
+  output. Neither received-packet nor DATAGRAM totals increased for
+  these segments.
+* In a separate fixed H3 window the companion was behind. Two
+  segments carrying messages 7–9 had both been submitted in full.
+  The primary had already read traffic 136 and 134 sender positions
+  later. Both batches were full. No additional listener yield was
+  recorded while these segments waited in their input batch. Neither
+  transport count advanced for them. The preceding five segments
+  carrying messages 0–6 did advance, despite differences of 110–124
+  positions at handoff.
+
+The uninstrumented programs also showed missing messages, including
+on staggered starts and after the first ten. Their application counters
+cannot place the gap at a specific socket. A zero queue-drop count
+does not establish delivery. Giving either input permanent priority
+could delay the other. The earlier findings against resending data,
+raising limits and disabling the connected sender still apply.
+
+The ten-message boundary was a useful starting point for diagnosis.
+It is not the end of the risk period. In the
+[hosted observation](https://github.com/ilhaformosa/maverick/actions/runs/52036314451/job/160894551764)
+a traced simultaneous window missed messages 16–19 on one client.
+Another traced window missed twenty on one client even though the four
+local applications sent their first messages about 2.5 ms apart.
+The other uninstrumented gap could only be placed between client
+transport and server transport counts. All 128 fresh checks passed.
+These positions used the published 1.14.0 CLI and a separate observed
+build of that revision.
+
+A separate local experiment started the whole UDP series 20 or 100 ms
+after the common start of TCP load. Each of the eight bulk endpoints
+had already received and checked a whole block. All 240 windows are
+included. Of 960,000 original messages, 52 did not reach the target.
+In the instrumented cases the 41 missing messages belonged to 30
+segments. They all had full system submission and reached the protocol
+after a large difference in read order across the two inputs. In each
+case the affected side had repeatedly filled its batch. The remaining
+11 messages were sent by uninstrumented programs. Earlier starts
+reduced the total number of large differences across all traffic
+without establishing more reliable delivery to the application.
+
+Keep checking numbered application replies, including after an idle
+period. The receiving application's own socket can also fill. A
+transport loss statistic alone cannot account for either result.
+
+A separate bounded scheduling change gave the more persistently full
+input up to two early turns while both had buffered work. Across 160
+windows only one observed control missed messages. The uninstrumented
+paired versions received all 128,000 originals each. Observed handoffs
+without a packet count increase were less frequent in the combined
+sample but more frequent on the primary. The two halves disagreed.
+Keep the existing input selection and transport acceptance rules.
 
 ## What the controls establish
 

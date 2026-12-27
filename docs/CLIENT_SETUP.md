@@ -1,6 +1,6 @@
 # Use a client someone prepared for you
 
-These steps describe the 1.15.0 CLI. Until publication, use the
+These steps describe the [1.15.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0). Use the
 [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt)
 with the [published 1.14.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0).
 Maverick is experimental.

@@ -7,7 +7,7 @@ struct ProfileDetail: View {
     var body: some View {
         if client.usingOnce {
             Label("One-time session", systemImage: "clock")
-            Text("No profile or history will be saved. Review your original files again to keep a copy.")
+            Text("Stopping clears this session’s profile and activity. Your original files and any exported summaries remain.")
             if let preview = client.preview { ProfileSummary(preview: preview) }
         } else if let item = client.catalog.selected {
             if let role = client.revisionStatus { Text(role).font(.headline) }
@@ -16,7 +16,7 @@ struct ProfileDetail: View {
                 Label("Local ports override this revision’s file.", systemImage: "slider.horizontal.3")
                 Button("Use Original Ports") { client.resetPorts() }.disabled(!client.canManage)
             }
-            Text("Saved with plaintext credentials. Use Once tries a handoff without a new copy.")
+            Text("This copy contains plaintext credentials. Stopping keeps the copy and any saved reply times.")
                 .font(.callout).foregroundStyle(.secondary)
             if let preview = client.preview {
                 ProfileSummary(preview: preview)

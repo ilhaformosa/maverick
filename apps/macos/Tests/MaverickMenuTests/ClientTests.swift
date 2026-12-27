@@ -2484,16 +2484,23 @@ extension ClientTests {
 
 extension ClientTests {
     func testPreferenceRequiresTheMaterialsThatAnswered() async throws {
+        try await preferenceTrials(.credentials)
+        try await preferenceTrials(.trust)
+    }
+
+    func testPreferenceConflictRequiresACatalogReloadAndNewReply() async throws {
+        try await preferenceTrials(.catalog)
+    }
+
+    private enum PreferenceTrial { case credentials, trust, catalog }
+
+    private func preferenceTrials(_ scenario: PreferenceTrial) async throws {
         guard let driver = ProcessInfo.processInfo.environment["MAVERICK_REVISION_DRIVER"] else {
             throw XCTSkip("Run the Mac checks with the isolated revision peer")
         }
         // The peer requires a real TCP reply and UDP delivery from A, B and
         // then A again. Keep a single catalog ID throughout each sequence.
-        try await preferenceTrials(driver: driver, credentials: true)
-        try await preferenceTrials(driver: driver, credentials: false)
-    }
-
-    private func preferenceTrials(driver: String, credentials: Bool) async throws {
+        let credentials = scenario == .credentials
         let fixture = try LocalFixture()
         let folder = fixture.folder
         let library = fixture.library
@@ -2513,8 +2520,14 @@ extension ClientTests {
         let files = FileManager.default
         try await until { !peer.isRunning || files.fileExists(atPath: folder.appending(path: "ready").path) }
         guard peer.isRunning else { throw LocalIssue.unavailable }
-        let a = try await library.prepare(.yaml(folder.appending(path: "original.yaml")))
-        let saved = try library.save(a, name: "Trial", in: Catalog())
+        var catalog = Catalog()
+        if scenario == .catalog {
+            // Make Preferred is shown for a trial with an earlier revision.
+            let prior = try await library.prepare(.yaml(fixture.yaml))
+            catalog = try library.save(prior, name: "Previous", in: catalog)
+        }
+        let a = try await library.prepare(.yaml(folder.appending(path: "original.yaml")), updating: catalog.selected)
+        let saved = try library.save(a, name: "Trial", in: catalog)
         let selected = try XCTUnwrap(saved.selected)
         let file = library.client(for: selected)
         let ca = library.directory(for: selected).appending(path: "server.pem")
@@ -2548,6 +2561,11 @@ extension ClientTests {
                 try Data(String(port).utf8).write(to: folder.appending(path: phase + ".port"), options: .atomic)
                 try await until { !peer.isRunning || files.fileExists(atPath: passed.path) }
                 XCTAssertTrue(files.fileExists(atPath: passed.path))
+                if scenario == .catalog && phase != "rollback" {
+                    if phase == "update" { await stop(model) }
+                    try await checkPreferenceConflict(model, library: library)
+                    continue
+                }
             } catch {
                 await model.shutdown()
                 throw error
@@ -2620,5 +2638,55 @@ extension ClientTests {
         }
         try await until { !peer.isRunning }
         XCTAssertEqual(peer.terminationStatus, 0)
+    }
+
+    private func checkPreferenceConflict(_ model: ClientModel, library: ProfileLibrary) async throws {
+        model.refresh()
+        try await until { model.canPrefer && model.report?.activity.udpFirstDelivery != nil }
+        let selected = try XCTUnwrap(model.catalog.selected)
+        XCTAssertTrue(selected.isTrial)
+        XCTAssertFalse(model.requiresNewTrial)
+        let history = try XCTUnwrap(selected.lastLocalReply)
+        let other = ClientModel(library: library)
+        let name = selected.name + " renamed"
+        other.rename(selected, to: name)
+        XCTAssertNil(other.issue)
+        let index = library.root.appending(path: "profiles.json")
+        let backup = library.root.appending(path: "profiles.backup.json")
+        let changed = try Data(contentsOf: index)
+        let previous = try Data(contentsOf: backup)
+
+        model.keepUpdate()
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .libraryChanged)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertTrue(model.requiresNewTrial)
+        XCTAssertTrue(model.hasReport)
+        model.keepUpdate()
+        XCTAssertFalse(model.busy, "A stale confirmation must not start another check")
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .libraryChanged)
+        if model.phase == .running {
+            model.issue = nil  // Dismissing the warning does not repair a stale trial.
+            XCTAssertTrue(model.requiresNewTrial)
+            model.discover()
+            XCTAssertEqual(model.catalog.selected?.name, selected.name)
+            await stop(model)
+        }
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertTrue(model.canExportSummary)
+        model.showLibrary = true
+        model.discover()  // Check Again in Manage Profiles.
+        model.showLibrary = false
+        XCTAssertNil(model.issue)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertFalse(model.requiresNewTrial)
+        XCTAssertTrue(model.canStart)
+        XCTAssertEqual(model.catalog, other.catalog)
+        XCTAssertEqual(model.catalog.selected?.name, name)
+        XCTAssertEqual(model.catalog.selected?.lastLocalReply, history)
+        XCTAssertNotEqual(model.catalog.selected?.preferred, true)
+        XCTAssertTrue(try Data(contentsOf: index) == changed)
+        XCTAssertTrue(try Data(contentsOf: backup) == previous)
     }
 }

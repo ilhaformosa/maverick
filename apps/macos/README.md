@@ -88,7 +88,10 @@ the sidebar hidden. These actions are available while stopped.
    confirm a new one. A local connection can open before the check and
    close during it without completing a handshake. The guide shows
    incomplete or invalid handshakes separately, even when a new TCP
-   request gets a reply. A SOCKS5 UDP send can come from an existing session.
+   request gets a reply. Check that your app is using the port for
+   its chosen proxy type. A local handshake problem alone gives no
+   reason to replace a server credential.
+   A SOCKS5 UDP send can come from an existing session.
    With matching development builds of the app and core, the guide can
    tell when the newest request ended without a reply. Check your app
    before repeating any action, especially after a partial reply.
@@ -105,7 +108,8 @@ the sidebar hidden. These actions are available while stopped.
    different request fails later. Only the latest check stays in memory
    until you start another or stop the proxy.
 7. Restore the other app's settings before stopping the proxy with
-   Command-Return.
+   Command-Return. Stopping clears one-time activity. Saved profiles,
+   saved reply times, original handoffs and exported summaries stay on disk.
 
 A browser with manual proxy settings can usually take a separate SOCKS5
 host and port. Ask it to forward names through SOCKS5 where supported.
@@ -264,6 +268,11 @@ child too. Reopening after quit restores the selection and starts stopped.
   In development builds the app checks the saved settings, credentials
   and certificates against the materials used for the run. If they
   changed, start the revision again and confirm a fresh reply.
+  If the profile list changed during confirmation, the app keeps
+  the other edit. Restore your app's settings and stop the proxy.
+  Open **Manage Profiles** (Command-L), choose **Check Again**
+  and verify the selected revision. Start it and check a new reply.
+  Dismissing the warning does not restore the old confirmation.
   Earlier replies stay in history. After a failed
   recheck, restore the file and confirm a new reply. The same rule
   applies if **Import Update** or **Change Ports** cannot read the
@@ -276,7 +285,9 @@ child too. Reopening after quit restores the selection and starts stopped.
   and cannot establish current authorization. Nothing switches automatically.
   If an older core cannot tie recovery to the failed listener, restart
   the proxy with the trial and check a fresh reply. Core 1.12.0 can
-  confirm an unambiguous later reply. Core 1.13.0 and later track
+  confirm an unambiguous later reply. It lacks individual transfer
+  endings, so an earlier reply may leave a later admission unconfirmed.
+  Core 1.13.0 and later track
   unresolved failures separately for each listener.
   The sidebar shows one revision per profile. A selected trial is the
   next start choice even when a different revision remains preferred.

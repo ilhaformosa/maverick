@@ -50,7 +50,9 @@ struct ImportView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         } else if choice == .copy {
                             Text(
-                                "Save a separate copy with plaintext credentials in owner-only files. You can start it later."
+                                candidate.updating == nil
+                                    ? "Save and select this profile for the next start. The owner-only copy contains plaintext credentials."
+                                    : "Save and select this trial for the next start. Your preferred revision stays unchanged. The new owner-only copy contains plaintext credentials."
                             )
                             .fixedSize(horizontal: false, vertical: true)
                             TextField("Profile name", text: $name, prompt: Text("A name you’ll recognize"))

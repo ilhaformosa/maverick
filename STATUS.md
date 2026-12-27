@@ -32,6 +32,9 @@ materials again before making a revision preferred. History survives a
 change, but confirmation requires a new run and reply. With the matching
 core, the app distinguishes a request that ended without a reply from
 one still waiting, and tracks recovery on the affected TCP listener.
+If another edit prevents the app from saving a preferred revision,
+review the profile list and start a new trial. Dismissing the warning
+keeps the other edit and leaves the old reply in history.
 See the [listener report](CONFIG.md#read-status-from-a-child-process)
 and the [Mac guide](apps/macos/README.md).
 

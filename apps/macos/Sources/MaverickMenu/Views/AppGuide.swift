@@ -21,7 +21,7 @@ struct AppGuide: View {
                         if let address {
                             Text("1. Copy the \(entry.rawValue) settings").font(.headline)
                             Text(
-                                "Keep a copy of the app’s current settings. Choose a manual proxy inside that app. Leave system settings alone."
+                                "Note your app’s current settings. Leave system settings alone. Copy Host and Port separately, or Full address if the app takes both together."
                             )
                             if endpoints.http != nil {
                                 Picker("Proxy type", selection: $client.guideEntry) {
@@ -44,21 +44,21 @@ struct AppGuide: View {
                                     Text(change).font(.callout).monospacedDigit()
                                 }
                             }
-                            Text("2. Set the proxy in your app").font(.headline)
+                            Text("2. Set a manual proxy in your app").font(.headline)
                             if entry == .http {
                                 Text(
-                                    "Use HTTP CONNECT for a tunnel. Plain HTTP forwarding is unavailable."
+                                    "Use the HTTP CONNECT port for tunnels. Plain HTTP forwarding is unavailable."
                                 )
                             } else {
                                 Text(
-                                    "Use SOCKS5 without a local login. Choose proxy DNS if available. Local lookups can bypass the proxy."
+                                    "Use the SOCKS5 port without a local login. Choose proxy DNS if available. Local lookups can bypass the proxy."
                                 )
                                 if client.report?.configured.udpAllowed == DatagramPolicy.none {
                                     Text("This profile supports TCP only. UDP is unavailable.")
                                 }
                             }
                             Text("3. Check for traffic").font(.headline)
-                            Text("Start the optional check. When the countdown begins, switch to your app and open a new connection.")
+                            Text("Start the optional check. Open a new connection in your app during the countdown. Return here for the final reading.")
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Label("Status unavailable. Refresh before changing settings or starting a new check.",

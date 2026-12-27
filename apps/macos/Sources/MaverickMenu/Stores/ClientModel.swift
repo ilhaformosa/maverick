@@ -87,8 +87,16 @@ final class ClientModel {
 
     var canPrefer: Bool { !busy && eligibleReply }
 
-    private var eligibleReply: Bool {
-        guard trial != nil, !usingOnce, preview != nil, let id = catalog.selectedID, id == runRevision,
+    // Dismissing the message cannot restore a discarded trial. Only show
+    // this guidance for a run whose reply would otherwise qualify.
+    var requiresNewTrial: Bool {
+        !busy && trial == nil && catalog.selected?.preferred != true && hasQualifyingReply
+    }
+
+    private var eligibleReply: Bool { trial != nil && hasQualifyingReply }
+
+    private var hasQualifyingReply: Bool {
+        guard !usingOnce, !reportFromEarlierSession, preview != nil, let id = catalog.selectedID, id == runRevision,
             !replySaveFailed, let summary = summary(at: .now), summary.supportsPreference
         else { return false }
         switch phase {
@@ -484,7 +492,14 @@ final class ClientModel {
             }
             var next = self.catalog
             try next.prefer(selected, verifiedRevision: self.runRevision)
-            try self.library.persist(next, replacing: self.catalog)
+            do {
+                try self.library.persist(next, replacing: self.catalog)
+            } catch LocalIssue.libraryChanged {
+                // Keep the running session and its history intact. Only the
+                // trial against the outdated profile list is invalid.
+                self.trial = nil
+                throw LocalIssue.libraryChanged
+            }
             self.catalog = next
             self.notice = "Preferred revision updated. Earlier files remain available."
         }

@@ -112,6 +112,38 @@ final class ListenerOutcomeTests: XCTestCase {
         XCTAssertFalse(summary(other).supportsPreference)
     }
 
+    func testOlderCoreCannotUseAReplyBeforeTheLastAdmission() throws {
+        // Core 1.12 reports the highest request numbers, without relay endings.
+        let legacy: Fields = ["unresolved_failure_request": NSNull()]
+        let http: Fields = [
+            "requests": 2, "admitted": 2, "newest_admitted_request": 2,
+            "flows_with_reply": 1, "newest_replied_request": 2, "unresolved_failure_request": NSNull(),
+        ]
+        // #2 replied before #1 was admitted. A missing confirmation and
+        // a clean end without a reply look the same in this report.
+        let late = ["tcp_requested": 2, "tcp_first_reply": 4, "tcp_admitted": 5]
+        let ambiguous = summary(try sample(socks: legacy, http: http, events: late))
+        XCTAssertTrue(ambiguous.tcpRecoveryUnknown)
+        XCTAssertFalse(ambiguous.supportsPreference)
+        XCTAssertNil(ambiguous.latestFailure)
+        XCTAssertTrue(ambiguous.waitingForReplyAfterFailure.isEmpty)
+        let laterReply = ["tcp_requested": 2, "tcp_admitted": 4, "tcp_first_reply": 5]
+        XCTAssertTrue(summary(try sample(socks: legacy, http: http, events: laterReply)).supportsPreference)
+        // Both admissions reached a relay. Only one needs to have replied.
+        var active = http
+        active["active_relays"] = 2
+        XCTAssertTrue(summary(try sample(socks: legacy, http: active, events: late)).supportsPreference)
+        // The last admission is global. It could be the still-active SOCKS
+        // request or the unexplained HTTP admission. Neither is a known failure.
+        let both = ["tcp_requested": 11, "tcp_first_reply": 13, "tcp_admitted": 14]
+        let mixed = summary(try sample(socks: active, http: http, events: both))
+        XCTAssertTrue(mixed.tcpRecoveryUnknown)
+        XCTAssertFalse(mixed.supportsPreference)
+        XCTAssertTrue(mixed.waitingForReplyAfterFailure.isEmpty)
+        XCTAssertNil(mixed.latestFailure)
+        XCTAssertTrue(summary(try sample(socks: active, http: active, events: both)).supportsPreference)
+    }
+
     func testEarlierCoreCannotExplainAMissingRelayAfterAdmission() throws {
         var older: Fields = [
             "requests": 2, "admitted": 2, "newest_admitted_request": 2,

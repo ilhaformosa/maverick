@@ -351,7 +351,6 @@ async fn private_session_uses_only_the_inherited_channel() -> Result<()> {
 
 #[tokio::test]
 async fn ordinary_quiet_client_announces_only_actual_loopback_listeners() -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
     let tmp = TempDir::new()?;
     let dir = tmp.path();
     let yaml = client_yaml(&SecretString::generate()).replace(
@@ -362,54 +361,82 @@ async fn ordinary_quiet_client_announces_only_actual_loopback_listeners() -> Res
         &dir.join("client.yaml"),
         &format!("{yaml}log:\n  level: warn\n"),
     )?;
-    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
     for quiet_env in [false, true] {
-        let mut program = Command::new(&binary);
-        if quiet_env {
-            program.env("RUST_LOG", "off");
-        } else {
-            program.env_remove("RUST_LOG");
-        }
-        let mut child = program
-            .args(["client", "-c", "client.yaml"])
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        let mut lines =
-            BufReader::new(child.stdout.take().context("missing client output")?).lines();
-        let result = timeout(Duration::from_secs(10), async {
-            let mut ports = Vec::new();
-            for label in ["SOCKS5 client", "DNS relay", "HTTP CONNECT client"] {
-                let line = lines
-                    .next_line()
-                    .await?
-                    .context("client exited before readiness")?;
-                ensure!(line.contains(label) && line.contains("listening"));
-                ensure!(!line.contains("private") && !line.contains(SecretString::PREFIX));
-                let (_, suffix) = line
-                    .split_once("127.0.0.1:")
-                    .context("missing local address")?;
-                let digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
-                let port = digits.parse::<u16>()?;
-                ensure!(port != 0);
-                ports.push(port);
-            }
-            ensure!(ports[0] != ports[2]);
-            Ok::<_, anyhow::Error>(())
-        })
-        .await;
-        child.kill().await?;
-        result.context("missing listener announcement")??;
+        announced_ports(dir, &["client", "-c", "client.yaml"], quiet_env).await?;
     }
     Ok(())
 }
 
+async fn announced_ports(dir: &Path, args: &[&str], quiet_env: bool) -> Result<Vec<u16>> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
+    let mut program = Command::new(&binary);
+    if quiet_env {
+        program.env("RUST_LOG", "off");
+    } else {
+        program.env_remove("RUST_LOG");
+    }
+    let mut child = program
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().context("missing client output")?).lines();
+    let result = timeout(Duration::from_secs(10), async {
+        let mut ports = Vec::new();
+        for label in ["SOCKS5 client", "DNS relay", "HTTP CONNECT client"] {
+            let line = lines
+                .next_line()
+                .await?
+                .context("client exited before readiness")?;
+            ensure!(line.contains(label) && line.contains("listening"));
+            ensure!(!line.contains("private") && !line.contains(SecretString::PREFIX));
+            let (_, suffix) = line
+                .split_once("127.0.0.1:")
+                .context("missing local address")?;
+            let digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
+            let port = digits.parse::<u16>()?;
+            ensure!(port != 0);
+            let addr = ("127.0.0.1", port);
+            let busy = if label == "DNS relay" {
+                std::net::UdpSocket::bind(addr).err()
+            } else {
+                std::net::TcpListener::bind(addr).err()
+            };
+            ensure!(
+                busy.is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse),
+                "announced listener was not bound"
+            );
+            ports.push(port);
+        }
+        ensure!(ports[0] != ports[2]);
+        Ok::<_, anyhow::Error>(ports)
+    })
+    .await
+    .context("missing listener announcement")??;
+    #[cfg(unix)]
+    {
+        use rustix::process::{kill_process, Pid, Signal};
+        let id = child.id().context("client stopped before shutdown")?;
+        kill_process(
+            Pid::from_raw(id.try_into()?).context("missing PID")?,
+            Signal::INT,
+        )?;
+        ensure!(timeout(Duration::from_secs(10), child.wait())
+            .await??
+            .success());
+    }
+    #[cfg(not(unix))]
+    child.kill().await?;
+    Ok(result)
+}
+
 #[tokio::test]
-async fn temporary_ports_apply_to_one_private_child_only() -> Result<()> {
+async fn temporary_ports_apply_to_one_run_with_or_without_a_controller() -> Result<()> {
     use std::net::{SocketAddr, TcpListener, UdpSocket};
     let tmp = TempDir::new()?;
     let d = tmp.path();
@@ -428,7 +455,21 @@ async fn temporary_ports_apply_to_one_private_child_only() -> Result<()> {
     temporary.push("--ephemeral-ports");
     let mut unmanaged = plain[..3].to_vec();
     unmanaged.push("--ephemeral-ports");
-    ensure!(cli(d, &unmanaged, None).await?.status.code() == Some(2));
+    ensure!(!cli(d, &plain[..3], None).await?.status.success());
+    let ports = announced_ports(d, &unmanaged, true).await?;
+    for (port, reserved) in
+        ports
+            .iter()
+            .zip([socks.local_addr()?, dns.local_addr()?, http.local_addr()?])
+    {
+        ensure!(*port != reserved.port());
+    }
+    // The startup lines must name sockets that released their ports on stop.
+    let _socks = TcpListener::bind(("127.0.0.1", ports[0]))?;
+    let _dns = UdpSocket::bind(("127.0.0.1", ports[1]))?;
+    let _http = TcpListener::bind(("127.0.0.1", ports[2]))?;
+    ensure!(fs::read(&file)? == input.as_bytes() && fs::read_dir(d)?.count() == 1);
+    ensure!(!cli(d, &plain[..3], None).await?.status.success());
 
     for args in [&plain[..], &temporary[..], &plain[..]] {
         let output = cli(d, args, None).await?;
@@ -464,6 +505,8 @@ async fn temporary_ports_apply_to_one_private_child_only() -> Result<()> {
         format!("{input}advanced:\n  allow_non_loopback_listeners: true\n"),
     ] {
         fs::write(&file, invalid)?;
+        let ordinary = cli(d, &unmanaged, None).await?;
+        ensure!(!ordinary.status.success() && ordinary.stdout.is_empty());
         let output = cli(d, &temporary, None).await?;
         ensure!(!output.status.success());
         let result: Value = serde_json::from_slice(&output.stdout)?;

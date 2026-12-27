@@ -1,6 +1,9 @@
 # Prepare a server and hand off access
 
-Use the 1.14.0 CLI for these steps. The offline retirement check is available since 1.13.0.
+Use the 1.14.0 CLI for the single-client steps. Check the installed
+help before using the newer [batch review](#review-several-handoffs)
+or [lost-device check](#remove-a-user-when-the-client-file-is-lost).
+The original offline retirement check is available since 1.13.0.
 Since 1.12.0 the CLI supports client-relative CA paths and a portable starter
 port choice. Credential windows and certificate lifetime checks have
 been available since 1.10.0. Version 1.11.0 distinguishes scheduled
@@ -19,6 +22,9 @@ network settings, deploy files or contact the endpoint.
 ## 1. Choose a starting point
 
 * Have a working configuration? Go to [preflight](#2-check-the-pair).
+* Need to [add another device](#give-a-second-device-independent-access)
+  or [retire one](#remove-a-user-when-the-client-file-is-lost)?
+  Give each device its own credential.
 * Need templates, a protected intermediary or a manual certificate
   workflow? Use [gen-config](../CONFIG.md#generating-a-configuration-pair).
 * Have a public certificate chain, matching key, static fallback page
@@ -173,6 +179,36 @@ cannot prove port availability, DNS routing, a live handshake or a working
 destination. Obtain a fresh reply through an authorized client before
 retiring an older installation. See [deployment and recovery](DEPLOYMENT.md).
 
+### Give a second device independent access
+
+Keep A's working pair. In a private staging directory, run
+`maverick gen-user --output new-user.yaml`. This file contains a
+plaintext credential. Keep it outside the public site and any logs.
+
+1. Copy the working service configuration to `both.yaml`. Add B as a
+   separate entry in `users`. The generated record is one YAML mapping.
+   Files created by `prepare-pair` use JSON syntax, so copy the fields
+   into a new object in the array, keeping the surrounding syntax.
+   Preserve A's limits, keys and history. Set B's limits explicitly if needed.
+2. Prepare B's own private client directory with the same verified route,
+   TLS policy and public certificates. Set `server.credential_id` and
+   `server.secret` from B's new `id` and `secret`. Exclude all of A's
+   private material, including any scheduled credential. Keep the
+   required authentication epoch and policy. Check privately that A
+   and B have different IDs and secrets.
+3. Check both pairs before installing anything. Keep a private record
+   of which user belongs to each device. Deliver only B's client
+   directory to B over an authenticated private channel.
+
+```sh
+maverick server-check -c both.yaml --client a/client.yaml &&
+maverick server-check -c both.yaml --client b/client.yaml
+```
+
+When installation is authorized, verify new replies through both clients.
+For a replacement after loss, issue a fresh credential only after
+[retiring the old one](#remove-a-user-when-the-client-file-is-lost).
+
 ## 3. Prepare a routine credential rotation
 
 For routine replacement of an active credential, replace all example
@@ -253,6 +289,34 @@ same. A credential overlap never grants trust in a new certificate.
    verified handoff. A rejected credential still needs replacement even
    with the correct pin. Never remove pin checks to make a test pass.
 
+### Review several handoffs
+
+When `server-check --help` says to repeat `--client`, supply each known
+handoff in a fixed order. Replace the example time with the planned
+cutover. On older versions run one check per file.
+
+```sh
+maverick server-check -c renewed.yaml --at 2030-04-01T00:00:00Z \
+  --client a/client.yaml --client b/client.yaml
+```
+
+If server preflight fails, resolve that first. Otherwise each handoff
+gets a number in command order. Any failure makes the command fail,
+even if a later check passes. Missing handoffs remain unverified.
+
+| Observation | Action |
+|---|---|
+| Leaf pin differs | Verify the replacement independently and reissue the affected handoff. For a client file that passes local validation, the pin comparison runs even if issuer verification or credential pairing fails. |
+| Custom CA configured | Check the public root beside that client. An unchanged name or a matching pin cannot substitute for a trusted chain. |
+| No pin configured | Verify the chain and name. Private issuers may still require updated roots. |
+| Protected origin or intermediary | Verify the outer service separately. The origin files cannot establish its identity. |
+| Credential switch due | Repeat the review on both sides of the switch. A server reminder cannot authorize a login. |
+
+Check the proposed rollback configuration at the same time. Recheck any
+[retired access](#check-a-candidate-for-old-credential-material)
+independently. Successful current logins cannot rule out an old key in
+another slot or a future window.
+
 ## 5. Replace exposed access
 
 **Stop affected services and close existing sessions.** Keep them stopped
@@ -317,6 +381,51 @@ Install only a checked configuration that excludes the exposed credential.
 Recheck the recipient’s identity before private delivery. If reverting
 to an older executable, keep the safe replacement files and repeat the
 checks. Never restore a backup that would reauthorize exposed access.
+
+### Remove a user when the client file is lost
+
+**Stop the affected service and close existing sessions.** This also
+disconnects other users. A file change alone leaves live access in place.
+Identify the lost device from the protected inventory and the exact
+server file that granted access. If the mapping is uncertain, keep the
+service stopped.
+
+For a device with its own account, copy the original server file. Remove
+its entire user entry from the copy, including all previous keys and the
+next reminder. Cancel any separately staged delivery or future activation.
+Preserve the other entries in order. Check that `check-retired --help`
+lists `--previous-server`. In this example B was the **second** entry in
+`both.yaml`, counting from one and including disabled entries.
+
+```sh
+maverick check-retired --server safe.yaml --previous-server both.yaml --removed-user 2 &&
+maverick server-check -c safe.yaml --client a/client.yaml
+```
+
+The first check requires exactly that removal. All other parsed service
+settings, limits, accounts and credential values must match. It rejects
+the removed account's known secrets or IDs retained elsewhere, including
+previous windows and scheduled IDs. It checks neither comments nor file
+contents referenced by a path. Use the second check to verify the
+remaining handoff and service files. On older tools, compare the records
+privately and keep access stopped if you cannot establish the result.
+
+A server reminder contains no secret. No check on these two files can
+exclude other secrets on the lost device. Review prior handoffs, any
+shared access and backups separately. Where an old client file exists,
+also use [the client check](#check-a-candidate-for-old-credential-material).
+Resolve shared material before restarting.
+
+After an authorized restart, confirm a new reply for A. Roll back only
+to a compatible executable with the safe configuration. Repeat both checks
+and the fresh exchange. Never reinstall the original authorization file.
+
+For an authorized replacement, start from that verified safe copy and
+[issue fresh access](#give-a-second-device-independent-access). Keep the
+removal record. Check the expanded candidate separately with A's handoff
+and the new one. After starting, confirm fresh replies for both. Where
+controlled copies of retired credentials exist, verify rejection by the
+service. A failed connection alone cannot establish revoked access.
 
 ### Recover a shared credential
 

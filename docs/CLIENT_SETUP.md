@@ -70,9 +70,10 @@ It cannot identify the sender. Never accept a server private key. For
 legacy links, see the [format limits](../CONFIG.md#portable-client-handoff).
 
 A v2 import uses the starter SOCKS5 port 1080, even if the sender
-used automatic ports before export. If you want automatic assignment,
-stage an independent private copy before starting. The new copy also
-contains the credential. Keep it private.
+used automatic ports before export. For a temporary change on a current
+source build, keep the original and use the [one-run option](#check-the-client-and-start)
+below. For a permanent change or a CLI through 1.14.0, you can stage
+an independent copy. That copy also contains the credential. Keep it private.
 
 ```sh
 "$cli" doctor -c client.yaml --stage local --socks-port 0 &&
@@ -106,6 +107,20 @@ Once the review passes, start in the same directory.
 "$cli" doctor -c client.yaml &&
 "$cli" client -c client.yaml
 ```
+
+If a loopback port is busy, current source builds let you ask for
+free ports for one run. Use this in place of the start command above.
+
+```sh
+"$cli" client -c client.yaml --ephemeral-ports
+```
+
+All enabled listeners get automatic ports. Copy the new addresses from
+the startup lines into your app. The client announces them even with quiet
+logging and omits them from the saved summary. The next ordinary start
+uses your original settings. No second credential file is needed.
+In 1.14.0 this flag requires a controller. Do not add `--control-stdio`
+to a foreground session.
 
 On a build that lists `--relative-to-config` in **client** help, you can
 run both commands from a parent directory. Both use the YAML directory

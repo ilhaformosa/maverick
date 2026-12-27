@@ -115,7 +115,16 @@ async fn shutdown_report_counts_actual_admissions_replies_and_local_drops() -> R
                 dir,
                 "client",
                 "client.yaml",
-                &["--report", "report.json", "--diagnose-tcp"],
+                if h3 {
+                    &[
+                        "--report",
+                        "report.json",
+                        "--diagnose-tcp",
+                        "--ephemeral-ports",
+                    ]
+                } else {
+                    &["--report", "report.json", "--diagnose-tcp"]
+                },
                 Some(events),
             )?;
             let proxy = client.ready(SOCKS_READY).await?;

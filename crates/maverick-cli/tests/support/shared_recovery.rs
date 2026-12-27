@@ -1,4 +1,4 @@
-//! The original service has stopped. Never start a private rotation draft.
+//! Isolated user revocation drills. Never start a private rotation draft.
 use super::*;
 use serde_json::{json, Value};
 use time::format_description::well_known::Rfc3339;
@@ -171,4 +171,165 @@ pub(super) async fn check(original: &Path, service: &Value, client: &Value) -> R
         .context("live emergency verification")?;
     }
     live.stop("-TERM").await
+}
+
+pub(super) async fn lost_device(original: &Path, service: &Value, client: &Value) -> Result<()> {
+    let temp = TempDir::new()?;
+    let dir = temp.path();
+    private_file(dir, "server.pem", fs::read(original.join("ca.pem"))?)?;
+    let save = |path: &str, value: &Value| private_file(dir, path, serde_json::to_vec(value)?);
+    let mut safe = service.clone();
+    safe["listen"] = json!("127.0.0.1:0");
+    safe["users"][0]["max_concurrent_flows"] = json!(2);
+    safe["users"][0]["rate_limit"] = json!({"bytes_per_second":8192});
+    let issue = async |name: &str| -> Result<Value> {
+        let generated = packaged_command(dir, &["gen-user", "--output", name]).await?;
+        ensure!(generated.status.success() && generated.stdout.is_empty());
+        serde_saphyr::from_str(&fs::read_to_string(dir.join(name))?)
+            .map_err(|_| anyhow::anyhow!("invalid generated user"))
+    };
+    let mut second = issue("new-user.yaml").await?;
+    ensure!(
+        second["secret"] != safe["users"][0]["secret"],
+        "shared credential"
+    );
+    let past = "2000-01-01T00:00:00Z";
+    let previous = json!({"id":"earlier","secret":SecretString::generate().expose_secret(),
+        "not_before":past,"not_after":"2100-01-01T00:00:00Z"});
+    second["rotation"] = json!({"previous":[previous],"next":{"id":"planned","not_before":past}});
+    let mut before = safe.clone();
+    before["users"].as_array_mut().unwrap().push(second.clone());
+    save("before.yaml", &before)?;
+
+    let handoff = |key: &Value| {
+        let mut profile = client.clone();
+        profile["server"]["credential_id"] = key["id"].clone();
+        profile["server"]["secret"] = key["secret"].clone();
+        profile
+    };
+    let lost = handoff(&second);
+    let earlier = handoff(&previous);
+    let mut planned = lost.clone();
+    planned["auth"]["rotation"] = json!({"auto_switch":true,"next":{
+        "id":"planned","secret":SecretString::generate().expose_secret(),"not_before":past
+    }});
+
+    // The client files live separately. Stop the service with both users
+    // active, then verify the proposed removal using only server files.
+    {
+        let devices = TempDir::new()?;
+        private_file(
+            devices.path(),
+            "server.pem",
+            fs::read(dir.join("server.pem"))?,
+        )?;
+        let mut live = Cli::start(dir, "server", "before.yaml")?;
+        let address = live.ready(H2_SERVER_READY).await?;
+        let metrics = live.ready(METRICS_READY).await?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let mut held = Vec::new();
+        for (i, profile) in [client, client, &lost, &earlier].into_iter().enumerate() {
+            let mut current = profile.clone();
+            current["server"]["address"] = json!(address);
+            let file = format!("device-{i}.yaml");
+            private_file(devices.path(), &file, serde_json::to_vec(&current)?)?;
+            let mut cli = Cli::start(devices.path(), "client", &file)?;
+            let socks = cli.ready(SOCKS_READY).await?;
+            cli.ready(HTTP_READY).await?;
+            let (mut local, code) = socks_connect(socks, target.local_addr()?).await?;
+            ensure!(code == 0, "expected independent access");
+            let (mut peer, _) = target.accept().await?;
+            local.write_u8(i as u8).await?;
+            ensure!(peer.read_u8().await? == i as u8);
+            peer.write_u8(10 + i as u8).await?;
+            ensure!(local.read_u8().await? == 10 + i as u8);
+            if i == 1 {
+                ensure!(socks_connect(socks, target.local_addr()?).await?.1 != 0);
+            }
+            held.push((cli, local, peer));
+        }
+        let counts = soak::metrics(metrics).await?;
+        ensure!(counts["active_flows"] == 4 && counts["flow_limit_rejections"] == 1);
+        live.stop("-TERM").await?;
+        for (mut cli, mut local, mut peer) in held {
+            for endpoint in [&mut local, &mut peer] {
+                ensure!(timeout(Duration::from_secs(3), endpoint.read(&mut [0])).await?? == 0);
+            }
+            cli.stop("-INT").await?;
+        }
+    }
+    save("server.yaml", &safe)?;
+    let checked = packaged_command(
+        dir,
+        &[
+            "check-retired",
+            "--server",
+            "server.yaml",
+            "--previous-server",
+            "before.yaml",
+            "--removed-user",
+            "2",
+        ],
+    )
+    .await?;
+    ensure!(
+        checked.status.success(),
+        "lost device removal did not verify"
+    );
+
+    // Keep the removed profiles in the test harness only. Recreate the
+    // lost device's attempts after the operator has passed the file check.
+    let programs = [
+        (Some(tested_cli()), false),
+        (std::env::var_os("MAVERICK_BASELINE_CLI"), false),
+        (Some(tested_cli()), true),
+    ];
+    for (index, (program, reissue)) in programs.into_iter().enumerate() {
+        let Some(program) = program else { continue };
+        let mut attempts = vec![
+            ("lost", &lost, "active", "none"),
+            ("previous", &earlier, "active", "none"),
+            ("scheduled", &planned, "next", "none"),
+            ("kept", client, "active", "active"),
+        ];
+        // Enroll the replacement only after checking removal and rollback.
+        // Recheck the rejected devices against the expanded service too.
+        let replacement;
+        if reissue {
+            let fresh = issue("replacement.yaml").await?;
+            ensure!(fresh["id"] != second["id"] && fresh["secret"] != second["secret"]);
+            replacement = handoff(&fresh);
+            let mut restored = safe.clone();
+            restored["users"].as_array_mut().unwrap().push(fresh);
+            fs::write(dir.join("server.yaml"), serde_json::to_vec(&restored)?)?;
+            attempts.push(("replacement", &replacement, "active", "active"));
+        }
+        let mut live = Cli::spawn_binary(&program, dir, "server", "server.yaml", &[], None)?;
+        let address = live.ready(H2_SERVER_READY).await?;
+        let metrics = live.ready(METRICS_READY).await?;
+        for (label, profile, slot, grant) in attempts {
+            let mut attempt = profile.clone();
+            attempt["server"]["address"] = json!(address);
+            let name = format!("{index}-{label}.yaml");
+            save(&name, &attempt)?;
+            let report = format!("{index}-{label}.json");
+            check_with_program(
+                &tested_cli(),
+                dir,
+                &name,
+                metrics,
+                slot,
+                grant,
+                Some(Cutover {
+                    expected_auto: false,
+                    pin_matches: true,
+                    report: &report,
+                }),
+            )
+            .await
+            .with_context(|| format!("user removal {index}/{label}"))?;
+        }
+        live.stop("-TERM").await?;
+    }
+    Ok(())
 }

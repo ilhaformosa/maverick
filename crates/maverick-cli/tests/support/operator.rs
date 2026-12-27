@@ -5,7 +5,13 @@ use std::net::TcpListener;
 use time::format_description::well_known::Rfc3339;
 
 fn site(dir: &Path) -> Result<()> {
+    site_with_issuer(dir, "Original test CA")
+}
+
+fn site_with_issuer(dir: &Path, name: &str) -> Result<()> {
     let mut root = CertificateParams::new(Vec::new())?;
+    root.distinguished_name
+        .push(rcgen::DnType::CommonName, name);
     root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let key = KeyPair::generate()?;
     private_file(&dir.join("ca.pem"), &root.self_signed(&key)?.pem())?;
@@ -431,6 +437,255 @@ async fn preflight_catches_access_policy_and_pair_failures() -> Result<()> {
             fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn renewal_checks_every_supplied_handoff_even_after_a_failure() -> Result<()> {
+    let temp = TempDir::new()?;
+    let dir = temp.path();
+    let renewed = dir.join("renewed");
+    fs::create_dir(&renewed)?;
+    let busy = TcpListener::bind("127.0.0.1:0")?;
+    let address = busy.local_addr()?.to_string();
+    site(dir)?;
+    site_with_issuer(&renewed, "Replacement test CA")?;
+    for root in [dir, renewed.as_path()] {
+        run(root, &prepare(&address, "h2"), true).await?;
+    }
+    let load =
+        |path: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(dir.join(path))?)?) };
+    let mut server = load("h2/server.yaml")?;
+    server["tls"] = load("renewed/h2/server.yaml")?["tls"].clone();
+    private_file(&dir.join("staged.yaml"), &server.to_string())?;
+    let mut client = load("h2/client/client.yaml")?;
+    let staged = renewed.join("h2/client");
+    // Keep the credentials constant. Independently vary the trust anchor
+    // beside each client and the pin for a new leaf with the same name.
+    private_file(&staged.join("old-pin.yaml"), &client.to_string())?;
+    let mut scheduled = client.clone();
+    scheduled["auth"]["rotation"] = json!({"auto_switch":true,"next":{
+        "id":"synthetic-user","secret":SecretString::generate().expose_secret(),
+        "not_before":"2099-12-10T01:00:00Z"
+    }});
+    private_file(&staged.join("due.yaml"), &scheduled.to_string())?;
+    client["server"]["cert_pin"] =
+        load("renewed/h2/client/client.yaml")?["server"]["cert_pin"].clone();
+    private_file(&dir.join("h2/client/old-root.yaml"), &client.to_string())?;
+    private_file(&staged.join("valid.yaml"), &client.to_string())?;
+    client["server"]["cert_pin"] = Value::Null;
+    private_file(&staged.join("unpinned.yaml"), &client.to_string())?;
+    let valid = [
+        "server-check",
+        "-c",
+        "staged.yaml",
+        "--at",
+        "2099-12-10T01:00:00Z",
+        "--client",
+        "renewed/h2/client/valid.yaml",
+        "--client",
+        "renewed/h2/client/unpinned.yaml",
+    ];
+    let result = run(dir, &valid, true).await?;
+    ensure!(
+        result.contains("Handoff 1 passed offline") && result.contains("Handoff 2 passed offline")
+    );
+    ensure!(result.contains("leaf pin: matches") && result.contains("no pin configured"));
+    if cfg!(feature = "browser-tls") {
+        ensure!(result.contains("within 30 days"));
+    }
+    let mut mixed = valid[..5].to_vec();
+    mixed.extend([
+        "--client",
+        "h2/client/client.yaml",
+        "--client",
+        "renewed/h2/client/old-pin.yaml",
+        "--client",
+        "h2/client/old-root.yaml",
+        "--client",
+        "missing.yaml",
+        "--client",
+        "renewed/h2/client/due.yaml",
+    ]);
+    mixed.extend_from_slice(&valid[5..]);
+    let result = run(dir, &mixed, false).await?;
+    ensure!(result.matches("leaf pin: differs").count() == 3);
+    ensure!(result.contains("Custom CA configured: true"));
+    ensure!(result.contains("Handoff 2 failed: staged origin leaf pin mismatch"));
+    ensure!(result
+        .contains("Handoff 3 failed: staged origin certificate chain is untrusted or incomplete"));
+    ensure!(result.contains("Handoff 4 failed: client check failed (local_io)"));
+    ensure!(result.contains("Handoff 5 failed: configuration pair mismatch"));
+    ensure!(result.contains("Client next credential: selected for new logins."));
+    ensure!(
+        result.contains("Handoff 7 passed offline")
+            && result.contains("5 of 7 supplied handoffs failed")
+    );
+    ensure!(!result.contains("Server preflight passed offline"));
+    for marker in [
+        SecretString::PREFIX,
+        "sha256/",
+        "old-root.yaml",
+        "missing.yaml",
+    ] {
+        ensure!(!result.contains(marker), "private batch output");
+    }
+
+    // Outer and inner pins intentionally disagree. The origin files
+    // can establish only the latter, even when the outer pin matches.
+    server["advanced"]["end_to_end"] = json!(true);
+    private_file(&dir.join("protected.yaml"), &server.to_string())?;
+    let mut protected = load("renewed/h2/client/valid.yaml")?;
+    let old_pin = load("renewed/h2/client/old-pin.yaml")?["server"]["cert_pin"].clone();
+    let fresh_pin = protected["server"]["cert_pin"].clone();
+    protected["advanced"]["end_to_end"] = json!({
+        "server_name":"localhost",
+        "ca_cert":protected["server"]["ca_cert"],
+        "cert_pin":fresh_pin
+    });
+    protected["server"]["cert_pin"] = old_pin.clone();
+    private_file(&staged.join("inner-valid.yaml"), &protected.to_string())?;
+    protected["advanced"]["end_to_end"]["cert_pin"] = old_pin;
+    protected["server"]["cert_pin"] = fresh_pin;
+    private_file(&staged.join("inner-old-pin.yaml"), &protected.to_string())?;
+    let protected_check = [
+        "server-check",
+        "-c",
+        "protected.yaml",
+        "--at",
+        "2099-12-10T01:00:00Z",
+        "--client",
+        "renewed/h2/client/inner-valid.yaml",
+        "--client",
+        "renewed/h2/client/inner-old-pin.yaml",
+    ];
+    let status = run(dir, &protected_check, false).await?;
+    ensure!(status.contains("Handoff 1 passed offline"));
+    ensure!(status.contains("Handoff 2 failed: staged origin leaf pin mismatch"));
+    ensure!(
+        status.contains("Protected origin leaf pin: matches")
+            && status.contains("Protected origin leaf pin: differs")
+    );
+    ensure!(
+        status.contains("Outer intermediary TLS remains unverified") && !status.contains("sha256/")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_handoff_removal_preserves_others_and_checks_shared_material() -> Result<()> {
+    let temp = TempDir::new()?;
+    let dir = temp.path();
+    let user = |id: &str| {
+        json!({
+            "id":id, "secret":SecretString::generate().expose_secret(),
+            "max_concurrent_flows":3, "rate_limit":{"bytes_per_second":8192},
+            "rotation":{"previous":[{
+                "id":format!("{id}-old"), "secret":SecretString::generate().expose_secret(),
+                "not_before":"2000-01-01T00:00:00Z", "not_after":"2001-01-01T00:00:00Z"
+            }],"next":{"id":format!("{id}-next"),"not_before":"2099-01-01T00:00:00Z"}}
+        })
+    };
+    let original = json!({
+        "version":1,"listen":"127.0.0.1:0",
+        "tls":{"cert_path":"missing.pem","key_path":"private-test-key.pem"},
+        "maverick":{"tunnel_path":"/private-tunnel"},
+        "fallback":{"type":"static","static_dir":"missing"},
+        "users":[user("survivor"), user("synthetic-user"), user("also-kept")]
+    });
+    let before = dir.join("before.yaml");
+    let after = dir.join("after.yaml");
+    private_file(&before, &original.to_string())?;
+    let mut safe = original.clone();
+    safe["users"].as_array_mut().unwrap().remove(1);
+    private_file(&after, &safe.to_string())?;
+    let args = [
+        "check-retired",
+        "--server",
+        "after.yaml",
+        "--previous-server",
+        "before.yaml",
+        "--removed-user",
+        "2",
+    ];
+    let message = run(dir, &args, true).await?;
+    ensure!(message.contains("User entry 2 absent") && message.contains("remain unverified"));
+    for index in ["0", "1", "4"] {
+        let mut wrong = args;
+        wrong[6] = index;
+        run(dir, &wrong, false).await?;
+    }
+    run(dir, &args[..5], false).await?;
+    let mut both = args.to_vec();
+    both.extend(["--client", "missing.yaml"]);
+    ensure!(cli(dir, &both, None).await?.status.code() == Some(2));
+    let client_and_index = [
+        "check-retired",
+        "--server",
+        "after.yaml",
+        "--client",
+        "missing.yaml",
+        "--removed-user",
+        "2",
+    ];
+    ensure!(cli(dir, &client_and_index, None).await?.status.code() == Some(2));
+    for (path, value) in [
+        (
+            "/users/0/secret",
+            json!(SecretString::generate().expose_secret()),
+        ),
+        (
+            "/users/1/rotation/previous/0/secret",
+            json!(SecretString::generate().expose_secret()),
+        ),
+        ("/users/1/max_concurrent_flows", json!(4)),
+        ("/users/0/rate_limit/bytes_per_second", json!(4096)),
+        ("/maverick/tunnel_path", json!("/changed")),
+        ("/users", original["users"].clone()),
+    ] {
+        let mut changed = safe.clone();
+        *changed.pointer_mut(path).context("missing test field")? = value;
+        fs::write(&after, serde_json::to_vec(&changed)?)?;
+        ensure!(run(dir, &args, false)
+            .await?
+            .contains("expected only the selected user"));
+    }
+    let expected = serde_json::to_vec(&safe)?;
+    fs::write(&after, &expected)?;
+    for (path, value, issue) in [
+        (
+            "/secret",
+            safe["users"][0]["rotation"]["previous"][0]["secret"].clone(),
+            "credential remains",
+        ),
+        (
+            "/rotation/previous/0/secret",
+            safe["users"][1]["secret"].clone(),
+            "credential remains",
+        ),
+        ("/rotation/next/id", json!("survivor"), "identifier remains"),
+        (
+            "/rotation/next/id",
+            json!("also-kept-next"),
+            "identifier remains",
+        ),
+    ] {
+        let mut shared = original.clone();
+        *shared["users"][1]
+            .pointer_mut(path)
+            .context("missing old field")? = value;
+        fs::write(&before, serde_json::to_vec(&shared)?)?;
+        let report = run(dir, &args, false).await?;
+        ensure!(
+            report.contains(issue)
+                && !report.contains("survivor")
+                && !report.contains(SecretString::PREFIX)
+        );
+    }
+    ensure!(
+        fs::read(after)? == expected && fs::read_dir(dir)?.count() == 2,
+        "the read-only check changed the test inputs"
+    );
     Ok(())
 }
 

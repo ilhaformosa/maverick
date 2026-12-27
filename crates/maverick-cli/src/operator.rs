@@ -27,9 +27,9 @@ pub(super) struct Check {
     /// Server YAML. Use the same working directory as the service for its file references.
     #[arg(short, long)]
     config: PathBuf,
-    /// Also check this handoff. Client CA paths are relative to its own directory.
+    /// Repeat for each handoff. Each client's CA paths use its own directory.
     #[arg(long)]
-    client: Option<PathBuf>,
+    client: Vec<PathBuf>,
     /// Check certificates and credentials at an RFC3339 instant.
     #[arg(long, value_name = "RFC3339")]
     at: Option<String>,
@@ -40,19 +40,75 @@ impl Check {
         let at = crate::check_time(self.at.as_deref())?.unwrap_or_else(OffsetDateTime::now_utc);
         let (_, server) = read_server(&self.config)?;
         preflight(&server, at)?;
-        if let Some(path) = self.client {
-            let (_, client) = read_client(&path)?;
-            pair(&server, &client, at)?;
-        } else {
-            ensure!(
-                cfg!(feature = "browser-tls"),
-                "standalone date checks require the full CLI or supply a matching client"
-            );
-            println!("Client identity, trust and credential pairing unverified without --client.");
+        match self.client.as_slice() {
+            [] => {
+                ensure!(
+                    cfg!(feature = "browser-tls"),
+                    "standalone date checks require the full CLI or supply a matching client"
+                );
+                println!(
+                    "Client identity, trust and credential pairing unverified without --client."
+                );
+            }
+            [path] => pair(&server, &read_client(path)?.1, at)?,
+            paths => {
+                let leaf = leaf_pin(&server.tls.cert_path).ok();
+                let mut failed = 0;
+                for (index, path) in paths.iter().enumerate() {
+                    let number = index + 1;
+                    println!("Checking handoff {number} of {}.", paths.len());
+                    let result = read_client(path).and_then(|(_, client)| {
+                        renewal_impact(&client, leaf.as_deref());
+                        pair(&server, &client, at)
+                    });
+                    match result {
+                        Ok(()) => println!("Handoff {number} passed offline."),
+                        Err(reason) => {
+                            failed += 1;
+                            println!("Handoff {number} failed: {reason}");
+                        }
+                    }
+                }
+                ensure!(
+                    failed == 0,
+                    "{failed} of {} supplied handoffs failed offline",
+                    paths.len()
+                );
+            }
         }
         println!("Server preflight passed offline. Port availability, reachability and live negotiation remain unverified.");
         Ok(())
     }
+}
+
+// A credential or issuer error can stop pair verification before the pin
+// is checked. Report the file comparison independently of that verdict.
+fn renewal_impact(client: &ClientConfig, leaf: Option<&str>) {
+    let (peer, pin, custom) = if let Some(inner) = &client.advanced.end_to_end {
+        (
+            "Protected origin",
+            Some(inner.cert_pin.as_str()),
+            inner.ca_cert.is_some(),
+        )
+    } else if client.advanced.tls_terminating_fronting_enabled()
+        || client.advanced.cloudflare_ws_enabled()
+    {
+        println!("Review the intermediary certificate separately. Its leaf is unverified.");
+        return;
+    } else {
+        (
+            "Direct server",
+            client.server.cert_pin.as_deref(),
+            client.server.ca_cert.is_some(),
+        )
+    };
+    let impact = match (pin, leaf) {
+        (None, _) => "no pin configured",
+        (_, None) => "unverified",
+        (Some(old), Some(new)) if old == new => "matches",
+        _ => "differs. Verify the new identity and reissue this handoff",
+    };
+    println!("{peer} leaf pin: {impact}. Custom CA configured: {custom}.");
 }
 
 fn read_server(path: &Path) -> Result<(String, ServerConfig)> {
@@ -96,8 +152,81 @@ fn retained_slots(
     slots
 }
 
-pub(super) fn check_retired(server_path: &Path, client_path: &Path) -> Result<()> {
-    let (_, server) = read_server(server_path)?;
+#[derive(Debug, clap::Args)]
+pub(super) struct Retirement {
+    /// Candidate server YAML, including disabled accounts and all previous key windows.
+    #[arg(long)]
+    server: PathBuf,
+    /// Old private client YAML. Both current and scheduled secrets are checked.
+    #[arg(long, required_unless_present = "previous_server", conflicts_with_all = ["previous_server", "removed_user"])]
+    client: Option<PathBuf>,
+    /// Original private server YAML if the client file was lost.
+    #[arg(long, requires = "removed_user")]
+    previous_server: Option<PathBuf>,
+    /// Expected removed entry in the original users list, counting from 1.
+    #[arg(long, requires = "previous_server", value_name = "N")]
+    removed_user: Option<std::num::NonZeroUsize>,
+}
+
+impl Retirement {
+    pub(super) fn run(self) -> Result<()> {
+        let (_, server) = read_server(&self.server)?;
+        if let Some(client) = self.client {
+            return check_retired(&server, &client);
+        }
+        let (_, mut prior) =
+            read_server(&self.previous_server.context("supply --previous-server")?)?;
+        let position = self.removed_user.context("supply --removed-user")?.get();
+        ensure!(
+            position <= prior.users.len(),
+            "user position outside the original users list"
+        );
+        let removed = prior.users.remove(position - 1);
+        ensure!(
+            same_server(&server, &prior)?,
+            "expected only the selected user to be removed. Check other accounts, limits and service settings"
+        );
+        ensure!(
+            retained_slots(&server, &removed.secret).is_empty()
+                && removed
+                    .rotation
+                    .iter()
+                    .flat_map(|r| &r.previous)
+                    .all(|key| retained_slots(&server, &key.secret).is_empty()),
+            "a removed credential remains in another account. Review shared access"
+        );
+        let ids = credential_ids(&removed).collect::<std::collections::BTreeSet<_>>();
+        ensure!(
+            !server
+                .users
+                .iter()
+                .flat_map(credential_ids)
+                .any(|id| ids.contains(id)),
+            "a removed or scheduled identifier remains in another account"
+        );
+        println!("User entry {position} absent from the candidate. Other parsed service settings and accounts unchanged.");
+        println!("Only the supplied server records were checked. Client-only secrets and running access remain unverified.");
+        Ok(())
+    }
+}
+
+fn credential_ids(user: &maverick_core::config::UserConfig) -> impl Iterator<Item = &str> {
+    std::iter::once(user.id.as_str())
+        .chain(
+            user.rotation
+                .iter()
+                .flat_map(|r| &r.previous)
+                .map(|key| key.id.as_str()),
+        )
+        .chain(
+            user.rotation
+                .iter()
+                .flat_map(|r| &r.next)
+                .map(|key| key.id.as_str()),
+        )
+}
+
+fn check_retired(server: &ServerConfig, client_path: &Path) -> Result<()> {
     let (_, client) =
         doctor::read(client_path).map_err(|reason| anyhow!("old client rejected ({reason})"))?;
     let mut present = false;
@@ -109,7 +238,7 @@ pub(super) fn check_retired(server_path: &Path, client_path: &Path) -> Result<()
         ),
     ] {
         let Some(secret) = secret else { continue };
-        for slot in retained_slots(&server, secret) {
+        for slot in retained_slots(server, secret) {
             eprintln!("Retained {label} client secret in {slot} server slot");
             present = true;
         }
@@ -120,6 +249,22 @@ pub(super) fn check_retired(server_path: &Path, client_path: &Path) -> Result<()
     );
     println!("Old client secrets absent from the configured server credential slots. Running access unverified.");
     Ok(())
+}
+
+// Serialization redacts active and previous secrets. Compare them directly
+// after matching the rest of the parsed configuration, including list sizes.
+fn same_server(actual: &ServerConfig, expected: &ServerConfig) -> Result<bool> {
+    Ok(
+        serde_json::to_value(actual)? == serde_json::to_value(expected)?
+            && actual.users.iter().zip(&expected.users).all(|(a, b)| {
+                a.secret == b.secret
+                    && a.rotation
+                        .iter()
+                        .flat_map(|r| &r.previous)
+                        .zip(b.rotation.iter().flat_map(|r| &r.previous))
+                        .all(|(x, y)| x.secret == y.secret)
+            }),
+    )
 }
 
 fn read_client(path: &Path) -> Result<(String, ClientConfig)> {

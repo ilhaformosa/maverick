@@ -577,6 +577,7 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         }
         if !automatic {
             shared_recovery::check(dir, &server, &client).await?;
+            shared_recovery::lost_device(dir, &server, &client).await?;
         }
         joint_cutover(dir, automatic, "emergency", None).await?;
         // Start another rotation with the completed pair. Rolling back a

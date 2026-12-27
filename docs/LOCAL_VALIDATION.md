@@ -245,6 +245,17 @@ the first recovery probes. Four-client CPU excludes recovery. Keep slow
 and incomplete observations separate from missing evidence. No rate
 or CPU threshold controls the result.
 
+The paired Linux jobs in [#264](https://github.com/ilhaformosa/maverick/pull/264)
+show why the two roles are separate. One server worker reduced fixed-volume
+server CPU per GiB by about 25%, yet four-client throughput fell 26–28%.
+The slowest download lost 47–49%. A single client worker cut client CPU
+per GiB by 19–20% on fixed mixed traffic and 24–25% with automatic H3.
+The median of the per-window p95 values for short requests rose 57–80%
+and 33–45% respectively. Each window had just 32 probes. The follow-up
+on [#265](https://github.com/ilhaformosa/maverick/pull/265) retained the
+same test. Leave the comparison off in routine jobs. The runtime still
+honors explicit worker counts.
+
 The Linux `buffer-one` controls use the same numbered traffic to record
 peak bytes sent, echoed and read over rolling 1 ms and 10 ms intervals
 in `app_driver`. Echoes include the equivalent SOCKS header for comparison.

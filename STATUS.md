@@ -139,6 +139,16 @@ its library.
 
 ## Server and operator
 
+Current source builds can check a [lost client's removal](docs/OPERATOR.md#remove-a-user-when-the-client-file-is-lost)
+against the original server file and [review several handoffs](docs/OPERATOR.md#review-several-handoffs)
+for a planned certificate change. The removal check covers only the
+supplied records. Close live sessions and test the remaining accounts.
+
+For a busy local port, use `client --ephemeral-ports` with a loopback
+profile to request different ports for this run. Read the actual
+addresses at startup and keep the saved handoff unchanged. In 1.14.0
+this option requires `--control-stdio`.
+
 A complete portable handoff checks public certificate files and their
 pinned bytes. Use [check-retired](docs/OPERATOR.md) for the old current
 and scheduled secrets. A file check cannot close a live session.

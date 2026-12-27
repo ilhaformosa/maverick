@@ -187,6 +187,8 @@ retiring an older installation. See [deployment and recovery](DEPLOYMENT.md).
 Keep A's working pair. In a private staging directory, run
 `maverick gen-user --output new-user.yaml`. This file contains a
 plaintext credential. Keep it outside the public site and any logs.
+Omitting the destination prints the secret. If a tool reads records
+directly, review the [output transition](../SECURITY.md#credentials-and-configs).
 
 1. Copy the working service configuration to `both.yaml`. Add B as a
    separate entry in `users`. The generated record is one YAML mapping.
@@ -401,13 +403,9 @@ Identify the lost device from the protected inventory and the exact
 server file that granted access. If the mapping is uncertain, keep the
 service stopped.
 
-This procedure assumes another authorized account will remain enabled.
-An empty user list is invalid. If all remaining accounts are disabled,
-`server-check` returns an error. This offline check cannot prevent a
-restart. **Keep the service stopped in either case.**
-Prepare fresh, independent access and verify it against your inventory
-before restarting. Adding an account during removal falls outside this
-exact comparison. Never restore the lost account to pass a check.
+If no authorized account will remain enabled, use the
+[last-account procedure](#when-the-last-enabled-account-is-lost).
+Otherwise continue below.
 
 For a device with its own account, copy the original server file. Remove
 its entire user entry from the copy, including all previous keys and the
@@ -445,6 +443,45 @@ removal record. Check the expanded candidate separately with A's handoff
 and the new one. After starting, confirm fresh replies for both. Where
 controlled copies of retired credentials exist, verify rejection by the
 service. A failed connection alone cannot establish revoked access.
+
+### When the last enabled account is lost
+
+**Keep the service stopped.** Check every place that accepted the
+credential. Close old sessions, cancel pending deliveries and review
+shared values and future activations. If the device cannot be mapped to
+its grants, do not guess. Resolve the affected set before proceeding.
+
+1. Preserve the original as restricted evidence. Work on a copy.
+   Exclude the lost entry, its entire rotation record and any other
+   grants that share exposed material. Never use the original for rollback.
+2. If removal would leave an empty list, the result is invalid. Keep
+   only a private record of the removal. If untouched disabled entries
+   remain, preserve them. For a single removal, `check-retired` with
+   `--previous-server` can confirm that exact difference. Development
+   builds warn when no enabled users remain. Even a successful comparison
+   gives no permission to start. `server-check` rejects this configuration.
+3. Prepare a separate, fresh grant and handoff in a new private directory.
+   For a supported direct route, use [prepare-pair](#1-choose-a-starting-point)
+   with the verified TLS identity. Carry the new user record into the
+   candidate while retaining service policy, limits, unaffected disabled
+   entries and their order. Do not restore old credential IDs, secrets,
+   windows or scheduled keys. Review the difference privately. A replacement
+   changes more than one removal, so the exact removal check must reject it.
+4. Check the new handoff with the candidate from the service working
+   directory. Check any available old handoffs separately. Without them,
+   the server files alone cannot rule out a client-only scheduled secret.
+   Resolve those grants from the protected inventory before restarting.
+
+```sh
+maverick server-check -c restored.yaml --client fresh/client/client.yaml
+```
+
+After an authorized restart, verify a new reply. For automatic clients,
+check the selected transport and any permitted H2 fallback. A certificate
+failure, timeout or connection refusal cannot prove that old access was
+revoked. If an old test handoff exists, confirm a credential rejection at
+the service. Roll back only the executable with a verified safe file.
+If the older executable cannot use that file, keep the service stopped.
 
 ### Recover a shared credential
 

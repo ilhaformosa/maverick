@@ -96,12 +96,19 @@ enum Commands {
     /// Check old client secrets or verify one user removal against a prior server file.
     CheckRetired(operator::Retirement),
     /// Generate a high-entropy user credential. Without --output, stdout contains the secret.
+    ///
+    /// Prefer --output to create a new private file. Implicit stdout is deprecated.
+    /// If an existing integration needs the plaintext YAML on stdout, use --stdout
+    /// and keep the stream out of terminals and logs.
     GenUser {
         #[arg(long, default_value = "user")]
         name: String,
         /// Write the plaintext user YAML to a new private file instead of stdout.
         #[arg(long, value_name = "NEW_FILE")]
         output: Option<PathBuf>,
+        /// Send the plaintext user YAML, including the secret, to stdout.
+        #[arg(long, conflicts_with = "output")]
+        stdout: bool,
     },
     /// Compute a client cert_pin value from the first PEM certificate in a file.
     PinCert {
@@ -298,7 +305,12 @@ fn main() -> Result<()> {
         Commands::PreparePair(options) => options.run(),
         Commands::ServerCheck(options) => options.run(),
         Commands::CheckRetired(options) => options.run(),
-        Commands::GenUser { name, output } => {
+        Commands::GenUser {
+            name,
+            output,
+            // Clap rejects conflicting destinations. Legacy and explicit stdout share one format.
+            stdout: _,
+        } => {
             let secret = SecretString::generate();
             let id = format!("u_{}", random_id());
             let yaml = format!(
@@ -311,7 +323,12 @@ fn main() -> Result<()> {
                     anyhow::anyhow!("cannot write private user YAML. Choose a new file in a writable private directory")
                 })?;
             } else {
-                print!("{yaml}");
+                // The receiving program can exit before it reads the record.
+                // Do not panic or repeat any part of the credential on error.
+                let mut out = std::io::stdout().lock();
+                out.write_all(yaml.as_bytes())
+                    .and_then(|()| out.flush())
+                    .map_err(|_| anyhow::anyhow!("cannot write user YAML to stdout"))?;
             }
             Ok(())
         }

@@ -27,8 +27,25 @@ async fn check_client(
     .await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    FixedH2,
+    AutomaticH3,
+    FallbackH2,
+}
+
+impl Access {
+    fn direct(automatic: bool) -> Self {
+        if automatic {
+            Self::AutomaticH3
+        } else {
+            Self::FixedH2
+        }
+    }
+}
+
 struct Cutover<'a> {
-    expected_auto: bool,
+    access: Access,
     pin_matches: bool,
     report: &'a str,
 }
@@ -70,11 +87,12 @@ async fn check_with_program(
     let report = std::str::from_utf8(&output.stdout)?;
     // The rehearsal sets the expected policy. An accidental H2-only
     // replacement must not turn off the live H3 evidence checks below.
-    let automatic = cutover.as_ref().is_some_and(|case| case.expected_auto);
-    let (shared, allowed, carrier) = if automatic {
-        ("H2, H3", "h3_native,h2_reliable", "h3_native")
-    } else {
-        ("H2", "h2_reliable", "h2_reliable")
+    let access = cutover.as_ref().map_or(Access::FixedH2, |case| case.access);
+    let automatic = access != Access::FixedH2;
+    let (shared, allowed, carrier) = match access {
+        Access::AutomaticH3 => ("H2, H3", "h3_native,h2_reliable", "h3_native"),
+        Access::FallbackH2 => ("H2", "h3_native,h2_reliable", "h2_reliable"),
+        Access::FixedH2 => ("H2", "h2_reliable", "h2_reliable"),
     };
     for protocol in ["TCP", "UDP"] {
         let expected = format!("shared {protocol} carriers: {shared}");
@@ -244,17 +262,20 @@ async fn check_with_program(
         if automatic {
             let tcp = &summary["tcp"];
             let udp = &summary["udp"];
+            let fallback = u64::from(access == Access::FallbackH2);
+            let h2 = u64::from(admitted && access == Access::FallbackH2);
+            let h3 = u64::from(admitted && access == Access::AutomaticH3);
             let count = u64::from(admitted);
             ensure!(
                 summary["configured"]["tcp_preference"] == "auto"
                     && summary["configured"]["udp_allowed"] == allowed
-                    && summary["automatic_selection"]["h3_unavailable"] == 0
-                    && summary["automatic_selection"]["h3_cooldown_skips"] == 0
+                    && summary["automatic_selection"]["h3_unavailable"] == fallback
+                    && summary["automatic_selection"]["h3_cooldown_skips"] == fallback
                     && summary["automatic_selection"]["h3_udp_unsupported"] == 0
-                    && tcp["h2_admitted"] == 0
-                    && udp["h2_reliable_admitted"] == 0
-                    && tcp["h3_admitted"] == count
-                    && udp["h3_native_admitted"] == count
+                    && tcp["h2_admitted"] == h2
+                    && udp["h2_reliable_admitted"] == h2
+                    && tcp["h3_admitted"] == h3
+                    && udp["h3_native_admitted"] == h3
                     && tcp["flows_with_reply"] == count
                     && udp["target_replies"] == 2 * count
                     && udp["delivered_to_socket"] == 2 * count,
@@ -273,7 +294,7 @@ async fn check_with_program(
                     summary[protocol]["last_failure"] == "tls",
                     "expected {protocol} TLS rejection"
                 );
-            } else if automatic && !matches {
+            } else if access == Access::AutomaticH3 && !matches {
                 ensure!(
                     summary[protocol]["last_failure"] == "handshake",
                     "expected {protocol} H3 authentication rejection"
@@ -529,7 +550,7 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
             // The service and each handoff have separate private directories.
             let verify = async |file: &str, slot: &str| {
                 let evidence = automatic.then_some(Cutover {
-                    expected_auto: automatic,
+                    access: Access::direct(automatic),
                     pin_matches: true,
                     report: &name,
                 });
@@ -577,8 +598,8 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         }
         if !automatic {
             shared_recovery::check(dir, &server, &client).await?;
-            shared_recovery::lost_device(dir, &server, &client).await?;
         }
+        shared_recovery::lost_device(dir, &server, &client, automatic).await?;
         joint_cutover(dir, automatic, "emergency", None).await?;
         // Start another rotation with the completed pair. Rolling back a
         // binary must never bring either of the revoked credentials back.
@@ -836,7 +857,7 @@ async fn joint_cutover(
             for (client_index, program) in programs.iter().flatten().enumerate() {
                 let report = format!("{index}-{client_index}-{case}.json");
                 let evidence = Cutover {
-                    expected_auto: automatic,
+                    access: Access::direct(automatic),
                     pin_matches,
                     report: &report,
                 };

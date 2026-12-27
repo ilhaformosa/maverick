@@ -30,13 +30,18 @@ maverick gen-user --output new-user.yaml
 
 The file contains the plaintext credential. On supported Unix builds it
 starts with owner-only permissions. Protect it from other processes
-running as that user and from unintended copies in backups. A write failure does not fall back to
-terminal output. Check `maverick gen-user --help` first on earlier builds.
+running as that user and from unintended copies in backups. A file write
+failure never falls back to terminal output.
 
-Without `--output`, the explicit generator command returns the credential
-on standard output for existing integrations. A terminal recorder, build
-log or redirected stream can retain a copy. Do not run it under output
-capture. Normal client and server diagnostics must never print this data.
+**Omitting the destination still prints the plaintext credential.**
+Development builds deprecate that default. Migrate scripts to `--output`.
+If an integration must consume the YAML from a private pipe, check
+`maverick gen-user --help` for `--stdout` before using it. Versions through
+1.15.0 lack that flag. The explicit stream and file flags are mutually
+exclusive. Both the legacy and explicit streams carry the same fields.
+Never send either through a terminal recorder, build log or command trace.
+Check the exit status and discard incomplete output on failure. Ordinary
+diagnostics must never include the record.
 
 Keep client/server configs owner-readable only. Do not paste generated secrets,
 private keys, bearer tokens, HMAC material, or real endpoint details into logs,

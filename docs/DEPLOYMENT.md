@@ -315,8 +315,10 @@ is published only after the data has been written and synced. Existing
 files stay in place. This applies to a single file. Always check that a
 multi-file handoff succeeded before using any part of it. The file contains a
 plaintext secret. Keep it outside the public site and out of logs.
-Without `--output`, the secret goes to standard output. Exchange the
-new client material through the same private channel used for the
+Without `--output`, the secret goes to standard output. This implicit
+behavior is deprecated in development builds. Use a private file or
+follow the [private pipe guidance](../SECURITY.md#credentials-and-configs).
+Exchange the new client material through the same private channel used for the
 original handoff. Keep the server's user settings (including limits)
 with that user.
 

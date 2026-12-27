@@ -371,6 +371,14 @@ returned sessions remain caller-owned; close does not terminate them. Cancel
 their relay futures or drop them when the embedding application shuts down.
 Opens already in progress remain caller-owned too.
 
+Closing the connector does not wait for the server to release a
+connection slot. If you stop the Tokio runtime immediately, the H3
+driver may have no chance to send its final close. A server can then
+show zero active flows while the idle connection still counts against
+the global and per-source limits. Reuse a connector for related work.
+If you monitor both ends, check active flows and connections separately
+instead of assuming a fixed delay after shutdown.
+
 **Upgrade note for 1.4.0.** In 1.3.3 a local idle timeout
 could end an H2 or WebSocket relay with `Ok(())`. It now returns a
 typed error on all three transports. Test `error.is::<maverick_sdk::TcpIdleTimeout>()`

@@ -536,7 +536,18 @@ async fn local_idle_expiry_is_counted_after_admission() -> Result<()> {
     .context("local idle report timed out")?
 }
 
-async fn read_control(
+pub(super) fn control_client(dir: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(tested_cli());
+    command
+        .current_dir(dir)
+        .kill_on_drop(true)
+        .args(["client", "-c", "client.yaml", "--control-stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    command
+}
+
+pub(super) async fn read_control(
     lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
     fixture: &Fixture,
 ) -> Result<serde_json::Value> {
@@ -574,12 +585,7 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
                 .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
                 .await?;
             fixture.client_config("client.yaml", addr, true, Fault::None)?;
-            let mut child = tokio::process::Command::new(tested_cli())
-                .current_dir(dir)
-                .kill_on_drop(true)
-                .args(["client", "-c", "client.yaml", "--control-stdio"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
+            let mut child = control_client(dir)
                 .stderr(Stdio::piped())
                 .env("RUST_LOG", "trace")
                 .spawn()?;

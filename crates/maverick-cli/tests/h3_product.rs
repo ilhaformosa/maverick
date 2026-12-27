@@ -243,10 +243,14 @@ impl Cli {
         Ok(process)
     }
 
+    fn signal(&self, signal: &str) -> Result<()> {
+        Self::signal_pid(self.child.id(), signal)
+    }
+
     // Starting a utility for each stop and resume can consume the
     // recovery time of a short pressure window on a busy build host.
     #[cfg(unix)]
-    fn signal(&self, signal: &str) -> Result<()> {
+    fn signal_pid(id: u32, signal: &str) -> Result<()> {
         use rustix::process::{kill_process, Pid, Signal};
         let signal = match signal {
             "-STOP" => Signal::STOP,
@@ -255,13 +259,14 @@ impl Cli {
             "-TERM" => Signal::TERM,
             _ => bail!("unknown test signal"),
         };
-        kill_process(Pid::from_child(&self.child), signal).context("signal owned CLI process")
+        let pid = Pid::from_raw(id.try_into()?).context("missing CLI process ID")?;
+        kill_process(pid, signal).context("signal owned CLI process")
     }
 
     #[cfg(not(unix))]
-    fn signal(&self, signal: &str) -> Result<()> {
+    fn signal_pid(id: u32, signal: &str) -> Result<()> {
         let sent = Command::new("kill")
-            .args([signal, &self.child.id().to_string()])
+            .args([signal, &id.to_string()])
             .status()?;
         ensure!(sent.success(), "failed to signal owned CLI process");
         Ok(())

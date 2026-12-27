@@ -27,6 +27,11 @@ Cancelled work can release its flow slot without refunding the user's
 reserved bandwidth. A reset cannot recall data already sent upstream.
 See the [loopback checks](docs/DEVELOPMENT.md#check-idle-recovery-and-cancellation).
 
+An H3 client configured to reuse two or four connections can wait for
+the next available stream across a full pool. Previously a request could
+time out on one connection while another had room. The default remains
+one reusable connection. See [transport settings](CONFIG.md#transport).
+
 The development Mac app checks the reviewed profile and trust
 materials again before making a revision preferred. History survives a
 change, but confirmation requires a new run and reply. With the matching

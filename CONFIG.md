@@ -300,7 +300,12 @@ default requires no YAML change.
 |---|---|
 | omitted or `1` | Reuse one connection for concurrent and subsequent requests |
 | `0` | Open a separate connection per request |
-| `2` or `4` | Grow up to this many reusable connections when busy, then prefer the least busy one |
+| `2` or `4` | Grow up to this many reusable connections when busy, then prefer the least busy one with room for a stream |
+
+When all connections in a pool of two or four are full, the next request
+waits for space on any of them within its original deadline. The client
+checks the pool again before requesting a single stream. This does not
+move an existing request or resend application data.
 
 The setting is client-only. Other values or H2-only configurations
 with the field are rejected. The user flow permits are enforced separately. Servers accept up to 128 simultaneous requests per QUIC

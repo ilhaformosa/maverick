@@ -42,7 +42,56 @@ pub(super) struct Record {
     replies: Replies,
 }
 
-// Count SOCKS bytes on one socket, before kernel overhead. Match the
+// Keep the actual receiving sockets separate. Times are indexed by packet
+// number, so sort before measuring gaps. Exclude the recovery probes.
+fn read_gaps(records: &[Record], sockets: usize) -> Vec<Value> {
+    (0..sockets)
+        .map(|app| {
+            let mut times: Vec<_> = records
+                .iter()
+                .skip(app)
+                .step_by(sockets)
+                .flat_map(|r| r.replies.iter().take(r.sent.len()).flatten().copied())
+                .collect();
+            times.sort_unstable();
+            let mut gaps: Vec<_> = times.windows(2).map(|p| us(p[1], p[0])).collect();
+            gaps.sort_unstable();
+            let at = |p: usize| {
+                gaps.get((p * gaps.len()).div_ceil(100).checked_sub(1)?)
+                    .copied()
+            };
+            json!({"app":app,"reads":times.len(),"p50_us":at(50),"p95_us":at(95),
+                "p99_us":at(99),"max_us":gaps.last()})
+        })
+        .collect()
+}
+
+#[test]
+fn buffer_read_gaps_respect_socket_ownership() {
+    let start = Instant::now();
+    let group = |ms| Record {
+        sent: vec![start; 2],
+        replies: vec![
+            Some(start + Duration::from_millis(ms)),
+            Some(start + Duration::from_millis(ms - 2)),
+            Some(start + LOAD),
+        ],
+        ..Record::default()
+    };
+    let rows = [group(4), group(3)];
+    let shared = read_gaps(&rows, 1);
+    assert_eq!(shared[0]["reads"], 4);
+    assert_eq!(shared[0]["max_us"], 1000);
+    let separate = read_gaps(&rows, 2);
+    assert_eq!(separate.len(), 2);
+    for gap in separate {
+        assert_eq!(gap["reads"], 2);
+        assert_eq!(gap["p99_us"], 2000);
+    }
+    assert!(read_gaps(&[Record::default()], 1)[0]["p95_us"].is_null());
+}
+
+// Count SOCKS bytes across the selected sockets, before kernel overhead. Match the
 // half-open rolling intervals of window::peak_sends.
 fn peak_bytes(sorted: &[(Instant, usize)], width: Duration) -> usize {
     let (mut first, mut bytes, mut peak) = (0, 0, 0);
@@ -500,12 +549,18 @@ impl Endpoints {
         Ok((valid, targets))
     }
 
-    pub(super) fn summarize(&self, records: Vec<Record>, start: Instant) -> Result<Value> {
+    pub(super) fn summarize(
+        &self,
+        records: Vec<Record>,
+        start: Instant,
+        all_drops: bool,
+    ) -> Result<Value> {
+        let gaps = all_drops.then(|| read_gaps(&records, self.apps.len()));
         let mut sends = Vec::with_capacity(TARGETS * MESSAGES);
         let mut rows = Vec::new();
         for (i, record) in records.into_iter().enumerate() {
             let app = i % self.apps.len();
-            let (row, stamps) = record.describe(
+            let (mut row, stamps) = record.describe(
                 start,
                 i,
                 &self.targets[i],
@@ -513,19 +568,29 @@ impl Endpoints {
                 self.opening,
                 self.plan,
             )?;
+            // The shared reader has one cumulative counter across targets.
+            // Keep its index on every row so the copies are never added.
+            if all_drops && row["unanswered"] == 0 {
+                row["endpoint_socket_drops"] = json!(window::endpoint_drops(
+                    &self.targets[i].socket,
+                    &self.apps[app]
+                ));
+            }
             rows.push(json!({"target":i,"app":app,"udp":row}));
             sends.extend(stamps);
         }
         sends.sort_unstable();
-        Ok(
-            json!({"samples":rows,"associations":self.apps.len(),"opening":format!("{:?}",self.opening),
+        let mut result = json!({"samples":rows,"associations":self.apps.len(),"opening":format!("{:?}",self.opening),
             "app_buffer_bytes":socket2::SockRef::from(self.apps[0].as_ref()).recv_buffer_size()?,
             "app_buffers":self.apps.iter().map(|a| socket2::SockRef::from(a.as_ref()).recv_buffer_size())
                 .collect::<std::io::Result<Vec<_>>>()?,
             "target_buffer_bytes":socket2::SockRef::from(&self.targets[0].socket).recv_buffer_size()?,
             "peak_sends_1ms":window::peak_sends(&sends,Duration::from_millis(1)),
-            "peak_sends_10ms":window::peak_sends(&sends,Duration::from_millis(10))}),
-        )
+            "peak_sends_10ms":window::peak_sends(&sends,Duration::from_millis(10))});
+        if let Some(gaps) = gaps {
+            result["app_read_gaps"] = json!(gaps);
+        }
+        Ok(result)
     }
 }
 

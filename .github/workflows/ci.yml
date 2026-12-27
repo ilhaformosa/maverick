@@ -141,6 +141,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: x86_64-unknown-linux-gnu
+      MAVERICK_STAGE_RECEIVE: >-
+        ${{ github.event_name == 'pull_request' && github.head_ref == 'phase12/receive' &&
+            github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - &linux-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,6 +352,18 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+      - name: Observe Linux application receive capacity with the verified Stable 1.15.0 CLI
+        if: success() && env.MAVERICK_STAGE_RECEIVE == 'true'
+        run: |
+          set -euo pipefail
+          study="$RUNNER_TEMP/receive-inputs"
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" &&
+             "$(cat "$study/revision")" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          trap 'rm -f "$study"/{driver,cli,SHA256SUMS,revision}; rmdir "$study"' EXIT
+          (cd "$study" && sha256sum --check --strict SHA256SUMS)
+          epoch=$(git show -s --format=%ct "$MAVERICK_EXPECTED_REVISION")
+          export MAVERICK_VALIDATION_DEADLINE=$((epoch + 1690))
+          bash scripts/observe-receive.sh "$study/driver" "$study/cli"
 
   # Run both alternate builds on a separate standard Linux host. The
   # same verified dependency cache is read once here and never saved.

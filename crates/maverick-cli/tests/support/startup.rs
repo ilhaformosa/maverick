@@ -174,6 +174,19 @@ const APP_CASES: &[(&str, Case)] = &[
     ("auto-one-split-spread", AUTO_ONE.app(Driver::Split, true)),
 ];
 
+// Isolated readers and writers share one application socket. Only the
+// standard driver can run the separate-socket receive control.
+const BUFFER_CASES: &[(&str, Case)] = &[
+    ("buffer-one", AUTO_ONE),
+    ("buffer-many", AUTO),
+    ("buffer-reader", AUTO_ONE.app(Driver::Reader, false)),
+    ("buffer-split", AUTO_ONE.app(Driver::Split, false)),
+    ("buffer-one-spread", AUTO_ONE.app(Driver::Standard, true)),
+    ("buffer-many-spread", AUTO.app(Driver::Standard, true)),
+    ("buffer-reader-spread", AUTO_ONE.app(Driver::Reader, true)),
+    ("buffer-split-spread", AUTO_ONE.app(Driver::Split, true)),
+];
+
 #[derive(Clone, Copy)]
 struct Trial {
     name: &'static str,
@@ -198,12 +211,13 @@ fn schedule(names: &str, repeats: usize) -> Result<Vec<Trial>> {
                     .iter()
                     .chain(APP_CASES)
                     .chain(fairness::CASES)
-                    .chain(&[("buffer-one", AUTO_ONE), ("buffer-many", AUTO)])
+                    .chain(BUFFER_CASES)
                     .find(|(label, _)| *label == name)
                     .context("unknown startup case")?;
                 ensure!(
-                    cfg!(unix) || !matches!(choice.1.driver, Driver::Reader | Driver::Split),
-                    "isolated endpoints require Unix"
+                    !matches!(choice.1.driver, Driver::Reader | Driver::Split)
+                        || (cfg!(unix) && choice.1.one_association),
+                    "isolated endpoints require Unix and one application socket"
                 );
                 ensure!(!selected.contains(choice), "duplicate startup case");
                 selected.push(*choice);
@@ -243,10 +257,10 @@ impl Trial {
     // Compare two requested receive limits on the application only. Both
     // positions must use the same proxy. Record the actual kernel limits.
     fn app_buffer(self) -> Option<usize> {
-        match self.name {
-            "buffer-one" | "buffer-many" => Some(if self.candidate { 1_048_576 } else { 212_992 }),
-            _ => None,
-        }
+        BUFFER_CASES
+            .iter()
+            .any(|(name, _)| *name == self.name)
+            .then_some(if self.candidate { 1_048_576 } else { 212_992 })
     }
 
     fn emit(self, label: &str, order: usize, sample: &Value) {
@@ -573,10 +587,10 @@ async fn measure(
         .as_ref()
         .ok()
         .map(|stops| udp::resumption(&records, stops));
-    let app_driver = (case.driver != Driver::Standard || plan.name == "buffer-one")
+    let app_driver = (case.driver != Driver::Standard || plan.app_buffer().is_some())
         .then(|| udp::app_evidence(start, &records, case, workers));
     let mut sample = if let Some(endpoints) = endpoints.as_ref().filter(|_| complete) {
-        endpoints.summarize(records, start)?
+        endpoints.summarize(records, start, plan.app_buffer().is_some())?
     } else {
         json!({})
     };
@@ -950,6 +964,40 @@ fn worker_comparison_balances_each_role() -> Result<()> {
     assert_eq!(role_order("forward")?, [a, s, s, a, c, a, a, c]);
     assert_eq!(role_order("reverse")?, [a, c, c, a, s, a, a, s]);
     assert!(role_order("both").is_err());
+    Ok(())
+}
+
+#[test]
+fn buffer_controls_pair_both_capacities_for_each_layout() -> Result<()> {
+    for (layout, base, driver) in [
+        ("one", AUTO_ONE, Driver::Standard),
+        ("many", AUTO, Driver::Standard),
+        ("reader", AUTO_ONE, Driver::Reader),
+        ("split", AUTO_ONE, Driver::Split),
+    ] {
+        let plain = format!("buffer-{layout}");
+        let spread = format!("{plain}-spread");
+        let names = format!("{plain},{spread}");
+        if !cfg!(unix) && driver != Driver::Standard {
+            ensure!(schedule(&names, 1).is_err());
+            continue;
+        }
+        let trials = schedule(&names, 1)?;
+        ensure!(trials.len() == 8);
+        for (index, pair) in trials.as_chunks::<2>().0.iter().enumerate() {
+            let stagger = matches!(index, 1 | 2);
+            let name = if stagger { &spread } else { &plain };
+            ensure!(pair
+                .iter()
+                .all(|t| t.name == name.as_str() && t.case == base.app(driver, stagger)));
+            let sizes = [pair[0].app_buffer(), pair[1].app_buffer()];
+            let mut expected = [Some(212_992), Some(1_048_576)];
+            if !index.is_multiple_of(2) {
+                expected.reverse();
+            }
+            assert_eq!(sizes, expected);
+        }
+    }
     Ok(())
 }
 

@@ -35,6 +35,13 @@ one still waiting, and tracks recovery on the affected TCP listener.
 See the [listener report](CONFIG.md#read-status-from-a-child-process)
 and the [Mac guide](apps/macos/README.md).
 
+Use `gen-user --output` for a private record. Development builds add
+an explicit `--stdout` choice for existing private consumers. Omitting
+both flags still emits the secret and is deprecated. See the
+[migration guidance](SECURITY.md#credentials-and-configs). When a
+verified removal leaves only disabled accounts, `check-retired` now
+warns the operator to [keep the service stopped](docs/OPERATOR.md#when-the-last-enabled-account-is-lost).
+
 ## Maverick 1.15.0
 
 [Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0)

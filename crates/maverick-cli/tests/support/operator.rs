@@ -690,6 +690,93 @@ async fn lost_handoff_removal_preserves_others_and_checks_shared_material() -> R
 }
 
 #[tokio::test]
+async fn removing_the_last_enabled_user_keeps_recovery_separate() -> Result<()> {
+    let temp = TempDir::new()?;
+    let dir = temp.path();
+    site(dir)?;
+    let occupied = TcpListener::bind("127.0.0.1:0")?;
+    let address = occupied.local_addr()?.to_string();
+    let mut options = prepare(&address, "h2");
+    run(dir, &options, true).await?;
+    let load =
+        |name: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(dir.join(name))?)?) };
+    let original = load("h2/server.yaml")?;
+    let mut candidate = original.clone();
+    candidate["users"] = json!([]);
+    private_file(&dir.join("empty.yaml"), &candidate.to_string())?;
+    let mut compare = [
+        "check-retired",
+        "--server",
+        "empty.yaml",
+        "--previous-server",
+        "h2/server.yaml",
+        "--removed-user",
+        "1",
+    ];
+    ensure!(run(dir, &compare, false)
+        .await?
+        .contains("server configuration rejected"));
+
+    // Disabled records still count when checking for exposed material.
+    let disabled = json!({"id":"inactive", "enabled":false,
+        "secret":SecretString::generate().expose_secret(),"max_concurrent_flows":3});
+    let mut before = original.clone();
+    before["users"] = json!([original["users"][0], disabled]);
+    candidate["users"] = json!([disabled]);
+    private_file(&dir.join("before.yaml"), &before.to_string())?;
+    private_file(&dir.join("inactive.yaml"), &candidate.to_string())?;
+    compare[2] = "inactive.yaml";
+    compare[4] = "before.yaml";
+    let status = run(dir, &compare, true).await?;
+    ensure!(status.contains("User entry 1 absent"));
+    ensure!(status.contains("No enabled users remain. Keep the service stopped"));
+    ensure!(run(dir, &["server-check", "-c", "inactive.yaml"], false)
+        .await?
+        .contains("no enabled users"));
+
+    // Use an independent grant, preserving the rest of the server file.
+    options[18] = "fresh";
+    run(dir, &options, true).await?;
+    let fresh = load("fresh/server.yaml")?;
+    candidate["users"] = json!([disabled, fresh["users"][0]]);
+    private_file(&dir.join("restored.yaml"), &candidate.to_string())?;
+    compare[2] = "restored.yaml";
+    ensure!(run(dir, &compare, false)
+        .await?
+        .contains("expected only the selected user"));
+    run(
+        dir,
+        &[
+            "server-check",
+            "-c",
+            "restored.yaml",
+            "--client",
+            "fresh/client/client.yaml",
+        ],
+        true,
+    )
+    .await?;
+    // Only the test harness has a copy of the missing handoff.
+    run(
+        dir,
+        &[
+            "check-retired",
+            "--server",
+            "restored.yaml",
+            "--client",
+            "h2/client/client.yaml",
+        ],
+        true,
+    )
+    .await?;
+    ensure!(load("before.yaml")? == before && load("h2/server.yaml")? == original);
+    ensure!(
+        load("restored.yaml")? == candidate && load("inactive.yaml")?["users"] == json!([disabled])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn retirement_checks_every_stored_secret_without_service_files() -> Result<()> {
     let temp = TempDir::new()?;
     let dir = temp.path();

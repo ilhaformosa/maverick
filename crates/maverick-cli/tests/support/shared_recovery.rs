@@ -162,7 +162,7 @@ pub(super) async fn check(original: &Path, service: &Value, client: &Value) -> R
             "active",
             if accepted { "active" } else { "none" },
             Some(Cutover {
-                expected_auto: false,
+                access: Access::FixedH2,
                 pin_matches: true,
                 report: &report,
             }),
@@ -173,7 +173,86 @@ pub(super) async fn check(original: &Path, service: &Value, client: &Value) -> R
     live.stop("-TERM").await
 }
 
-pub(super) async fn lost_device(original: &Path, service: &Value, client: &Value) -> Result<()> {
+// Hold both permits for the retained user and require a real limit refusal.
+// Before removal, the other user's current and previous credentials must
+// still work independently. Shutdown must close both ends of every flow.
+async fn stop_with_users(
+    dir: &Path,
+    live: &mut Cli,
+    address: SocketAddr,
+    metrics: SocketAddr,
+    profiles: &[&Value],
+    access: Access,
+) -> Result<()> {
+    let devices = TempDir::new()?;
+    private_file(
+        devices.path(),
+        "server.pem",
+        fs::read(dir.join("server.pem"))?,
+    )?;
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let mut held = Vec::new();
+    for (i, &profile) in profiles.iter().enumerate() {
+        let mut current = profile.clone();
+        current["server"]["address"] = json!(address);
+        let file = format!("device-{i}.yaml");
+        private_file(devices.path(), &file, serde_json::to_vec(&current)?)?;
+        let report = format!("held-{i}.json");
+        let mut cli = Cli::spawn(
+            devices.path(),
+            "client",
+            &file,
+            &["--report", &report],
+            None,
+        )?;
+        let socks = cli.ready(SOCKS_READY).await?;
+        cli.ready(HTTP_READY).await?;
+        let (mut local, code) = socks_connect(socks, target.local_addr()?).await?;
+        ensure!(code == 0, "expected independent access");
+        let (mut peer, _) = target.accept().await?;
+        local.write_u8(i as u8).await?;
+        ensure!(peer.read_u8().await? == i as u8);
+        peer.write_u8(10 + i as u8).await?;
+        ensure!(local.read_u8().await? == 10 + i as u8);
+        if i == 1 {
+            ensure!(socks_connect(socks, target.local_addr()?).await?.1 != 0);
+        }
+        held.push((cli, local, peer, report));
+    }
+    let counts = soak::metrics(metrics).await?;
+    ensure!(
+        counts["active_flows"] == profiles.len() as u64 && counts["flow_limit_rejections"] == 1
+    );
+    live.stop("-TERM").await?;
+    for (mut cli, mut local, mut peer, report) in held {
+        for endpoint in [&mut local, &mut peer] {
+            ensure!(timeout(Duration::from_secs(3), endpoint.read(&mut [0])).await?? == 0);
+        }
+        cli.stop("-INT").await?;
+        let stats: Value = serde_json::from_slice(&fs::read(devices.path().join(report))?)?;
+        let carrier = if access == Access::AutomaticH3 {
+            "h3"
+        } else {
+            "h2"
+        };
+        ensure!(
+            stats["tcp"]["last_admitted_carrier"] == carrier
+                && stats["tcp"]["flows_with_reply"] == 1,
+            "held session used an unexpected carrier"
+        );
+        if access == Access::FallbackH2 {
+            ensure!(stats["automatic_selection"]["h3_unavailable"] == 1);
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn lost_device(
+    original: &Path,
+    service: &Value,
+    client: &Value,
+    automatic: bool,
+) -> Result<()> {
     let temp = TempDir::new()?;
     let dir = temp.path();
     private_file(dir, "server.pem", fs::read(original.join("ca.pem"))?)?;
@@ -216,48 +295,23 @@ pub(super) async fn lost_device(original: &Path, service: &Value, client: &Value
 
     // The client files live separately. Stop the service with both users
     // active, then verify the proposed removal using only server files.
-    {
-        let devices = TempDir::new()?;
-        private_file(
-            devices.path(),
-            "server.pem",
-            fs::read(dir.join("server.pem"))?,
-        )?;
-        let mut live = Cli::start(dir, "server", "before.yaml")?;
-        let address = live.ready(H2_SERVER_READY).await?;
-        let metrics = live.ready(METRICS_READY).await?;
-        let target = TcpListener::bind("127.0.0.1:0").await?;
-        let mut held = Vec::new();
-        for (i, profile) in [client, client, &lost, &earlier].into_iter().enumerate() {
-            let mut current = profile.clone();
-            current["server"]["address"] = json!(address);
-            let file = format!("device-{i}.yaml");
-            private_file(devices.path(), &file, serde_json::to_vec(&current)?)?;
-            let mut cli = Cli::start(devices.path(), "client", &file)?;
-            let socks = cli.ready(SOCKS_READY).await?;
-            cli.ready(HTTP_READY).await?;
-            let (mut local, code) = socks_connect(socks, target.local_addr()?).await?;
-            ensure!(code == 0, "expected independent access");
-            let (mut peer, _) = target.accept().await?;
-            local.write_u8(i as u8).await?;
-            ensure!(peer.read_u8().await? == i as u8);
-            peer.write_u8(10 + i as u8).await?;
-            ensure!(local.read_u8().await? == 10 + i as u8);
-            if i == 1 {
-                ensure!(socks_connect(socks, target.local_addr()?).await?.1 != 0);
-            }
-            held.push((cli, local, peer));
-        }
-        let counts = soak::metrics(metrics).await?;
-        ensure!(counts["active_flows"] == 4 && counts["flow_limit_rejections"] == 1);
-        live.stop("-TERM").await?;
-        for (mut cli, mut local, mut peer) in held {
-            for endpoint in [&mut local, &mut peer] {
-                ensure!(timeout(Duration::from_secs(3), endpoint.read(&mut [0])).await?? == 0);
-            }
-            cli.stop("-INT").await?;
-        }
-    }
+    let ready = if automatic {
+        DUAL_SERVER_READY
+    } else {
+        H2_SERVER_READY
+    };
+    let mut live = Cli::start(dir, "server", "before.yaml")?;
+    let address = live.ready(ready).await?;
+    let metrics = live.ready(METRICS_READY).await?;
+    stop_with_users(
+        dir,
+        &mut live,
+        address,
+        metrics,
+        &[client, client, &lost, &earlier],
+        Access::direct(automatic),
+    )
+    .await?;
     save("server.yaml", &safe)?;
     let checked = packaged_command(
         dir,
@@ -279,12 +333,16 @@ pub(super) async fn lost_device(original: &Path, service: &Value, client: &Value
 
     // Keep the removed profiles in the test harness only. Recreate the
     // lost device's attempts after the operator has passed the file check.
+    let direct = Access::direct(automatic);
     let programs = [
-        (Some(tested_cli()), false),
-        (std::env::var_os("MAVERICK_BASELINE_CLI"), false),
-        (Some(tested_cli()), true),
+        (Some(tested_cli()), direct),
+        (std::env::var_os("MAVERICK_BASELINE_CLI"), direct),
+        (Some(tested_cli()), direct),
+        (automatic.then(tested_cli), Access::FallbackH2),
     ];
-    for (index, (program, reissue)) in programs.into_iter().enumerate() {
+    let mut restored = safe.clone();
+    let mut replacement = None;
+    for (index, (program, access)) in programs.into_iter().enumerate() {
         let Some(program) = program else { continue };
         let mut attempts = vec![
             ("lost", &lost, "active", "none"),
@@ -294,18 +352,27 @@ pub(super) async fn lost_device(original: &Path, service: &Value, client: &Value
         ];
         // Enroll the replacement only after checking removal and rollback.
         // Recheck the rejected devices against the expanded service too.
-        let replacement;
-        if reissue {
+        if index == 2 {
             let fresh = issue("replacement.yaml").await?;
             ensure!(fresh["id"] != second["id"] && fresh["secret"] != second["secret"]);
-            replacement = handoff(&fresh);
-            let mut restored = safe.clone();
+            replacement = Some(handoff(&fresh));
             restored["users"].as_array_mut().unwrap().push(fresh);
-            fs::write(dir.join("server.yaml"), serde_json::to_vec(&restored)?)?;
-            attempts.push(("replacement", &replacement, "active", "active"));
         }
-        let mut live = Cli::spawn_binary(&program, dir, "server", "server.yaml", &[], None)?;
-        let address = live.ready(H2_SERVER_READY).await?;
+        let fallback = access == Access::FallbackH2;
+        if let Some(profile) = &replacement {
+            // Preserve every user and limit for the same automatic clients.
+            // Only the last service omits H3. Reserve its silent UDP endpoint.
+            restored["advanced"]["dual_h2_h3"] = json!(automatic && !fallback);
+            fs::write(dir.join("server.yaml"), serde_json::to_vec(&restored)?)?;
+            attempts.push(("replacement", profile, "active", "active"));
+        }
+        let (mut live, address, _silent) = if fallback {
+            start_test_server(dir, H2_SERVER_READY, true).await?
+        } else {
+            let mut live = Cli::spawn_binary(&program, dir, "server", "server.yaml", &[], None)?;
+            let address = live.ready(ready).await?;
+            (live, address, None)
+        };
         let metrics = live.ready(METRICS_READY).await?;
         for (label, profile, slot, grant) in attempts {
             let mut attempt = profile.clone();
@@ -321,7 +388,7 @@ pub(super) async fn lost_device(original: &Path, service: &Value, client: &Value
                 slot,
                 grant,
                 Some(Cutover {
-                    expected_auto: false,
+                    access,
                     pin_matches: true,
                     report: &report,
                 }),
@@ -329,7 +396,12 @@ pub(super) async fn lost_device(original: &Path, service: &Value, client: &Value
             .await
             .with_context(|| format!("user removal {index}/{label}"))?;
         }
-        live.stop("-TERM").await?;
+        if replacement.is_some() {
+            soak::wait_for_flows(metrics).await?;
+            stop_with_users(dir, &mut live, address, metrics, &[client, client], access).await?;
+        } else {
+            live.stop("-TERM").await?;
+        }
     }
     Ok(())
 }

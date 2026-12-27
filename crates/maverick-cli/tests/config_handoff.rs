@@ -45,6 +45,10 @@ async fn run_cli(
         if let Some(path) = search_path {
             command.env("PATH", path);
         }
+        if args.first() == Some(&"gen-user") {
+            // Check the exact user-facing message even in a debug shell.
+            command.env("RUST_LIB_BACKTRACE", "0");
+        }
         let mut child = command
             .args(args)
             .current_dir(directory)
@@ -541,6 +545,98 @@ async fn generated_user_name_round_trips_as_a_yaml_string() -> Result<()> {
     Ok(())
 }
 
+// Check the exact record shape for simple names without printing either side on failure.
+fn check_user_record(yaml: &str, name: &str) -> Result<()> {
+    let user: maverick_core::config::UserConfig = serde_saphyr::from_str(yaml)
+        .map_err(|_| anyhow::anyhow!("generated user was not valid YAML"))?;
+    ensure!(
+        user.name.as_deref() == Some(name) && user.id.starts_with("u_"),
+        "unexpected user fields"
+    );
+    user.secret.validate()?;
+    ensure!(
+        yaml == format!(
+            "id: {}\nname: \"{name}\"\nsecret: {}\n",
+            user.id,
+            user.secret.expose_secret()
+        ),
+        "generated user record format changed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_user_stdout_preserves_the_legacy_record() -> Result<()> {
+    let directory = TempDir::new()?;
+    for args in [&["gen-user"][..], &["gen-user", "--stdout"]] {
+        let output = cli(directory.path(), args, None).await?;
+        ensure!(
+            output.status.success() && output.stderr.is_empty(),
+            "stdout generation failed for {args:?}"
+        );
+        check_user_record(std::str::from_utf8(&output.stdout)?, "user")?;
+    }
+    ensure!(fs::read_dir(directory.path())?.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_user_help_explains_the_stdout_transition() -> Result<()> {
+    let directory = TempDir::new()?;
+    let output = cli(directory.path(), &["gen-user", "--help"], None).await?;
+    let help = std::str::from_utf8(&output.stdout)?;
+    ensure!(
+        output.status.success()
+            && output.stderr.is_empty()
+            && help.contains("--output")
+            && help.contains("--stdout")
+            && help.contains("deprecated")
+            && !help.contains(SecretString::PREFIX),
+        "missing safe credential migration guidance"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_user_rejects_invalid_destinations_before_writing() -> Result<()> {
+    let directory = TempDir::new()?;
+    for args in [
+        &["gen-user", "--stdout", "--output", "user.yaml"][..],
+        &["gen-user", "--output", "user.yaml", "--stdout"],
+        &["gen-user", "--stdout", "--stdout"],
+        &[
+            "gen-user",
+            "--output",
+            "user.yaml",
+            "--output",
+            "other.yaml",
+        ],
+        &["gen-user", "--output"],
+        &["gen-user", "--stdout=false"],
+    ] {
+        let output = cli(directory.path(), args, None).await?;
+        let error = std::str::from_utf8(&output.stderr)?;
+        ensure!(
+            output.status.code() == Some(2)
+                && output.stdout.is_empty()
+                && !error.is_empty()
+                && !error.contains(SecretString::PREFIX)
+                && fs::read_dir(directory.path())?.next().is_none(),
+            "invalid destination was not safely rejected for {args:?}"
+        );
+    }
+    Ok(())
+}
+
+fn check_private_user_write_failure(output: &Output) -> Result<()> {
+    ensure!(
+        !output.status.success() && output.stdout.is_empty()
+            && output.stderr == b"Error: cannot write private user YAML. Choose a new file in a writable private directory\n",
+        "expected only the fixed private user write error"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn generated_user_private_output_is_new_and_never_echoed() -> Result<()> {
     let directory = TempDir::new()?;
@@ -551,24 +647,55 @@ async fn generated_user_private_output_is_new_and_never_echoed() -> Result<()> {
     ensure!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
     let path = dir.join("user.yaml");
     let yaml = fs::read_to_string(&path)?;
-    let user: maverick_core::config::UserConfig = serde_saphyr::from_str(&yaml)
-        .map_err(|_| anyhow::anyhow!("private user was not valid YAML"))?;
-    ensure!(user.name.as_deref() == Some(name) && user.id.starts_with("u_"));
-    user.secret.validate()?;
+    check_user_record(&yaml, name)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         ensure!(path.metadata()?.permissions().mode() & 0o077 == 0);
     }
     let again = cli(dir, &args, None).await?;
-    ensure!(!again.status.success() && again.stdout.is_empty());
-    let error = std::str::from_utf8(&again.stderr)?;
+    check_private_user_write_failure(&again)?;
     ensure!(
-        !error.contains(name)
-            && !error.contains("user.yaml")
-            && !error.contains(SecretString::PREFIX)
+        fs::read_to_string(path)? == yaml,
+        "existing private user was changed"
     );
-    ensure!(fs::read_to_string(path)? == yaml);
+    let missing = cli(dir, &["gen-user", "--output", "missing/user.yaml"], None).await?;
+    check_private_user_write_failure(&missing)?;
+    ensure!(!dir.join("missing").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn generated_user_handles_a_closed_consumer_without_a_panic() -> Result<()> {
+    let directory = TempDir::new()?;
+    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
+    for args in [&["gen-user"][..], &["gen-user", "--stdout"]] {
+        let (reader, writer) = std::io::pipe()?;
+        drop(reader);
+        let output = timeout(
+            Duration::from_secs(10),
+            Command::new(&binary)
+                .args(args)
+                .current_dir(directory.path())
+                .env_remove("RUST_LOG")
+                .env("RUST_LIB_BACKTRACE", "0")
+                .stdin(Stdio::null())
+                .stdout(writer)
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()?
+                .wait_with_output(),
+        )
+        .await??;
+        ensure!(
+            output.status.code() == Some(1)
+                && output.stderr == b"Error: cannot write user YAML to stdout\n",
+            "expected a fixed write error for the closed destination"
+        );
+    }
+    ensure!(fs::read_dir(directory.path())?.next().is_none());
     Ok(())
 }
 
@@ -593,15 +720,12 @@ async fn short_private_write_never_publishes_a_partial_user() -> Result<()> {
             .arg("x".repeat(8192))
             .current_dir(dir.path())
             .env_remove("RUST_LOG")
+            .env("RUST_LIB_BACKTRACE", "0")
             .kill_on_drop(true)
             .output(),
     )
     .await??;
-    ensure!(!output.status.success() && output.stdout.is_empty());
-    let error = std::str::from_utf8(&output.stderr)?;
-    ensure!(
-        error.contains("cannot write private user YAML") && !error.contains(SecretString::PREFIX)
-    );
+    check_private_user_write_failure(&output)?;
     ensure!(
         fs::read_dir(dir.path())?.next().is_none(),
         "partial private file survived a failed write"

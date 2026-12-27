@@ -205,6 +205,9 @@ impl Retirement {
             "a removed or scheduled identifier remains in another account"
         );
         println!("User entry {position} absent from the candidate. Other parsed service settings and accounts unchanged.");
+        if !server.users.iter().any(|user| user.enabled) {
+            println!("No enabled users remain. Keep the service stopped until fresh access has been prepared and checked.");
+        }
         println!("Only the supplied server records were checked. Client-only secrets and running access remain unverified.");
         Ok(())
     }

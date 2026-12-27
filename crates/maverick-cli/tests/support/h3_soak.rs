@@ -78,13 +78,39 @@ pub(super) async fn start_programs(
 
 pub(super) async fn start_routes(
     fixture: &Fixture,
-    [route, listener]: [LoadRoute; 2],
+    routes: [LoadRoute; 2],
     report: bool,
     reliable: bool,
     pool_size: Option<u8>,
     client: Command,
     server: Command,
 ) -> Result<ObservedPair> {
+    let (server, metrics) = prepare_routes(fixture, routes, reliable, pool_size, server).await?;
+    let dir = fixture.directory.path();
+    let flags: &[&str] = if report {
+        &["--report", "stats.json"]
+    } else {
+        &[]
+    };
+    let mut client = Cli::spawn_command(client, dir, "client", "client.yaml", flags, None)?;
+    let socks = client.ready(SOCKS_READY).await?;
+    let http = client.ready(HTTP_READY).await?;
+    Ok(ObservedPair {
+        server,
+        client,
+        socks,
+        http,
+        metrics,
+    })
+}
+
+pub(super) async fn prepare_routes(
+    fixture: &Fixture,
+    [route, listener]: [LoadRoute; 2],
+    reliable: bool,
+    pool_size: Option<u8>,
+    server: Command,
+) -> Result<(Cli, SocketAddr)> {
     let dir = fixture.directory.path();
     fixture.server_config_with_metrics(true)?;
     if listener == LoadRoute::Auto {
@@ -130,21 +156,7 @@ pub(super) async fn start_routes(
         }
         std::fs::write(&path, yaml)?;
     }
-    let flags: &[&str] = if report {
-        &["--report", "stats.json"]
-    } else {
-        &[]
-    };
-    let mut client = Cli::spawn_command(client, dir, "client", "client.yaml", flags, None)?;
-    let socks = client.ready(SOCKS_READY).await?;
-    let http = client.ready(HTTP_READY).await?;
-    Ok(ObservedPair {
-        server,
-        client,
-        socks,
-        http,
-        metrics,
-    })
+    Ok((server, metrics))
 }
 
 pub(super) async fn metrics(address: SocketAddr) -> Result<Value> {

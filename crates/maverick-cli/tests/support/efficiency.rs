@@ -35,46 +35,101 @@ async fn h2_profile_order() -> Result<()> {
 // direction and flow, and a verified byte offset in every block.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn paced_blocks_preserve_flow_direction_and_order() -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    for route in [LoadRoute::H2, LoadRoute::H3, LoadRoute::Auto] {
+        let name = route.label();
+        tokio::time::timeout_at(deadline, paced_blocks(route))
+            .await
+            .with_context(|| format!("numbered TCP transfers exceeded budget on {name}"))?
+            .with_context(|| format!("numbered TCP transfers on {name}"))?;
+    }
+    Ok(())
+}
+
+async fn paced_blocks(route: LoadRoute) -> Result<()> {
+    use client_report::read_control;
+    use tokio::io::AsyncBufReadExt;
+
     const FLOWS: usize = 16;
     const SIZE: usize = 8 * BLOCK;
     const RATE: u64 = 10 * BLOCK as u64;
-    timeout(Duration::from_secs(45), async {
-        for route in [LoadRoute::H2, LoadRoute::H3, LoadRoute::Auto] {
-            let fixture = Fixture::for_transport(route.uses_h3(), 2 * FLOWS)?;
-            let mut p = soak::start_observed_pair(&fixture, route, true).await?;
-            let mut pairs = Vec::new();
-            for _ in 0..FLOWS {
-                pairs.push(socks_pair(p.socks).await?);
-            }
-            let mut tasks = JoinSet::new();
-            let start = Instant::now();
-            for (i, (app, target)) in pairs.into_iter().enumerate() {
-                let tag = i as u8;
-                tasks.spawn(endpoint(app, SIZE, SIZE, RATE, BLOCK, start, tag));
-                tasks.spawn(endpoint(target, SIZE, SIZE, RATE, BLOCK, start, !tag));
-            }
-            while let Some(done) = tasks.join_next().await {
-                done??;
-            }
-            soak::wait_for_flows(p.metrics).await?;
-            p.client.stop("-TERM").await?;
-            soak::wait_for_drained(p.metrics, true).await?;
-            p.server.stop("-TERM").await?;
-            let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
-                fixture.directory.path().join("stats.json"),
-            )?)?;
-            let carrier = if route.uses_h3() {
-                "h3_admitted"
-            } else {
-                "h2_admitted"
-            };
-            ensure!(report["tcp"][carrier] == FLOWS && report["tcp"]["flows_with_reply"] == FLOWS);
-            soak::check_relay_ends(&report, FLOWS)?;
+    let fixture = Fixture::for_transport(route.uses_h3(), 2 * FLOWS)?;
+    let (mut server, metrics) =
+        soak::prepare_routes(&fixture, [route; 2], true, None, Command::new(tested_cli())).await?;
+    let mut client = client_report::control_client(fixture.directory.path())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut tx = client.stdin.take().unwrap();
+    let mut lines = tokio::io::BufReader::new(client.stdout.take().unwrap()).lines();
+    let first = timeout(Duration::from_secs(8), read_control(&mut lines, &fixture))
+        .await
+        .context("client startup timed out")??;
+    ensure!(first["state"] == "listening");
+    let socks: SocketAddr = serde_json::from_value(first["listeners"]["socks"].clone())?;
+    let http: SocketAddr = serde_json::from_value(first["listeners"]["http"].clone())?;
+    ensure!(
+        [socks, http]
+            .iter()
+            .all(|addr| addr.ip() == std::net::Ipv4Addr::LOCALHOST && addr.port() != 0),
+        "expected both client listeners on assigned loopback ports"
+    );
+    let mut pairs = Vec::new();
+    for _ in 0..FLOWS {
+        pairs.push(socks_pair(socks).await?);
+    }
+    let mut tasks = JoinSet::new();
+    let start = Instant::now();
+    for (i, (app, target)) in pairs.into_iter().enumerate() {
+        let tag = i as u8;
+        tasks.spawn(endpoint(app, SIZE, SIZE, RATE, BLOCK, start, tag));
+        tasks.spawn(endpoint(target, SIZE, SIZE, RATE, BLOCK, start, !tag));
+    }
+    while let Some(done) = tasks.join_next().await {
+        done??;
+    }
+    soak::wait_for_flows(metrics).await?;
+
+    // EOF and the server's last flow can both precede client trailers.
+    // Stop only after observing the client's own terminal counts.
+    let check = |report: &serde_json::Value| -> Result<()> {
+        let carrier = if route.uses_h3() {
+            "h3_admitted"
+        } else {
+            "h2_admitted"
+        };
+        ensure!(report["tcp"][carrier] == FLOWS && report["tcp"]["flows_with_reply"] == FLOWS);
+        soak::check_relay_ends(report, FLOWS)
+    };
+    loop {
+        tx.write_all(b"\n").await?;
+        let status = read_control(&mut lines, &fixture).await?;
+        ensure!(status["state"] == "listening");
+        let report = &status["report"];
+        if report["tcp"]["active_relays"]
+            .as_u64()
+            .context("missing active relays")?
+            == 0
+        {
+            check(report).context("before client shutdown")?;
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Cli::signal_pid(
+        client.id().context("client exited before shutdown")?,
+        "-TERM",
+    )?;
+    timeout(Duration::from_secs(5), async {
+        let last = read_control(&mut lines, &fixture).await?;
+        ensure!(last["state"] == "stopped");
+        check(&last["report"]).context("after client shutdown")?;
+        ensure!(client.wait().await?.success());
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("numbered TCP transfers exceeded budget")?
+    .context("client did not stop")??;
+    soak::wait_for_drained(metrics, true).await?;
+    server.stop("-TERM").await
 }
 
 // Every cell transfers the same number of verified bytes at the same rate.

@@ -1109,7 +1109,12 @@ cancellation and recovery. The automatic soak reports its intentional
 fault probes separately. The regular test
 `bulk::efficiency::paced_blocks_preserve_flow_direction_and_order`
 checks tagged, numbered 64 KiB blocks across 16 duplex flows on H2,
-H3 and automatic. It leaves the constant-payload CPU workload unchanged.
+H3 and automatic. After both endpoints see EOF and the server releases
+the flows, the test reads the client's own relay counts before sending
+SIGTERM. With the current CLI, all 16 replies and graceful completions
+must be present both before shutdown and in the stopped report. A
+single 45-second deadline covers all three routes. The constant-payload
+CPU workload is unchanged.
 
 Keep the complete sample, including interruptions. Compare quiet and busy
 periods separately. Review thermal state, memory pressure, swap and disk

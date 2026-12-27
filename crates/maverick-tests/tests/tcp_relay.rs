@@ -656,6 +656,216 @@ async fn cancel_h2_datagram(dns_first: bool) -> Result<()> {
     fixture.shutdown().await
 }
 
+#[tokio::test]
+async fn h2_reset_cancels_rate_limited_dns_request() -> Result<()> {
+    cancel_paced_datagram(FrameType::DnsQuery, false).await
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_rate_limited_dns_reply() -> Result<()> {
+    cancel_paced_datagram(FrameType::DnsQuery, true).await
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_rate_limited_one_shot_udp_request() -> Result<()> {
+    cancel_paced_datagram(FrameType::UdpPacket, false).await
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_rate_limited_one_shot_udp_reply() -> Result<()> {
+    cancel_paced_datagram(FrameType::UdpPacket, true).await
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_rate_limited_legacy_udp_request() -> Result<()> {
+    cancel_paced_datagram(FrameType::OpenUdp, false).await
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_rate_limited_legacy_udp_reply() -> Result<()> {
+    cancel_paced_datagram(FrameType::OpenUdp, true).await
+}
+
+async fn cancel_paced_datagram(kind: FrameType, reply: bool) -> Result<()> {
+    use maverick_core::frame::{TargetAddr, UdpPacketPayload};
+
+    let upstream = UdpSocket::bind("127.0.0.1:0").await?;
+    let address = upstream.local_addr()?;
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        dns_upstream: Some(address),
+        user_max_concurrent_flows: Some(1),
+        user_bytes_per_second: Some(1024),
+        metrics: true,
+        ..HarnessOptions::default()
+    })
+    .await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let config = fixture.client_config();
+    let (mut sender, driver) = h2::client::handshake(fixture_tls(&fixture, b"h2").await?).await?;
+    let driver = tokio::spawn(driver);
+    let legacy = kind == FrameType::OpenUdp;
+    let datagram = |data: Bytes, response: bool| -> Result<Frame> {
+        if kind == FrameType::DnsQuery {
+            let tag = if response {
+                FrameType::DnsResponse
+            } else {
+                FrameType::DnsQuery
+            };
+            return Ok(Frame::new(tag, 0, 1, data));
+        }
+        let target = TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST);
+        let packet = UdpPacketPayload::new(target, address.port(), data);
+        Ok(Frame::new(FrameType::UdpPacket, 0, 1, packet.encode()?))
+    };
+    let encode = |frame| encode_grpc_frame(frame, 65_536);
+    let large = Bytes::from(vec![0x5a; 2048]);
+    let mut buf = [0; 2048];
+    timeout(Duration::from_secs(6), async {
+        for cancel in [true, false] {
+            let (mut tx, mut body) = authenticated_h2_stream(&mut sender, &config).await?;
+            if legacy {
+                let open = OpenUdpPayload::new(10_000).encode();
+                tx.send_data(encode(Frame::new(FrameType::OpenUdp, 0, 1, open))?, false)?;
+            }
+            let data = match (cancel, reply) {
+                (true, false) => large.clone(),
+                (true, true) => Bytes::from_static(b"old"),
+                _ => Bytes::from_static(b"new"),
+            };
+            tx.send_data(encode(datagram(data, false)?)?, !legacy)?;
+            if legacy {
+                tx.send_data(
+                    encode(Frame::new(FrameType::CloseFlow, 0, 1, Bytes::new()))?,
+                    true,
+                )?;
+            }
+            wait_for_metric_value(metrics, "active_flows", 1).await?;
+            if cancel {
+                if reply {
+                    let (len, peer) = upstream.recv_from(&mut buf).await?;
+                    assert_eq!(&buf[..len], b"old");
+                    upstream.send_to(&large, peer).await?;
+                }
+                // Allow the two-second reservation to begin. The next
+                // stream independently checks that it was actually charged.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                tx.send_reset(h2::Reason::CANCEL);
+                wait_for_datagram_reset(metrics).await?;
+                continue;
+            }
+            // The only flow slot is free, but this user's byte budget is shared.
+            // A reset cannot refund it or allow a cancelled request to escape.
+            assert!(
+                timeout(Duration::from_millis(300), upstream.recv_from(&mut buf))
+                    .await
+                    .is_err()
+            );
+            let (len, peer) = upstream.recv_from(&mut buf).await?;
+            assert_eq!(&buf[..len], b"new");
+            upstream.send_to(b"fresh", peer).await?;
+            let (mut frames, trailers) = collect_h2_response(&mut body).await?;
+            assert_grpc_status_ok(&trailers);
+            let hello = decode_grpc_frame_from(&mut frames, 65_536)?.context("missing hello")?;
+            assert_eq!(hello.frame_type, FrameType::ServerHello);
+            if legacy {
+                let ack = Frame::new(FrameType::WindowUpdate, 0, 1, Bytes::new());
+                assert_eq!(decode_grpc_frame_from(&mut frames, 65_536)?, Some(ack));
+            }
+            let expected = datagram(Bytes::from_static(b"fresh"), true)?;
+            assert_eq!(decode_grpc_frame_from(&mut frames, 65_536)?, Some(expected));
+            assert!(frames.is_empty());
+        }
+        let after = wait_for_metric_value(metrics, "active_flows", 0).await?;
+        assert_eq!(metric_value(&after, "h2_stream_resets")?, 1);
+        assert_eq!(metric_value(&after, "flow_limit_rejections")?, 0);
+        drop(sender);
+        driver.await??;
+        Result::<()>::Ok(())
+    })
+    .await??;
+    fixture.shutdown().await
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_reliable_udp_upload_rate_wait() -> Result<()> {
+    timeout(Duration::from_secs(6), cancel_paced_reliable_udp(false)).await?
+}
+
+#[tokio::test]
+async fn h2_reset_cancels_reliable_udp_bidirectional_rate_wait() -> Result<()> {
+    timeout(Duration::from_secs(6), cancel_paced_reliable_udp(true)).await?
+}
+
+async fn cancel_paced_reliable_udp(with_reply: bool) -> Result<()> {
+    use maverick_client::tunnel::{open, ClientTunnel};
+    use maverick_core::frame::{OpenTcpPayload, TargetAddr, RELIABLE_UDP_FLAGS};
+
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+    let fixture = MaverickHarness::start_with_options(HarnessOptions {
+        user_max_concurrent_flows: Some(1),
+        user_bytes_per_second: Some(1024),
+        metrics: true,
+        ..HarnessOptions::default()
+    })
+    .await?;
+    let metrics = fixture.server.metrics_addr.context("missing metrics")?;
+    let address = TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST);
+    let payload = OpenTcpPayload::new(address, target.local_addr()?.port()).encode()?;
+    let mut tunnel = open(&fixture.client_config()).await?;
+    let flags = RELIABLE_UDP_FLAGS;
+    tunnel
+        .send_frame(Frame::new(FrameType::OpenUdp, flags, 1, payload), false)
+        .await?;
+    let ack = tunnel
+        .read_next_frame()
+        .await?
+        .context("missing admission")?;
+    assert_eq!(
+        (ack.frame_type, ack.flags),
+        (FrameType::WindowUpdate, flags)
+    );
+    let packet = |data: Bytes| Frame::new(FrameType::UdpPacket, flags, 1, data);
+    tunnel
+        .send_frame(packet(Bytes::from_static(b"seed")), false)
+        .await?;
+    let mut data = [0; 2048];
+    let (len, peer) = target.recv_from(&mut data).await?;
+    assert_eq!(&data[..len], b"seed");
+
+    // This upload takes 1.5 s. In the second case also occupy the
+    // download rate wait, so neither direction is reading the request.
+    tunnel
+        .send_frame(packet(Bytes::from(vec![7; 1536])), false)
+        .await?;
+    let pause = Duration::from_millis(80);
+    assert!(timeout(pause, target.recv_from(&mut data)).await.is_err());
+    if with_reply {
+        target.send_to(&[9; 1024], peer).await?;
+        assert!(timeout(pause, tunnel.read_next_frame()).await.is_err());
+    }
+    assert_eq!(
+        metric_value(&fetch_metrics(metrics).await?, "active_flows")?,
+        1
+    );
+    let ClientTunnel::H2(mut stream) = tunnel else {
+        anyhow::bail!("expected H2");
+    };
+    stream.send_stream.send_reset(h2::Reason::CANCEL);
+    // Keep observing the target beyond the original wait even on a
+    // failed release, distinguishing a late send from slow accounting.
+    let (released, late) = tokio::join!(
+        wait_for_datagram_reset(metrics),
+        timeout(Duration::from_secs(3), target.recv_from(&mut data))
+    );
+    if let Ok(received) = late {
+        let (len, _) = received?;
+        anyhow::bail!("target received {len} bytes after reset, release: {released:?}");
+    }
+    released?;
+    drop(stream);
+    fixture.shutdown().await
+}
+
 #[test]
 fn local_tcp_reset_cancels_pending_socks_and_http_but_fin_preserves_eager_bytes() -> Result<()> {
     on_private_resolver_runtime(async {

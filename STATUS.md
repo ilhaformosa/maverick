@@ -15,6 +15,18 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Changes since 1.15.0
+
+The SOCKS5 client retires an idle legacy H2 UDP stream when it sees
+the peer close it. The next datagram can open a new stream on the
+same SOCKS control connection. An exchange already submitted is never
+replayed.
+
+The server also observes H2 resets during DNS and UDP rate waits.
+Cancelled work can release its flow slot without refunding the user's
+reserved bandwidth. A reset cannot recall data already sent upstream.
+See the [loopback checks](docs/DEVELOPMENT.md#check-idle-recovery-and-cancellation).
+
 ## Maverick 1.15.0
 
 [Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0)

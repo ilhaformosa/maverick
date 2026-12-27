@@ -390,6 +390,72 @@ async fn cold_auto_udp_burst_accounts_for_drops_before_h2_admission() -> Result<
 }
 
 #[tokio::test]
+async fn legacy_h2_udp_reopens_after_server_idle_on_the_same_control() -> Result<()> {
+    use maverick_core::config::MetricsConfig;
+
+    timeout(Duration::from_secs(15), async {
+        let fixture = Fixture::for_transport(false, 4)?;
+        let mut server = selection::server_config(&fixture)?;
+        server.advanced.udp_idle_timeout_ms = 500;
+        server.maverick.max_concurrent_flows_per_user = 1;
+        server.metrics = Some(MetricsConfig {
+            enabled: true,
+            listen: "127.0.0.1:0".parse()?,
+        });
+        let server = maverick_server::start_server(server).await?;
+        let metrics = server.metrics_addr.context("missing metrics listener")?;
+        let mut config = selection::client_config(&fixture, server.local_addr, Fault::None, 0)?;
+        config.advanced.auto_h3 = false;
+        config.advanced.udp_idle_timeout_ms = 10_000;
+        config.advanced.max_concurrent_flows = 1;
+        ensure!(config.advanced.udp_policy.is_none());
+        let client = maverick_client::start_client(config).await?;
+        let (control, udp) = socks_udp(client.local_addr).await?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = target.local_addr()?;
+        for seq in 1u8..=3 {
+            let wire = packet(address, &[seq]);
+            ensure!(udp.send(&wire).await? == wire.len());
+            let mut bytes = [0; 64];
+            let (n, peer) = timeout(Duration::from_secs(3), target.recv_from(&mut bytes))
+                .await
+                .with_context(|| format!("missing legacy UDP request {seq}"))??;
+            ensure!(bytes[..n] == [seq], "wrong legacy UDP request at {seq}");
+            ensure!(target.send_to(&[seq], peer).await? == 1);
+            let n = timeout(Duration::from_secs(3), udp.recv(&mut bytes))
+                .await
+                .with_context(|| format!("missing legacy UDP reply {seq}"))??;
+            ensure!(bytes[..n] == wire, "wrong legacy UDP reply at {seq}");
+            if seq == 1 {
+                // The server expires this flow before the client's requested
+                // deadline. Keep the SOCKS control and both UDP sockets open.
+                ensure!(soak::metrics(metrics).await?["active_flows"] == 1);
+                soak::wait_for_flows(metrics).await?;
+                // Server release alone does not imply that its close has
+                // reached the client. Require retirement without another send.
+                timeout(Duration::from_secs(2), async {
+                    while client.h2_connection_pool_snapshot().active_streams != 0 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .context("legacy stream still held after peer close")?;
+            }
+        }
+        ensure!(soak::metrics(metrics).await?["flow_limit_rejections"] == 0);
+        drop(control);
+        let stats = client.shutdown_with_snapshot().await?;
+        ensure!(stats.udp_h2_legacy == 2 && stats.udp_h2_reliable == 0);
+        ensure!(stats.udp_open_failures == 0 && stats.udp_h3_native == 0);
+        ensure!(stats.socks_udp.received == 3 && stats.socks_udp.delivered_to_socket == 3);
+        soak::wait_for_drained(metrics, true).await?;
+        server.shutdown().await
+    })
+    .await
+    .context("legacy H2 UDP server idle timed out")?
+}
+
+#[tokio::test]
 async fn reliable_udp_reopens_for_packets_received_during_idle_close() -> Result<()> {
     use maverick_core::config::{MetricsConfig, UdpPolicy};
 

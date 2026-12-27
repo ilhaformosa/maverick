@@ -125,6 +125,14 @@ impl UdpAssociation {
         .context(OpenFailure::ProxyTimeout)?
     }
 
+    /// Between exchanges there is no outstanding reply. A peer close, error
+    /// or unsolicited frame makes this stream ineligible for the next packet.
+    pub(crate) async fn wait_for_idle_end(&mut self) {
+        if let Some(tunnel) = &mut self.tunnel {
+            let _ = tunnel.read_next_frame().await;
+        }
+    }
+
     /// Only completed exchanges can reuse this request/reply stream. If a
     /// pending exchange is cancelled or fails, open a new association.
     pub async fn relay_packet(&mut self, packet: UdpPacketPayload) -> Result<UdpPacketPayload> {

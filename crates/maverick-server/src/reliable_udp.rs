@@ -104,13 +104,15 @@ pub(super) async fn serve(
                 let count = tokio::select! {
                     biased;
                     _ = &mut closing => break,
-                    count = socket.recv(&mut data) => count?,
+                    // A throttled upload cannot read a reset. Keep listening
+                    // here so it cannot outlive a cancelled H2 stream.
+                    count = until_h2_reset(&mut send, socket.recv(&mut data)) => count??,
                 };
                 if count > capacity {
                     continue;
                 }
                 if let Some(rate) = &user.rate_limiter {
-                    rate.throttle(count).await;
+                    until_h2_reset(&mut send, rate.throttle(count)).await?;
                 }
                 send_h2_server_frame(
                     &mut send,

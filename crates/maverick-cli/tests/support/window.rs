@@ -26,6 +26,62 @@ pub(super) async fn transfer_until(
     direction: u8,
     one_block: bool,
 ) -> Result<(usize, usize, usize)> {
+    let (sent, received, [verified]) =
+        transfer_at(stream, write_until, [read_cutoff], direction, one_block).await?;
+    Ok((sent, received, verified))
+}
+
+pub(super) async fn transfer_segments(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoff: Instant,
+    direction: u8,
+    one_block: bool,
+) -> Result<(usize, usize, [usize; 3])> {
+    let cutoffs = [read_cutoff - 2 * LOAD, read_cutoff - LOAD, read_cutoff];
+    transfer_at(stream, write_until, cutoffs, direction, one_block).await
+}
+
+// Each cutoff records the last whole-block count observed strictly before it.
+// Advance the cursor at most N times over the entire transfer.
+struct VerifiedBytes<const N: usize> {
+    cutoffs: [Instant; N],
+    counts: [usize; N],
+    next: usize,
+    previous: usize,
+}
+
+impl<const N: usize> VerifiedBytes<N> {
+    fn new(cutoffs: [Instant; N]) -> Self {
+        Self {
+            cutoffs,
+            counts: [0; N],
+            next: 0,
+            previous: 0,
+        }
+    }
+
+    fn observe(&mut self, reading: Instant, bytes: usize) {
+        while self.next < N && reading >= self.cutoffs[self.next] {
+            self.counts[self.next] = self.previous;
+            self.next += 1;
+        }
+        self.previous = bytes;
+    }
+
+    fn finish(mut self) -> [usize; N] {
+        self.counts[self.next..].fill(self.previous);
+        self.counts
+    }
+}
+
+async fn transfer_at<const N: usize>(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoffs: [Instant; N],
+    direction: u8,
+    one_block: bool,
+) -> Result<(usize, usize, [usize; N])> {
     let side = if direction & 1 == 0 {
         "application"
     } else {
@@ -58,14 +114,12 @@ pub(super) async fn transfer_until(
         let mut data = vec![0; BLOCK];
         let mut expected = vec![direction ^ 1; BLOCK];
         let mut bytes = 0usize;
-        let mut in_load = 0;
+        let mut verified = VerifiedBytes::new(read_cutoffs);
         loop {
             let reading = Instant::now();
             // The next read (including the one returning EOF) follows
             // verification of the previous whole block. Reuse its clock.
-            if reading < read_cutoff {
-                in_load = bytes;
-            }
+            verified.observe(reading, bytes);
             let n = r.read(&mut data).await.with_context(|| {
                 format!(
                     "{side} reading after {bytes} verified bytes, waiting {} ms",
@@ -88,10 +142,28 @@ pub(super) async fn transfer_until(
             );
             bytes += BLOCK;
         }
-        Ok::<_, anyhow::Error>((bytes, in_load))
+        Ok::<_, anyhow::Error>((bytes, verified.finish()))
     };
     let (sent, (received, in_load)) = tokio::try_join!(tx, rx)?;
     Ok((sent, received, in_load))
+}
+
+#[test]
+fn verified_bytes_exclude_each_segment_boundary() {
+    let start = Instant::now();
+    let cutoffs = [start + LOAD, start + 2 * LOAD, start + 3 * LOAD];
+    let mut counts = VerifiedBytes::new(cutoffs);
+    counts.observe(start, BLOCK);
+    counts.observe(cutoffs[0], 2 * BLOCK);
+    counts.observe(cutoffs[1], 3 * BLOCK);
+    counts.observe(cutoffs[2], 4 * BLOCK);
+    assert_eq!(counts.finish(), [BLOCK, 2 * BLOCK, 3 * BLOCK]);
+
+    // One read spans two cutoffs. EOF precedes the last cutoff.
+    let mut counts = VerifiedBytes::new(cutoffs);
+    counts.observe(start, BLOCK);
+    counts.observe(cutoffs[1], 2 * BLOCK);
+    assert_eq!(counts.finish(), [BLOCK, BLOCK, 2 * BLOCK]);
 }
 
 #[tokio::test]

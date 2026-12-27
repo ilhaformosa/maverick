@@ -484,11 +484,22 @@ async fn measure(
     let mut retained = socks_pair(socks).await?;
     marker(&mut retained, 1).await?;
     let mut pairs = Vec::new();
+    let mut admission = control.map(|c| Admission {
+        opened_us: vec![[0; 2]; c.streams],
+        submitted_us: vec![[0; 2]; c.streams],
+        epoch: Instant::now(),
+    });
     if case.bulk != Bulk::None {
         for index in 0..control.map_or(TARGETS, |setting| setting.streams) {
             let id = layout.as_ref().map_or(index, |l| l.open[index]);
+            if let Some(a) = &mut admission {
+                a.opened_us[id][0] = us(Instant::now(), a.epoch);
+            }
             // Keep the per-writer buffer fixed at the 16-stream reference.
             pairs.push((id, pressure_pair(socks, TARGETS).await?));
+            if let Some(a) = &mut admission {
+                a.opened_us[id][1] = us(Instant::now(), a.epoch);
+            }
         }
     }
     if let Some(l) = &layout {
@@ -542,7 +553,14 @@ async fn measure(
     };
     let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
         udp,
-        transfers(bulk_start, pairs, case.bulk, layout.as_ref(), &send_buffers),
+        transfers(
+            bulk_start,
+            pairs,
+            case.bulk,
+            layout.as_ref(),
+            &send_buffers,
+            admission
+        ),
         short_series(socks, start, case.short),
         check_stream(retained, start),
         fresh,
@@ -833,6 +851,14 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
     Ok(times)
 }
 
+// Only the ordering controls record setup, from before the first open.
+// Endpoint starts remain relative to the scheduled start of the load.
+struct Admission {
+    epoch: Instant,
+    opened_us: Vec<[u64; 2]>,
+    submitted_us: Vec<[u64; 2]>,
+}
+
 // Keep both endpoints independently schedulable. The paced control sends
 // 112 blocks over 1.4 seconds per direction on each of the 16 streams.
 async fn transfers(
@@ -841,6 +867,7 @@ async fn transfers(
     load: Bulk,
     layout: Option<&fairness::Layout>,
     send_buffers: &[[Option<usize>; 2]],
+    mut admission: Option<Admission>,
 ) -> Result<Value> {
     if load == Bulk::None {
         return Ok(Value::Null);
@@ -849,10 +876,17 @@ async fn transfers(
     ensure!(pairs.len() == count, "missing admitted TCP stream");
     let active = layout.map_or([true; 2], |l| l.control.send);
     let deadline = start + layout.map_or(LOAD, |l| l.control.duration);
+    let segmented = layout.is_some_and(|l| l.control.duration == 3 * LOAD);
     let mut jobs = JoinSet::new();
-    for (i, (a, b)) in pairs {
+    for (rank, (i, (a, b))) in pairs.into_iter().enumerate() {
+        if let Some(l) = layout {
+            ensure!(l.spawn[rank] == i, "unexpected task submission order");
+        }
         for (stream, direction) in [(a, 2 * i), (b, 2 * i + 1)] {
             let send = active[direction % 2];
+            if let Some(clock) = &mut admission {
+                clock.submitted_us[i][direction % 2] = us(Instant::now(), clock.epoch);
+            }
             jobs.spawn(async move {
                 sleep_until(start.into()).await;
                 let began = Instant::now();
@@ -871,7 +905,13 @@ async fn transfers(
                     endpoint(stream, n, n, 5 * MIB as u64, BLOCK, start, sender)
                         .await
                         .with_context(|| format!("paced stream {i}, {side}"))?;
-                    (n, n, None)
+                    (n, n, None, None)
+                } else if segmented && direction.is_multiple_of(2) {
+                    let until = if send { deadline } else { began };
+                    let (sent, received, verified) =
+                        window::transfer_segments(stream, until, deadline, direction as u8, false)
+                            .await?;
+                    (sent, received, Some(verified[2]), Some(verified))
                 } else {
                     // An expired write deadline half-closes this endpoint
                     // immediately. Its reader still verifies every peer block.
@@ -879,7 +919,7 @@ async fn transfers(
                     let (sent, received, in_load) =
                         window::transfer_until(stream, until, deadline, direction as u8, false)
                             .await?;
-                    (sent, received, Some(in_load))
+                    (sent, received, Some(in_load), None)
                 };
                 Ok::<_, anyhow::Error>((direction, counts, began, Instant::now()))
             });
@@ -895,8 +935,8 @@ async fn transfers(
     let mut bytes = 0;
     let mut end = start;
     for (id, pair) in results.as_chunks::<2>().0.iter().enumerate() {
-        let (app, (up, down, down_in_load), a, sent) = pair[0];
-        let (target, (sent_back, received, up_in_load), b, back) = pair[1];
+        let (app, (up, down, down_in_load, cutoffs), a, sent) = pair[0];
+        let (target, (sent_back, received, up_in_load, _), b, back) = pair[1];
         ensure!(
             app == id * 2
                 && target == app + 1
@@ -926,6 +966,12 @@ async fn transfers(
                 .context("missing stream")?);
             row["spawned"] = json!(l.spawn_rank(id));
             row["finished_us"] = json!([us(sent, start), us(back, start)]);
+            let clock = admission.as_ref().context("missing admission times")?;
+            row["open_us"] = json!(clock.opened_us[id]);
+            row["submit_us"] = json!(clock.submitted_us[id]);
+            if let Some(verified) = cutoffs {
+                row["down_verified_cutoffs"] = json!(verified);
+            }
         }
         rows.push(row);
     }
@@ -938,6 +984,9 @@ async fn transfers(
     if let Some(l) = layout {
         result["probe_start_us"] = json!(us(deadline - LOAD, start));
         result["udp_pressure"] = json!(l.control.udp);
+    }
+    if let Some(clock) = admission {
+        result["clock_to_start_us"] = json!(us(start, clock.epoch));
     }
     Ok(result)
 }

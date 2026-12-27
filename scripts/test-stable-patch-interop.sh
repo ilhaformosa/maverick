@@ -537,3 +537,18 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Keep the H3 driver and the last verified published peer outside the build cache.
+if [[ ${MAVERICK_STAGE_SEGMENTS:-} == true ]]; then
+  [[ "$target" == x86_64-unknown-linux-gnu && "$selection" == --all-published &&
+     "$revision" == "$MAVERICK_EXPECTED_REVISION" && "$MAVERICK_BASELINE_VERSION" == 1.15.0 &&
+     "$MAVERICK_BASELINE_CLI" == "$scratch/1.15.0/maverick-pilot/maverick" ]] || exit 1
+  study="$RUNNER_TEMP/segments-inputs"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$MAVERICK_BASELINE_CLI" "$study/cli"
+  cmp -s "$h3_driver" "$study/driver"
+  tar -xzOf "$scratch/maverick-1.15.0-pilot-$target.tar.gz" maverick-pilot/maverick | cmp -s - "$study/cli"
+  (cd "$study" && sha256sum driver cli >SHA256SUMS)
+  printf '%s\n' "$revision" >"$study/revision"
+fi

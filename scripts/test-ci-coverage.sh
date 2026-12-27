@@ -112,8 +112,8 @@ awk '
   }
 ' .github/workflows/ci.yml || { echo "Missing Linux product or Stable consumer source check" >&2; exit 1; }
 
-# Reproduce either side failing. The second suite must be joined before
-# the isolated backend is allowed to touch the repository.
+# A product failure must stop before the offline fixtures start. After
+# that, join both sides even on failure, before touching the backend.
 combined="$work/combined"
 mkdir -p "$combined/scripts" "$combined/script"
 cp scripts/check.sh scripts/validation-budget.sh "$combined/scripts/"
@@ -121,7 +121,7 @@ cat >"$combined/scripts/local-harness.sh" <<'HARNESS'
 #!/usr/bin/env bash
 set -eu
 case "$1" in
-  --ci-delivery) sleep 0.1; touch delivery.done; exit "$DELIVERY" ;;
+  --ci-delivery) [[ -f product.done ]] || exit 72; sleep 0.1; touch delivery.done; exit "$DELIVERY" ;;
   --ci-product) touch product.done; exit "$PRODUCT" ;;
   *) exit 73 ;;
 esac
@@ -131,21 +131,32 @@ for entry in scripts/check-{rustls,h3,quiche-candidate}.sh script/test_macos.sh;
 #!/usr/bin/env bash
 set -eu
 case "$0" in
-  *check-quiche-candidate.sh) [[ -f delivery.done && -f product.done ]] || exit 74; touch isolated.done ;;
+  *check-rustls.sh) touch rustls.done; exit "$RUSTLS" ;;
+  *check-quiche-candidate.sh) [[ -f delivery.done && -f product.done && -f rustls.done ]] || exit 74; touch isolated.done ;;
 esac
 STUB
 done
 chmod +x "$combined"/{script,scripts}/*.sh
-for pair in 25-0 0-26 0-0; do
-  rm -f "$combined/delivery.done" "$combined/product.done"
-  result=0
-  DELIVERY=${pair%-*} PRODUCT=${pair#*-} "$combined/scripts/check.sh" >"$work/joined" 2>&1 || result=$?
-  [[ -f "$combined/delivery.done" && -f "$combined/product.done" ]] || exit 1
-  case "$pair" in
-    25-0) [[ "$result" == 25 && ! -e "$combined/isolated.done" ]] || exit 1 ;;
-    0-26) [[ "$result" == 26 && ! -e "$combined/isolated.done" ]] || exit 1 ;;
-    0-0) [[ "$result" == 0 && -f "$combined/isolated.done" ]] || exit 1 ;;
+for failure in product delivery rustls none; do
+  rm -f "$combined"/{delivery,product,rustls,isolated}.done
+  result=0 product=0 delivery=0 rustls=0
+  case "$failure" in
+    product) product=26 ;;
+    delivery) delivery=25 ;;
+    rustls) rustls=27 ;;
   esac
+  DELIVERY=$delivery PRODUCT=$product RUSTLS=$rustls "$combined/scripts/check.sh" >"$work/joined" 2>&1 || result=$?
+  [[ -f "$combined/product.done" && $result == "$((product + delivery + rustls))" ]] || exit 1
+  if [[ $failure == product ]]; then
+    [[ ! -e "$combined/delivery.done" && ! -e "$combined/rustls.done" ]] || exit 1
+  else
+    [[ -f "$combined/delivery.done" && -f "$combined/rustls.done" ]] || exit 1
+  fi
+  if [[ $failure == none ]]; then
+    [[ -f "$combined/isolated.done" ]] || exit 1
+  else
+    [[ ! -e "$combined/isolated.done" ]] || exit 1
+  fi
 done
 
 # Feed short, synthetic process samples to the local load wrapper. Supply
@@ -280,16 +291,25 @@ if grep -q '^Client SDK browser' "$work/result"; then
   exit 1
 fi
 
-# Keep the expected count but replace one result on the second server.
-# A complete candidate run must never cover for the published server.
+# A complete candidate run cannot cover for the published server.
+# Exercise missing and duplicate recovery evidence separately from a
+# repeated route that would otherwise mask the missing fallback trial.
 cat >"$work/driver" <<'DRIVER'
 #!/usr/bin/env bash
 printf 'test consumer::external_client ... '
+if [[ "$MAVERICK_CONSUMER_BUILD" == browser ]]; then
+  marker='Recovered all seven two-slot checkpoints after host exit'
+  case "$SDK_FAULT:$MAVERICK_CANDIDATE_CLI" in
+    missing:current) ;;
+    repeated:previous) echo "$marker"; echo "$marker" ;;
+    *) echo "$marker" ;;
+  esac
+fi
 if [[ "$MAVERICK_CONSUMER_BUILD" == h3 ]]; then
   echo 'independent consumer h3 h3 native_required OK'
   echo 'independent consumer h3 auto allow_reliable OK'
   echo 'independent consumer h3 auto native_required OK'
-  if [[ "$MAVERICK_CANDIDATE_CLI" == previous ]]; then
+  if [[ "$SDK_FAULT" == fallback && "$MAVERICK_CANDIDATE_CLI" == previous ]]; then
     echo 'independent consumer h3 auto allow_reliable OK'
   else
     echo 'independent consumer h3 fallback allow_reliable OK'
@@ -299,13 +319,20 @@ else
 fi
 echo 'test result: ok. 1 passed; 0 failed;'
 DRIVER
-if PATH="$work:$PATH" MAVERICK_CONSUMER_DRIVER="$work/driver" \
-  MAVERICK_CANDIDATE_CLI=current MAVERICK_BASELINE_CLI=previous \
-  CARGO_TARGET_DIR="$work" ./scripts/test-sdk-consumer.sh >"$work/duplicate" 2>&1; then
-  echo "A repeated consumer result masked a missing fallback trial" >&2
-  exit 1
-fi
-grep -Fxq 'Incomplete SDK coverage for h3 against published' "$work/duplicate"
+for fault in missing repeated fallback; do
+  case "$fault" in
+    missing) expected='browser against candidate' ;;
+    repeated) expected='browser against published' ;;
+    fallback) expected='h3 against published' ;;
+  esac
+  if PATH="$work:$PATH" MAVERICK_CONSUMER_DRIVER="$work/driver" SDK_FAULT="$fault" \
+    MAVERICK_CANDIDATE_CLI=current MAVERICK_BASELINE_CLI=previous \
+    CARGO_TARGET_DIR="$work" ./scripts/test-sdk-consumer.sh >"$work/consumer-$fault" 2>&1; then
+    echo "The consumer check accepted incomplete coverage ($fault)" >&2
+    exit 1
+  fi
+  grep -Fxq "Incomplete SDK coverage for $expected" "$work/consumer-$fault"
+done
 
 # A selected H3 group must report a failed command, including failure
 # in either concurrent loopback suite. Wait for the other suite to exit.

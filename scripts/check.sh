@@ -18,9 +18,9 @@ if [[ -n "${MAVERICK_VALIDATION_DEADLINE+x}" && "${1:-all}" != load ]]; then
   exec timeout -k 15 "$remaining" env -u MAVERICK_VALIDATION_DEADLINE ./scripts/check.sh "$@"
 fi
 
-# Join both independent paths before the isolated backend fingerprints
-# the working tree and build directory. The standalone product entry
-# continues to include all offline fixtures.
+# Catch product errors before starting the longer delivery fixtures.
+# Join both remaining paths before the isolated backend fingerprints
+# the working tree and build directory.
 run_groups() {
   local step started result
   for step in "$@"; do
@@ -39,9 +39,10 @@ run_groups() {
 
 check_all() {
   local delivery_pid product=0 delivery=0
+  run_groups product || return $?
   ./scripts/local-harness.sh --ci-delivery &
   delivery_pid=$!
-  run_groups product rustls h3 || product=$?
+  run_groups rustls h3 || product=$?
   wait "$delivery_pid" || delivery=$?
   printf '==> Joined product and delivery checks after %ds (exit %d and %d)\n' "$SECONDS" "$product" "$delivery"
   if (( product != 0 )); then return "$product"; fi

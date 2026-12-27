@@ -1,4 +1,4 @@
-//! The consumer only receives a private YAML stream and a real CLI server.
+//! The consumer receives private fixture input and a real CLI server.
 //! Build its own workspace first. No shared process or in-memory SDK server.
 use super::*;
 use maverick_client::diagnostics::OpenFailure;
@@ -136,7 +136,9 @@ async fn exercise(
     // A proposed replacement must not reuse its reference or lose it on rollback.
     let future = (variant == "browser").then(SecretString::generate);
     if let Some(next) = &future {
-        let mut client: serde_json::Value = serde_saphyr::from_str(&yaml)?;
+        // A decoder error can include a snippet from the private test input.
+        let mut client: serde_json::Value = serde_saphyr::from_str(&yaml)
+            .map_err(|_| anyhow::anyhow!("invalid consumer profile fixture"))?;
         let rotation = &mut client["auth"]["rotation"];
         rotation["next_credential_id"] = serde_json::json!("retained");
         rotation["next"] = serde_json::json!({
@@ -145,20 +147,31 @@ async fn exercise(
         });
         yaml = serde_json::to_string(&client)?;
     }
-    let mut consumer = ChildCommand::new(app)
-        .current_dir(dir)
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    consumer
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(yaml.as_bytes())
-        .await?;
-    let output = consumer.wait_with_output().await?;
+    let mut consumer = ChildCommand::new(app);
+    consumer.current_dir(dir);
+    // Older published sources have no file-backed checkpoints. The same
+    // checks are required for current source and detached candidates.
+    let legacy = std::env::var("MAVERICK_CONSUMER_SOURCE").as_deref() == Ok("legacy");
+    let state = dir.join("recovery");
+    let alternate = [SecretString::generate(), SecretString::generate()];
+    let recovery = future.as_ref().filter(|_| !legacy);
+    let input = if recovery.is_some() {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&state)?;
+        consumer.arg("--checkpoints");
+        serde_json::to_vec(&(&yaml, alternate.each_ref().map(SecretString::expose_secret)))?
+    } else {
+        yaml.into_bytes()
+    };
+    let output = run_host(consumer, &input).await?;
+    if let Some(next) = recovery.filter(|_| output.status.success()) {
+        resume_after_exit(app, &state, [&f.secret, next, &alternate[0], &alternate[1]]).await?;
+    }
     server.stop("-TERM").await?;
     ensure!(
         std::fs::read_to_string(file)? == source,
@@ -174,6 +187,8 @@ async fn exercise(
         }
         for private in [
             f.secret.expose_secret(),
+            alternate[0].expose_secret(),
+            alternate[1].expose_secret(),
             &f.pin,
             "local-test-user",
             "localhost",
@@ -198,5 +213,111 @@ async fn exercise(
         "unexpected application result"
     );
     println!("independent consumer {variant} {route} {policy} OK");
+    Ok(())
+}
+
+async fn run_host(mut command: ChildCommand, input: &[u8]) -> Result<std::process::Output> {
+    let mut child = command
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .context("missing private input pipe")?
+        .write_all(input)
+        .await?;
+    Ok(child.wait_with_output().await?)
+}
+
+// The host is gone. Rebuild its mock backend solely from actual store
+// writes and the driver's original input. The selection and receipt are
+// separate, untrusted observations checked inside each fresh process.
+async fn resume_after_exit(
+    app: &std::ffi::OsStr,
+    root: &Path,
+    slots: [&SecretString; 4],
+) -> Result<()> {
+    let cases: [(&str, &[usize]); 7] = [
+        ("committed", &[2, 3, 0, 1]),
+        ("before", &[0, 1]),
+        ("partial", &[0, 1, 2]),
+        ("shared", &[0, 1, 2, 3]),
+        ("unselected", &[0, 1, 2, 3]),
+        ("cleanup", &[0, 1, 2]),
+        ("unconfirmed", &[0, 1, 2, 3]),
+    ];
+    ensure!(
+        root.read_dir()?.count() == cases.len(),
+        "missing recovery case"
+    );
+    for (case, expected) in cases {
+        let dir = root.join(case);
+        let files = [dir.join("selected"), dir.join("receipt"), dir.join("store")];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [root, dir.as_path()]
+                .into_iter()
+                .chain(files.iter().map(|p| p.as_path()))
+            {
+                ensure!(
+                    path.metadata()?.permissions().mode() & 0o077 == 0,
+                    "nonprivate fixture"
+                );
+            }
+        }
+        let snapshot = files
+            .iter()
+            .map(std::fs::read)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        let store: Vec<(serde_json::Value, usize)> = serde_json::from_slice(&snapshot[2])
+            .map_err(|_| anyhow::anyhow!("invalid recovery store fixture"))?;
+        ensure!(
+            store.iter().map(|(_, i)| i).eq(expected),
+            "unexpected credential writes"
+        );
+        let mut entries: Vec<_> = store
+            .iter()
+            .map(|(key, slot)| (key, slots[*slot].expose_secret()))
+            .collect();
+        let input = serde_json::to_vec(&(case, &entries))?;
+        let mut command = ChildCommand::new(app);
+        command.arg("--resume").current_dir(&dir);
+        let result = timeout(Duration::from_secs(6), run_host(command, &input))
+            .await
+            .with_context(|| format!("recovery child deadline: {case}"))??;
+        ensure!(
+            result.status.success()
+                && result.stdout == b"Recovered TCP h2 UDP h2_reliable OK\n"
+                && result.stderr.is_empty(),
+            "recovery after host exit failed: {case}"
+        );
+        if case == "committed" {
+            // Swap the complete old and new pairs. Both references still
+            // resolve to their original values, so a check that trusts only
+            // the selected profile and receipt would falsely succeed.
+            entries.rotate_left(2);
+            let wrong = serde_json::to_vec(&(case, entries))?;
+            let mut command = ChildCommand::new(app);
+            command.arg("--resume").current_dir(&dir);
+            let rejected = timeout(Duration::from_secs(6), run_host(command, &wrong)).await??;
+            ensure!(
+                rejected.status.code() == Some(1)
+                    && rejected.stdout.is_empty()
+                    && rejected.stderr == b"Recovery record mismatch\n",
+                "accepted a mismatched selection"
+            );
+        }
+        for (path, before) in files.iter().zip(snapshot) {
+            ensure!(
+                std::fs::read(path)? == before,
+                "recovery changed saved evidence"
+            );
+        }
+    }
+    println!("Recovered all seven two-slot checkpoints after host exit");
     Ok(())
 }

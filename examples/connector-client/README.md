@@ -7,8 +7,8 @@ identity and starts a real, separate Maverick server.
 
 ## Try it
 
-From the repository root with the [build prerequisites](../../README.md#build-and-configure)
-installed, run one command.
+Use the [native build tools](../../docs/INTEGRATION.md#add-the-dependency-to-your-application)
+plus `jq` and the Rust `rustfmt` component. From the repository root run
 
 ```sh
 ./scripts/test-sdk-consumer.sh
@@ -33,8 +33,11 @@ builds on exit unless you set `CARGO_TARGET_DIR`.
 The script tests local error classification with the minimal build when
 the selected source includes those tests. It builds the application
 independently in three configurations.
-Each build receives private test YAML through standard input. The driver
-uses an OS-assigned loopback port for every service. No real profile,
+Each build receives private test YAML through standard input. For the
+two-slot recovery cases the driver includes two synthetic replacement
+values in the private input and supplies a fresh owner-only directory.
+It removes this fixture when the case finishes and uses OS-assigned
+loopback ports throughout. No real profile,
 system network changes or external service is required. For a manual
 integration check, pass an absolute path to a separately verified full
 server binary in `MAVERICK_CANDIDATE_CLI`. Set `MAVERICK_BASELINE_CLI`
@@ -81,13 +84,15 @@ The application completes the following tasks in order.
    empty packet and a maximum-size packet at the destination and back.
    The temporary echo target uses `socket2` for its own buffers so it
    can return large datagrams on macOS. No global settings change.
-5. Close the UDP session and inspect statistics. Hold one final TCP
-   session while checking the shared UDP limit. Close the connector,
-   release the owned session and confirm both TCP and UDP report
+5. Queue one final datagram and close without waiting for its reply.
+   Its delivery is unknown. Open a TCP session with the released slot
+   and check the shared UDP limit. Close the connector, complete a
+   half-close and reply on that TCP session and confirm new TCP and UDP opens report
    `OpenFailure::Closed`. See [shutdown and credential retention](../../docs/INTEGRATION.md#close-an-application-and-retain-its-profiles).
 6. On the two-flow connector, send a UDP request and hold its reply
-   at the target. Open a TCP relay, check that the pool is full,
-   cancel the relay and complete a replacement TCP exchange. Return
+   at the target past a short application deadline. End just that wait.
+   Open a TCP relay, check that the pool is full, cancel the relay
+   and complete a replacement TCP exchange. Close the connector. Return
    the delayed UDP reply and exchange a second message on the original
    target-facing socket. Both TCP admissions and the UDP session must
    use the same carriers as the first connector in this fixture.
@@ -100,12 +105,14 @@ TCP or UDP admission. The direct SDK session records the UDP reply without
 a SOCKS delivery. The second datagram leaves that first reply unchanged.
 
 An accepted send means queued. Closing immediately can discard pending
-packets even over reliable H2. The sample checks the actual reply before
-closing, uses a deadline and never replays data. The maximum describes
+packets even over reliable H2. For each required echo the sample checks
+the reply with a deadline and never replays data. The maximum describes
 the negotiated session. Actual path and socket limits can be lower.
 The application classifies errors at the connector open calls. It reports
 input pipe and working directory errors as `local_io` and profile recovery
-failures as `profile_recovery`. It prints only fixed labels.
+failures as `profile_recovery`. A required reply that misses the application's
+deadline reports `timeout`. A `target_timeout` occurs while opening a target.
+The application prints only fixed labels.
 See [the supported source boundary](../../docs/INTEGRATION.md#connector-compatibility-boundary)
 before relying on other APIs. Keep your own dependency lock when upgrading.
 
@@ -119,30 +126,43 @@ before using a pending record.
 
 | Interruption | Evidence and action |
 |---|---|
-| Selection was saved but the operation record remains | Verify both selected entries. Refuse discard and clear only the completed operation record. |
+| A new selection was saved but the operation record remains | Retain the previous revision. Verify both newly selected entries. Refuse discard and clear only the completed operation record. |
 | Active credential write fails | The pending operation has no confirmed entries. |
 | Scheduled credential write fails | Only the active write was confirmed. |
-| Both writes succeed before selection changes. Discard then fails partway. | The scheduled entry was removed. Keep the active receipt and resume that removal only. |
+| Both writes succeed before selection changes. Two historical revisions share the new scheduled entry. | Refuse removal with both revisions and again with one remaining. |
+| Both writes succeed. The old selection remains in force and history no longer references the new entries. | The fixture can discard both confirmed writes. |
+| Discard fails partway. | The scheduled entry was removed. Keep the active receipt and resume that removal only. |
 | The scheduled write takes effect but its confirmation is lost | Keep the confirmed active reference and the unresolved scheduled reference. Refuse discard. |
 
-The browser H2 build starts a fresh process for each case. A private pipe
-carries the selected SDK metadata, the operation record and a separate
-copy of the synthetic store entries. The child has no unselected proposal or
-original YAML. It checks both selected credentials before and after the
-recovery decision, then uses its recovered selection for a TCP half-close
-and UDP round trips on loopback. The parent requires five successful
-children. Each must return the exact H2 and reliable UDP receipt without
-other output. The parent separately checks its selection against the
-original input. The driver verifies the source file is byte-for-byte
-unchanged.
+The browser H2 fixture saves seven checkpoints. Each contains three
+owner-only files for the selected revision and history, the operation
+receipt, and the live references and slot numbers recorded by the test
+store itself. None contains credential values. The driver retains the
+original inputs in memory.
 
-The parent also models two historical copies sharing a scheduled entry.
-The remaining copy prevents removal even after the first leaves history.
-The restart fixture retains just the selection. A host with history must
-reload every retained revision before deciding which entries to discard.
-No system credential store is opened. The pipe models access to saved
-state. Disk durability and recovery after an OS crash remain untested.
-Older source comparisons run the code in their chosen application revision.
+After the writing host exits, the driver starts a fresh process for
+each checkpoint. It supplies credentials by private pipe according to
+the actual backend writes and removals. The reader checks the selection
+and receipt against this independent record. A separate negative control
+swaps the old and new pairs while keeping every reference resolvable.
+Only an explicit record mismatch before connecting passes this control.
+
+The reader simulates access denial for each selected slot in turn.
+Cleanup must stop and preserve the pending operation and all entries.
+After access returns, the reader checks the retained references and
+requires a TCP half-close and UDP echoes on loopback. The server
+accepts only the newly selected pair's active credential in the first
+case and only the original selection's active credential in the other
+six. The scheduled value is checked in storage. The driver requires a
+fixed H2 and reliable UDP receipt from each successful process and
+compares the saved files and source configuration byte for byte.
+
+This models a credential backend independent of the application.
+No system credential store is opened. Power loss and durability of
+the backend remain untested. Only release commits pinned in a manifest
+through 1.14.0 use their earlier recovery cases. Unregistered historical
+commits without checkpoint support fall outside this compatibility check.
+An exported candidate must produce the same evidence as the current source.
 
 ## Compatibility evidence
 

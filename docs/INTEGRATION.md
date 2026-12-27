@@ -140,7 +140,9 @@ loopback egress allowance out of deployment configuration.
 
 ### Verify from a separate application
 
-Run `./scripts/test-sdk-consumer.sh` from a trusted checkout. The
+In addition to the build tools above, the verification script uses `jq`
+and the Rust `rustfmt` component. Run `./scripts/test-sdk-consumer.sh`
+from a trusted checkout. The
 [standalone consumer](../examples/connector-client/README.md) uses
 its own Cargo manifest and lockfile. It receives a generated test
 configuration through a pipe and talks to a separate CLI server. The
@@ -178,9 +180,9 @@ exercise the current application against both server versions.
 Publication requires both checks.
 
 Each server and build has its own list of required route and UDP policy
-pairs. A repeated result cannot replace a missing trial. Older source
-modes exercise the application they export, including only the recovery
-steps present in that revision.
+pairs. A repeated result cannot replace a missing trial. Release commits
+listed in manifests through 1.14.0 exercise their original recovery
+steps. Detached candidate builds must also pass the current restart checks.
 
 ### Resolve trust files beside the client YAML
 
@@ -232,10 +234,13 @@ before updating a stored profile.
 The [application example](../examples/connector-client/src/main.rs)
 tests a one-flow limit, successful reuse after cancellation, UDP refusal
 while TCP holds the slot and closure for both carriers. The current
-source also keeps a UDP exchange open while cancelling and replacing a
-TCP relay in a two-flow pool. It checks both TCP admissions and the UDP
-carrier against the first pool, then verifies the delayed reply and a
-second exchange on the same UDP socket.
+source tests an immediate close with an unconfirmed datagram and uses
+a returned TCP session after closing the connector. On a second pool
+the target withholds a UDP reply until the application's first wait
+expires. The caller cancels and replaces a TCP relay, closes the
+connector and receives the delayed UDP reply. It checks another exchange
+on the same UDP socket and verifies both TCP admissions and the UDP
+carrier against the first pool.
 
 A `GuiClientRuntime` has an additional local lifecycle. Inspect
 `connection_snapshot().local` on a present snapshot to distinguish
@@ -263,15 +268,20 @@ The current [standalone recovery example](../examples/connector-client/src/recov
 fails each write in turn, resumes an interrupted discard and refuses
 cleanup when a write takes effect without confirmation. It also checks
 that a scheduled reference shared by two retained revisions stays protected
-when one of those revisions is removed. In the two-slot
-fixture, a fresh process reloads the selected profile, pending references
-and synthetic store entries through a private pipe for each interruption.
-Each child uses its recovered selection for live loopback TCP and UDP
-sessions. One restart keeps a committed selection with an outstanding
-receipt. The parent requires all five H2 and reliable UDP receipts
-and independently checks its original selection. A real host must
-persist its records privately and check every retained revision before
-removal. The exercise does not establish disk durability.
+when one of those revisions is removed. The two-slot fixture records the
+selection and history, the operation receipt and the test store's live
+references separately. Credential values travel only over private pipes.
+After the original host exits, the driver starts a new process for each
+of seven checkpoints. It reconstructs the test store from the original
+test inputs and actual writes and deletions. A swapped ordering of old
+and new records must be rejected before any connection.
+
+Denial of access to either selected credential must stop cleanup. After
+access returns, the host verifies TCP and UDP replies on loopback. Only
+the new revision can authenticate in the committed case. In the other
+cases only the original selection can authenticate. This models a store
+that survives application exit. It does not test a system keychain, power
+loss or filesystem recovery.
 
 The [failure and recovery test](../crates/maverick-sdk/tests/profile_update.rs)
 uses a memory store. The [local Mac app](../apps/macos/README.md#private-files-and-diagnostics)
@@ -361,6 +371,14 @@ returned sessions remain caller-owned; close does not terminate them. Cancel
 their relay futures or drop them when the embedding application shuts down.
 Opens already in progress remain caller-owned too.
 
+Closing the connector does not wait for the server to release a
+connection slot. If you stop the Tokio runtime immediately, the H3
+driver may have no chance to send its final close. A server can then
+show zero active flows while the idle connection still counts against
+the global and per-source limits. Reuse a connector for related work.
+If you monitor both ends, check active flows and connections separately
+instead of assuming a fixed delay after shutdown.
+
 **Upgrade note for 1.4.0.** In 1.3.3 a local idle timeout
 could end an H2 or WebSocket relay with `Ok(())`. It now returns a
 typed error on all three transports. Test `error.is::<maverick_sdk::TcpIdleTimeout>()`
@@ -374,21 +392,37 @@ For persistent UDP, set `config.advanced.udp_policy` to
 returning. It owns shared reachability avoidance/retry and uses the same policy
 for SOCKS; integrators own user policy/UI, not a separate selection algorithm.
 
-```rust
-use maverick_sdk::{Bytes, ProxyConnector, TargetAddr};
+#### Check a single UDP echo
 
-async fn datagrams(proxy: &ProxyConnector, target: TargetAddr,
-                   port: u16) -> anyhow::Result<()> {
+This example expects a single echo from a cooperating target. Adapt
+the deadline and reply check to your application protocol.
+
+```rust
+use anyhow::{ensure, Context, Result};
+use maverick_sdk::{Bytes, ProxyConnector, TargetAddr};
+use tokio::time::{timeout, Duration};
+
+async fn echo(proxy: &ProxyConnector, target: TargetAddr, port: u16) -> Result<()> {
     let mut session = proxy.open_udp(target, port).await?;
-    let _selected = session.carrier();
-    let _limit = session.max_payload();
-    // This API is independent send/receive, not request/response pairing.
-    if !session.send(Bytes::from_static(b"example"))? { return Ok(()); }
-    let _first = session.recv().await?;
-    let _second = session.recv().await?;
-    session.close().await
+    let exchange: Result<()> = async {
+        let packet = Bytes::from_static(b"example");
+        ensure!(session.send(packet.clone())?, "packet was not queued");
+        let reply = timeout(Duration::from_secs(2), session.recv())
+            .await
+            .context("no reply before the application deadline")??;
+        ensure!(reply == packet, "unexpected echo");
+        Ok(())
+    }.await;
+    let closed = session.close().await;
+    exchange.and(closed)
 }
 ```
+
+The first `?` after `context` handles the elapsed application deadline.
+The second propagates a session error. A timeout leaves delivery unknown.
+The example attempts closure on either outcome, keeps the original
+exchange error and reports a close error after a successful echo.
+It never resends the packet.
 
 `send` true means queued, not delivered; false means oversize/queue-full drop.
 `recv` receives independent replies, including empty packets. Each session
@@ -477,8 +511,17 @@ requested bytes differently. Keep reading while sending and count
 replies by target and sequence where the application protocol allows.
 A successful local socket send and the proxy's queue counters cannot
 prove application receipt. Check the application's own drops before
-changing a transport limit. Direct SDK sessions use their own bounded
-channels and have no final SOCKS5 socket.
+changing a transport limit. If several targets share one socket, count
+its drops once per measurement interval. For example, six targets can
+report missing replies while all six readings refer to the same 35
+drops. An unavailable or conflicting counter leaves the cause open.
+
+In the [Linux receive tests](LOCAL_VALIDATION.md#linux-client-and-server-workers),
+a shared 208 KiB receive queue lost replies that arrived with a 1 MiB
+queue or separate sockets in the comparison runs. Measure your own
+burst rate, processing delays and effective capacity before choosing
+a size. Direct SDK sessions use their own bounded channels and have
+no final SOCKS5 socket.
 
 ### Connection observations
 

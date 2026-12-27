@@ -220,7 +220,7 @@ final class ClientTests: XCTestCase {
         fits(ScrollView { Overview(client: model) }, "live addresses", width: 305)
         fits(AppGuide(client: model), "app setup")
         do {
-            try await checkLocalRefusal(model)
+            try await checkIncompleteHandshake(model)
         } catch {
             await stop(model)
             throw error
@@ -236,7 +236,7 @@ final class ClientTests: XCTestCase {
         await stop(model)
     }
 
-    private func checkLocalRefusal(_ model: ClientModel) async throws {
+    private func checkIncompleteHandshake(_ model: ClientModel) async throws {
         let before = try XCTUnwrap(model.report)
         let port = Ports(try XCTUnwrap(model.availableListeners)).socks
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -252,18 +252,33 @@ final class ClientTests: XCTestCase {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        // End the greeting before the local proxy can learn a destination.
-        guard connected == 0, shutdown(fd, SHUT_WR) == 0 else { throw LocalIssue.localIO }
+        // A connection accepted before the check can close without sending a greeting.
+        guard connected == 0 else { throw LocalIssue.localIO }
+        model.refresh()
+        try await until { model.report?.local.socksAccepted == 1 }
+        let accepted = try XCTUnwrap(model.report)
+        XCTAssertEqual(accepted.local.socksInvalid, 0)
+        guard shutdown(fd, SHUT_WR) == 0 else { throw LocalIssue.localIO }
+        model.refresh()
         try await until { model.report?.local.socksInvalid == 1 }
         let summary = try XCTUnwrap(model.summary(at: .now))
         XCTAssertEqual(summary.currentLocalIssue, .socks)
-        XCTAssertEqual(ActivityCheck.compare(before, summary.report, for: .socks)?.tcp, .invalid)
-        XCTAssertEqual(ActivityCheck.compare(before, summary.report, for: .http)?.tcp, .waiting)
+        XCTAssertEqual(HistoryItem.recent(summary.report).first?.title, "Incomplete or invalid SOCKS5 handshake")
+        let contact = try XCTUnwrap(ActivityCheck.compare(before, summary.report, for: .socks))
+        XCTAssertEqual(contact.tcp, .contact)
+        XCTAssertTrue(contact.sawHandshakeIssue)
+        let late = try XCTUnwrap(ActivityCheck.compare(accepted, summary.report, for: .socks))
+        XCTAssertEqual(late.tcp, .waiting)
+        XCTAssertTrue(late.sawHandshakeIssue)
+        let other = try XCTUnwrap(ActivityCheck.compare(accepted, summary.report, for: .http))
+        XCTAssertEqual(other.tcp, .waiting)
+        XCTAssertFalse(other.sawHandshakeIssue)
+        XCTAssertTrue(other.otherTraffic)
         XCTAssertEqual(summary.report.tcp.requests, 0)
         XCTAssertNil(summary.report.activity.tcpAdmitted)
         XCTAssertNil(summary.report.latestReply)
         XCTAssertFalse(summary.supportsPreference)
-        fits(ScrollView { Overview(client: model) }, "local failure", width: 305)
+        fits(ScrollView { Overview(client: model) }, "incomplete handshake", width: 305)
     }
 
     func testLocalPortableQRMatchesItsCredential() async throws {
@@ -1514,12 +1529,21 @@ extension ClientTests {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let raw = try encoder.encode(initial)
         try verifyDiagnostics(raw)
-        func reading(_ events: [String: Int], delivered: Int = 0, targets: Int = 0, active: Int = 0, drops: Int = 0)
-            throws
-            -> Report
+        func reading(
+            _ events: [String: Int], delivered: Int = 0, targets: Int = 0, active: Int = 0, drops: Int = 0,
+            local: [String: Any] = [:]
+        ) throws -> Report
         {
             var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
             fields["activity"] = events.mapValues { ["sequence": $0, "age_ms": 100] }
+            var stats = try XCTUnwrap(fields["local"] as? [String: Any])
+            for (field, value) in local { stats[field] = value }
+            fields["local"] = stats
+            if events["dns_reply"] != nil {
+                var policy = try XCTUnwrap(fields["configured"] as? [String: Any])
+                policy["local_dns_relay"] = true
+                fields["configured"] = policy
+            }
             var udp = try XCTUnwrap(fields["udp"] as? [String: Any])
             udp["delivered_to_socket"] = delivered
             udp["target_replies"] = targets
@@ -1539,6 +1563,24 @@ extension ClientTests {
             try XCTUnwrap(ActivityCheck.compare(from, to, for: .socks))
         }
         XCTAssertEqual(try check(initial, initial).tcp, .waiting)
+        let dns = try reading(["dns_reply": 1], local: ["dns_requests": 1, "dns_replies": 1])
+        XCTAssertEqual(try check(initial, dns).tcp, .waiting)
+        XCTAssertNil(try check(initial, dns).udp)
+        XCTAssertNil(dns.latestReply)
+        XCTAssertFalse(summary(dns).supportsPreference)
+        let local: [String: Any] = ["socks_accepted": 2, "socks_invalid": 1, "last_failure": "socks_request"]
+        let warning = try reading(
+            ["udp_first_reply": 1, "udp_first_delivery": 2, "local_failed": 3], delivered: 1, targets: 1, local: local)
+        let result = try check(initial, warning)
+        XCTAssertTrue(result.sawHandshakeIssue)
+        XCTAssertEqual(result.tcp, .contact)
+        XCTAssertEqual(result.udp, .sent)
+        XCTAssertEqual(summary(warning).failureLabel, "Local handshake issue · just now")
+        XCTAssertFalse(summary(warning).supportsPreference)
+        let after = try reading(
+            ["local_failed": 1, "udp_first_reply": 2, "udp_first_delivery": 3], delivered: 1, targets: 1, local: local)
+        XCTAssertEqual(summary(after).failureLabel, "Earlier local handshake issue · just now")
+        XCTAssertTrue(summary(after).supportsPreference)
         XCTAssertEqual(try check(initial, reading(["udp_admitted": 1])).udp, .admitted)
         let earlier = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 1, targets: 1)
         let later = try reading(["udp_first_delivery": 2, "udp_first_reply": 3], delivered: 1, targets: 2)
@@ -1862,14 +1904,31 @@ extension ClientTests {
         func check(_ sample: Report, from: Report? = nil, for entry: ActivityCheck.Entry = .socks) throws -> ActivityCheck {
             try XCTUnwrap(ActivityCheck.compare(from ?? initial, sample, for: entry))
         }
+        func withHandshakeIssue(_ fields: [String: Any], expecting expected: ActivityCheck.TCP) throws {
+            for entry in [ActivityCheck.Entry.http, .socks] {
+                let key = entry == .http ? "http" : "socks"
+                let sample = try reading(
+                    fields, http: entry == .http, local: ["\(key)_accepted": 2, "\(key)_invalid": 1])
+                let observed = try check(sample, for: entry)
+                XCTAssertTrue(observed.sawHandshakeIssue)
+                XCTAssertEqual(observed.tcp, expected)
+                XCTAssertEqual(observed.udp, entry == .socks ? .sent : nil)
+                XCTAssertFalse(try check(sample, from: sample, for: entry).sawHandshakeIssue)
+            }
+        }
         XCTAssertEqual(try check(reading([:], local: ["socks_accepted": 1])).tcp, .contact)
-        XCTAssertEqual(try check(reading([:], local: ["socks_invalid": 1])).tcp, .invalid)
         XCTAssertTrue(try check(reading([:], local: ["handshake_timeouts": 1])).unassignedFailure)
         XCTAssertTrue(try check(reading([:], local: ["capacity": 1])).unassignedFailure)
-        let legacy = try reading([:], legacy: true)
+        let legacy = try reading([:], local: ["http_accepted": 1], legacy: true)
         XCTAssertEqual(try check(legacy, from: legacy).tcp, .unknown)
+        let legacyIssue = try reading([:], local: ["http_accepted": 1, "http_invalid": 1], legacy: true)
+        let unknown = try check(legacyIssue, from: legacy, for: .http)
+        XCTAssertTrue(unknown.sawHandshakeIssue)
+        XCTAssertEqual(unknown.tcp, .unknown)
+        XCTAssertNil(ActivityCheck.compare(legacyIssue, legacy, for: .http))
 
         var first: [String: Any] = ["requests": 1]
+        try withHandshakeIssue(first, expecting: .requested)
         let pending = try reading(first)
         XCTAssertEqual(try check(pending).tcp, .requested)
         // A reset during setup is a completed local failure. It must not
@@ -1888,10 +1947,12 @@ extension ClientTests {
         first["admitted"] = 1
         first["newest_admitted_request"] = 1
         first["active_relays"] = 1
+        try withHandshakeIssue(first, expecting: .admitted)
         let admitted = try reading(first)
         XCTAssertEqual(try check(admitted).tcp, .admitted)
         first["newest_replied_request"] = 1
         first["flows_with_reply"] = 1
+        try withHandshakeIssue(first, expecting: .replied)
         let answer = try reading(first)
         let served = try check(answer)
         XCTAssertEqual(served.tcp, .replied)
@@ -1932,6 +1993,7 @@ extension ClientTests {
         var other = try XCTUnwrap(local["socks_tcp"] as? [String: Any])
         other["newest_failure_reason"] = "target_timeout"
         local["http_tcp"] = other
+        local["http_invalid"] = 1
         combined["local"] = local
         var aggregate = try XCTUnwrap(combined["tcp"] as? [String: Any])
         aggregate["last_failure"] = "target_timeout"
@@ -1948,6 +2010,8 @@ extension ClientTests {
         window.read(parallel, at: start + .seconds(46))
         window.read(mixed, at: start + .seconds(47))
         let frozen = try XCTUnwrap(window.result)
+        XCTAssertTrue(frozen.sawHandshakeIssue)
+        XCTAssertEqual(frozen.tcp, .mixed)
         XCTAssertEqual(frozen.mixedOpenFailure, .targetTimeout)
         XCTAssertNil(frozen.udp)
         fits(ScrollView { TrafficCheckResult(result: frozen, entry: .http, finished: true) },
@@ -1972,9 +2036,10 @@ extension ClientTests {
         XCTAssertEqual(recovered.local.socksTcp?.newestAdmittedPath, .cooldown)
         XCTAssertEqual(recovered.local.socksTcp?.newestFailurePath, .replacement)
         XCTAssertEqual(try check(recovered, from: mixed).tcp, .replied)
-        let refused = try check(reading(first, local: ["socks_invalid": 1]), from: mixed)
-        XCTAssertEqual(refused.tcp, .mixed)
-        XCTAssertNil(refused.mixedOpenFailure, "An old TLS failure cannot explain a new local refusal")
+        let separate = try check(reading(first, local: ["socks_invalid": 1]), from: mixed)
+        XCTAssertTrue(separate.sawHandshakeIssue)
+        XCTAssertEqual(separate.tcp, .replied)
+        XCTAssertNil(separate.mixedOpenFailure, "An old TLS failure cannot explain a local handshake issue")
         XCTAssertTrue(SessionSummary(report: recovered, sample: .now, read: .now, now: .now).supportsPreference)
         try verifyEarlierRecovery(recovered)
         verifyCheckEnd(initial: initial, reply: answer)

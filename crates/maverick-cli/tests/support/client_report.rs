@@ -620,6 +620,22 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             ensure!(rejected["unresolved_failure_request"] == 1);
             ensure!(rejected["newest_failure_reason"] == "target_connect");
             ensure!(failed["report"]["local"]["http_tcp"]["requests"] == 0);
+
+            // The local sockets predate the next status sample. Closing
+            // them later must not turn a separate CONNECT into a failure.
+            let mut quiet_socks = TcpStream::connect(socks).await?;
+            let mut quiet_http = TcpStream::connect(http).await?;
+            loop {
+                tx.write_all(b"\n").await?;
+                let status = read_control(&mut lines, &fixture).await?;
+                let local = &status["report"]["local"];
+                if local["http_accepted"] == 1 && local["socks_accepted"] == 3 {
+                    ensure!(local["socks_invalid"] == 1 && local["http_invalid"] == 0);
+                    ensure!(local["http_tcp"]["requests"] == 0);
+                    break;
+                }
+            }
+
             let target = TcpListener::bind("127.0.0.1:0").await?;
             let mut stream = http_connect(http, target.local_addr()?).await?;
             let mut peer = target.accept().await?.0;
@@ -629,6 +645,17 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
             let active = read_control(&mut lines, &fixture).await?;
             ensure!(active["report"]["activity"]["tcp_first_reply"].is_null());
             ensure!(active["report"]["tcp"]["active_relays"] == 1);
+            for socket in [&mut quiet_socks, &mut quiet_http] {
+                socket.shutdown().await?;
+                socket.read_to_end(&mut Vec::new()).await?;
+            }
+            tx.write_all(b"\n").await?;
+            let closed = read_control(&mut lines, &fixture).await?;
+            let local = &closed["report"]["local"];
+            ensure!(local["http_invalid"] == 1 && local["socks_invalid"] == 2);
+            ensure!(local["http_tcp"] == active["report"]["local"]["http_tcp"]);
+            ensure!(&local["socks_tcp"] == rejected);
+            ensure!(closed["report"]["tcp"]["requests"] == 2);
             let connected = &active["report"]["local"]["http_tcp"];
             ensure!(connected["requests"] == 1 && connected["admitted"] == 1);
             ensure!(connected["active_relays"] == 1 && connected["newest_admitted_request"] == 1);
@@ -645,7 +672,7 @@ async fn control_stdio_reports_observations_and_releases_on_eof() -> Result<()> 
                 }
             };
             let now = &success["report"]["activity"];
-            ensure!(success["report"]["local"]["http_accepted"] == 1);
+            ensure!(success["report"]["local"]["http_accepted"] == 2);
             ensure!(success["report"]["tcp"]["requests"] == 2);
             let answered = &success["report"]["local"]["http_tcp"];
             let ends = &answered["relay_ends"];

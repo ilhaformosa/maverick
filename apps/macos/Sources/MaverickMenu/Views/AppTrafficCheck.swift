@@ -108,8 +108,11 @@ struct TrafficCheckResult: View {
         if result.sawInterruption, result.tcp != .interrupted {
             Text("A new \(entry.rawValue) transfer was reset or interrupted. Check the result in your app.")
         }
+        if result.sawHandshakeIssue {
+            Text("A local \(entry.rawValue) handshake was incomplete or invalid. The connection may have started before this check.")
+        }
         if result.priorConnection {
-            Text("Earlier TCP connections may still be active. Their replies do not count here.")
+            Text("Earlier TCP requests may still be active. Their replies do not count here.")
         }
         if let udp = result.udp {
             Text("\(udp.rawValue) UDP can belong to an earlier session. Confirm receipt in your app.")

@@ -689,6 +689,7 @@ console logs, profiles and credentials private.
 | `configured` | Local choices and limits. Application DNS remains unverified. |
 | `h3_pool` | Counts new QUIC connections, requests assigned to existing connections, single-stream peers and silent connection replacements. Reuse is counted before authentication and does not prove admission. |
 | `h3_datagrams` | In builds with H3, the client pool reports `datagrams_sent`, `datagrams_received`, `datagrams_lost`, `datagrams_evicted` and `datagrams_unread` for finished QUIC drivers. `inbound_datagram_drops` and `outbound_datagram_drops` count local handoff and submission failures. Compare these with the SOCKS counts. |
+| `local.socks_invalid`, `local.http_invalid` | The handshake was incomplete or invalid. A local connection may close without sending any request. These counts cannot identify which TCP request succeeded or failed. |
 | `local.socks_tcp`, `local.http_tcp` | Per-listener [TCP request and reply counts](#read-status-from-a-child-process) when supported. A local handshake alone does not count as a valid CONNECT request. |
 | `tcp.*_admitted` | The tunnel authenticated and the remote target accepted a connection. |
 | `tcp.flows_with_reply` | At least one target byte was written to the local stream. Local proxy replies alone do not count. Upload-only connections may have no reply. |

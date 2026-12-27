@@ -85,7 +85,10 @@ the sidebar hidden. These actions are available while stopped.
    This optional check watches local counters and sends no traffic.
    Since core 1.12.0 the check tracks new requests on the chosen TCP listener.
    Other apps can use that listener. A reply to an older request cannot
-   confirm a new one. A SOCKS5 UDP send can come from an existing session.
+   confirm a new one. A local connection can open before the check and
+   close during it without completing a handshake. The guide shows
+   incomplete or invalid handshakes separately, even when a new TCP
+   request gets a reply. A SOCKS5 UDP send can come from an existing session.
    Core 1.11.0 lacks separate TCP reply counts by listener.
    In that case the guide reports that the evidence is unavailable.
    Wait for the final reading after 45 seconds. Changing the guide’s
@@ -126,7 +129,8 @@ The server can see destinations and plaintext. Use HTTPS.
 | What you see | What to do |
 |---|---|
 | Waiting for an app | Check the app's own proxy type, host and port. |
-| Invalid local request or local handshake timeout | Match SOCKS5 and HTTP to their respective ports. Use CONNECT for HTTP tunnels. |
+| Incomplete or invalid local handshake | An app may have closed the connection early. If this keeps happening, check its proxy type and port. |
+| Local handshake timeout | Match SOCKS5 and HTTP to their respective ports. Use CONNECT for HTTP tunnels. |
 | Local connection limit | Close unused sessions on this Mac before retrying. |
 | Server connection limit | Try a new request later. Ask the operator about your limit if this continues. |
 | Timeout waiting for a proxy connection | A connection may be busy or unreachable. Try a new request when traffic eases. Check server access with the operator if needed. |
@@ -143,7 +147,7 @@ The server can see destinations and plaintext. Use HTTPS.
 | UDP queue drops | Reduce bursts in the sending app. In **Activity**, check input drops separately from drops inside a session. |
 | Status unavailable | Refresh (Command-R). Address copying and setup pause until a fresh reading arrives. Activity retains the previous sample. A stalled or lost core closes the client. |
 
-Activity separates the latest status read, first reply and failure.
+Activity separates the latest status read, local reply and warning.
 The event list shows the most recent event of each kind across listeners.
 Under **Transport details**, compare the highest TCP request numbers for
 admission, a reply and failure on the same listener. Requests can finish
@@ -245,7 +249,9 @@ child too. Reopening after quit restores the selection and starts stopped.
   reply record and your confirmation. It uses the current run or its
   clean final reading while this revision stays selected. A subsequent
   failed start, failed profile recheck, newer failed request, stale
-  reading or missing history prevents confirmation. After a failed
+  reading or missing history prevents confirmation. After a local
+  handshake warning, make a fresh request and wait for a later local
+  reply before choosing **Make Preferred**. After a failed
   recheck, restore the file and confirm a new reply. The same rule
   applies if **Import Update** or **Change Ports** cannot read the
   selected copy. Cancelling the review keeps the last activity report

@@ -64,8 +64,8 @@ struct LocalStats: Codable, Equatable, Sendable {
 
         var title: String {
             switch self {
-            case .socks: "Invalid SOCKS5 request"
-            case .http: "Invalid CONNECT request"
+            case .socks: "Incomplete or invalid SOCKS5 handshake"
+            case .http: "Incomplete or invalid HTTP CONNECT handshake"
             case .timeout: "Local handshake timed out"
             case .capacity: "Local connection limit reached"
             case .datagram: "Invalid SOCKS5 datagram"
@@ -77,9 +77,9 @@ struct LocalStats: Codable, Equatable, Sendable {
 
         var help: String {
             switch self {
-            case .socks: "Choose SOCKS5 without a local login. Check the port in your app."
-            case .http: "Use the HTTP port only with an app that supports CONNECT."
-            case .timeout: "An app connected but did not finish its request. Check its proxy type and port."
+            case .socks: "An app may have closed the connection early. Check its SOCKS5 port and choose no local login."
+            case .http: "An app may have closed the connection early. Check its HTTP port and CONNECT support."
+            case .timeout: "An app connected but did not finish the local handshake. Check its proxy type and port."
             case .capacity: "Close unused sessions and try the request again."
             case .datagram: "Use an app that supports SOCKS5 UDP ASSOCIATE."
             case .receive, .send: "Check that your app still has its UDP session open and retry."

@@ -152,9 +152,10 @@ The event list shows the most recent event of each kind across listeners.
 Under **Transport details**, compare the highest TCP request numbers for
 admission, a reply and failure on the same listener. Requests can finish
 out of order. A reply to #1 does not confirm that #3 received one.
-When the core supplies automatic selection details, each route belongs to
-the request number beside it. The guide reports an open failure only for a new request
-on the selected listener during the check.
+With the 1.15.0 core, automatic route choices appear beside the request
+numbers for admission and failure. The published 1.14.0 core omits
+these details. The guide reports an open failure only for a new
+request on the selected listener during the check.
 TCP and UDP are independent. First replies from simultaneous flows cannot
 be paired with particular requests. A local UDP send means that a socket
 accepted bytes. Some H3 counters only include finished connections.
@@ -457,7 +458,9 @@ verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.
 
 To use a published core, the checkout and the archive must have matching
-core versions. Use a source build when testing changes since that tag.
+core versions. For this checkout, use a source build until the 1.15.0
+CLI is published. Installing the CLI leaves existing apps and their
+bundled cores unchanged.
 Keep its local Git tag and [download manifest](../../docs/releases/).
 The manifest is added after publication and is absent at the tag itself.
 [Verify all three Mac files](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
@@ -469,15 +472,24 @@ MAVERICK_MAC_ARCHIVE="$PWD/../downloads/maverick-$version-pilot-aarch64-apple-da
   ./script/build_and_run.sh --package
 ```
 
-To verify an extracted app independently, use the original Menu commit
-and the separately verified CLI. For example, from the reviewed Menu
-checkout, set `app` and `cli` to the extracted app and CLI paths.
+To verify an extracted app independently, use the original Menu checkout
+and set `app` and `cli` to the extracted app and the separately verified
+CLI paths. For an app with a published core, run
 
 ```sh
-./script/verify_macos.sh "$app" "$cli" "$(git rev-parse HEAD)" "$(git rev-parse "refs/tags/v$version^{commit}")"
+version="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)" &&
+menu="$(git rev-parse --verify HEAD)" &&
+core="$(git rev-parse --verify "refs/tags/v$version^{commit}")" &&
+./script/verify_macos.sh "$app" "$cli" "$menu" "$core"
 ```
 
 For a build entirely from source, use the Menu commit for both revisions.
+
+```sh
+menu="$(git rev-parse --verify HEAD)" &&
+./script/verify_macos.sh "$app" "$cli" "$menu" "$menu"
+```
+
 The earlier local builds of Menu 1.3.1 and 1.3.0 use core 1.12.0.
 Check **About Maverick** to distinguish a source build with a newer
 core. Keep Menu 1.2.0 with core 1.11.0

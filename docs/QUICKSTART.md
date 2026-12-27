@@ -19,7 +19,11 @@ Some older source tags describe the preceding download. Verify the files
 against the selected release, using its own [manifest](releases/) when
 available. Follow `START_HERE.txt` inside the verified archive.
 
-For the steps below, open the [1.14.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0).
+After publication, open the [1.15.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0).
+Until then, use the [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt)
+with the [1.14.0 downloads](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0).
+The commands below are for 1.15.0.
+
 Download the archive, checksum and software inventory for **one** target
 into an empty directory. Leave their names unchanged. The source archives
 are for building from source.
@@ -38,7 +42,7 @@ case "$(uname -sm)" in
   *) target= ;;
 esac
 if [ -n "$target" ]; then
-  base="maverick-1.14.0-pilot-$target"
+  base="maverick-1.15.0-pilot-$target"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$base.tar.gz" "$base.tar.gz.sha256" "$base.cdx.json"
   else
@@ -53,7 +57,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-[1.14.0 manifest](releases/v1.14.0.manifest) to
+matching manifest, added after publication, to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -61,13 +65,13 @@ private configuration for recovery. If the OS blocks execution, stop and
 keep its protections in place.
 
 ```sh
-mkdir -m 700 maverick-1.14.0 &&
-tar -xzf "$base.tar.gz" -C maverick-1.14.0 &&
-cd maverick-1.14.0/maverick-pilot &&
+mkdir -m 700 maverick-1.15.0 &&
+tar -xzf "$base.tar.gz" -C maverick-1.15.0 &&
+cd maverick-1.15.0/maverick-pilot &&
 ./maverick version
 ```
 
-Expect `maverick 1.14.0` on the first line. From that directory, save
+Expect `maverick 1.15.0` on the first line. From that directory, save
 the executable path for the next steps in this terminal.
 
 ```sh
@@ -182,7 +186,7 @@ write the report.
 | Observation | Next check |
 |---|---|
 | `doctor -c client.yaml` fails | Review the reported configuration, file access or certificate issue. The offline check makes no connection. |
-| A local port is in use | Stop the previous client or choose temporary ports in the Mac app. Current source builds also support [one-run ports in the CLI](CLIENT_SETUP.md#check-the-client-and-start). |
+| A local port is in use | With a loopback profile, use [temporary ports for this run](CLIENT_SETUP.md#check-the-client-and-start) and copy the new addresses into your app. The saved profile stays unchanged. |
 | Listener ready but no admissions | Check the application's proxy selection and current port. |
 | `local.socks_invalid` or `local.http_invalid` increases | The app may have closed a connection early. If this persists, check for HTTP on a SOCKS5 port or a request without CONNECT on the HTTP port. |
 | `local.capacity` increases | Close unused connections and retry. A local refusal can occur before the server sees a request. |
@@ -195,6 +199,7 @@ write the report.
 | `h3_pool.streams_reused` increases | Requests reused a connection. Check admissions and replies separately. |
 | `h3_pool.single_stream_peers` increases | A legacy peer needs one connection per target. |
 | `h3_pool.idle_replacements` increases | The client tried to replace an unresponsive connection within the original deadline. Sent application data is never automatically replayed. |
+| A later request uses H2 after an H3 timeout | Compare `newest_failure_path` with `newest_admitted_path` on the [same listener](../CONFIG.md#read-status-from-a-child-process). Check `newest_replied_request` before attributing a reply to the later attempt. |
 | `tcp.*_admitted` increases | A target was reached. Look for `flows_with_reply` when a reply is expected. |
 | A TCP reply arrived but the transfer stopped early | Check `tcp.relay_ends.failures_after_reply`. Compare the `interrupted`, `reset` and `idle_timeouts` counts in the same section. For an incomplete file verify its expected size and digest in the receiving application. |
 | An HTTP request still fails after a SOCKS reply | Check the current HTTP CONNECT address and the listener’s `unresolved_failure_request` field. A successful request on the other listener cannot settle this one. |
@@ -205,6 +210,5 @@ write the report.
 | Upgrade fails | Restore a previous setup only if still authorized. Keep revoked credentials retired. Recheck the pair and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
-error category. See the [release notes](releases/v1.14.0.md),
-[macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets)
-and [acceptance record](ACCEPTANCE_1_14.md).
+error category. See the [release notes](releases/v1.15.0.md) and
+[macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets).

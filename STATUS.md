@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-26
+Date: 2026-12-27
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -15,11 +15,20 @@ the owner explicitly changes it. Runs over two hours can be reconsidered
 only when an independent device and real-network conditions exist.
 No 24–72 hour tests are scheduled.
 
+## Maverick 1.15.0 candidate
+
+The [candidate](docs/releases/v1.15.0.md) covers the CLI and Rust SDK.
+It keeps unsent datagrams when retiring an idle session, releases H2
+capacity on cancelled DNS or UDP waits and helps operators check a user's
+removal. The handoff checks and listener options are available from
+source. See the [candidate guide](docs/STABLE_START_HERE.txt).
+Publication requires a qualified main commit and verified downloads.
+
 ## Maverick 1.14.0
 
 [Maverick 1.14.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0)
-is Stable and Latest for the Apple Silicon macOS and x86-64 Linux CLI.
-See the [guide](docs/STABLE_START_HERE.txt), [release notes](docs/releases/v1.14.0.md),
+is the published Stable CLI for Apple Silicon macOS and x86-64 Linux.
+See the [guide](crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt), [release notes](docs/releases/v1.14.0.md),
 [manifest](docs/releases/v1.14.0.manifest) and
 [acceptance record](docs/ACCEPTANCE_1_14.md).
 
@@ -94,7 +103,8 @@ a static reading. Export describes and freezes one reading, including
 a warning when only a previous session is available. The
 summary format stays unchanged. There is no public desktop release.
 
-For a local build with the published 1.14.0 core, keep the
+Menu 1.4.0 used the published 1.14.0 core. A local build from this
+checkout needs a source build or the 1.15.0
 [matching CLI archive and manifest](apps/macos/README.md#build-from-a-trusted-source-checkout).
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
 the same 1.12.0 core as Menu 1.3.0. **About Maverick** shows the app and core revisions,

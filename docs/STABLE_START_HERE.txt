@@ -1,16 +1,17 @@
-Maverick 1.14.0
+Maverick 1.15.0
 
-This Stable release provides the command-line program (CLI) for Apple
-Silicon macOS and Linux x86_64. The archives contain no desktop app.
-Maverick remains experimental. Qualification used local loopback. Real
-networks and separate devices were unavailable. Keep your existing program
-and private files. There is no production-readiness or anonymity guarantee.
+Use this guide with the published Stable command-line program (CLI) for
+Apple Silicon macOS or Linux x86_64. The desktop app is a separate local
+build. Maverick remains experimental. The checks here use local loopback.
+Real networks, separate devices and multi-day operation remain unverified.
+Keep your existing program and private files for recovery. There is no
+production-readiness or anonymity guarantee.
 
 1. Verify the package, then run the local checks
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.14.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.15.0 Git tag from a trusted checkout.
 Checksums detect changes. Use the trusted checkout and matching manifest
 for download verification. For optional GitHub release verification,
 see docs/DEPLOYMENT.md.
@@ -33,25 +34,28 @@ login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
 The local DNS relay runs on H2. No system network setting changes.
 The check cannot tell you whether an external server will accept requests.
 
-The separate local Menu 1.4.0 sources can use this CLI. About Maverick
-identifies both builds. The earlier Menu 1.3.1 includes the 1.12.0 core.
-Installing this CLI leaves that app unchanged. Keep the app together
-with its bundled program. To try a profile in Menu,
-choose "Import Profile" and review the server and trust settings with your
-operator. Choose "Use Once", then "Start Once". The app keeps the checked
-credentials in memory for that session and leaves your originals untouched.
+The separate Menu 1.5.0 sources can use this CLI. About Maverick shows
+both versions. The previous local Menu 1.4.0 includes the 1.14.0 core.
+Installing the CLI leaves the app unchanged. Keep each app together
+with its bundled program. To try a profile in Menu, choose "Import Profile".
+Check the connection address, certificate name and trust settings with
+your operator. This review checks local files only. Choose "Use Once",
+then "Start Once". The app keeps the checked credentials in memory for
+that session and leaves your originals untouched.
 Saving a profile with "Save on This Mac" creates an owner-only file with
 plaintext credentials. Open "Use in an App" for the local address. The
 optional "Start 45s Check" watches the chosen SOCKS5 or HTTP CONNECT
-listener. Wait for the countdown, then open a new TCP connection from
-the other app. Wait for the final reading. Confirm the reply in that app.
+listener. When the countdown begins, switch to the other app and open a
+new TCP connection. Changing the guide's proxy type keeps the check on
+its original listener. Wait for the final reading. Confirm the reply in
+the other app. View Activity before stopping a one-time session.
 
 To change ports for a saved revision, stop the proxy. Open Profile,
 choose "Change Ports", enter the ports and choose "Review". Choose
 "Ports Only". Check the changes and confirm that you trust the revision.
 Choose "Save Ports" to keep the preference without copying credentials.
-In Menu 1.4.0, a different update requires a new confirmation. A retry
-on free ports keeps the same review only for that document. If a link
+A different update requires a new confirmation. A retry on free ports
+keeps the same review only for that document. If a link
 file changes, choose "Check Again" and select the matching private files.
 Restart and update the other app with the addresses shown. "Use Original Ports"
 resets this preference. See apps/macos/README.md in the source.
@@ -68,8 +72,12 @@ for offline preflight and rotate-credential --prepare for a planned update.
 To offer an HTTP CONNECT listener too, add --http-port 0 to prepare-pair.
 This stays off by default. Use the private client folder to keep both
 listeners. A portable import creates a SOCKS5 profile.
-For a separate new user record, gen-user --output writes to a new private
-file. Keep the result out of shell history, build logs and public reports.
+Give each device its own credential. Use gen-user --output new-user.yaml
+to create a private record. Keep the result out of shell history, build
+logs and public reports. Before changing a certificate, use server-check
+with one --client argument per handoff. A single file gets the ordinary
+pair check. With several files, review each numbered result.
+Verify the new certificate independently and replace affected pins.
 Keep the original pair private for recovery. Deliver only the client folder
 through an authenticated private channel. The server key stays at the service.
 If a credential is exposed, stop affected services and close existing
@@ -153,6 +161,14 @@ a trusted channel. Continue only if the results match.
 
 Use the local addresses printed on this start. Port zero in a profile
 requests a new port from the operating system on each launch.
+If a port is busy and the profile allows only loopback listeners, use
+this command for a single run after checking the original file.
+
+./maverick client -c client.yaml --ephemeral-ports \
+  --diagnose-tcp --diagnose-udp --report temporary.json
+
+All enabled listeners get temporary ports. Copy the new addresses even
+if you have used this profile before. The private file stays unchanged.
 Choose SOCKS5 in one app and enter the printed host and port. Ask that
 app to forward names through the proxy. Try a request and look for its
 reply. Restore the app's settings before stopping the proxy. Stop the
@@ -174,6 +190,12 @@ newest_failed_request to tell them apart. Check unresolved_failure_request
 for an outstanding warning on that listener. Zero means none is pending.
 An older core may omit the field.
 
+For automatic TCP, match newest_failure_path to newest_failed_request
+and newest_admitted_path to newest_admitted_request. An H3 replacement
+can time out after silent reuse. A later request can use H2 during the
+cooldown and still needs its own reply. A missing path gives no evidence
+about the route.
+
 A first reply can be followed by a reset or interruption. Check
 tcp.relay_ends including failures_after_reply. An H2 response that ends
 before the TCP flow finishes is incomplete. A graceful relay close cannot
@@ -186,6 +208,12 @@ Compare udp.target_replies and udp.delivered_to_socket. Only the receiving
 app can confirm it read the reply. If it misses messages despite successful
 local sends, check that it keeps reading during bursts. Look for receive
 drops on that app's own socket where the operating system reports them.
+
+When a UDP target goes idle, a new packet can arrive while the previous
+session closes. Unsent packets keep their place in the bounded queue.
+The server must accept the new session first. An H2 stream reset frees
+the user's slot while the server waits for a DNS or legacy UDP response.
+It cannot recall an upstream request.
 
 Compare h3_datagrams with the SOCKS UDP totals. On the client, check
 inbound_datagram_drops for undelivered replies. Check h3_pool for
@@ -211,21 +239,26 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Before upgrading, save the 1.13.0 client and server executables, their
+Before upgrading, save the 1.14.0 client and server executables, their
 original private YAML and the matching TLS materials. Stop both programs
 before switching binaries. On macOS stage a fresh file and rename it
-into place. Use the 1.13.0 guide with that CLI.
+into place. Use the 1.14.0 guide with that CLI.
 
 Restore a matching set only if it is still authorized and valid. Never
 restore revoked or exposed access. After emergency replacement, keep the
 safe replacement files even if you return to an earlier executable.
-For emergency replacement without overlap, use the 1.14.0 CLI to check
+For emergency replacement without overlap, use the 1.15.0 CLI to check
 that the candidate omits the old client's credentials.
 
 ./maverick check-retired --server retired.yaml --client old-client.yaml
 
-The check compares credential slots in the supplied files only. A running
-service or an open connection may still retain access.
+If the client file is lost, follow the lost-device steps in docs/OPERATOR.md.
+The 1.15.0 check can compare one expected removal against the previous
+server file. It cannot identify secrets held only on the missing device.
+Both checks cover only the supplied records. Stop affected services and
+close existing sessions to end running access. If removal leaves no enabled
+user, keep the service stopped. An empty user list is invalid. Issue and
+verify fresh access separately before restarting.
 Recheck the pair before restart, then confirm a fresh TCP response and
 UDP reply. For the separate Mac app, restore the matching app and private
 library backup together only while their credentials remain authorized.

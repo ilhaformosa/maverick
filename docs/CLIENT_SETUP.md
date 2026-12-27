@@ -1,7 +1,8 @@
 # Use a client someone prepared for you
 
-Use these steps with the 1.14.0 CLI. For 1.13.0, use its
-[original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.13.0.txt).
+These steps describe the 1.15.0 CLI. Until publication, use the
+[1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt)
+with the [published 1.14.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0).
 Maverick is experimental.
 
 Using a separate [local Menu build](../apps/macos/README.md#first-use)?
@@ -70,10 +71,10 @@ It cannot identify the sender. Never accept a server private key. For
 legacy links, see the [format limits](../CONFIG.md#portable-client-handoff).
 
 A v2 import uses the starter SOCKS5 port 1080, even if the sender
-used automatic ports before export. For a temporary change on a current
-source build, keep the original and use the [one-run option](#check-the-client-and-start)
-below. For a permanent change or a CLI through 1.14.0, you can stage
-an independent copy. That copy also contains the credential. Keep it private.
+used automatic ports before export. With 1.15.0, keep the original and
+choose [temporary ports](#check-the-client-and-start) for one run. For
+a permanent change or a CLI through 1.14.0, you can stage an independent
+copy. That copy also contains the credential. Keep it private.
 
 ```sh
 "$cli" doctor -c client.yaml --stage local --socks-port 0 &&
@@ -108,8 +109,8 @@ Once the review passes, start in the same directory.
 "$cli" client -c client.yaml
 ```
 
-If a loopback port is busy, current source builds let you ask for
-free ports for one run. Use this in place of the start command above.
+If a loopback port is busy, 1.15.0 can request free ports for one run.
+After a successful file check, replace the start command above with this one.
 
 ```sh
 "$cli" client -c client.yaml --ephemeral-ports
@@ -144,8 +145,8 @@ Ask the operator for [a private directory with HTTP CONNECT](OPERATOR.md#when-th
 if that address is absent. The SOCKS5 port cannot serve HTTP CONNECT.
 For `127.0.0.1:1080` the host is `127.0.0.1` and the port is `1080`.
 Use the actual port shown at startup. It may change the next time you
-start the client. Current source builds announce each loopback listener
-once even with quiet logging. In older versions, a log filter can hide
+start the client. Version 1.15.0 announces each loopback listener once
+even with quiet logging. In older versions, a log filter can hide
 the address. Check your log settings privately if it is missing. A printed
 address confirms a local listener only. If the app has no explicit proxy
 option, this workflow cannot route it. Leave system network settings alone.

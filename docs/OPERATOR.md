@@ -1,8 +1,9 @@
 # Prepare a server and hand off access
 
-Use the 1.14.0 CLI for the single-client steps. Check the installed
-help before using the newer [batch review](#review-several-handoffs)
-or [lost-device check](#remove-a-user-when-the-client-file-is-lost).
+The 1.15.0 CLI adds [batch review](#review-several-handoffs) and a
+[lost-device check](#remove-a-user-when-the-client-file-is-lost).
+Until publication, use the [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt)
+and check one client at a time.
 The original offline retirement check is available since 1.13.0.
 Since 1.12.0 the CLI supports client-relative CA paths and a portable starter
 port choice. Credential windows and certificate lifetime checks have
@@ -12,7 +13,9 @@ credentials from those due for activation and adds
 preflight and routine rotation are also available in 1.10.0.
 For emergency replacement, check for `--no-overlap` under `rotate-credential --help`.
 For older tools see the [manual workflow](DEPLOYMENT.md#prepare-private-configuration).
-Work in a private directory as the future service account. Keep the
+Use the absolute path of the [verified executable](DEPLOYMENT.md#extract-the-checked-archive)
+where these examples show `maverick`. Check its version before changing
+directories. Work in a private directory as the future service account. Keep the
 working server, matching client, TLS identity and public roots together
 in a protected backup. Retain the previous executable and service unit.
 
@@ -214,14 +217,15 @@ For a replacement after loss, issue a fresh credential only after
 For routine replacement of an active credential, replace all example
 UTC times below. Choose a whole-second window with a future end **inside
 the certificate validity period**. Use the same start and end for the
-checks. If a credential may be exposed, do not grant it an overlap.
+checks. Choose a fresh output path. The `update` directory must not
+already exist. If a credential may be exposed, do not grant it an overlap.
 
 ```sh
 maverick rotate-credential --server initial/server.yaml \
   --client initial/client/client.yaml --prepare update \
-  --not-before 2030-04-01T00:00:00Z --not-after 2030-04-01T02:00:00Z
+  --not-before 2030-04-01T00:00:00Z --not-after 2030-04-01T02:00:00Z &&
 maverick server-check -c update/overlap.yaml \
-  --client initial/client/client.yaml --at 2030-04-01T00:00:00Z
+  --client initial/client/client.yaml --at 2030-04-01T00:00:00Z &&
 maverick server-check -c update/retired.yaml \
   --client update/client/client.yaml --at 2030-04-01T02:00:00Z
 ```
@@ -300,13 +304,21 @@ maverick server-check -c renewed.yaml --at 2030-04-01T00:00:00Z \
   --client a/client.yaml --client b/client.yaml
 ```
 
-If server preflight fails, resolve that first. Otherwise each handoff
-gets a number in command order. Any failure makes the command fail,
-even if a later check passes. Missing handoffs remain unverified.
+Resolve any server preflight failure first. With at least two `--client`
+arguments, the command numbers the handoffs in order. For a locally
+valid direct client it reports the server leaf pin status. With a
+TLS-terminating intermediary, verify the outer service independently.
+If the client uses end-to-end protection the offline comparison covers
+the protected origin pin. Otherwise the command flags the intermediary
+certificate for separate review.
+
+With one file the command runs the ordinary pair check. Any failure
+makes the command fail, even if a later check passes. Missing
+handoffs remain unverified.
 
 | Observation | Action |
 |---|---|
-| Leaf pin differs | Verify the replacement independently and reissue the affected handoff. For a client file that passes local validation, the pin comparison runs even if issuer verification or credential pairing fails. |
+| Leaf pin differs | Verify the replacement independently and reissue the affected handoff. In a batch review, a direct or protected origin pin can differ even if issuer verification or credential pairing also fails. |
 | Custom CA configured | Check the public root beside that client. An unchanged name or a matching pin cannot substitute for a trusted chain. |
 | No pin configured | Verify the chain and name. Private issuers may still require updated roots. |
 | Protected origin or intermediary | Verify the outer service separately. The origin files cannot establish its identity. |
@@ -345,9 +357,8 @@ stopped if the replacement cannot be verified.
 
 ### Check a candidate for old credential material
 
-Use the 1.14.0 CLI for this offline check. Supply the **old** client
-file and the proposed **new** server file. The 1.12.0 release lacks
-this command.
+With 1.13.0 or later, supply the **old** client file and the proposed
+**new** server file for this offline check.
 
 ```sh
 maverick check-retired --server emergency/retired.yaml --client initial/client/client.yaml
@@ -389,6 +400,14 @@ disconnects other users. A file change alone leaves live access in place.
 Identify the lost device from the protected inventory and the exact
 server file that granted access. If the mapping is uncertain, keep the
 service stopped.
+
+This procedure assumes another authorized account will remain enabled.
+An empty user list is invalid. If all remaining accounts are disabled,
+`server-check` returns an error. This offline check cannot prevent a
+restart. **Keep the service stopped in either case.**
+Prepare fresh, independent access and verify it against your inventory
+before restarting. Adding an account during removal falls outside this
+exact comparison. Never restore the lost account to pass a check.
 
 For a device with its own account, copy the original server file. Remove
 its entire user entry from the copy, including all previous keys and the

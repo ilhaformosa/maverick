@@ -33,6 +33,7 @@ pub struct HarnessOptions {
     pub metrics: bool,
     pub http_connect: bool,
     pub user_max_concurrent_flows: Option<u32>,
+    pub user_bytes_per_second: Option<u64>,
     pub client_max_concurrent_flows: Option<u32>,
     pub client_connect_timeout_ms: Option<u64>,
     pub client_idle_timeout_secs: Option<u64>,
@@ -73,6 +74,7 @@ impl Default for HarnessOptions {
             metrics: false,
             http_connect: false,
             user_max_concurrent_flows: None,
+            user_bytes_per_second: None,
             client_max_concurrent_flows: None,
             client_connect_timeout_ms: None,
             client_idle_timeout_secs: None,
@@ -279,7 +281,9 @@ impl MaverickHarness {
                 name: Some("test".into()),
                 secret: secret.clone(),
                 enabled: options.user_enabled,
-                rate_limit: None,
+                rate_limit: options.user_bytes_per_second.map(|bytes_per_second| {
+                    maverick_core::config::RateLimitConfig { bytes_per_second }
+                }),
                 max_concurrent_flows: options.user_max_concurrent_flows,
                 rotation,
             }],

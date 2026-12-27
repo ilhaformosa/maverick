@@ -2102,7 +2102,7 @@ async fn send_udp_packet_response(
         }
     };
     if let Some(limiter) = &user_policy.rate_limiter {
-        limiter.throttle(packet.data.len()).await;
+        until_h2_reset(send_stream, limiter.throttle(packet.data.len())).await?;
     }
     let exchange = relay::relay_udp_packet(
         &packet,
@@ -2112,7 +2112,7 @@ async fn send_udp_packet_response(
     match until_h2_reset(send_stream, exchange).await? {
         Ok(response) => {
             if let Some(limiter) = &user_policy.rate_limiter {
-                limiter.throttle(response.data.len()).await;
+                until_h2_reset(send_stream, limiter.throttle(response.data.len())).await?;
             }
             send_h2_server_frame(
                 send_stream,
@@ -2157,7 +2157,7 @@ async fn handle_dns_query(
         return Ok(());
     };
     if let Some(limiter) = &user_policy.rate_limiter {
-        limiter.throttle(frame.payload.len()).await;
+        until_h2_reset(&mut send_stream, limiter.throttle(frame.payload.len())).await?;
     }
 
     let query = relay::relay_dns_query(
@@ -2169,7 +2169,7 @@ async fn handle_dns_query(
     match until_h2_reset(&mut send_stream, query).await? {
         Ok(response) => {
             if let Some(limiter) = &user_policy.rate_limiter {
-                limiter.throttle(response.len()).await;
+                until_h2_reset(&mut send_stream, limiter.throttle(response.len())).await?;
             }
             send_h2_server_frame(
                 &mut send_stream,

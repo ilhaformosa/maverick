@@ -610,6 +610,9 @@ session that waits too long for target admission reports `target_timeout`.
 Each legacy packet exchange uses a separate `udp_idle_timeout_ms` budget.
 If an exchange fails or is cancelled in progress, its stream cannot be
 reused. A later packet can open a fresh stream without replaying the old one.
+The development client also watches for server closure
+between legacy exchanges. Once observed, the next packet opens a new
+stream. A packet submitted before closure is observed can still be lost.
 
 ```yaml
 advanced:

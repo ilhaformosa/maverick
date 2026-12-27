@@ -218,7 +218,7 @@ pub(crate) async fn serve_udp_associate_with_pool(
     }
     let bind_addr = socket.local_addr()?;
     write_udp_associate_success(&mut control, bind_addr).await?;
-    let mut association = None;
+    let mut association: Option<(crate::udp::UdpAssociation, UdpObservation)> = None;
     // Only closure ends the association. Stray bytes on the control stream
     // must not cancel a pending exchange and leave a reply for the next packet.
     let closed = async {
@@ -232,9 +232,16 @@ pub(crate) async fn serve_udp_associate_with_pool(
 
     loop {
         tokio::select! {
+            biased;
             result = &mut closed => {
                 result?;
                 break;
+            }
+            // The server may expire the legacy stream before our idle limit.
+            // Handle an already readable close before taking the next datagram.
+            _ = async { association.as_mut().unwrap().0.wait_for_idle_end().await },
+                if association.is_some() => {
+                association = None;
             }
             datagram = socket.recv_from(&mut udp_buf) => {
                 let (len, peer) = datagram.inspect_err(|_| tunnel_pool.stats.local_failure(LocalFailure::UdpReceive))?;

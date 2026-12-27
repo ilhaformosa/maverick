@@ -33,7 +33,8 @@ cleanup() {
 }
 
 fail_test() {
-  echo "release gate tests failed" >&2
+  # Identify the failing assertion and its caller without exposing fixture data.
+  printf 'release gate tests failed (lines %s)\n' "${BASH_LINENO[*]}" >&2
   exit 1
 }
 

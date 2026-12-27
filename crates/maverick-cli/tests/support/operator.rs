@@ -168,6 +168,196 @@ async fn prepared_handoff_uses_only_public_roots_and_never_binds() -> Result<()>
 }
 
 #[tokio::test]
+async fn prepare_user_preserves_accounts_and_issues_independent_access() -> Result<()> {
+    let modes = if cfg!(feature = "experimental-h3") {
+        &["h2", "h3", "auto"][..]
+    } else {
+        &["h2"][..]
+    };
+    for &mode in modes {
+        let temp = TempDir::new()?;
+        let dir = temp.path();
+        site(dir)?;
+        let first = TcpListener::bind("127.0.0.1:0")?;
+        let second = TcpListener::bind("127.0.0.1:0")?;
+        let address = first.local_addr()?.to_string();
+        let socks = first.local_addr()?.port().to_string();
+        let http = second.local_addr()?.port().to_string();
+        let mut args = prepare(&address, mode).to_vec();
+        args.extend(["--socks-port", &socks]);
+        if mode != "h3" {
+            args.extend(["--http-port", &http]);
+        }
+        run(dir, &args, true).await?;
+        let load = |file: &str| -> Result<Value> {
+            Ok(serde_json::from_slice(&fs::read(dir.join(file))?)?)
+        };
+        let mut base = load(&format!("{mode}/server.yaml"))?;
+        let history = SecretString::generate();
+        let disabled = SecretString::generate();
+        let owner = &mut base["users"][0];
+        owner["name"] = json!("synthetic-owner");
+        if mode == "h2" {
+            owner["max_concurrent_flows"] = json!(3);
+            owner["rate_limit"] = json!({"bytes_per_second":8192});
+        }
+        owner["rotation"] = json!({"previous":[{
+            "id":"synthetic-history","secret":history.expose_secret(),
+            "not_before":"2000-01-01T00:00:00Z","not_after":"2099-01-01T00:00:00Z"
+        }],"next":{"id":"synthetic-plan","not_before":"2099-01-01T00:00:00Z"}});
+        // The template must select the actual owner, not the first record.
+        base["users"].as_array_mut().unwrap().insert(
+            0,
+            json!({"id":"synthetic-user","enabled":false,
+                "secret":disabled.expose_secret(),"max_concurrent_flows":1}),
+        );
+        let original = serde_json::to_string(&base)?;
+        private_file(&dir.join("before.yaml"), &original)?;
+        let scheduled = SecretString::generate();
+        let mut previous = load(&format!("{mode}/client/client.yaml"))?;
+        previous["auth"]["rotation"] = json!({"auto_switch":true,"next":{
+            "id":"synthetic-plan","secret":scheduled.expose_secret(),
+            "not_before":"2099-01-01T00:00:00Z"
+        }});
+        let input = serde_json::to_string(&previous)?;
+        let old = format!("{mode}/client/scheduled.yaml");
+        private_file(&dir.join(&old), &input)?;
+        let owner = &base["users"][1];
+        let mut command = [
+            "prepare-user",
+            "--server",
+            "before.yaml",
+            "--client",
+            &old,
+            "--output",
+            "new",
+        ];
+        let output = run(dir, &command, true).await?;
+        let mut candidate = load("new/server.yaml")?;
+        let added = candidate["users"]
+            .as_array_mut()
+            .context("missing users")?
+            .pop()
+            .context("missing new user")?;
+        ensure!(candidate == base, "existing service settings changed");
+        ensure!(added["name"].is_null() && added["rotation"].is_null());
+        for field in ["rate_limit", "max_concurrent_flows"] {
+            ensure!(added[field] == owner[field], "wrong inherited limit");
+        }
+        let new = "new/client/client.yaml";
+        let yaml = fs::read_to_string(dir.join(new))?;
+        let current: Value = serde_json::from_str(&yaml)?;
+        ensure!(current["auth"]["rotation"].is_null());
+        let id = added["id"].as_str().context("new ID")?;
+        let secret = added["secret"].as_str().context("new secret")?;
+        ensure!(
+            current["server"]["credential_id"] == id && current["server"]["secret"] == secret,
+            "new client and server disagree"
+        );
+        let listener = &current["local"]["http_connect"];
+        ensure!(current["local"]["socks5"]["listen"] == "127.0.0.1:0");
+        ensure!((listener["enabled"] == true) == (mode != "h3"));
+        ensure!(mode == "h3" || listener["listen"] == "127.0.0.1:0");
+        ensure!(
+            current["server"]["cert_pin"] == previous["server"]["cert_pin"]
+                && current["server"]["cert_pin"].is_string()
+                && current["server"]["address"] == address
+                && current["advanced"]["auto_h3"] == previous["advanced"]["auto_h3"]
+                && current["advanced"]["quiche_h3"] == previous["advanced"]["quiche_h3"]
+                && (current["advanced"]["auto_h3"] == true) == (mode == "auto")
+                && (current["advanced"]["quiche_h3"] == true) == (mode == "h3")
+                && current["advanced"]["udp_policy"] == previous["advanced"]["udp_policy"],
+            "handoff changed trust or transport"
+        );
+        let ca = fs::read(dir.join("ca.pem"))?;
+        ensure!(fs::read(dir.join("new/client/server.pem"))? == ca);
+        ensure!(fs::read_dir(dir.join("new/client"))?.count() == 2);
+        let readme = fs::read_to_string(dir.join("new/README.txt"))?;
+        let denied = run(
+            dir,
+            &["server-check", "-c", "before.yaml", "--client", new],
+            false,
+        )
+        .await?;
+        ensure!(denied.contains("no enabled credential in its acceptance window"));
+        let pair = [
+            "server-check",
+            "-c",
+            "new/server.yaml",
+            "--client",
+            &old,
+            "--client",
+            new,
+        ];
+        let mut reports = vec![output, denied, readme, run(dir, &pair, true).await?];
+        if mode == "h2" {
+            // The unchanged input must also be a safe removal of exactly B.
+            let removal = [
+                "check-retired",
+                "--server",
+                "before.yaml",
+                "--previous-server",
+                "new/server.yaml",
+                "--removed-user",
+                "3",
+            ];
+            reports.push(run(dir, &removal, true).await?);
+            reports.push(run(dir, &command, false).await?);
+            command[6] = "site/new";
+            reports.push(run(dir, &command, false).await?);
+            ensure!(!dir.join("site/new").exists());
+            let mut unpinned = previous;
+            unpinned["server"]["cert_pin"] = Value::Null;
+            private_file(
+                &dir.join("h2/client/unpinned.yaml"),
+                &serde_json::to_string(&unpinned)?,
+            )?;
+            command[4] = "h2/client/unpinned.yaml";
+            command[6] = "unsafe";
+            reports.push(run(dir, &command, false).await?);
+            ensure!(!dir.join("unsafe").exists());
+        }
+        for private in [
+            owner["id"].as_str().context("owner ID")?,
+            owner["secret"].as_str().context("owner secret")?,
+            history.expose_secret(),
+            disabled.expose_secret(),
+            scheduled.expose_secret(),
+            "synthetic-user",
+            "synthetic-history",
+            "synthetic-plan",
+            "synthetic-owner",
+        ] {
+            ensure!(!yaml.contains(private), "old access in the new handoff");
+            ensure!(
+                !reports.iter().any(|r| r.contains(private)),
+                "old access disclosed"
+            );
+        }
+        for private in [id, secret, &address, dir.to_str().unwrap(), "PRIVATE KEY"] {
+            ensure!(
+                !reports.iter().any(|r| r.contains(private)),
+                "private data disclosed"
+            );
+        }
+        ensure!(
+            fs::read_to_string(dir.join("before.yaml"))? == original,
+            "server changed"
+        );
+        ensure!(
+            fs::read_to_string(dir.join(&old))? == input,
+            "original client changed"
+        );
+        ensure!(
+            fs::read_to_string(dir.join(new))? == yaml,
+            "new client overwritten"
+        );
+        ensure!(fs::read(dir.join(format!("{mode}/client/server.pem")))? == ca);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn http_handoff_is_explicit_and_requires_the_private_directory() -> Result<()> {
     let tmp = TempDir::new()?;
     let dir = tmp.path();

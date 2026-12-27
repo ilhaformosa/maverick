@@ -16,6 +16,7 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 | Understand a failed request | Check the proxy type, current port and [activity](apps/macos/README.md#read-a-session). Confirm a reply in the application. |
 | Update or restore access | [Keep the previous setup](docs/CLIENT_SETUP.md#keep-the-previous-setup) or [recover a Mac revision](apps/macos/README.md#update-or-recover-a-profile). |
 | Operate a server | [Prepare a handoff](docs/OPERATOR.md), [verify the service](docs/DEPLOYMENT.md) and [plan rotation](docs/OPERATOR.md#3-prepare-a-routine-credential-rotation). |
+| Add a second device | [Give it independent access](docs/OPERATOR.md#give-a-second-device-independent-access) so either device can be retired separately. |
 | Integrate the SDK | Run the [independent client](examples/connector-client/README.md) and review [supported calls](docs/INTEGRATION.md#connector-compatibility-boundary). |
 
 ## Which version do I have?

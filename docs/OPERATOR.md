@@ -184,7 +184,54 @@ retiring an older installation. See [deployment and recovery](DEPLOYMENT.md).
 
 ### Give a second device independent access
 
-Keep A's working pair. In a private staging directory, run
+Keep A's working pair. Give B a separate account so you can revoke one
+device without replacing the other's credential. If a device was lost,
+[retire its access](#remove-a-user-when-the-client-file-is-lost) before
+issuing a replacement. Adding B leaves existing access in place.
+
+#### Prepare B offline
+
+Check `maverick --help` for `prepare-user`. This command supports direct
+H2, H3 and automatic starter profiles from `prepare-pair` with the server's
+leaf certificate pinned. Supply an enabled account's current credential.
+An older credential in an overlap window or a client already using a
+scheduled key cannot serve as the template. The 1.15.0 CLI and earlier
+versions lack this command. For older tools or custom settings that the
+starter cannot preserve, use the [manual steps](#add-b-manually).
+
+Run from the original service working directory. Use the current server
+file and A's active client. Choose a private parent directory outside
+the public site for the output. Here `initial` contains the working
+pair and `second` must not exist.
+
+```sh
+umask 077
+maverick prepare-user --server initial/server.yaml \
+  --client initial/client/client.yaml --output second &&
+maverick server-check -c second/server.yaml \
+  --client initial/client/client.yaml --client second/client/client.yaml
+```
+
+Require both commands to succeed. The server copy is written last.
+If a write fails, keep any partial directory private, discard its
+contents and choose a fresh directory. Both YAML files contain
+plaintext credentials. Keep them out of logs.
+
+* Keep `second/server.yaml` and `second/README.txt` with the operator.
+  The server copy preserves existing users, limits, rotation history,
+  schedules and TLS file references. Relative server paths still resolve
+  from the original service working directory.
+* B receives a fresh random ID and secret. Review B's per-account
+  `rate_limit` and `max_concurrent_flows` settings, inherited from A.
+  B starts without A's name, old credentials or rotation plan.
+* **Deliver only `second/client/` to B** over an authenticated private
+  channel. Keep `client.yaml` and any `server.pem` together. At each
+  start the OS assigns B a local SOCKS5 port and, if A had HTTP CONNECT
+  enabled, a port for that listener too. A's port settings stay unchanged.
+
+#### Add B manually
+
+In a private staging directory, use the 1.14.0 CLI or later to run
 `maverick gen-user --output new-user.yaml`. This file contains a
 plaintext credential. Keep it outside the public site and any logs.
 Omitting the destination prints the secret. If a tool reads records
@@ -201,8 +248,7 @@ directly, review the [output transition](../SECURITY.md#credentials-and-configs)
    private material, including any scheduled credential. Keep the
    required authentication epoch and policy. Check privately that A
    and B have different IDs and secrets.
-3. Check both pairs before installing anything. Keep a private record
-   of which user belongs to each device. Deliver only B's client
+3. Check both pairs before installing anything. Deliver only B's client
    directory to B over an authenticated private channel.
 
 ```sh
@@ -210,9 +256,12 @@ maverick server-check -c both.yaml --client a/client.yaml &&
 maverick server-check -c both.yaml --client b/client.yaml
 ```
 
-When installation is authorized, verify new replies through both clients.
-For a replacement after loss, issue a fresh credential only after
-[retiring the old one](#remove-a-user-when-the-client-file-is-lost).
+#### Confirm both devices
+
+For either method, keep a private record of which account belongs to
+each device. Review both accounts and the certificate before installing
+the server copy. Preparation leaves the running service unchanged.
+After an authorized installation, verify fresh replies through both clients.
 
 ## 3. Prepare a routine credential rotation
 

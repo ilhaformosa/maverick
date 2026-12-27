@@ -1,0 +1,52 @@
+--- a/crates/maverick-cli/src/main.rs
++++ b/crates/maverick-cli/src/main.rs
+@@ -215,7 +215,27 @@
+             }
+         }
+     }
+-    builder.enable_all().build().context("start async runtime")
++    // Isolated study only. No timing or identifiers from user traffic.
++    let path = env::var_os("MAVERICK_INTERVAL_OBSERVATIONS").context("missing runtime observations")?;
++    let role = match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
++        Some("client") => "client",
++        Some("server") => "server",
++        _ => anyhow::bail!("unexpected runtime role"),
++    };
++    let mode = env::var("MAVERICK_ROLE_COMPARISON")?;
++    let interval = if role == "client" && mode == "I" {
++        anyhow::ensure!(env::var("TOKIO_WORKER_THREADS").as_deref() == Ok("1"));
++        builder.event_interval(31);
++        "31"
++    } else {
++        "default"
++    };
++    let kind = if matches!(service, NetworkService::DedicatedH3) { "fixed" } else { "auto" };
++    let rt = builder.enable_all().build().context("start async runtime")?;
++    let workers = rt.metrics().num_workers();
++    let output = PathBuf::from(path).join(std::process::id().to_string());
++    fs::write(output, format!("{role} {kind} {workers} {interval}\n"))?;
++    Ok(rt)
+ }
+-
++
+ fn client_runtime(cfg: &ClientConfig) -> Result<tokio::runtime::Runtime> {
+--- a/scripts/summarize-h3.jq
++++ b/scripts/summarize-h3.jq
+@@ -142,12 +142,14 @@
+-
++
+ def roles:
+   [null,null] as $a | [null,1] as $s | [1,null] as $c |
+-  (if $ARGS.named.direction == "forward" then [$a,$s,$s,$a,$c,$a,$a,$c]
++  (if $ARGS.named.direction == "A" then [$a]
++   elif $ARGS.named.direction == "C" or $ARGS.named.direction == "I" then [$c]
++   elif $ARGS.named.direction == "forward" then [$a,$s,$s,$a,$c,$a,$a,$c]
+    elif $ARGS.named.direction == "reverse" then [$a,$c,$c,$a,$s,$a,$a,$s]
+    else error("Expected worker comparison order") end) as $order |
+   [inputs | capture("role_(?<kind>begin|four|profile|fixed|auto|complete) (?<data>.*)$")
+           | .data |= fromjson] |
+-  map(.kind) == (["begin"] + [range(8) | "four","profile","fixed","auto"] + ["complete"]) and
++  map(.kind) == (["begin"] + [range($order | length) | "four","profile","fixed","auto"] + ["complete"]) and
+   ($ARGS.named.executable | test("^[0-9a-f]{64}$")) and
+   .[0].data.executable == $ARGS.named.executable and .[-1].data.executable == $ARGS.named.executable and
+   .[0].data.direction == $ARGS.named.direction and .[0].data.driver_workers == 4 and

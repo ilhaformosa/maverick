@@ -603,6 +603,7 @@ enum Pressure {
     CatchUp,
     Shared(u64),
     Control(Plan),
+    Ingress { auto: bool, stagger: bool },
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -618,6 +619,32 @@ async fn compare_shared_uploads() -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
+    .await?
+}
+
+pub(super) async fn ingress_window() -> Result<()> {
+    let exe = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing CLI")?;
+    ensure!(cfg!(debug_assertions) && std::env::var_os("TOKIO_WORKER_THREADS").is_none());
+    let auto = match std::env::var("MAVERICK_INGRESS_ROUTE").as_deref() {
+        Ok("auto") => true,
+        Ok("h3") => false,
+        _ => anyhow::bail!("unexpected route"),
+    };
+    let stagger = match std::env::var("MAVERICK_INGRESS_STAGGER").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => anyhow::bail!("missing offset selection"),
+    };
+    timeout(
+        Duration::from_secs(30),
+        pressure(
+            &exe,
+            false,
+            [None; 2],
+            4,
+            Pressure::Ingress { auto, stagger },
+        ),
+    )
     .await?
 }
 
@@ -642,12 +669,21 @@ async fn pressure(
             ..Plan::STANDARD
         },
         Pressure::Control(plan) => plan,
+        Pressure::Ingress { stagger, .. } => Plan {
+            stagger,
+            ..Plan::STANDARD
+        },
         _ => Plan::STANDARD,
     };
     let shared = plan.shared;
     let clients = if shared { 1 } else { count };
     let fixture = Fixture::for_transport(true, 64)?;
-    let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
+    let route = if matches!(mode, Pressure::Ingress { auto: true, .. }) {
+        LoadRoute::Auto
+    } else {
+        LoadRoute::H3
+    };
+    let mut p = pair(&fixture, route, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
     let mut proxies = vec![(p.socks, None)];
     for i in 1..count {
@@ -850,6 +886,10 @@ async fn pressure(
     let label = match mode {
         Pressure::FixedBytes => "native_pressure",
         Pressure::Timed => "native_window",
+        Pressure::Ingress { .. } => {
+            sample["requested"] = json!(route.label());
+            "native_window"
+        }
         Pressure::Role => "role_four",
         Pressure::CatchUp => "native_catchup",
         Pressure::Shared(_) => "native_shared",

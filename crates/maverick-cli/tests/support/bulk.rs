@@ -16,6 +16,21 @@ async fn delivery_controls() -> Result<()> {
     installed::controls::compare().await
 }
 
+#[path = "decode.rs"]
+mod decode;
+
+#[test]
+#[ignore = "read a manual four-client observation"]
+fn decode_ingress() -> Result<()> {
+    decode::run()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual four-client H3 ingress observation"]
+async fn ingress_window() -> Result<()> {
+    installed::ingress_window().await
+}
+
 // Keep this separate from both historical workloads. In particular, the
 // installer selects ignored tests by the bulk::installed:: prefix.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

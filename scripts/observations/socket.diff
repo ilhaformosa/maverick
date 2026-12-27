@@ -1,0 +1,50 @@
+--- a/src/unix.rs
++++ b/src/unix.rs
+@@ -378,5 +378,18 @@
+                 return Err(e);
+             }
+         }
++    }
++}
++
++#[cfg(apple)]
++thread_local! {
++    static LAST_BATCH_SEND: std::cell::Cell<(usize, isize, u32)> =
++        const { std::cell::Cell::new((0, -1, 0)) };
++}
++
++#[cfg(apple)]
++impl UdpSocketState {
++    pub fn take_batch_result(&self) -> (usize, isize, u32) {
++        LAST_BATCH_SEND.with(|v| v.replace((0, -1, 0)))
+     }
+ }
+@@ -414,5 +427,6 @@
+         hdrs[i].msg_datalen = chunk.len();
+         cnt += 1;
+     }
++    let mut interrupted = 0u32;
+     loop {
+         let n = unsafe { sendmsg_x(io.as_raw_fd(), hdrs.as_ptr(), cnt as u32, 0) };
+@@ -420,3 +434,4 @@
+         if n >= 0 {
++            LAST_BATCH_SEND.with(|v| v.set((cnt, n, interrupted)));
+             return Ok(());
+         }
+@@ -424,8 +439,14 @@
+         let e = io::Error::last_os_error();
+         match e.kind() {
+             // Retry the transmission
+-            io::ErrorKind::Interrupted => continue,
+-            _ => return Err(e),
++            io::ErrorKind::Interrupted => {
++                interrupted = interrupted.saturating_add(1);
++                continue;
++            }
++            _ => {
++                LAST_BATCH_SEND.with(|v| v.set((cnt, n, interrupted)));
++                return Err(e);
++            }
+         }
+     }
+ }

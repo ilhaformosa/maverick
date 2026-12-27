@@ -1,0 +1,182 @@
+--- a/crates/maverick-cli/src/main.rs
++++ b/crates/maverick-cli/src/main.rs
+@@ -238,2 +238,14 @@
+     let cli = Cli::parse();
++    let role = match &cli.command {
++        Commands::Server { .. } => "server",
++        Commands::Client { report, .. } => match report.as_ref().and_then(|p| p.to_str()) {
++            Some("stats.json") => "c0",
++            Some("peer-1.json") => "c1",
++            Some("peer-2.json") => "c2",
++            Some("peer-3.json") => "c3",
++            _ => anyhow::bail!("unexpected loopback client"),
++        },
++        _ => anyhow::bail!("unexpected loopback command"),
++    };
++    let _ingress = maverick_client::ingress::start(role)?;
+     match cli.command {
+--- a/crates/maverick-client/src/lib.rs
++++ b/crates/maverick-client/src/lib.rs
+@@ -3,3 +3,5 @@
+ #![forbid(unsafe_code)]
+-
++
++pub use maverick_quiche::ingress;
++
+ #[cfg(feature = "browser-tls")]
+--- a/crates/maverick-quiche/src/batch/peer.rs
++++ b/crates/maverick-quiche/src/batch/peer.rs
+@@ -68,3 +68,3 @@
+             socket: Some(socket),
+-            batches: Receiver::with_state(state),
++            batches: Receiver::with_state(state, 2),
+             retired,
+--- a/crates/maverick-quiche/src/batch.rs
++++ b/crates/maverick-quiche/src/batch.rs
+@@ -2,3 +2,3 @@
+ //! for more input to fill a batch. quiche still owns QUIC, HTTP/3 and TLS.
+-use super::{PacketIo, MAX_UDP};
++use super::{ingress, PacketIo, MAX_UDP};
+ use anyhow::{ensure, Result};
+@@ -48,3 +48,3 @@
+         let incoming = Incoming {
+-            primary: Receiver::new(&sender),
++            primary: Receiver::with_state(sender.state.clone(), 1),
+             #[cfg(target_os = "macos")]
+@@ -82,2 +82,3 @@
+ pub(super) struct Receiver {
++    origin: u32,
+     state: Arc<UdpSocketState>,
+@@ -95,6 +96,6 @@
+     pub(super) fn new(sender: &Sender) -> Self {
+-        Self::with_state(sender.state.clone())
+-    }
+-
+-    fn with_state(state: Arc<UdpSocketState>) -> Self {
++        Self::with_state(sender.state.clone(), 0)
++    }
++
++    fn with_state(state: Arc<UdpSocketState>, origin: u32) -> Self {
+         let slot = if state.gro_segments() > 1 {
+@@ -105,2 +106,3 @@
+         Self {
++            origin,
+             state,
+@@ -124,2 +126,13 @@
+             self.last_data = Some((std::time::Instant::now(), self.meta[0].stride));
++        }
++        if self.origin != 0 {
++            for (i, meta) in self.meta[..self.count].iter().enumerate() {
++                if meta.len == 0 || meta.len >= self.slot || meta.stride != meta.len {
++                    ingress::invalid();
++                    continue;
++                }
++                let start = i * self.slot;
++                let id = ingress::label(&self.buffer[start..start + meta.len]);
++                ingress::record(ingress::READ, id, self.origin, i as u32);
++            }
+         }
+@@ -174,2 +187,6 @@
+         };
++        if self.origin != 0 {
++            let id = ingress::label(&self.buffer[start..start + n]);
++            ingress::record(ingress::TAKE, id, self.origin, 0);
++        }
+         (meta.addr, &mut self.buffer[start..start + n])
+@@ -319,3 +336,3 @@
+             .async_io(Interest::WRITABLE, || {
+-                self.state.try_send(socket.into(), &tx)
++                ingress::submit(&self.state, socket.into(), &tx)
+             })
+@@ -396,3 +413,15 @@
+                 }
+-                match conn.send(&mut self.buffer[used..used + stride]) {
++                let before = ingress::client().then(|| (conn.stats().dgram_sent, conn.dgram_send_queue_len()));
++                let sent = conn.send(&mut self.buffer[used..used + stride]);
++                if let Some((prior, queued)) = before {
++                    let total = conn.stats().dgram_sent;
++                    if prior + queued != total + conn.dgram_send_queue_len() || (sent.is_err() && prior != total) {
++                        ingress::invalid();
++                    }
++                    if let Ok((len, _)) = &sent {
++                        let id = ingress::label(&self.buffer[used..used + *len]);
++                        ingress::record(ingress::EMIT, id, prior as u32, total as u32);
++                    }
++                }
++                match sent {
+                     Ok((len, info)) => {
+--- a/crates/maverick-quiche/src/datagram.rs
++++ b/crates/maverick-quiche/src/datagram.rs
+@@ -75,3 +75,8 @@
+         match conn.dgram_send_buf(encode(stream.id, packet)) {
+-            Ok(()) => return Ok(()),
++            Ok(()) => {
++                if crate::ingress::client() {
++                    crate::ingress::queued(packet, conn.stats().dgram_sent + conn.dgram_send_queue_len());
++                }
++                return Ok(());
++            }
+             Err(quiche::Error::Done | quiche::Error::BufferTooShort) => {}
+--- a/crates/maverick-quiche/src/lib.rs
++++ b/crates/maverick-quiche/src/lib.rs
+@@ -42,3 +42,4 @@
+ pub type Transport = quiche::Connection<BodyBuffers>;
+-
++
++pub mod ingress;
+ mod batch;
+@@ -339,2 +340,3 @@
+     fn enqueue(&mut self, packet: &[u8], drops: &AtomicU64) -> usize {
++        let id = ingress::label(packet);
+         // A busy connection must never block the shared UDP listener.
+@@ -346,2 +348,3 @@
+                 if self.queued_bytes.load(Ordering::Relaxed) + size > QUEUED_BYTES {
++                    ingress::record(ingress::ROUTE, id, 2, 0);
+                     drops.fetch_add(1, Ordering::Relaxed);
+@@ -357,2 +360,3 @@
+                 let used = self.queued_bytes.fetch_add(size, Ordering::Relaxed) + size;
++                ingress::record(ingress::ROUTE, id, 0, 0);
+                 slot.send(self.storage.split());
+@@ -361,2 +365,3 @@
+             Err(mpsc::error::TrySendError::Full(_)) => {
++                ingress::record(ingress::ROUTE, id, 1, 0);
+                 drops.fetch_add(1, Ordering::Relaxed);
+@@ -364,3 +369,6 @@
+             }
+-            Err(mpsc::error::TrySendError::Closed(_)) => 0,
++            Err(mpsc::error::TrySendError::Closed(_)) => {
++                ingress::record(ingress::ROUTE, id, 3, 0);
++                0
++            }
+         }
+@@ -659,2 +667,6 @@
+         };
++        if ingress::client() {
++            let n = sent.as_ref().map_or(u32::MAX, |n| *n as u32);
++            ingress::record(ingress::SINGLE, ingress::label(packet), packet.len() as u32, n);
++        }
+         match sent {
+@@ -699,3 +711,4 @@
+             self.peer_responded = true;
+-            match conn.recv(
++            let before = (!ingress::client()).then(|| (ingress::label(packet), conn.stats()));
++            let received = conn.recv(
+                 packet,
+@@ -705,3 +718,16 @@
+                 },
+-            ) {
++            );
++            if let Some((id, prev)) = before {
++                let now = conn.stats();
++                let status = match &received {
++                    Ok(_) => 0,
++                    Err(quiche::Error::Done) => 1,
++                    Err(quiche::Error::InvalidPacket) => 2,
++                    Err(_) => 3,
++                };
++                let advanced = (now.recv - prev.recv).min(255) as u32;
++                ingress::record(ingress::QUIC, id, (status << 8) | advanced,
++                    (now.dgram_recv - prev.dgram_recv) as u32);
++            }
++            match received {
+                 Ok(_) | Err(quiche::Error::Done | quiche::Error::InvalidPacket) => {

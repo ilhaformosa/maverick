@@ -537,3 +537,18 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Keep the verified inputs for the separate observation step on this PR.
+# A failed copy is reported there after all regular checks have run.
+if [[ ${GITHUB_EVENT_NAME:-} == pull_request && ${GITHUB_HEAD_REF:-} == phase11/native &&
+      "$selection" == --all-published && "$revision" == "${MAVERICK_EXPECTED_REVISION:-}" ]]; then
+  study="$RUNNER_TEMP/maverick-observation"
+  if [[ $MAVERICK_BASELINE_VERSION == 1.14.0 ]] && mkdir -m 700 "$study" &&
+    cp "$h3_driver" "$study/driver" && cp "$MAVERICK_BASELINE_CLI" "$study/stock" &&
+    cmp -s "$h3_driver" "$study/driver" && cmp -s "$MAVERICK_BASELINE_CLI" "$study/stock" &&
+    printf '%s\n' "$revision" >"$study/revision"; then
+    echo "Observation inputs ready"
+  else
+    echo "No observation inputs available"
+  fi
+fi

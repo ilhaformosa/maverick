@@ -366,7 +366,15 @@ fn role_order(direction: &str) -> Result<[Workers; 8]> {
 pub(in crate::bulk) async fn compare_roles() -> Result<()> {
     let exe = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
     let direction = std::env::var("MAVERICK_ROLE_COMPARISON")?;
-    let order = role_order(&direction)?;
+    let order = if std::env::var_os("MAVERICK_INTERVAL_OBSERVATIONS").is_some() {
+        match direction.as_str() {
+            "A" => vec![[None, None]],
+            "C" | "I" => vec![[Some(1), None]],
+            _ => bail!("unknown isolated comparison"),
+        }
+    } else {
+        role_order(&direction)?.to_vec()
+    };
     ensure!(Path::new(&exe).is_absolute(), "use an absolute CLI path");
     ensure!(
         std::env::var_os("TOKIO_WORKER_THREADS").is_none(),

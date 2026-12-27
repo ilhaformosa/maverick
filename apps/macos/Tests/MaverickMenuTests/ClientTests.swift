@@ -1538,6 +1538,14 @@ extension ClientTests {
             fields["activity"] = events.mapValues { ["sequence": $0, "age_ms": 100] }
             var stats = try XCTUnwrap(fields["local"] as? [String: Any])
             for (field, value) in local { stats[field] = value }
+            // Model a core without listener-specific handshake recovery.
+            for key in ["socks_tcp", "http_tcp"] {
+                var listener = try XCTUnwrap(stats[key] as? [String: Any])
+                listener["handshake_recovery_pending"] = nil
+                listener["latest_request_state"] = nil
+                listener["newest_local_write_error_request"] = nil
+                stats[key] = listener
+            }
             fields["local"] = stats
             if events["dns_reply"] != nil {
                 var policy = try XCTUnwrap(fields["configured"] as? [String: Any])
@@ -1579,8 +1587,16 @@ extension ClientTests {
         XCTAssertFalse(summary(warning).supportsPreference)
         let after = try reading(
             ["local_failed": 1, "udp_first_reply": 2, "udp_first_delivery": 3], delivered: 1, targets: 1, local: local)
-        XCTAssertEqual(summary(after).failureLabel, "Earlier local handshake issue · just now")
-        XCTAssertTrue(summary(after).supportsPreference)
+        // An older UDP association can make its first delivery after the
+        // failed handshake. It does not prove a new connection succeeded.
+        XCTAssertEqual(summary(after).failureLabel, "Local handshake issue · just now")
+        XCTAssertEqual(summary(after).currentLocalIssue, .socks)
+        XCTAssertFalse(summary(after).supportsPreference)
+        let otherListener = try reading(
+            ["local_failed": 1, "tcp_first_reply": 2],
+            local: ["http_accepted": 1, "http_invalid": 1, "last_failure": "http_request"])
+        XCTAssertEqual(summary(otherListener).currentLocalIssue, .http)
+        XCTAssertFalse(summary(otherListener).supportsPreference)
         XCTAssertEqual(try check(initial, reading(["udp_admitted": 1])).udp, .admitted)
         let earlier = try reading(["udp_first_delivery": 2, "udp_first_reply": 1], delivered: 1, targets: 1)
         let later = try reading(["udp_first_delivery": 2, "udp_first_reply": 3], delivered: 1, targets: 2)
@@ -1726,6 +1742,9 @@ extension ClientTests {
             var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
             var local = try XCTUnwrap(fields["local"] as? [String: Any])
             var socks = try XCTUnwrap(local["socks_tcp"] as? [String: Any])
+            socks["latest_request_state"] = nil
+            socks["newest_local_write_error_request"] = nil
+            socks["handshake_recovery_pending"] = nil
             var tcp = try XCTUnwrap(fields["tcp"] as? [String: Any])
             var events: [String: Int] = ["tcp_admitted": 1]
             if replied { events["tcp_first_reply"] = 2 }
@@ -1752,7 +1771,7 @@ extension ClientTests {
             tcp["flows_with_reply"] = replies + (otherReply ? 1 : 0)
             if let event {
                 let ends = [
-                    "graceful": 0, "reset": event == "tcp_reset" ? 1 : 0,
+                    "graceful": count - 1, "reset": event == "tcp_reset" ? 1 : 0,
                     "interrupted": event == "tcp_interrupted" ? 1 : 0, "idle_timeouts": 0,
                     "cancelled": 0, "failures_after_reply": replied ? 1 : 0,
                 ]
@@ -2460,5 +2479,146 @@ extension ClientTests {
         profile.lastConfiguredPorts = Ports(socks: 0, http: nil, dns: nil)
         let changes = actual.changes(since: profile, configured: fixed)
         XCTAssertEqual(changes, ["SOCKS5  127.0.0.1:1234 → [::1]:1234", "SOCKS5 · Now fixed"])
+    }
+}
+
+extension ClientTests {
+    func testPreferenceRequiresTheMaterialsThatAnswered() async throws {
+        guard let driver = ProcessInfo.processInfo.environment["MAVERICK_REVISION_DRIVER"] else {
+            throw XCTSkip("Run the Mac checks with the isolated revision peer")
+        }
+        // The peer requires a real TCP reply and UDP delivery from A, B and
+        // then A again. Keep a single catalog ID throughout each sequence.
+        try await preferenceTrials(driver: driver, credentials: true)
+        try await preferenceTrials(driver: driver, credentials: false)
+    }
+
+    private func preferenceTrials(driver: String, credentials: Bool) async throws {
+        let fixture = try LocalFixture()
+        let folder = fixture.folder
+        let library = fixture.library
+        let peer = Process()
+        peer.executableURL = URL(fileURLWithPath: driver)
+        peer.currentDirectoryURL = folder
+        peer.arguments = ["--ignored", "--exact", "credential_session::revision_peer"]
+        peer.environment = ["LC_ALL": "C", "TMPDIR": folder.path, "MAVERICK_REVISION_PEER": "1"]
+        peer.standardInput = FileHandle.nullDevice
+        peer.standardOutput = FileHandle.nullDevice
+        peer.standardError = FileHandle.nullDevice
+        try peer.run()
+        defer {
+            peer.stopUnresponsiveHelper()
+            peer.waitUntilExit()
+        }
+        let files = FileManager.default
+        try await until { !peer.isRunning || files.fileExists(atPath: folder.appending(path: "ready").path) }
+        guard peer.isRunning else { throw LocalIssue.unavailable }
+        let a = try await library.prepare(.yaml(folder.appending(path: "original.yaml")))
+        let saved = try library.save(a, name: "Trial", in: Catalog())
+        let selected = try XCTUnwrap(saved.selected)
+        let file = library.client(for: selected)
+        let ca = library.directory(for: selected).appending(path: "server.pem")
+        let certificate = try Data(contentsOf: ca)
+        let original = try Data(contentsOf: file)
+        let b = try await library.prepare(.yaml(folder.appending(path: "update.yaml")))
+        defer { library.discard(b) }
+        let replacement = b.checked.appending(path: "client.yaml")
+        try b.document.save(to: replacement)
+        let update = try Data(contentsOf: replacement)
+        let model = ClientModel(library: library)
+
+        func recheck() async throws {
+            model.reviewCurrent()
+            try await until { !model.busy }
+            XCTAssertNil(model.issue)
+            XCTAssertNotNil(model.preview)
+            XCTAssertEqual(model.catalog.selectedID, selected.id)
+        }
+
+        for phase in ["original", "update", "rollback"] {
+            let body = phase == "update" ? update : original
+            try body.write(to: file)
+            try certificate.write(to: ca)
+            model.start()
+            do {
+                try await until { model.phase == .running || model.issue != nil }
+                let listeners = try XCTUnwrap(model.availableListeners)
+                let port = Ports(listeners).socks
+                let passed = folder.appending(path: phase + ".passed")
+                try Data(String(port).utf8).write(to: folder.appending(path: phase + ".port"), options: .atomic)
+                try await until { !peer.isRunning || files.fileExists(atPath: passed.path) }
+                XCTAssertTrue(files.fileExists(atPath: passed.path))
+            } catch {
+                await model.shutdown()
+                throw error
+            }
+            await stop(model)
+            XCTAssertTrue(model.finalSample && model.canPrefer)
+            let history = model.catalog.selected?.lastLocalReply
+            XCTAssertNotNil(history)
+            if !credentials && phase == "rollback" {
+                // An immediate confirmation of the unmodified final run is valid.
+                model.keepUpdate()
+                try await until { !model.busy }
+                XCTAssertNil(model.issue)
+                XCTAssertEqual(try library.load().selected?.preferred, true)
+                continue
+            }
+            try await recheck()
+            XCTAssertTrue(model.canPrefer, "An unchanged review must preserve eligibility")
+            let index = library.root.appending(path: "profiles.json")
+            let recorded = try Data(contentsOf: index)
+
+            switch (credentials, phase) {
+            case (true, "original"):
+                try update.write(to: file)
+            case (true, _):
+                // Change only the unused slot. Public identity, schedule,
+                // listener addresses and the slot used on the wire all match.
+                typealias Object = [String: Any]
+                let other = phase == "update" ? original : update
+                guard var document = try JSONSerialization.jsonObject(with: body) as? Object,
+                    let alternate = try JSONSerialization.jsonObject(with: other) as? Object,
+                    let replacement = (alternate["server"] as? Object)?["secret"] as? String,
+                    var server = document["server"] as? Object, var auth = document["auth"] as? Object,
+                    var rotation = auth["rotation"] as? Object, var next = rotation["next"] as? Object
+                else { throw LocalIssue.session }
+                if phase == "update" {
+                    server["secret"] = replacement
+                    document["server"] = server
+                } else {
+                    next["secret"] = replacement
+                    rotation["next"] = next
+                    auth["rotation"] = rotation
+                    document["auth"] = auth
+                }
+                try JSONSerialization.data(withJSONObject: document, options: .sortedKeys).write(to: file)
+            case (false, "original"):
+                try (certificate + Data("\n".utf8)).write(to: ca)
+            case (false, _):
+                try files.removeItem(at: ca)
+                model.keepUpdate()
+                try await until { !model.busy }
+                XCTAssertEqual(model.issue, .outerCA)
+                XCTAssertNotEqual(try library.load().selected?.preferred, true)
+                XCTAssertFalse(model.canPrefer)
+                try writePrivate(certificate, to: ca)
+            }
+            if credentials && phase == "update" {
+                // No explicit review between a file replacement and the button.
+                model.keepUpdate()
+                try await until { !model.busy }
+                XCTAssertNotEqual(try library.load().selected?.preferred, true)
+                XCTAssertTrue(model.notice?.contains("new reply") == true)
+                XCTAssertFalse(model.canPrefer)
+            }
+            try await recheck()
+            XCTAssertFalse(model.canPrefer, "Changed or previously missing materials need a new reply")
+            XCTAssertEqual(model.catalog.selected?.lastLocalReply, history)
+            XCTAssertTrue(model.hasReport)
+            XCTAssertTrue(try Data(contentsOf: index) == recorded)
+        }
+        try await until { !peer.isRunning }
+        XCTAssertEqual(peer.terminationStatus, 0)
     }
 }

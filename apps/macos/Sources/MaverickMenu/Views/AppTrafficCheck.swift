@@ -96,16 +96,23 @@ struct TrafficCheckResult: View {
     let finished: Bool
 
     var body: some View {
-        Text(result.tcp.title(finished: finished)).fontWeight(.medium)
+        if let number = result.requestNumber {
+            Text("TCP #\(number) · \(result.tcp.title(finished: finished))").fontWeight(.medium)
+        } else {
+            Text(result.tcp.title(finished: finished)).fontWeight(.medium)
+        }
         if result.udp != nil && (result.tcp == .waiting || result.tcp == .contact) {
             Text("For a TCP check, open a fresh connection.")
         } else {
-            Text(result.tcp.guidance(finished: finished))
+            Text(result.tcp.guidance(finished: finished, stateKnown: result.requestNumber != nil))
         }
         if let reason = result.mixedOpenFailure {
             Text("\(entry.rawValue) open failure · \(reason.help)")
         }
-        if result.sawInterruption, result.tcp != .interrupted {
+        if let number = result.writeErrorRequest, number != result.requestNumber {
+            Text("\(entry.rawValue) #\(number) was accepted remotely but local confirmation failed.")
+        }
+        if result.sawInterruption, result.tcp != .interrupted, result.tcp != .partialReply {
             Text("A new \(entry.rawValue) transfer was reset or interrupted. Check the result in your app.")
         }
         if result.sawHandshakeIssue {
@@ -121,7 +128,7 @@ struct TrafficCheckResult: View {
             Text("Other listener activity was observed separately.")
         }
         if result.unassignedFailure {
-            Text("A local handshake timed out or capacity was reached. The listener is unknown.")
+            Text("A local handshake timed out or capacity was reached. Check Activity for details.")
         }
     }
 }

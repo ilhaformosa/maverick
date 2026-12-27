@@ -66,7 +66,7 @@ final class ClientModel {
     // Offline checks can replace the message without resolving a saved profile's bind failure.
     private var savedPortConflict = false
     private var once: (workspace: ReviewWorkspace, saved: Preview?, previousStart: Profile?)?
-    @ObservationIgnored private var preferenceWorkspace: ReviewWorkspace?
+    @ObservationIgnored private var runWorkspace: ReviewWorkspace?
     var usingOnce: Bool { once != nil }
     private(set) var portChanges: [String] = []
     var changedPorts: Bool { !portChanges.isEmpty }
@@ -78,20 +78,22 @@ final class ClientModel {
     private var replyWriteFailures: [UUID: UUID] = [:]
     @ObservationIgnored private var runID = UUID()
     private var runRevision: UUID?
-    private var stoppedRunEligible = false
+    private var trial: SessionDocument.Trial?
 
     var replySaveFailed: Bool {
         guard !usingOnce, let id = catalog.selectedID else { return false }
         return replyWriteFailures[id] != nil
     }
 
-    var canPrefer: Bool {
-        guard !busy, !usingOnce, preview != nil, let id = catalog.selectedID, id == runRevision,
+    var canPrefer: Bool { !busy && eligibleReply }
+
+    private var eligibleReply: Bool {
+        guard trial != nil, !usingOnce, preview != nil, let id = catalog.selectedID, id == runRevision,
             !replySaveFailed, let summary = summary(at: .now), summary.supportsPreference
         else { return false }
         switch phase {
         case .running: return !statusOverdue && !summary.stale
-        case .stopped: return stoppedRunEligible && finalSample
+        case .stopped: return finalSample
         default: return false
         }
     }
@@ -170,17 +172,30 @@ final class ClientModel {
     var canStop: Bool { phase == .running || phase == .starting }
     var canQuitNow: Bool { !busy && session == nil && candidate == nil && recoveryReview == nil }
 
+    // A successful offline check can describe a different profile at the
+    // same path. Keep the old report as history, never as proof for it.
+    private func reviewTrial(_ selected: Profile, showPins: Bool) async throws -> Preview {
+        guard let trial else { return try await library.preview(selected, showPins: showPins) }
+        do {
+            let review = try await library.prepareRun(selected, showPins: showPins)
+            defer { library.discard(review) }
+            if try !trial.matches(review) {
+                self.trial = nil
+                notice = "The saved profile changed. Start it again and check for a new reply before making it preferred."
+            }
+            return review.preview
+        } catch {
+            self.trial = nil
+            throw error
+        }
+    }
+
     func reviewCurrent(announce: Bool = true) {
         guard canManage, let selected = catalog.selected else { return }
         preview = nil
         perform {
-            // A failed recheck invalidates the trial. A later file with the
-            // same name cannot inherit a reply from the earlier session.
-            // Keep the report tied to its revision even if starting it
-            // again fails to produce a new reading.
-            defer { if self.preview == nil { self.stoppedRunEligible = false } }
             do {
-                let checked = try await self.library.preview(selected, showPins: announce)
+                let checked = try await self.reviewTrial(selected, showPins: announce)
                 try Task.checkCancellation()
                 self.preview = checked
             } catch {
@@ -194,7 +209,9 @@ final class ClientModel {
             if self.importing, self.updating?.id == selected.id, self.issueBeforeImport == .comparison {
                 self.issueBeforeImport = nil
             }
-            if announce { self.notice = "Profile checked offline. The server has not been contacted." }
+            if announce && self.notice == nil {
+                self.notice = "Profile checked offline. The server has not been contacted."
+            }
         }
     }
 
@@ -281,7 +298,7 @@ final class ClientModel {
                 // The installed revision failed its own check. Cancelling
                 // the proposal cannot make an earlier reply current again.
                 self.preview = nil
-                self.stoppedRunEligible = false
+                self.trial = nil
                 self.issueBeforeImport = .comparison
                 throw LocalIssue.comparison
             }
@@ -452,14 +469,25 @@ final class ClientModel {
         guard !busy, !usingOnce, phase == .running || phase == .stopped,
             let selected = catalog.selected, selected.preferred != true
         else { return }
-        var next = catalog
-        do {
-            try next.prefer(selected, verifiedRevision: canPrefer ? runRevision : nil)
-            try library.persist(next, replacing: catalog)
-            catalog = next
-            if issue == .save || issue == .libraryChanged { issue = nil }
-            notice = "Preferred revision updated. Earlier files remain available."
-        } catch { if issue == nil { issue = error as? LocalIssue ?? .save } }
+        guard eligibleReply else {
+            if issue == nil { issue = .confirmation }
+            return
+        }
+        perform {
+            // Files can change between the last check and confirmation.
+            // The live client can also report a later failure while we check.
+            _ = try await self.reviewTrial(selected, showPins: false)
+            try Task.checkCancellation()
+            guard self.eligibleReply else {
+                if self.notice == nil && self.issue == nil { self.issue = .confirmation }
+                return
+            }
+            var next = self.catalog
+            try next.prefer(selected, verifiedRevision: self.runRevision)
+            try self.library.persist(next, replacing: self.catalog)
+            self.catalog = next
+            self.notice = "Preferred revision updated. Earlier files remain available."
+        }
     }
 
     var portNotice: String? {
@@ -502,28 +530,24 @@ final class ClientModel {
                     throw error as? LocalIssue ?? .library
                 }
                 guard current == self.catalog else { throw LocalIssue.libraryChanged }
-                if let review = try await self.library.preparedPreferences(for: selected) {
-                    self.preferenceWorkspace = review.workspace
-                    self.preview = review.preview
-                    try Task.checkCancellation()
-                    try self.launch(in: review.checked, ephemeralPorts: ephemeralPorts, document: review.document)
-                } else {
-                    let file = self.library.client(for: selected)
-                    self.preview = try await self.library.core.preview(file)
-                    try Task.checkCancellation()
-                    try self.launch(in: file.deletingLastPathComponent(), ephemeralPorts: ephemeralPorts)
-                }
+                let review = try await self.library.prepareRun(selected)
+                self.runWorkspace = review.workspace
+                self.preview = review.preview
+                try Task.checkCancellation()
+                self.trial = try SessionDocument.Trial(review)
+                try self.launch(in: review.checked, ephemeralPorts: ephemeralPorts, document: review.document)
             } catch {
-                self.finishPreferences()
+                self.trial = nil
+                self.finishRunReview()
                 self.phase = .stopped
                 throw error
             }
         }
     }
 
-    private func finishPreferences() {
-        preferenceWorkspace?.discard()
-        preferenceWorkspace = nil
+    private func finishRunReview() {
+        runWorkspace?.discard()
+        runWorkspace = nil
     }
 
     private func launch(in directory: URL, ephemeralPorts: Bool, document: SessionDocument? = nil) throws {
@@ -574,9 +598,9 @@ final class ClientModel {
             listeners = nil
             phase = .stopped
             guide = false
-            stoppedRunEligible = problem == nil && finalSample
+            if problem != nil || !finalSample || report?.latestReply == nil { trial = nil }
             session = nil
-            finishPreferences()
+            finishRunReview()
             updateMenu(at: .now)
             if usingOnce {
                 finishOnce(problem)
@@ -719,7 +743,7 @@ final class ClientModel {
         }
         runID = UUID()
         runRevision = nil
-        stoppedRunEligible = false
+        trial = nil
         firstSaveAttempted = false
         savedReplySequence = nil
         refreshPending = false

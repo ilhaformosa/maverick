@@ -56,9 +56,7 @@ pub(crate) async fn handle_socks_connection_with_pool(
             return Err(err);
         }
         Err(_) => {
-            tunnel_pool
-                .stats
-                .local_failure(crate::diagnostics::LocalFailure::HandshakeTimeout);
+            tunnel_pool.stats.handshake_timeout(ConnectReply::Socks5);
             if method_selected {
                 let _ = socks5::write_reply(&mut local, 0x01).await;
             } else {
@@ -96,6 +94,36 @@ pub(crate) enum ConnectReply {
     HttpConnect,
 }
 
+// A listener task can be stopped during either opening or the local
+// success write. Once a relay starts, its own guard records the ending.
+struct PendingConnect<'a> {
+    stats: &'a Observations,
+    request: Option<LocalTcpRequest>,
+}
+
+impl PendingConnect<'_> {
+    async fn acknowledge(
+        mut self,
+        local: &mut TcpStream,
+        reply: &ConnectReply,
+    ) -> Result<Option<LocalTcpRequest>> {
+        let result = write_connect_success(local, reply).await;
+        let request = self.request.take();
+        if let (Err(_), Some(request)) = (&result, request) {
+            self.stats.local_write_failed(request);
+        }
+        result.map(|()| request)
+    }
+}
+
+impl Drop for PendingConnect<'_> {
+    fn drop(&mut self) {
+        if let Some(request) = self.request {
+            self.stats.setup_cancelled(request);
+        }
+    }
+}
+
 pub(crate) async fn handle_local_connect(
     mut local: TcpStream,
     tunnel_pool: Arc<ClientTunnelPool>,
@@ -106,7 +134,7 @@ pub(crate) async fn handle_local_connect(
     _flow_permit: OwnedSemaphorePermit,
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let (opened, request, trace) =
+    let (opened, pending, trace) =
         open_tcp_from(&tunnel_pool, target, port, Some((reply, &local))).await;
     let tunnel = match opened {
         Ok(tunnel) => tunnel,
@@ -125,13 +153,13 @@ pub(crate) async fn handle_local_connect(
             return Err(err);
         }
     };
-    let response = write_connect_success(&mut local, &reply).await;
+    let response = pending.acknowledge(&mut local, &reply).await;
     trace.stage(if response.is_ok() {
         "local_success"
     } else {
         "local_write_error"
     });
-    response?;
+    let request = response?;
     let _ = relay_observed(
         &tunnel_pool.stats,
         local,
@@ -164,23 +192,26 @@ async fn local_socket_error(local: &TcpStream) -> Option<std::io::Error> {
     local.take_error().ok().flatten()
 }
 
-async fn open_tcp_from(
-    tunnel_pool: &ClientTunnelPool,
+async fn open_tcp_from<'a>(
+    tunnel_pool: &'a ClientTunnelPool,
     target: maverick_core::frame::TargetAddr,
     port: u16,
     listener: Option<(ConnectReply, &TcpStream)>,
 ) -> (
     Result<ClientTunnel>,
-    Option<LocalTcpRequest>,
+    PendingConnect<'a>,
     crate::diagnostics::TcpSetupTrace,
 ) {
     let started = tokio::time::Instant::now();
     let deadline = tunnel_pool.setup_deadline();
-    let mut request = tunnel_pool
-        .stats
-        .tcp_requested(listener.map(|(reply, _)| reply));
+    let mut pending = PendingConnect {
+        stats: &tunnel_pool.stats,
+        request: tunnel_pool
+            .stats
+            .tcp_requested(listener.map(|(reply, _)| reply)),
+    };
     let mut trace = crate::diagnostics::TcpSetupTrace::automatic(
-        request,
+        pending.request,
         started,
         tunnel_pool.config().advanced.auto_h3,
     );
@@ -200,7 +231,7 @@ async fn open_tcp_from(
     } else {
         opening.await
     };
-    if let Some(request) = &mut request {
+    if let Some(request) = &mut pending.request {
         request.path = trace.path;
     }
     let elapsed = started.elapsed();
@@ -208,10 +239,16 @@ async fn open_tcp_from(
         Ok(tunnel) => tunnel.carrier().as_str(),
         Err(error) => OpenFailure::classify(error).as_str(),
     });
-    tunnel_pool
-        .stats
-        .tcp(result.as_ref().map(ClientTunnel::carrier), elapsed, request);
-    (result, request, trace)
+    tunnel_pool.stats.tcp(
+        result.as_ref().map(ClientTunnel::carrier),
+        elapsed,
+        pending.request,
+    );
+    if result.is_err() {
+        // The open failure is already final, including if the local refusal fails.
+        pending.request = None;
+    }
+    (result, pending, trace)
 }
 
 pub(crate) async fn open_tcp_on_tunnel(
@@ -811,6 +848,71 @@ mod tests {
         let (local, _) = listener.accept().await?;
         let (_, local_write) = local.into_split();
         Ok((local_write, peer))
+    }
+
+    #[tokio::test]
+    async fn local_success_write_failure_preserves_remote_admission() -> Result<()> {
+        use crate::diagnostics::ListenerTcpState;
+        use crate::transport::TransportKind;
+
+        for reply in [ConnectReply::Socks5, ConnectReply::HttpConnect] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let mut peer = TcpStream::connect(listener.local_addr()?).await?;
+            let (mut local, _) = listener.accept().await?;
+            // Close the actual write half before sending the success status.
+            // A remote close alone can still let the first write succeed.
+            local.shutdown().await?;
+            assert_eq!(peer.read(&mut [0]).await?, 0);
+
+            let stats = Observations::default();
+            let request = stats.tcp_requested(Some(reply));
+            stats.tcp(Ok(TransportKind::H2), Duration::ZERO, request);
+            let pending = PendingConnect {
+                stats: &stats,
+                request,
+            };
+            assert!(pending.acknowledge(&mut local, &reply).await.is_err());
+            let snapshot = *stats.counters();
+            let tcp = match reply {
+                ConnectReply::Socks5 => snapshot.local.socks_tcp,
+                ConnectReply::HttpConnect => snapshot.local.http_tcp,
+            };
+            assert_eq!(
+                tcp.latest_request_state,
+                Some(ListenerTcpState::LocalWriteError)
+            );
+            assert_eq!((tcp.admitted, tcp.newest_admitted_request), (1, 1));
+            assert_eq!(
+                (
+                    tcp.newest_local_write_error_request,
+                    tcp.unresolved_failure_request
+                ),
+                (1, 1)
+            );
+            assert_eq!(
+                (tcp.open_failures, tcp.flows_with_reply, tcp.active_relays),
+                (0, 0, 0)
+            );
+            assert_eq!(tcp.relay_ends, Default::default());
+            assert!(snapshot.activity.tcp_admitted.is_some());
+            assert!(snapshot.activity.tcp_failed.is_none());
+            assert_eq!((snapshot.tcp_h2, snapshot.tcp_open_failures), (1, 0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_setup_does_not_leave_a_waiting_request() {
+        use crate::diagnostics::ListenerTcpState;
+        let stats = Observations::default();
+        let request = stats.tcp_requested(Some(ConnectReply::HttpConnect));
+        drop(PendingConnect {
+            stats: &stats,
+            request,
+        });
+        let tcp = stats.counters().local.http_tcp;
+        assert_eq!(tcp.latest_request_state, Some(ListenerTcpState::Cancelled));
+        assert_eq!(tcp.relay_ends.cancelled, 0);
     }
 
     #[tokio::test]

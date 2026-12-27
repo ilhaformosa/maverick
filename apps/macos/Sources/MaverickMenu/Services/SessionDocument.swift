@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -25,6 +26,31 @@ struct SessionDocument: Sendable, Equatable {
     }
 
     func save(to file: URL) throws { try writePrivate(bytes, to: file) }
+
+    // Bind a reply to the exact private frame and public trust files used
+    // at startup. A fresh key for each run keeps the comparison local to
+    // this trial. Neither a reusable identifier nor the document is saved.
+    struct Trial {
+        private let key: SymmetricKey
+        private let document: HashedAuthenticationCode<SHA256>
+        private let certificates: [SHA256Digest]
+
+        init(_ review: Candidate) throws {
+            let key = SymmetricKey(size: .bits256)
+            self.key = key
+            document = HMAC<SHA256>.authenticationCode(for: review.document.bytes, using: key)
+            certificates = try Self.certificates(in: review)
+        }
+
+        func matches(_ review: Candidate) throws -> Bool {
+            try HMAC<SHA256>.isValidAuthenticationCode(document, authenticating: review.document.bytes, using: key)
+                && certificates == Self.certificates(in: review)
+        }
+
+        private static func certificates(in review: Candidate) throws -> [SHA256Digest] {
+            try review.certificates.map { SHA256.hash(data: try Data(contentsOf: $0)) }
+        }
+    }
 
     func send(to input: FileHandle) throws {
         var header = Data(Self.version)

@@ -30,10 +30,39 @@ struct ListenerTCP: Codable, Equatable, Sendable {
     let newestInterruptedRequest: UInt64?
     let unresolvedFailureRequest: UInt64?
     let relayEnds: TCPRelayEnds?
+    // Only the most recently numbered request on this listener. A late
+    // event from an older relay cannot supply the outcome of this one.
+    enum RequestState: String, Codable, Sendable {
+        case opening, admitted, replied, graceful, reset, interrupted, cancelled
+        case openFailed = "open_failed"
+        case localWriteError = "local_write_error"
+        case idleTimeout = "idle_timeout"
+    }
+    let latestRequestState: RequestState?
+    let newestLocalWriteErrorRequest: UInt64?
+    let handshakeRecoveryPending: Bool?
+
+    // An older core could accept a destination without ever starting
+    // the relay if the local success response failed. A prior reply
+    // cannot account for a missing relay, even in reverse completion order.
+    var unconfirmedAdmission: Bool {
+        guard newestLocalWriteErrorRequest == nil, admitted > flowsWithReply else { return false }
+        guard let ends = relayEnds else { return newestAdmittedRequest > newestRepliedRequest }
+        var remaining = admitted
+        for count in [activeRelays, ends.graceful, ends.reset, ends.interrupted, ends.idleTimeouts, ends.cancelled] {
+            guard count <= remaining else { return true }
+            remaining -= count
+        }
+        return remaining > 0
+    }
 
     func follows(_ old: Self) -> Bool {
         let interrupted = newestInterruptedRequest ?? 0
         guard interrupted >= (old.newestInterruptedRequest ?? 0), interrupted <= newestAdmittedRequest else {
+            return false
+        }
+        let writeError = newestLocalWriteErrorRequest ?? 0
+        guard writeError >= (old.newestLocalWriteErrorRequest ?? 0), writeError <= newestAdmittedRequest else {
             return false
         }
         return requests >= old.requests && admitted >= old.admitted && openFailures >= old.openFailures

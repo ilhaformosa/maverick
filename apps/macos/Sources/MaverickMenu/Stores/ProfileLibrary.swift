@@ -23,6 +23,13 @@ struct Candidate: Sendable {
     let localPorts: Ports?
     let updating: Profile?
     let previous: Preview?
+
+    var certificates: [URL] {
+        var files = [URL]()
+        if preview.trust.outerCa { files.append(checked.appending(path: "server.pem")) }
+        if preview.trust.originCa { files.append(checked.appending(path: "origin.pem")) }
+        return files
+    }
 }
 
 struct RecoveryCopy: Identifiable, Sendable, Equatable {
@@ -216,7 +223,7 @@ struct ProfileLibrary: Sendable {
     }
 
     func prepare(
-        _ input: ImportSource, updating: Profile? = nil, applyingPreferences: Bool = false,
+        _ input: ImportSource, updating: Profile? = nil, applyingPreferences: Bool = false, showPins: Bool = true,
         progress: (@MainActor @Sendable (String) -> Void)? = nil
     ) async throws -> Candidate
     {
@@ -256,7 +263,8 @@ struct ProfileLibrary: Sendable {
             try Task.checkCancellation()
             let checked = workspace.appending(path: "checked")
             let (preview, document) = try await core.prepare(
-                input, stage: checked, previous: updating.map(client(for:)), compare: !applyingPreferences)
+                input, stage: checked, previous: updating.map(client(for:)), compare: !applyingPreferences,
+                showPins: showPins)
             if let localPorts, Ports(preview.identity.listeners) != localPorts {
                 throw LocalIssue.preservation
             }
@@ -271,16 +279,21 @@ struct ProfileLibrary: Sendable {
         }
     }
 
-    // A preference is applied by the core to a private frame for this run.
-    // The installed handoff stays byte-for-byte unchanged.
-    func preparedPreferences(for profile: Profile) async throws -> Candidate? {
-        guard let ports = profile.localPorts else { return nil }
-        return try await prepare(.ports(profile, ports), updating: profile, applyingPreferences: true)
+    // Start the exact frame and public certificates reviewed here, even for
+    // a recovered copy with a different CA filename or saved local ports.
+    func prepareRun(_ profile: Profile, showPins: Bool = false) async throws -> Candidate {
+        if let ports = profile.localPorts {
+            return try await prepare(.ports(profile, ports), updating: profile, applyingPreferences: true)
+        }
+        let file = client(for: profile)
+        guard files.isReadableFile(atPath: file.path) else { throw LocalIssue.missingClient }
+        return try await prepare(.yaml(file), showPins: showPins)
     }
 
     func preview(_ profile: Profile, showPins: Bool = false, matching candidate: Candidate? = nil) async throws -> Preview {
         let result: Preview
-        if let review = try await preparedPreferences(for: profile) {
+        if profile.localPorts != nil {
+            let review = try await prepareRun(profile)
             defer { discard(review) }
             result = review.preview
         } else {
@@ -306,13 +319,8 @@ struct ProfileLibrary: Sendable {
     }
 
     private func matchingCertificates(_ candidate: Candidate, in directory: URL) -> Bool {
-        var names = [String]()
-        if candidate.preview.trust.outerCa { names.append("server.pem") }
-        if candidate.preview.trust.originCa { names.append("origin.pem") }
-        return names.allSatisfy { name in
-            files.contentsEqual(
-                atPath: candidate.checked.appending(path: name).path,
-                andPath: directory.appending(path: name).path)
+        candidate.certificates.allSatisfy { file in
+            files.contentsEqual(atPath: file.path, andPath: directory.appending(path: file.lastPathComponent).path)
         }
     }
 

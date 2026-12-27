@@ -307,6 +307,40 @@ impl AutomaticTcpPath {
     }
 }
 
+/// State of the highest-numbered CONNECT request on one listener.
+/// A reply means a positive local write. It can precede any relay ending.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ListenerTcpState {
+    Opening,
+    Admitted,
+    OpenFailed,
+    LocalWriteError,
+    Replied,
+    Graceful,
+    IdleTimeout,
+    Reset,
+    Interrupted,
+    Cancelled,
+}
+
+impl ListenerTcpState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opening => "opening",
+            Self::Admitted => "admitted",
+            Self::OpenFailed => "open_failed",
+            Self::LocalWriteError => "local_write_error",
+            Self::Replied => "replied",
+            Self::Graceful => "graceful",
+            Self::IdleTimeout => "idle_timeout",
+            Self::Reset => "reset",
+            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// Bounded TCP observations for one local listener in this client run.
 /// Each valid request increments `requests`. The `newest_*_request`
 /// values are the greatest request numbers to reach those outcomes, or zero.
@@ -316,6 +350,9 @@ impl AutomaticTcpPath {
 #[non_exhaustive]
 pub struct ListenerTcpSnapshot {
     pub requests: u64,
+    /// Always belongs to `requests`. After the relay ends, a nonzero
+    /// `newest_replied_request == requests` identifies a reply on that relay.
+    pub latest_request_state: Option<ListenerTcpState>,
     pub admitted: u64,
     pub flows_with_reply: u64,
     pub open_failures: u64,
@@ -330,10 +367,27 @@ pub struct ListenerTcpSnapshot {
     pub newest_failure_reason: Option<OpenFailure>,
     /// Highest request number with a reset or interruption, even after a reply.
     pub newest_interrupted_request: u64,
-    /// Highest unresolved open failure, reset or interruption. Only a later
+    /// The destination was admitted but writing the local success status failed.
+    pub newest_local_write_error_request: u64,
+    /// Highest unresolved open failure, status write failure, reset or interruption. Only a later
     /// first reply on a higher-numbered request on this listener clears it.
     pub unresolved_failure_request: u64,
     pub relay_ends: TcpRelayEnds,
+    handshake_cutoff: Option<u64>,
+}
+
+impl ListenerTcpSnapshot {
+    /// An invalid or timed-out handshake has no request number. Only a request begun on
+    /// this listener after the warning can demonstrate a fresh local reply.
+    pub fn handshake_recovery_pending(&self) -> bool {
+        self.handshake_cutoff.is_some()
+    }
+
+    fn update(&mut self, number: u64, state: ListenerTcpState) {
+        if number == self.requests {
+            self.latest_request_state = Some(state);
+        }
+    }
 }
 
 /// One outcome per started TCP relay once it finishes or is dropped.
@@ -504,9 +558,26 @@ impl Observations {
     }
 
     pub(crate) fn local_failure(&self, reason: LocalFailure) {
+        let handshake = match reason {
+            LocalFailure::SocksRequest => Some(ConnectReply::Socks5),
+            LocalFailure::HttpRequest => Some(ConnectReply::HttpConnect),
+            _ => None,
+        };
+        self.record_local_failure(reason, handshake);
+    }
+
+    pub(crate) fn handshake_timeout(&self, listener: ConnectReply) {
+        self.record_local_failure(LocalFailure::HandshakeTimeout, Some(listener));
+    }
+
+    fn record_local_failure(&self, reason: LocalFailure, handshake: Option<ConnectReply>) {
         use LocalFailure::*;
         let mut stats = self.counters();
         let local = &mut stats.local;
+        if let Some(listener) = handshake {
+            let tcp = local.listener_tcp(listener);
+            tcp.handshake_cutoff = Some(tcp.requests);
+        }
         match reason {
             SocksRequest => local.socks_invalid += 1,
             HttpRequest => local.http_invalid += 1,
@@ -532,6 +603,7 @@ impl Observations {
         listener.map(|listener| {
             let tcp = stats.local.listener_tcp(listener);
             tcp.requests += 1;
+            tcp.latest_request_state = Some(ListenerTcpState::Opening);
             LocalTcpRequest {
                 listener,
                 number: tcp.requests,
@@ -562,6 +634,7 @@ impl Observations {
                 if let Some(request) = request {
                     let tcp = stats.local.listener_tcp(request.listener);
                     tcp.admitted += 1;
+                    tcp.update(request.number, ListenerTcpState::Admitted);
                     if request.number > tcp.newest_admitted_request {
                         tcp.newest_admitted_request = request.number;
                         tcp.newest_admitted_path = request.path;
@@ -579,6 +652,7 @@ impl Observations {
                 if let Some(request) = request {
                     let tcp = stats.local.listener_tcp(request.listener);
                     tcp.open_failures += 1;
+                    tcp.update(request.number, ListenerTcpState::OpenFailed);
                     tcp.unresolved_failure_request =
                         tcp.unresolved_failure_request.max(request.number);
                     if request.number > tcp.newest_failed_request {
@@ -589,6 +663,22 @@ impl Observations {
                 }
             }
         }
+    }
+
+    pub(crate) fn local_write_failed(&self, request: LocalTcpRequest) {
+        let mut stats = self.counters();
+        let tcp = stats.local.listener_tcp(request.listener);
+        tcp.newest_local_write_error_request =
+            tcp.newest_local_write_error_request.max(request.number);
+        tcp.unresolved_failure_request = tcp.unresolved_failure_request.max(request.number);
+        tcp.update(request.number, ListenerTcpState::LocalWriteError);
+    }
+
+    pub(crate) fn setup_cancelled(&self, request: LocalTcpRequest) {
+        self.counters()
+            .local
+            .listener_tcp(request.listener)
+            .update(request.number, ListenerTcpState::Cancelled);
     }
 
     pub(crate) fn udp(&self, result: Result<UdpCarrier, &Error>) {
@@ -683,6 +773,16 @@ impl<S> Drop for ObservedRelay<S> {
             let tcp = stats.local.listener_tcp(request.listener);
             tcp.active_relays -= 1;
             tcp.relay_ends.record(self.end, !self.pending);
+            tcp.update(
+                request.number,
+                match self.end {
+                    RelayEnd::Graceful => ListenerTcpState::Graceful,
+                    RelayEnd::Reset => ListenerTcpState::Reset,
+                    RelayEnd::Interrupted => ListenerTcpState::Interrupted,
+                    RelayEnd::Idle => ListenerTcpState::IdleTimeout,
+                    RelayEnd::Cancelled => ListenerTcpState::Cancelled,
+                },
+            );
             if matches!(self.end, RelayEnd::Reset | RelayEnd::Interrupted) {
                 tcp.newest_interrupted_request = tcp.newest_interrupted_request.max(request.number);
                 tcp.unresolved_failure_request = tcp.unresolved_failure_request.max(request.number);
@@ -711,7 +811,14 @@ impl<S> ObservedRelay<S> {
             if let Some(request) = self.request {
                 let tcp = stats.local.listener_tcp(request.listener);
                 tcp.flows_with_reply += 1;
+                tcp.update(request.number, ListenerTcpState::Replied);
                 tcp.newest_replied_request = tcp.newest_replied_request.max(request.number);
+                if tcp
+                    .handshake_cutoff
+                    .is_some_and(|cutoff| request.number > cutoff)
+                {
+                    tcp.handshake_cutoff = None;
+                }
                 if request.number > tcp.unresolved_failure_request {
                     tcp.unresolved_failure_request = 0;
                 }
@@ -782,6 +889,10 @@ mod tests {
         assert_eq!(stats.local.http_tcp.active_relays, 0);
         assert_eq!(stats.local.http_tcp.flows_with_reply, 1);
         assert_eq!(stats.local.http_tcp.newest_replied_request, 1);
+        assert_eq!(
+            stats.local.http_tcp.latest_request_state,
+            Some(ListenerTcpState::Cancelled)
+        );
         assert_eq!(stats.local.socks_tcp, ListenerTcpSnapshot::default());
         Ok(())
     }
@@ -830,7 +941,107 @@ mod tests {
         assert_eq!((socks.open_failures, socks.newest_failed_request), (2, 4));
         assert_eq!(socks.unresolved_failure_request, 4);
         assert_eq!(socks.newest_failure_reason, Some(OpenFailure::Tls));
+        assert_eq!(
+            socks.latest_request_state,
+            Some(ListenerTcpState::OpenFailed)
+        );
         assert_eq!(socks.active_relays, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn latest_request_distinguishes_idle_no_reply_and_partial_reply() -> std::io::Result<()> {
+        use tokio::io::{duplex, AsyncWriteExt};
+        use ListenerTcpState::*;
+        let stats = Arc::new(Observations::default());
+        let socks = || stats.counters().local.socks_tcp;
+        let start = || {
+            let request = stats.tcp_requested(Some(ConnectReply::Socks5));
+            assert_eq!(socks().latest_request_state, Some(Opening));
+            stats.tcp(Ok(TransportKind::H2), Duration::ZERO, request);
+            let (local, peer) = duplex(8);
+            (stats.observe_reply(local, request), peer)
+        };
+        let (old, _one) = start();
+        let (new, _two) = start();
+        old.finish(&Err(Error::new(TcpIdleTimeout)));
+        assert_eq!(socks().relay_ends.idle_timeouts, 1);
+        assert_eq!(socks().latest_request_state, Some(Admitted));
+        new.finish(&Ok(RelayClose::Graceful));
+        assert_eq!(socks().latest_request_state, Some(Graceful));
+        assert_eq!(socks().newest_replied_request, 0);
+        let (idle, _three) = start();
+        idle.finish(&Err(Error::new(TcpIdleTimeout)));
+        assert_eq!(socks().latest_request_state, Some(IdleTimeout));
+        let (mut partial, _four) = start();
+        partial.write_u8(4).await?;
+        assert_eq!(socks().latest_request_state, Some(Replied));
+        partial.finish(&Err(anyhow::anyhow!("test interruption")));
+        assert_eq!(socks().latest_request_state, Some(Interrupted));
+        assert_eq!(socks().newest_replied_request, socks().requests);
+        assert_eq!(socks().relay_ends.failures_after_reply, 1);
+        let (reset, _five) = start();
+        reset.finish(&Ok(RelayClose::Reset));
+        assert_eq!(socks().latest_request_state, Some(Reset));
+        assert!(socks().newest_replied_request < socks().requests);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handshake_and_local_write_recovery_require_a_fresh_listener_reply(
+    ) -> std::io::Result<()> {
+        use tokio::io::{duplex, AsyncWriteExt};
+        let stats = Arc::new(Observations::default());
+        let http = || stats.counters().local.http_tcp;
+        let admit = |listener| {
+            let request = stats.tcp_requested(Some(listener));
+            stats.tcp(Ok(TransportKind::H2), Duration::ZERO, request);
+            request
+        };
+        let answer = |request| {
+            let (local, peer) = duplex(8);
+            (stats.observe_reply(local, request), peer)
+        };
+        let (mut old, _one) = answer(admit(ConnectReply::HttpConnect));
+        let failed = admit(ConnectReply::HttpConnect).unwrap();
+        stats.local_write_failed(failed);
+        stats.handshake_timeout(ConnectReply::HttpConnect);
+        assert_eq!(stats.counters().local.handshake_timeouts, 1);
+        assert!(!stats
+            .counters()
+            .local
+            .socks_tcp
+            .handshake_recovery_pending());
+        stats.udp_reply();
+        let (mut other, _two) = answer(admit(ConnectReply::Socks5));
+        other.write_u8(1).await?;
+        old.write_u8(2).await?;
+        old.finish(&Ok(RelayClose::Graceful));
+        assert!(http().handshake_recovery_pending());
+        assert_eq!(
+            http().latest_request_state,
+            Some(ListenerTcpState::LocalWriteError)
+        );
+        assert_eq!(http().unresolved_failure_request, 2);
+
+        let (mut next, _three) = answer(admit(ConnectReply::HttpConnect));
+        // A second handshake warning moves the cutoff past this request.
+        stats.local_failure(LocalFailure::HttpRequest);
+        next.write_u8(3).await?;
+        assert!(http().handshake_recovery_pending());
+        assert_eq!(http().unresolved_failure_request, 0);
+        let (mut fresh, _four) = answer(admit(ConnectReply::HttpConnect));
+        fresh.write_u8(4).await?;
+        assert!(!http().handshake_recovery_pending());
+        assert_eq!(http().newest_local_write_error_request, 2);
+        assert_eq!(http().latest_request_state, Some(ListenerTcpState::Replied));
+        stats.local_failure(LocalFailure::Capacity);
+        assert!(!http().handshake_recovery_pending());
+        assert!(!stats
+            .counters()
+            .local
+            .socks_tcp
+            .handshake_recovery_pending());
         Ok(())
     }
 

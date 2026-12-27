@@ -55,6 +55,7 @@ struct SessionSummary {
     var waitingForReplyAfterFailure: [String] {
         [ActivityCheck.Entry.socks, .http].compactMap { entry in
             guard let tcp = entry.tcp(report.local) else { return nil }
+            if tcp.handshakeRecoveryPending == true { return entry.rawValue }
             // An earlier high-numbered reply and a later unrelated reply
             // cannot together establish recovery on this listener.
             if let pending = tcp.unresolvedFailureRequest {
@@ -70,13 +71,27 @@ struct SessionSummary {
 
     var supportsPreference: Bool {
         guard let reply = report.latestReply, reply.follows(latestFailure) else { return false }
-        return waitingForReplyAfterFailure.isEmpty && !tcpRecoveryUnknown
+        return waitingForReplyAfterFailure.isEmpty && !tcpRecoveryUnknown && !udpRecoveryUnknown
     }
+
+    // An older association can deliver its first reply after a different
+    // open failed. This report has no request number for UDP delivery.
+    var udpRecoveryUnknown: Bool { report.activity.udpFailed != nil || report.udp.openFailures > 0 }
 
     // A higher reply number alone cannot date the reply. A later global
     // event could come from an older request or from the other listener.
     var tcpRecoveryUnknown: Bool {
         let a = report.activity
+        // Older helpers cannot tie a new handshake to its first reply.
+        // An unrelated UDP delivery or TCP admission proves nothing here.
+        for entry in [ActivityCheck.Entry.socks, .http] {
+            let tcp = entry.tcp(report.local)
+            if tcp?.unconfirmedAdmission == true { return true }
+            if entry.handshakeIssues(report.local) > 0 && tcp?.handshakeRecoveryPending == nil { return true }
+        }
+        if report.local.handshakeTimeouts > 0,
+            report.local.httpTcp?.handshakeRecoveryPending == nil || report.local.socksTcp?.handshakeRecoveryPending == nil
+        { return true }
         guard a.tcpFailed != nil || a.latestRelayFailure != nil else { return false }
         guard let socks = report.local.socksTcp, let http = report.local.httpTcp else { return true }
         if socks.unresolvedFailureRequest != nil && http.unresolvedFailureRequest != nil { return false }
@@ -101,7 +116,13 @@ struct SessionSummary {
     }
 
     var failureLabel: String? {
+        if !stale, let entry = pendingWriteError {
+            return "\(entry.rawValue) · local confirmation failed"
+        }
         guard let failure = recentFailure else { return nil }
+        if failure.sequence == report.activity.udpFailed?.sequence {
+            return "UDP open failed · \(age(failure))"
+        }
         if failure.sequence == report.activity.tcpFailed?.sequence, !waitingForReplyAfterFailure.isEmpty {
             return "TCP request failed · \(age(failure))"
         }
@@ -114,24 +135,53 @@ struct SessionSummary {
         if failure.sequence == report.activity.localFailed?.sequence,
             let issue = report.local.lastFailure, issue == .socks || issue == .http
         {
-            label = earlier ? "Earlier local handshake issue" : "Local handshake issue"
+            label = earlier && pendingHandshake == nil ? "Earlier local handshake issue" : "Local handshake issue"
         } else {
             label = earlier ? "Earlier failure" : "Recent failure"
         }
         return "\(label) · \(age(failure))"
     }
 
+    private var pendingWriteError: ActivityCheck.Entry? {
+        [ActivityCheck.Entry.socks, .http].first { entry in
+            guard let tcp = entry.tcp(report.local), let number = tcp.newestLocalWriteErrorRequest, number > 0 else {
+                return false
+            }
+            return tcp.unresolvedFailureRequest == number
+        }
+    }
+
+    // Only the latest local issue has a timestamp. Earlier warnings on
+    // other listeners stay in waitingForReplyAfterFailure.
+    private var pendingHandshake: LocalStats.Refusal? {
+        let local = report.local
+        switch local.lastFailure {
+        case .http where ActivityCheck.Entry.http.needsHandshakeCheck(local): return .http
+        case .socks where ActivityCheck.Entry.socks.needsHandshakeCheck(local): return .socks
+        case .timeout where local.socksTcp?.handshakeRecoveryPending != false
+            || local.httpTcp?.handshakeRecoveryPending != false: return .timeout
+        default: return nil
+        }
+    }
+
     var currentLocalIssue: LocalStats.Refusal? {
         let a = report.activity
-        guard !stale, let failed = a.localFailed, failed.follows(a.tcpAdmitted),
-            failed.follows(a.udpAdmitted), failed.follows(report.latestReply),
-            failed.follows(a.dnsReply), now.timeIntervalSince(failed.date(at: sample)) < 90
+        guard !stale, let failed = a.localFailed, now.timeIntervalSince(failed.date(at: sample)) < 90
+        else { return nil }
+        if let pendingHandshake { return pendingHandshake }
+        guard failed.follows(a.tcpAdmitted), failed.follows(a.udpAdmitted),
+            failed.follows(report.latestReply), failed.follows(a.dnsReply)
         else { return nil }
         return report.local.lastFailure
     }
 
     var tcp: Flow {
         let a = report.activity
+        if !stale, let entry = pendingWriteError {
+            return Flow(
+                text: "\(entry.rawValue) confirmation failed", warning: true,
+                detail: ActivityCheck.TCP.localWriteError.guidance(finished: true))
+        }
         if !stale, let failure = a.latestRelayFailure, failure.follows(a.tcpFailed),
             now.timeIntervalSince(failure.date(at: sample)) < 90,
             a.tcpFirstReply?.follows(failure) != true || !waitingForReplyAfterFailure.isEmpty
@@ -147,6 +197,17 @@ struct SessionSummary {
             return Flow(
                 text: "Reply seen, another request failed", warning: true,
                 detail: "Check a new connection on \(waitingForReplyAfterFailure.joined(separator: ", ")). See Activity for details.")
+        }
+        // Request numbers are comparable only within a single listener.
+        let used = [report.local.socksTcp, report.local.httpTcp].compactMap { $0 }.filter { $0.requests > 0 }
+        if !stale, used.count == 1, let latest = used[0].latestResult {
+            switch latest {
+            case .idle, .noReply, .cancelled, .partialReply, .admitted, .requested:
+                return Flow(
+                    text: latest.title(finished: false), warning: latest == .partialReply,
+                    detail: latest.guidance(finished: false, stateKnown: true))
+            default: break
+            }
         }
         return flow(
             requested: a.tcpRequested, opened: a.tcpAdmitted, failed: a.tcpFailed,

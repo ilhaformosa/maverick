@@ -1,56 +1,74 @@
 # Maverick Roadmap
 
-Date: 2026-12-26
+Date: 2026-12-27
 
 Use [status](STATUS.md) for current capabilities, [the development guide](docs/DEVELOPMENT.md)
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## After 1.14.0
+## After 1.15.0
 
-Use the [acceptance record](docs/ACCEPTANCE_1_14.md) for the CLI and
-the [separate local app guide](apps/macos/README.md) for Menu.
-Keep native artifact identity, application delivery, relay completion
-and independent recovery visible. Retain the full compatibility matrix.
+Use the [acceptance record](docs/ACCEPTANCE_1_15.md) for the CLI and
+the [separate local app guide](apps/macos/README.md) for Menu. Keep
+the full native compatibility matrix and review each failed attempt.
 
-1. Test the first datagram after idle and cancellation while an upstream
-   reply is pending. Verify recovery after a stop or a failed switch.
-   Help desktop users distinguish a local check, a listening proxy,
-   a new request, a reply and a clean end.
-2. Locate delays through the last byte and end of a busy H3 stream.
-   Investigate four-client startup separately from receiver overflow.
-   Compare client and server scheduling on Linux. Keep the slowest
-   stream and client, total throughput, CPU and delivery in the comparison.
-3. Preserve one-time use, private file recovery and rollback. Before
-   changing desktop identity or credential storage, verify cross-build
-   access, interrupted writes, older revisions, upgrade and downgrade.
-   Do not migrate saved credentials as part of a routine upgrade.
-4. Exercise user revocation, certificate renewal, temporary local
-   listeners and independent SDK upgrades. Review the combined results
-   before qualifying a release.
+1. Keep everyday recovery first. Check new replies after idle,
+   cancellation, stop, restart and profile switching. Preserve a
+   working library when the index or credentials cannot be read.
+   Exercise visible focus, keyboard recovery, assistive navigation
+   and interruption on a suitable isolated desktop before claiming
+   that experience.
+2. Trace a repeatable [late short request](docs/H3_RECOVERY.md#which-part-of-the-request-was-late)
+   before changing service order. For four clients, locate per-input
+   backlog before the transport accepts a packet. Require a change
+   in numbered application delivery and verify both directions
+   before adopting an input preference. Preserve the weakest
+   individual transfer as well as aggregate throughput.
+3. Reconsider worker placement on Linux when comparable measurements
+   can explain migration or wakeup costs. Control for the receiving
+   application's socket. Preserve the user's chosen limits, short
+   waits and simultaneous client capacity. Reopen broader performance
+   work only on a reproducible regression or a measured reduction in
+   end-to-end cost. Retain the [cost study](docs/TRANSPORT_COSTS.md).
+4. Keep checking revocation, certificate changes and the independent
+   client against each supported release. Prepare replacement access
+   on a safe copy. Rehearse rollback with compatible files that do
+   not restore revoked access. Review security and release evidence
+   before expanding any compatibility commitment.
 
-Throughout, measure the full delivery path, including failed attempts,
-live installation and the last analysis to arrive. Preserve real-time
-failure cases and all security and release gates.
+Keep the combined one-hour limit for every validation, including
+preparation, retries and cleanup. Compare the same executable in
+both positions and retain controls that disagree. Keep timing work
+isolated from other heavy local workloads.
 
-A new platform, public app release, deployment, system routing or
-large transport rewrite is outside this work.
+New platforms, system routing, credential migration and distribution
+changes each require a separate decision.
 
 ## What would justify more work?
 
 | Decision | Evidence needed |
 |---|---|
-| Change transport or resource limits | A repeatable gap at a measured handoff, with controlled scheduling and verified payloads. |
-| Reopen broad performance work | A user-visible regression and a plausible reduction in end-to-end work. Retain the [cost study](docs/TRANSPORT_COSTS.md). |
-| Change automatic selection | Consistent evidence from independent authorized environments. Preserve authentication and trust requirements. |
-| Migrate desktop credentials | Stable app identity and verified access across upgrades and recovery. A rebuilt test app was denied. Migration requires separate approval. |
-| Expand SDK compatibility promises | An independent client that needs the proposed surface and can test migration. |
-| Add a platform or routing mode | A concrete use case, a recovery design, platform access and separate approval. |
+| Distribute Maverick Menu publicly | A supported signing and update chain, a public system API build that passes delivery and cost checks, an independent installation and rollback trial and separate distribution approval. |
+| Offer native credential storage | An approved stable identity, cross-build and reinstall access, denial for the wrong reader and tested recovery of both credential slots. [Test the full sequence](docs/LOCAL_VALIDATION.md#choosing-an-application-identity) before offering new saves. An earlier rebuilt test app was denied access. Migration requires separate approval. |
+| Extend SDK compatibility | An independent application that needs the proposed feature, tests for failure and shutdown and a verified path from an earlier supported client. |
+| Automate server maintenance | A recurring operator error that offline validation cannot prevent. Demonstrate safe revocation and rollback before considering remote changes. |
+| Run field trials | A named, authorized environment with a separate device, test accounts, an owner and an agreed stop and recovery path. |
+| Start an iOS client | A demonstrated mobile use case, a stable desktop workflow and a plan for suspension, permissions, storage and updates. |
+| Add a Windows or Linux desktop UI | Sustained demand on that platform and a way to test real installation, assistive access and upgrades. |
+| Introduce system routing | A concrete requirement beyond application proxies and tested designs for permission, coexistence, crash recovery and removal. |
+| Change automatic selection | Repeated benefits across authorized independent environments while preserving explicit policies, trust checks and submitted data. |
+| Replace transport architecture | A reproducible bottleneck, a plausible way to reduce work and independent evidence of better interactive and bulk delivery without shifting cost or loss. |
 
-Continue investigating [shared H3 outliers](docs/LOCAL_VALIDATION.md#shared-h3-delivery-and-recovery)
-when the new observations identify a repeatable cause. Preserve controls
-with the same executable in both positions. Keep the combined one-hour
-limit for every validation, including preparation, retries and cleanup.
+Keep the [documented SDK](docs/INTEGRATION.md#connector-compatibility-boundary)
+and explicit application listeners as the integration boundary. Retain packet
+adapters as testable integration experiments while a consumer can verify packet
+ownership, limits and shutdown. Treat configuration policies outside runtime
+YAML as offline validation tools. A new policy needs an actual caller and a
+compatibility plan before it can select a live path. Keep the alternate QUIC
+candidate isolated while its independent protocol tests answer a specific
+compatibility question. Prefer the upstream backend. Retire experiments when
+no reproducible use case or independent check remains, after reviewing any
+remaining consumers and security coverage.
 
 ## Proposed Field Acceptance — Discussion Only
 

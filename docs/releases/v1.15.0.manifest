@@ -1,0 +1,9 @@
+Maverick stable release manifest v1
+version 1.15.0
+commit b8c1d2ee448d08653c017edd1c097283f2eb282e
+8ea26f37b0b6a7b7995d4aabc1769d913dbc849d637318c791e87f3e3f03539b  maverick-1.15.0-pilot-aarch64-apple-darwin.tar.gz
+5c9dcf23a4d8e7438876f85105188766e5efa1656bd6d45325a18a35f36ccd93  maverick-1.15.0-pilot-aarch64-apple-darwin.tar.gz.sha256
+ce3cb145a902287c8d9e1ad248fd969ae6b5fe0cffdd10a950e52f5c529c4f46  maverick-1.15.0-pilot-aarch64-apple-darwin.cdx.json
+ab22e206cb2b3cc090d9215fed41f3b44a8378085a6bbb91a2476618ffcb7813  maverick-1.15.0-pilot-x86_64-unknown-linux-gnu.tar.gz
+040e9132d78d609fbfbfab0fc16b2d09d95d0c0a9047c317e79f43de0b1716c1  maverick-1.15.0-pilot-x86_64-unknown-linux-gnu.tar.gz.sha256
+672005a61df34981c32ebba71e91b0208120034e7b576331d9445d7ce4816a54  maverick-1.15.0-pilot-x86_64-unknown-linux-gnu.cdx.json

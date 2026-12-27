@@ -2,7 +2,7 @@
 
 The 1.15.0 CLI adds [batch review](#review-several-handoffs) and a
 [lost-device check](#remove-a-user-when-the-client-file-is-lost).
-Until publication, use the [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt)
+On older clients, use the matching guide, such as the [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt),
 and check one client at a time.
 The original offline retirement check is available since 1.13.0.
 Since 1.12.0 the CLI supports client-relative CA paths and a portable starter

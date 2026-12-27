@@ -19,9 +19,10 @@ Some older source tags describe the preceding download. Verify the files
 against the selected release, using its own [manifest](releases/) when
 available. Follow `START_HERE.txt` inside the verified archive.
 
-After publication, open the [1.15.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0).
-Until then, use the [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt)
-with the [1.14.0 downloads](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0).
+Open the [1.15.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0).
+For the [previous version](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0),
+use the [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt).
+
 The commands below are for 1.15.0.
 
 Download the archive, checksum and software inventory for **one** target
@@ -57,7 +58,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-matching manifest, added after publication, to
+[1.15.0 manifest](releases/v1.15.0.manifest) to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching
@@ -210,5 +211,6 @@ write the report.
 | Upgrade fails | Restore a previous setup only if still authorized. Keep revoked credentials retired. Recheck the pair and a fresh connection. |
 
 Keep reports and logs private. Share only the failing step and redacted
-error category. See the [release notes](releases/v1.15.0.md) and
+error category. See the [release notes](releases/v1.15.0.md),
+[acceptance record](ACCEPTANCE_1_15.md) and
 [macOS IPv4 socket behavior](NATIVE_UDP_AND_SELECTION.md#macos-ipv4-server-sockets).

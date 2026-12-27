@@ -537,3 +537,17 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Keep the two measured inputs only for this PR's last Linux step.
+if [[ ${GITHUB_EVENT_NAME:-} == pull_request && ${GITHUB_HEAD_REF:-} == phase11/linux-balance &&
+      "$target" == x86_64-unknown-linux-gnu && "$selection" == --all-published &&
+      "$revision" == "${MAVERICK_EXPECTED_REVISION:-}" ]]; then
+  study="$RUNNER_TEMP/stream-balance"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$MAVERICK_CANDIDATE_CLI" "$study/cli"
+  cmp -s "$h3_driver" "$study/driver"
+  cmp -s "$MAVERICK_CANDIDATE_CLI" "$study/cli"
+  [[ "$(hash_file "$study/cli")" == "$candidate_cli_sha" ]] || exit 1
+  printf '%s\n' "$revision" >"$study/revision"
+fi

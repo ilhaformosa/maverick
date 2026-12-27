@@ -9,6 +9,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 log="$work/consumer.log"
 default_output="$root/target"
+export MAVERICK_CONSUMER_SOURCE=current
 if [[ $# -gt 0 ]]; then
   [[ $# -eq 2 && ( "$1" == --snapshot || "$1" == --upgrade-from ) ]] || {
     echo "usage: $0 [--snapshot TAG_OR_COMMIT | --upgrade-from TAG_OR_COMMIT]" >&2
@@ -17,6 +18,11 @@ if [[ $# -gt 0 ]]; then
   # Keep snapshot-specific binaries out of the product dependency cache.
   default_output="$work/build"
   revision="$(git rev-parse --verify --end-of-options "$2^{commit}")"
+  # Only these six releases include an older consumer. Match their pinned
+  # commits even in a shallow checkout. All new snapshots require restarts.
+  if grep -Fxq "commit $revision" docs/releases/v1.{9,10,11,12,13,14}.0.manifest; then
+    export MAVERICK_CONSUMER_SOURCE=legacy
+  fi
   # Both checks run outside the source, with an independent lock and
   # the same SDK path relative to the temporary application.
   if [[ "$1" == --upgrade-from ]]; then
@@ -28,7 +34,9 @@ if [[ $# -gt 0 ]]; then
   else
     echo "Testing SDK source snapshot $revision"
     mkdir "$work/source"
-    git archive "$revision" | tar -xf - -C "$work/source"
+    # Export the pinned tree with fresh timestamps. The older commit time
+    # can hide a source change from Cargo in a reused snapshot target.
+    git archive "${revision}^{tree}" | tar -xf - -C "$work/source"
     mv "$work/source/$app" "$work/application"
   fi
   app="$work/application"
@@ -38,6 +46,7 @@ if [[ $# -gt 0 ]]; then
   mv "$work/app.toml" "$app/Cargo.toml"
 fi
 # Enforce the independent workspace and SDK boundary in native CI too.
+command -v jq >/dev/null || { echo "jq is required to check the consumer workspace" >&2; exit 1; }
 cargo metadata --manifest-path "$app/Cargo.toml" --locked --no-deps --format-version 1 |
   jq -e '.packages | length == 1 and .[0].name == "connector-client" and
     ([.[0].dependencies[].name | select(startswith("maverick-"))] == ["maverick-sdk"])' >/dev/null || {
@@ -58,9 +67,9 @@ run_consumer() {
     cargo test --locked -p maverick-cli --features experimental-h3 --test h3_product -- "${args[@]}"
   fi | tee "$log"
   grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"
-  # Require each pair exactly once for this build and this server. Single-
-  # threaded libtest puts the test name on the first line of test output.
-  if ! awk -v variant="$MAVERICK_CONSUMER_BUILD" '
+  # Check one server at a time. Older drivers can report all route pairs
+  # without testing restarts. Single-threaded libtest prefixes the first line.
+  if ! awk -v variant="$MAVERICK_CONSUMER_BUILD" -v app_source="$MAVERICK_CONSUMER_SOURCE" '
     BEGIN {
       if (variant == "h3") {
         need["h3 native_required"] = 1
@@ -72,6 +81,7 @@ run_consumer() {
       }
     }
     { sub(/^test consumer::external_client [.][.][.] /, "") }
+    $0 == "Recovered all seven two-slot checkpoints after host exit" { recovered++ }
     $1 == "independent" && $2 == "consumer" {
       pair = $4 " " $5
       if (NF != 6 || $3 != variant || $6 != "OK" || !(pair in need)) bad = 1
@@ -79,6 +89,7 @@ run_consumer() {
     }
     END {
       for (pair in need) exit 1
+      if (variant == "browser" && app_source != "legacy" && recovered != 1) exit 1
       if (bad) exit 1
     }
   ' "$log"; then

@@ -187,11 +187,17 @@ local reply succeeded. The UDP report separates byte and
 slot limits. See [connection observations](docs/INTEGRATION.md#connection-observations).
 
 Use the [SDK with a matching source revision](docs/INTEGRATION.md#verify-from-a-separate-application).
-The independent application builds outside the checkout. A second check
-pairs older application code with the current SDK. Direct SDK sessions
-report target replies without a SOCKS5 delivery event. The consumer
-example includes interrupted credential writes and recovery with a
-test store. It verifies each build and route combination separately.
+The independent application can build outside the checkout. A second
+check pairs older application code with the current SDK. Direct SDK
+sessions report target replies without a SOCKS5 delivery event. The
+[UDP example](docs/INTEGRATION.md#check-a-single-udp-echo) covers
+queue refusal, a reply deadline and explicit closure.
+
+The current consumer checks recovery from seven two-credential
+checkpoints after the writer exits. New processes use private test
+inputs and the recorded references to check the selection and obtain
+fresh TCP and UDP replies. This models a persistent store. Actual
+Keychain access and power loss remain untested by this example.
 
 ## Shared connection checks
 

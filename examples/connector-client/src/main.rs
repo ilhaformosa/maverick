@@ -7,7 +7,7 @@ mod recovery;
 use anyhow::{ensure, Context, Result};
 use maverick_sdk::{
     client_config_from_yaml, Bytes, ClientConfig, OpenFailure, ProxyConnector, TargetAddr,
-    TransportKind, UdpCarrier,
+    TcpSession, TransportKind, UdpCarrier,
 };
 use std::{
     io::Read,
@@ -16,7 +16,8 @@ use std::{
 };
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, UdpSocket},
+    net::{TcpListener, TcpStream, UdpSocket},
+    time::timeout,
 };
 
 fn loopback() -> TargetAddr {
@@ -40,6 +41,8 @@ fn failure_label(stage: &str, error: &anyhow::Error) -> &'static str {
         "profile_recovery"
     } else if let Some(failure) = error.downcast_ref::<OpenFailure>() {
         failure.as_str()
+    } else if error.is::<tokio::time::error::Elapsed>() {
+        "timeout"
     } else if stage == "configuration" {
         if error.is::<std::io::Error>() {
             "local_io"
@@ -58,8 +61,12 @@ async fn tcp(connector: &ProxyConnector) -> Result<TransportKind> {
         .connect_tcp(loopback(), port)
         .await
         .map_err(open_failure)?;
+    let (target, _) = listener.accept().await?;
+    transfer(session, target).await
+}
+
+async fn transfer(session: TcpSession, mut target: TcpStream) -> Result<TransportKind> {
     let carrier = session.carrier();
-    let (mut target, _) = listener.accept().await?;
     let (mut app, local) = io::duplex(64);
     let relay = tokio::spawn(session.relay(local));
     app.write_all(b"count these bytes").await?;
@@ -70,6 +77,7 @@ async fn tcp(connector: &ProxyConnector) -> Result<TransportKind> {
     target.write_u32(request.len() as u32).await?;
     target.shutdown().await?;
     ensure!(app.read_u32().await? == 17);
+    ensure!(app.read(&mut [0]).await? == 0);
     relay.await??;
     Ok(carrier)
 }
@@ -100,7 +108,10 @@ async fn udp(connector: &ProxyConnector) -> Result<UdpCarrier> {
         let (size, peer) = target.recv_from(&mut buf).await?;
         ensure!(buf[..size] == expected[..]);
         target.send_to(&buf[..size], peer).await?;
-        ensure!(session.recv().await? == expected);
+        let reply = timeout(Duration::from_secs(2), session.recv())
+            .await
+            .context("no echo before the application deadline")??;
+        ensure!(reply == expected);
         // The session returns the target payload directly. Only a SOCKS
         // listener can record a separate local socket delivery event.
         let events = connector.connection_snapshot().activity;
@@ -108,6 +119,9 @@ async fn udp(connector: &ProxyConnector) -> Result<UdpCarrier> {
         ensure!(reply.sequence > open.sequence && reply.at >= open.at);
         ensure!(*first.get_or_insert(reply) == reply && events.udp_first_delivery.is_none());
     }
+    // This last packet has no acknowledgement. Closing can discard it.
+    // The next TCP open checks slot reuse without assuming delivery.
+    ensure!(session.send(Bytes::from_static(b"unconfirmed"))?);
     session.close().await?;
     Ok(carrier)
 }
@@ -156,16 +170,33 @@ async fn overlap(
     ensure!(session.send(Bytes::from_static(b"pending"))?);
     let (size, peer) = target.recv_from(&mut buf).await?;
     ensure!(&buf[..size] == b"pending");
+    // The target has the packet but has deliberately withheld the reply.
+    // Give up this wait only. Keep the original session and never replay.
+    ensure!(timeout(Duration::from_millis(20), session.recv())
+        .await
+        .is_err());
+    ensure!(connector
+        .connection_snapshot()
+        .activity
+        .udp_first_reply
+        .is_none());
 
     cancel(connector).await?;
     ensure!(tcp(connector).await? == expected_tcp);
+    connector.close();
     target.send_to(b"delayed", peer).await?;
-    ensure!(session.recv().await?.as_ref() == b"delayed");
+    let delayed = timeout(Duration::from_secs(2), session.recv())
+        .await
+        .context("no delayed reply before the application deadline")??;
+    ensure!(delayed.as_ref() == b"delayed");
     ensure!(session.send(Bytes::from_static(b"still here"))?);
     let (size, same_peer) = target.recv_from(&mut buf).await?;
     ensure!(same_peer == peer && &buf[..size] == b"still here");
     target.send_to(b"confirmed", peer).await?;
-    ensure!(session.recv().await?.as_ref() == b"confirmed");
+    let confirmed = timeout(Duration::from_secs(2), session.recv())
+        .await
+        .context("no second reply before the application deadline")??;
+    ensure!(confirmed.as_ref() == b"confirmed");
     session.close().await?;
 
     let stats = connector.connection_snapshot();
@@ -203,7 +234,7 @@ async fn shutdown(connector: &ProxyConnector) -> Result<()> {
         .connect_tcp(loopback(), port)
         .await
         .map_err(open_failure)?;
-    let (_peer, _) = target.accept().await?;
+    let (peer, _) = target.accept().await?;
     let at_limit = connector
         .open_udp(loopback(), port)
         .await
@@ -211,14 +242,14 @@ async fn shutdown(connector: &ProxyConnector) -> Result<()> {
         .context("expected capacity limit")?;
     ensure!(OpenFailure::classify(&at_limit) == OpenFailure::LocalCapacity);
     connector.close();
-    drop(held);
-    connector.close();
     let closed = connector
         .open_udp(loopback(), port)
         .await
         .err()
         .context("expected closed pool")?;
     ensure!(OpenFailure::classify(&closed) == OpenFailure::Closed);
+    transfer(held, peer).await?;
+    connector.close();
     let closed = connector
         .connect_tcp(loopback(), port)
         .await
@@ -231,12 +262,21 @@ async fn shutdown(connector: &ProxyConnector) -> Result<()> {
 async fn run(stage: &mut &'static str) -> Result<()> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
+    // The isolated browser fixture supplies a second, unauthorized pair
+    // for rejected proposals and the predecessor of a committed selection.
+    let (input, alternate) =
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--checkpoints")) {
+            let (yaml, alternate) = serde_json::from_str(&input)?;
+            (yaml, Some(alternate))
+        } else {
+            (input, None)
+        };
     // The driver supplies both the private input and its handoff directory.
     let config = client_config_from_yaml(&input)?.with_ca_base(&std::env::current_dir()?);
     drop(input);
     check_endpoint(&config)?;
     *stage = "profile recovery";
-    let mut config = recovery::exercise(config)?;
+    let mut config = recovery::exercise(config, alternate)?;
     *stage = "configuration";
     config.advanced.max_concurrent_flows = 1;
     let connector = ProxyConnector::new(config.clone())?;
@@ -306,4 +346,14 @@ fn local_input_and_recovery_failures_are_distinct_from_open_errors() {
         failure_label("UDP", &OpenFailure::TargetTimeout.into()),
         "target_timeout"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reply_deadline_keeps_its_category_with_context() {
+    let error = timeout(Duration::ZERO, std::future::pending::<()>())
+        .await
+        .context("no echo before the application deadline")
+        .unwrap_err();
+    assert_eq!(failure_label("UDP", &error), "timeout");
+    assert_eq!(failure_label("overlap", &error), "timeout");
 }

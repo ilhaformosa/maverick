@@ -157,7 +157,7 @@ enum ReplayStep {
 
 #[test]
 fn conformance_vectors_roundtrip() {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo_root = Path::new("../..");
     let vector_dir = repo_root.join("conformance/vectors");
     let mut paths = std::fs::read_dir(&vector_dir)
         .unwrap()
@@ -519,7 +519,7 @@ fn auth_v2_mode_tamper_reaches_tag_and_unknown_mode_gates() {
 
 #[test]
 fn conformance_vectors_match_generated_wire_values() {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo_root = Path::new("../..");
     let vector_dir = repo_root.join("conformance/vectors");
 
     for (file_name, generated) in generated_vectors() {
@@ -529,7 +529,7 @@ fn conformance_vectors_match_generated_wire_values() {
 }
 
 fn read_vector(file_name: &str) -> Vector {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo_root = Path::new("../..");
     let input =
         std::fs::read_to_string(repo_root.join("conformance/vectors").join(file_name)).unwrap();
     serde_json::from_str(&input).unwrap()

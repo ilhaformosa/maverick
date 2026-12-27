@@ -21,7 +21,6 @@ fn historical_binary_silently_rejects_synthetic_and_invalid_inputs() {
     for input in [fixture.path(), Path::new("relative.crate")] {
         let output = Command::new(binary)
             .arg(input)
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env_clear()
             .output()
             .unwrap();

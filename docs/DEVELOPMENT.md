@@ -162,9 +162,10 @@ archived tools into the active source check.
 
 The standalone product command runs the whole harness. It checks shell
 syntax, lint, formatting and workflow coverage before compiling Rust.
-The full local check starts the eight independent offline fixtures alongside the product,
-rustls and H3 groups. It requires both results before checking the isolated
-backend and Mac client. In CI the Linux variants job runs the product portion
+The full local check runs the product group first. If it fails, fix
+that error before starting the eight offline delivery fixtures. Those
+run alongside the rustls and H3 groups. Both paths must pass before
+the isolated backend and Mac client run. In CI the Linux variants job runs the product portion
 and all eight delivery fixtures as separate required steps. It shares
 the native job's checkout and compiler definitions. This frees the native
 runner to exercise the installed programs one at a time. The final gate
@@ -235,6 +236,20 @@ when no other job holds it. Let explicit snapshot checks use their
 temporary target unless a separate reusable directory is warranted.
 Do not build in a directory under measurement or start a second high-load
 run on the same host.
+
+[Cargo runs each unit and integration test](https://doc.rust-lang.org/cargo/commands/cargo-test.html#working-directory-of-tests)
+in its package directory. Resolve test fixtures relative to that directory.
+A cached test binary with a compiled-in source path can read another
+checkout's files or fail after that checkout is gone. If invoking a test
+binary that reads repository fixtures directly, run it from its package
+directory.
+
+Do not share Cargo output between a live checkout and a temporary
+source copy. An archive made from a commit uses its commit time.
+Older source timestamps can leave a previously built diagnostic
+library in place. For an SDK snapshot, the script exports the pinned
+tree with new timestamps. Prefer the fresh target it supplies.
+Verify the executable identity before using a comparison.
 
 Keep verified distribution files, tool versions, exact source revisions,
 input hashes, environment summaries, raw samples (including failures)

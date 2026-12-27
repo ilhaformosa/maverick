@@ -2803,7 +2803,7 @@ service:
     fn shipped_example_configs_parse_with_a_real_secret() {
         let secret = SecretString::generate();
         let read_example = |name: &str| {
-            let path = format!("{}/../../config/{name}", env!("CARGO_MANIFEST_DIR"));
+            let path = format!("../../config/{name}");
             std::fs::read_to_string(path).unwrap().replace(
                 "mv1_REPLACE_WITH_OUTPUT_FROM_MAVERICK_GEN_USER",
                 secret.expose_secret(),

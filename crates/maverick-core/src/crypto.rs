@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn experimental_vector_files_exist_and_are_source_tracked() {
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repo_root = Path::new("../..");
         for descriptor in crypto_suite_registry() {
             let Some(vector_file) = descriptor.test_vector_file else {
                 continue;
@@ -640,7 +640,7 @@ mod tests {
 
     #[test]
     fn noise_metadata_vector_matches_canonical_prologue_context() {
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repo_root = Path::new("../..");
         let path = repo_root.join("test-vectors/noise-xx25519-chachapoly-v1.json");
         let input = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn noise_snow_vector_matches_checked_in_transcript() {
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repo_root = Path::new("../..");
         let path = repo_root.join("test-vectors/noise-xx25519-chachapoly-v1.json");
         let input = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));

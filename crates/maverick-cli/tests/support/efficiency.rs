@@ -269,7 +269,7 @@ async fn copy_file(
     Ok(((end - start).as_secs_f64(), io))
 }
 
-async fn file_interval(
+pub(super) async fn file_interval(
     a: TcpStream,
     b: TcpStream,
     source: &std::fs::File,
@@ -339,7 +339,7 @@ async fn file_interval(
     ))
 }
 
-fn file_source(size: u64) -> Result<std::fs::File> {
+pub(super) fn file_source(size: u64) -> Result<std::fs::File> {
     let chunk = size.min(BLOCK as u64) as usize;
     let mut source = tempfile::tempfile()?;
     let mut block = vec![0x5a; chunk];

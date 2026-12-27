@@ -13,12 +13,42 @@ type Workers = [Option<usize>; 2];
 #[path = "controls.rs"]
 pub(super) mod controls;
 use controls::Plan;
+#[path = "cost_files.rs"]
+mod cost_files;
+#[path = "cost_parallel.rs"]
+mod cost_parallel;
 #[path = "delivery.rs"]
 mod delivery;
 #[path = "startup.rs"]
 pub(super) mod startup;
 #[path = "window.rs"]
 pub(super) mod window;
+#[path = "work_counters.rs"]
+mod work_counters;
+
+struct Snapshot(Vec<work_counters::Sample>);
+
+impl Snapshot {
+    fn take(ids: &[u32]) -> Self {
+        Self(
+            ids.iter()
+                .copied()
+                .map(work_counters::Sample::take)
+                .collect(),
+        )
+    }
+
+    fn since(&self, before: &Self) -> serde_json::Value {
+        assert_eq!(self.0.len(), before.0.len());
+        serde_json::Value::Array(
+            self.0
+                .iter()
+                .zip(&before.0)
+                .map(|(a, b)| a.since(b))
+                .collect(),
+        )
+    }
+}
 
 fn program(exe: &OsStr, workers: Option<usize>) -> Command {
     let mut program = Command::new(exe);
@@ -630,6 +660,18 @@ async fn pressure(
     count: usize,
     mode: Pressure,
 ) -> Result<()> {
+    measure_pressure(exe, candidate, workers, count, mode, false).await?;
+    Ok(())
+}
+
+async fn measure_pressure(
+    exe: &OsStr,
+    candidate: bool,
+    workers: Workers,
+    count: usize,
+    mode: Pressure,
+    work: bool,
+) -> Result<serde_json::Value> {
     println!(
         "package trial: H3 candidate={candidate} clients={count} mode={mode:?} workers={workers:?}"
     );
@@ -692,6 +734,7 @@ async fn pressure(
             .map(|&id| Ok(soak::process_clocks([id])?[0]))
             .collect::<Result<Vec<_>>>()
     };
+    let initial = work.then(|| Snapshot::take(&ids));
     let before = sustained.then(clocks).transpose()?;
     let measured = Instant::now();
     let result = if sustained {
@@ -761,6 +804,9 @@ async fn pressure(
             .collect();
         sample["work_cpu_ms"] = json!({"driver":times[0],"server":times[1],
             "clients":times[2..],"elapsed_us":elapsed_us});
+    }
+    if let Some(initial) = initial {
+        sample["work"] = Snapshot::take(&ids).since(&initial);
     }
     let state = soak::metrics(p.metrics).await?;
     if let Some(before) = host {
@@ -855,9 +901,11 @@ async fn pressure(
         Pressure::Shared(_) => "native_shared",
         Pressure::Control(_) => "native_control",
     };
-    println!("{label} {sample}");
+    if !work {
+        println!("{label} {sample}");
+    }
     p.server.stop("-INT").await?;
-    Ok(())
+    Ok(sample)
 }
 
 fn time_cleanup(role: &str, index: usize, mut child: Cli) {

@@ -537,3 +537,20 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Retain the verified binaries for a single Linux-only study step after
+# the regular gates. Its tests and driver never enter a product archive.
+if [[ ${GITHUB_EVENT_NAME:-} == pull_request && ${GITHUB_HEAD_REF:-} == phase11/auto-workers &&
+      "$target" == x86_64-unknown-linux-gnu && "$selection" == --all-published &&
+      "$revision" == "${MAVERICK_EXPECTED_REVISION:-}" ]]; then
+  study="$RUNNER_TEMP/automatic-comparison"
+  if mkdir -m 700 "$study" &&
+    cp "$h3_driver" "$study/driver" && cp "$MAVERICK_CANDIDATE_CLI" "$study/cli" &&
+    cmp -s "$h3_driver" "$study/driver" && cmp -s "$MAVERICK_CANDIDATE_CLI" "$study/cli" &&
+    [[ "$(hash_file "$study/cli")" == "$candidate_cli_sha" ]] &&
+    printf '%s\n' "$revision" >"$study/revision"; then
+    echo "Automatic comparison ready"
+  else
+    echo "Observation inputs unavailable"
+  fi
+fi

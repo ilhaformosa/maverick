@@ -30,6 +30,12 @@ async fn role_comparison() -> Result<()> {
     installed::startup::compare_roles().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "one manual comparison of automatic clients on the installed release build"]
+async fn automatic_workers() -> Result<()> {
+    installed::startup::automatic_workers().await
+}
+
 // Only a subprocess of the opt-in single-association control runs this
 // helper. Keep its name outside the installed release test prefix.
 #[cfg(unix)]

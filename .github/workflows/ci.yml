@@ -349,6 +349,15 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+      - name: Compare automatic client worker counts on Linux
+        if: github.event_name == 'pull_request' && github.head_ref == 'phase11/auto-workers'
+        run: |
+          set -euo pipefail
+          study="$RUNNER_TEMP/automatic-comparison"
+          [[ "$(cat "$study/revision")" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          epoch=$(git show -s --format=%ct "$MAVERICK_EXPECTED_REVISION")
+          export MAVERICK_VALIDATION_DEADLINE=$((epoch + 2290))
+          bash scripts/observe-automatic.sh "$study/driver" "$study/cli"
 
   # Run both alternate builds on a separate standard Linux host. The
   # same verified dependency cache is read once here and never saved.

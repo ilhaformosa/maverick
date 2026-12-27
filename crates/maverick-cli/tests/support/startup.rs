@@ -417,6 +417,77 @@ pub(in crate::bulk) async fn compare_roles() -> Result<()> {
     Ok(())
 }
 
+pub(in crate::bulk) async fn automatic_workers() -> Result<()> {
+    let exe = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing tested CLI")?;
+    ensure!(Path::new(&exe).is_absolute() && std::env::var_os("TOKIO_WORKER_THREADS").is_none());
+    let smoke = std::env::var_os("MAVERICK_WORKER_SMOKE").is_some();
+    let cpus = std::thread::available_parallelism()?.get();
+    ensure!(tokio::runtime::Handle::current().metrics().num_workers() == 4);
+    ensure!(cfg!(debug_assertions));
+    if smoke {
+        ensure!(cfg!(target_os = "macos"));
+    } else {
+        ensure!(cfg!(target_os = "linux"));
+        ensure!(cpus == 4);
+    }
+    let order = if smoke { "AB" } else { "AABAABABBA" };
+    let hash = controls::executable_hash(&exe)?;
+    println!(
+        "workers_begin {}",
+        json!({"order":order,"cli":hash,"cores":cpus,"driver":4,"smoke":smoke})
+    );
+    timeout(Duration::from_secs(180), async {
+        for (slot, choice) in order.chars().enumerate() {
+            let workers = [(choice == 'B').then_some(2), None];
+            println!(
+                "workers_start {}",
+                json!({"slot":slot,"workers":workers,"host":host_context::sample()?})
+            );
+            pressure(&exe, true, workers, 4, Pressure::Automatic).await?;
+            let profile = measure_profile(&exe, LoadRoute::Auto, true, workers, false).await?;
+            println!("workers_profile {profile}");
+            let trial = Trial {
+                name: "auto",
+                case: Case {
+                    workers,
+                    ..AUTO.requests(Short::Scheduled)
+                },
+                block: 0,
+                slot,
+                candidate: true,
+            };
+            let mut sample = timeout(Duration::from_secs(20), measure(&exe, trial, slot, None))
+                .await
+                .context("scheduled H3 requests exceeded limit")??;
+            sample["workers"] = json!(workers);
+            println!("workers_scheduled {sample}");
+            let fallback = timeout(
+                Duration::from_secs(30),
+                super::auto_h2::measure(&exe, workers),
+            )
+            .await
+            .context("automatic H2 window exceeded limit")??;
+            println!("workers_fallback {fallback}");
+            println!(
+                "workers_end {}",
+                json!({"slot":slot,"workers":workers,"host":host_context::sample()?})
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("worker observation exceeded limit")??;
+    ensure!(
+        hash == controls::executable_hash(&exe)?
+            && cpus == std::thread::available_parallelism()?.get()
+    );
+    println!(
+        "workers_complete {}",
+        json!({"order":order,"cli":hash,"cores":cpus})
+    );
+    Ok(())
+}
+
 fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Result<()> {
     let pool = &report["h3_pool"];
     ensure!(

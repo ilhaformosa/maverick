@@ -13,6 +13,8 @@ type Workers = [Option<usize>; 2];
 #[path = "controls.rs"]
 pub(super) mod controls;
 use controls::Plan;
+#[path = "auto_h2.rs"]
+mod auto_h2;
 #[path = "delivery.rs"]
 mod delivery;
 #[path = "startup.rs"]
@@ -600,6 +602,7 @@ enum Pressure {
     FixedBytes,
     Timed,
     Role,
+    Automatic,
     CatchUp,
     Shared(u64),
     Control(Plan),
@@ -647,7 +650,12 @@ async fn pressure(
     let shared = plan.shared;
     let clients = if shared { 1 } else { count };
     let fixture = Fixture::for_transport(true, 64)?;
-    let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
+    let route = if mode == Pressure::Automatic {
+        LoadRoute::Auto
+    } else {
+        LoadRoute::H3
+    };
+    let mut p = pair(&fixture, route, exe, exe, true, workers).await?;
     let mut extra = Vec::new();
     let mut proxies = vec![(p.socks, None)];
     for i in 1..count {
@@ -851,6 +859,11 @@ async fn pressure(
         Pressure::FixedBytes => "native_pressure",
         Pressure::Timed => "native_window",
         Pressure::Role => "role_four",
+        Pressure::Automatic => {
+            sample["route"] = json!(route.label());
+            sample["listener"] = json!("dual");
+            "workers_four"
+        }
         Pressure::CatchUp => "native_catchup",
         Pressure::Shared(_) => "native_shared",
         Pressure::Control(_) => "native_control",

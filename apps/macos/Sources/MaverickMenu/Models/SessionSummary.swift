@@ -109,7 +109,15 @@ struct SessionSummary {
             // The last failure time can belong to a different listener.
             return "Check \(waitingForReplyAfterFailure.joined(separator: ", "))"
         }
-        let label = report.latestReply?.follows(failure) == true ? "Earlier failure" : "Recent failure"
+        let earlier = report.latestReply?.follows(failure) == true
+        let label: String
+        if failure.sequence == report.activity.localFailed?.sequence,
+            let issue = report.local.lastFailure, issue == .socks || issue == .http
+        {
+            label = earlier ? "Earlier local handshake issue" : "Local handshake issue"
+        } else {
+            label = earlier ? "Earlier failure" : "Recent failure"
+        }
         return "\(label) · \(age(failure))"
     }
 

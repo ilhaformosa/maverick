@@ -17,8 +17,8 @@ struct HistoryItem: Identifiable {
         let a = report.activity
         add(a.localAccepted, "Local connection", "A SOCKS5 or HTTP listener accepted a connection.")
         add(
-            a.localFailed, report.local.lastFailure?.title ?? "Local request failed",
-            report.local.lastFailure?.help ?? "Check the proxy type and port.", warning: true)
+            a.localFailed, report.local.lastFailure?.title ?? "Local listener issue",
+            report.local.lastFailure?.help ?? "No additional detail.", warning: true)
         add(
             a.dnsReply, "DNS relay reply",
             "The local socket accepted a response. Application DNS remains unverified.")
@@ -106,7 +106,7 @@ struct ActivityLog: View {
                     lastStatus(at: sample)
                 }
                 DetailRow("Latest local reply", value: time(report.latestReply, at: sample))
-                DetailRow("Last failure", value: time(items.first(where: \.warning)?.event, at: sample))
+                DetailRow("Last warning", value: time(items.first(where: \.warning)?.event, at: sample))
                 if client.phase == .stopped && !client.finalSample {
                     Label(
                         "The session ended before final totals were available.",
@@ -140,11 +140,12 @@ struct ActivityLog: View {
             }.accessibilityElement(children: .contain)
             Divider()
             VStack(alignment: .leading, spacing: 7) {
-                Text("Local requests").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Local activity").font(.headline).accessibilityAddTraits(.isHeader)
                 DetailRow("SOCKS5 connections", value: String(report.local.socksAccepted))
                 DetailRow("HTTP connections", value: String(report.local.httpAccepted))
                 DetailRow(
-                    "Invalid SOCKS5 / HTTP", value: "\(report.local.socksInvalid) / \(report.local.httpInvalid)"
+                    "Incomplete or invalid handshakes · SOCKS5 / HTTP",
+                    value: "\(report.local.socksInvalid) / \(report.local.httpInvalid)"
                 )
                 DetailRow("Handshake timeouts", value: String(report.local.handshakeTimeouts))
                 DetailRow("Capacity refusals", value: String(report.local.capacity))

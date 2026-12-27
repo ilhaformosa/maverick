@@ -9,32 +9,31 @@ struct ActivityCheck: Equatable {
 
         func tcp(_ local: LocalStats) -> ListenerTCP? { self == .http ? local.httpTcp : local.socksTcp }
         func accepts(_ local: LocalStats) -> UInt64 { self == .http ? local.httpAccepted : local.socksAccepted }
-        func refusals(_ local: LocalStats) -> UInt64 { self == .http ? local.httpInvalid : local.socksInvalid }
+        func handshakeIssues(_ local: LocalStats) -> UInt64 { self == .http ? local.httpInvalid : local.socksInvalid }
     }
 
     enum TCP: Equatable {
-        case waiting, contact, requested, admitted, replied, interrupted, invalid, mixed, unknown
+        case waiting, contact, requested, admitted, replied, interrupted, mixed, unknown
         case failed(OpenIssue?)
 
         func title(finished: Bool) -> String {
             switch self {
             case .waiting: finished ? "No new TCP request observed" : "Waiting for a new TCP request"
-            case .contact: "Local connection only"
+            case .contact: "Local connection · no new TCP request"
             case .requested: "New TCP request received"
             case .admitted: "New TCP request accepted"
             case .replied: "Local reply on a new TCP request"
             case .interrupted: "A new TCP transfer was interrupted"
             case .mixed: "Replies and failures observed"
             case .failed: "A new TCP request failed"
-            case .invalid: "Invalid local request"
-            case .unknown: "TCP listener evidence unavailable"
+            case .unknown: "TCP request details unavailable for this listener"
             }
         }
 
         func guidance(finished: Bool) -> String {
             switch self {
             case .waiting where !finished: "Switch to your app now and open a new connection."
-            case .waiting, .contact, .invalid:
+            case .waiting, .contact:
                 "Check the app’s proxy type, host and port. Try a fresh connection."
             case .requested, .admitted: "No local reply on a new request yet. Check your app and Activity."
             case .replied: "Confirm the result in your app. Another app can use this same listener."
@@ -60,6 +59,7 @@ struct ActivityCheck: Equatable {
     let sawInterruption: Bool
     let udp: UDP?
     let priorConnection: Bool
+    let sawHandshakeIssue: Bool
     let otherTraffic: Bool
     let unassignedFailure: Bool
 
@@ -70,7 +70,7 @@ struct ActivityCheck: Equatable {
         guard (current.activity.lastSequence ?? 0) >= baseline, current.tcp.requests >= initial.tcp.requests,
             current.udp.received >= initial.udp.received,
             current.udp.deliveredToSocket >= initial.udp.deliveredToSocket,
-            entry.accepts(next) >= entry.accepts(old), entry.refusals(next) >= entry.refusals(old)
+            entry.accepts(next) >= entry.accepts(old), entry.handshakeIssues(next) >= entry.handshakeIssues(old)
         else { return nil }
 
         let tcp: TCP
@@ -84,18 +84,14 @@ struct ActivityCheck: Equatable {
                 after.newestRepliedRequest > before.requests && after.flowsWithReply > before.flowsWithReply
             let failed = after.newestFailedRequest > before.requests && after.openFailures > before.openFailures
             interrupted = (after.newestInterruptedRequest ?? 0) > before.requests
-            let invalid = entry.refusals(next) > entry.refusals(old)
             prior = before.activeRelays > 0 || before.requests > before.admitted + before.openFailures
             if replied {
-                tcp = failed || interrupted || invalid ? .mixed : .replied
-                // A refusal alone must not reuse an open failure from before this check.
+                tcp = failed || interrupted ? .mixed : .replied
                 if failed { mixedOpenFailure = after.newestFailureReason }
             } else if failed {
                 tcp = .failed(after.newestFailureReason)
             } else if interrupted {
                 tcp = .interrupted
-            } else if invalid {
-                tcp = .invalid
             } else if after.newestAdmittedRequest > before.requests {
                 tcp = .admitted
             } else if after.requests > before.requests {
@@ -112,7 +108,11 @@ struct ActivityCheck: Equatable {
         return Self(
             tcp: tcp, mixedOpenFailure: mixedOpenFailure, sawInterruption: interrupted,
             udp: entry == .socks ? udp : nil, priorConnection: prior,
-            otherTraffic: other.accepts(next) > other.accepts(old) || other.refusals(next) > other.refusals(old)
+            // An incomplete handshake has no request number. A socket accepted
+            // before the first reading can close during the check.
+            sawHandshakeIssue: entry.handshakeIssues(next) > entry.handshakeIssues(old),
+            otherTraffic: other.accepts(next) > other.accepts(old)
+                || other.handshakeIssues(next) > other.handshakeIssues(old)
                 || other.tcp(next) != other.tcp(old) || (entry == .http && udp != nil),
             unassignedFailure: next.handshakeTimeouts > old.handshakeTimeouts || next.capacity > old.capacity)
     }

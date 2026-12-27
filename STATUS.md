@@ -104,8 +104,10 @@ contains the CLI.
 
 Review the handoff, choose **Use Once**, then start and confirm a reply
 in the application you configured. The optional 45-second check observes
-events on the selected SOCKS5 or HTTP CONNECT listener. New TCP
-request numbers exclude earlier connections and late completions.
+events on the selected SOCKS5 or HTTP CONNECT listener. The check
+uses new TCP request numbers to exclude replies to earlier requests.
+A local connection can predate its request. An incomplete or invalid
+handshake is reported separately on its listener.
 The final sample must be requested after the observation window.
 The check sends no probe. Overdue status disables address actions.
 A stale or earlier reply cannot promote a trial after a failed run.

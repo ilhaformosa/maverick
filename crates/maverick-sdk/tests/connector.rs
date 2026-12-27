@@ -242,6 +242,28 @@ async fn protected_profile_roundtrip_and_connector_preserve_inner_binding() -> R
     tcp_matrix(true, 0).await
 }
 
+#[tokio::test]
+async fn protected_upload_survives_pool_shutdown_and_a_target_first_fin() -> Result<()> {
+    timeout(Duration::from_secs(12), async {
+        let fixture = Fixture::start(true, 0).await?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let connector = ProxyConnector::new(fixture.client)?;
+        let session = connector
+            .connect_tcp(
+                TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+                target.local_addr()?.port(),
+            )
+            .await?;
+        connector.close();
+        // The target sends its FIN before the application writes. Verify the
+        // actual request at the target even when the relay reports success.
+        transfer(session, &target, true).await?;
+        connector.close_and_wait(Duration::from_secs(4)).await?;
+        fixture.server.shutdown().await
+    })
+    .await?
+}
+
 #[cfg(feature = "experimental-h3")]
 #[tokio::test]
 async fn h3_and_auto_sdk_features_forward_real_tcp() -> Result<()> {

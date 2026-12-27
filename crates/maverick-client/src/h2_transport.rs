@@ -118,7 +118,8 @@ async fn connect_end_to_end(
             .is_some_and(|v| v == CONTENT_TYPE),
         "protected H2 envelope content type mismatch"
     );
-    let io = H2Io::new(response.into_body(), send);
+    let io = H2Io::new(response.into_body(), send)
+        .drain_on_shutdown(Duration::from_millis(config.advanced.connect_timeout_ms));
     // Outer and inner identities are independent. Never inherit the provider's
     // roots or pin for origin verification.
     let mut origin = config.clone();

@@ -231,6 +231,9 @@ Current source after 1.15.0 adds a bounded
 for applications about to stop their Tokio runtime. It waits for local
 opens, sessions and pool drivers. Applications still control active work.
 Completion does not confirm a free slot at the server.
+Protected H2 now keeps the outer response open for bounded shutdown
+so a target that finishes writing first can still receive the last
+application bytes after the pool closes.
 
 Version 1.14.0 distinguishes proxy setup from UDP target admission,
 bounds legacy association and DNS waits, and discards incomplete exchanges.

@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-27
+Date: 2026-12-28
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -236,6 +236,12 @@ the server with a safe configuration. No server
 was deployed.
 
 ## Independent SDK checks
+
+Keep the connector open until the application's TCP relays have finished.
+In a protected intermediary H2 check with the SDK built from `v1.15.0`,
+the host closed the connector before starting the relay. The relay
+returned success even though the target missed the upload. See the
+[shutdown order and observed limits](docs/INTEGRATION.md#close-an-application-and-retain-its-profiles).
 
 Version 1.14.0 distinguishes proxy setup from UDP target admission,
 bounds legacy association and DNS waits, and discards incomplete exchanges.

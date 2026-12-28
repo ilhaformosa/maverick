@@ -231,6 +231,20 @@ before updating a stored profile.
    closed it, release any sessions you still hold. Create a new connector
    to resume. Keep the last observation separate from current readiness.
 
+**Keep the connector open until both directions of a TCP transfer finish.**
+In a loopback check using the SDK built from tag `v1.15.0` with protected
+intermediary H2, the host called `ProxyConnector::close` after
+`connect_tcp` returned and before starting `TcpSession::relay`.
+The target sent a reply and closed its write half first.
+The application read through EOF and then wrote
+its upload to the local stream. The relay returned success, but the
+target received none of the upload. The same exchange delivered the
+upload when the host waited for the relay before closing the connector.
+
+A reply that arrived before the upload cannot confirm it. If the
+application protocol cannot confirm receipt, treat delivery as unknown
+and avoid automatic replay.
+
 The [application example](../examples/connector-client/src/main.rs)
 tests a one-flow limit, successful reuse after cancellation, UDP refusal
 while TCP holds the slot and closure for both carriers. The current
@@ -366,10 +380,11 @@ half-close directions and returns I/O errors and remote resets. Successful
 return alone cannot establish application delivery. Drop its future to cancel
 the flow; drop an unopened session to release it. Open cancellation, rejection
 and drop release the connector's shared `max_concurrent_flows` permit.
-`close()` rejects new opens and releases idle H2 and H3 pool ownership. Already
-returned sessions remain caller-owned; close does not terminate them. Cancel
-their relay futures or drop them when the embedding application shuts down.
-Opens already in progress remain caller-owned too.
+`close()` rejects new opens and releases idle H2 and H3 pool ownership.
+The caller still owns pending opens and returned sessions. Closing the
+connector does not wait for their data to reach the target. Follow the
+[shutdown order](#close-an-application-and-retain-its-profiles) before
+stopping the application.
 
 Closing the connector does not wait for the server to release a
 connection slot. If you stop the Tokio runtime immediately, the H3
@@ -478,7 +493,7 @@ local listening from remote connectivity; a listener is not a health probe.
 | UDP `send` returns `false` | The packet was oversized or the bounded queue was full. Count/drop it according to application policy; it was not accepted by this queue. `true` still does not prove network delivery. |
 | UDP target is silent | Wait according to the application's own timeout. Silence does not establish tunnel failure and must not cause replay or a carrier change for this session. |
 | Relay or receive returns an error | End this flow, release its resources and report the outcome. Never replay bytes/packets that might already have been sent. |
-| Application is shutting down | Cancel pending opens/relays and close/drop its UDP sessions, then close the connector. Connector close alone does not cancel previously returned or opening sessions. |
+| Application is shutting down | Stop taking work. Finish and await transfers you need to keep, cancel unwanted work and release UDP sessions, then [close the connector](#close-an-application-and-retain-its-profiles). |
 
 Keep one owner of each UDP session. A typical event loop uses `tokio::select!`
 between `session.recv()` and the application's outbound-packet queue; in the

@@ -332,7 +332,19 @@ pub(super) fn import(uri: &str, dry_run: bool, output: Option<&Path>, files: &Fi
     let yaml = gen_config::client_yaml(&config)?;
     if let Some(output) = output.filter(|_| !dry_run) {
         write_private_file(output, yaml)?;
-        println!("portable profile v2: wrote private client configuration");
+        let relative = [files.ca_cert.as_deref(), files.origin_ca.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(Path::is_relative);
+        let guidance = if relative {
+            "Relative CA paths still use the import working directory. Stage the complete profile there before moving it.\n"
+        } else {
+            ""
+        };
+        return crate::report_handoff(
+            std::io::stdout().lock(),
+            format_args!("portable profile v2: wrote private client configuration\n{guidance}remote connection: unverified (offline)"),
+        );
     } else {
         let (route, udp) = check_config::client_policy(&config)?;
         println!("portable profile v2: matching file, offline configuration OK");
@@ -459,6 +471,6 @@ pub(super) fn structured(dry_run: bool, output: Option<&Path>, files: &Files) ->
     if let Err(code) = result {
         report["reason"] = json!(code);
     }
-    println!("{report}");
+    crate::report_handoff(std::io::stdout().lock(), report)?;
     result.map_err(|code| anyhow::anyhow!(advice(code)))
 }

@@ -76,18 +76,42 @@ pub(super) fn run(options: Options) -> Result<()> {
         out["reason"] = json!(reason);
         out["next"] = json!(advice(reason));
     }
-    if options.json {
-        println!("{out}");
+    let reported = report(std::io::stdout().lock(), &options, &out, result, offline);
+    if options.stage.is_some() && !options.session_preview && result.is_ok() {
+        reported.map_err(crate::handoff_report_error)?;
     } else {
-        let program = if compiled_h3 {
+        reported?;
+    }
+    if let Err(reason) = result {
+        bail!("doctor failed ({reason})");
+    }
+    Ok(())
+}
+
+fn report(
+    mut writer: impl std::io::Write,
+    options: &Options,
+    out: &Value,
+    result: Check<()>,
+    offline: bool,
+) -> std::io::Result<()> {
+    if options.json {
+        writeln!(writer, "{out}")?;
+    } else {
+        let program = if cfg!(feature = "experimental-h3") {
             "H2, H3 and automatic selection"
         } else {
             "H2"
         };
-        println!("Maverick {} supports {program}.", env!("CARGO_PKG_VERSION"));
+        writeln!(
+            writer,
+            "Maverick {} supports {program}.",
+            env!("CARGO_PKG_VERSION")
+        )?;
         if let Some(paths) = out["paths"].as_array() {
             for check in paths {
-                println!(
+                writeln!(
+                    writer,
                     "{} {} {}",
                     check["route"].as_str().unwrap_or(""),
                     check["path"].as_str().unwrap_or(""),
@@ -96,55 +120,66 @@ pub(super) fn run(options: Options) -> Result<()> {
                     } else {
                         "failed"
                     }
-                );
+                )?;
             }
         }
         if let Err(reason) = result {
-            println!("Check failed ({reason}). {}", advice(reason));
+            writeln!(writer, "Check failed ({reason}). {}", advice(reason))?;
         } else if offline {
-            println!("The private client passed offline checks. Ports have not been opened.");
+            writeln!(
+                writer,
+                "The private client passed offline checks. Ports have not been opened."
+            )?;
             if options.stage.is_some() {
-                println!("A separate private copy is ready. In the new directory use maverick client -c client.yaml.");
-                println!("Keep the previous directory and its credentials for recovery.");
+                writeln!(writer, "A separate private copy is ready. In the new directory use maverick client -c client.yaml.")?;
+                writeln!(
+                    writer,
+                    "Keep the previous directory and its credentials for recovery."
+                )?;
             } else if options.relative_to_config {
-                println!("Start with maverick client -c FILE --relative-to-config to use the same CA paths.");
+                writeln!(writer, "Start with maverick client -c FILE --relative-to-config to use the same CA paths.")?;
             } else {
-                println!("Start the client with maverick client -c FILE in this directory.");
+                writeln!(
+                    writer,
+                    "Start the client with maverick client -c FILE in this directory."
+                )?;
             }
             match out["trust"]["roots"].as_str() {
-                Some("auto_mixed") => println!(
+                Some("auto_mixed") => writeln!(
+                    writer,
                     "H3 uses only the supplied CA. H2 also trusts the default verification paths."
-                ),
-                Some("paths_and_custom") => {
-                    println!("The supplied CA is added to the default verification paths.")
-                }
-                Some("custom_only") => {
-                    println!("Only the supplied CA file provides server trust roots.")
-                }
-                Some("default_paths") => {
-                    println!("Server trust uses the TLS library's default verification paths.")
-                }
-                _ => println!("Server trust uses the built-in WebPKI roots."),
+                )?,
+                Some("paths_and_custom") => writeln!(
+                    writer,
+                    "The supplied CA is added to the default verification paths."
+                )?,
+                Some("custom_only") => writeln!(
+                    writer,
+                    "Only the supplied CA file provides server trust roots."
+                )?,
+                Some("default_paths") => writeln!(
+                    writer,
+                    "Server trust uses the TLS library's default verification paths."
+                )?,
+                _ => writeln!(writer, "Server trust uses the built-in WebPKI roots.")?,
             }
             if out["trust"]["outer_pin"] == true {
-                println!("The server certificate must also match its pin.");
+                writeln!(writer, "The server certificate must also match its pin.")?;
             }
             if out["trust"]["intermediary"] == "terminating" {
-                println!("The intermediary can read tunnel contents.");
+                writeln!(writer, "The intermediary can read tunnel contents.")?;
             }
-            println!(
+            writeln!(
+                writer,
                 "Set the proxy in just the app you want to use. Check for a reply in that app."
-            );
+            )?;
         } else {
-            println!("Local practice passed. The temporary server rejected a wrong login. Valid clients received TCP and UDP replies.");
-            println!("The temporary services have stopped. Next, get a private client from an operator you trust and run maverick doctor -c FILE.");
+            writeln!(writer, "Local practice passed. The temporary server rejected a wrong login. Valid clients received TCP and UDP replies.")?;
+            writeln!(writer, "The temporary services have stopped. Next, get a private client from an operator you trust and run maverick doctor -c FILE.")?;
         }
-        println!("Remote service and application DNS remain unverified. System routing and DNS are unchanged.");
+        writeln!(writer, "Remote service and application DNS remain unverified. System routing and DNS are unchanged.")?;
     }
-    if let Err(reason) = result {
-        bail!("doctor failed ({reason})");
-    }
-    Ok(())
+    writer.flush()
 }
 
 fn practice(paths: &mut Vec<Value>) -> Check<()> {

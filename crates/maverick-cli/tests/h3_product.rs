@@ -95,9 +95,11 @@ fn tcp_step(fields: &str) -> Option<String> {
     }
 }
 
+type Readiness = Result<(&'static str, SocketAddr), &'static str>;
+
 struct Cli {
     child: Child,
-    readiness: mpsc::Receiver<(&'static str, SocketAddr)>,
+    readiness: mpsc::Receiver<Readiness>,
     reader: Option<JoinHandle<Option<u64>>>,
 }
 
@@ -142,17 +144,27 @@ impl Cli {
         flags: &[&str],
         events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
-        let mut child = program
+        // A rotation server can fail between releasing its reservation
+        // and binding. Read its error on the same pipe, keeping only a
+        // fixed category if the process exits before the first marker.
+        let observe_start = command == "server" && flags.contains(&"--report") && events.is_none();
+        let (stdout, writer) = std::io::pipe()?;
+        let errors = if observe_start {
+            Stdio::from(writer.try_clone()?)
+        } else {
+            Stdio::null()
+        };
+        let child = program
             .args([command, "-c", config])
             .args(flags)
             .current_dir(directory)
             .env("RUST_LOG", "info,maverick_client=debug")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdout(writer)
+            .stderr(errors)
             .spawn()
             .context("start ordinary Maverick CLI")?;
-        let stdout = child.stdout.take().expect("piped CLI stdout");
+        drop(program);
         let (send, readiness) = mpsc::channel(3);
         let mut process = Self {
             child,
@@ -165,7 +177,18 @@ impl Cli {
             // Keep only known events, a numeric pool counter and readiness
             // addresses, without credentials, paths or peer details.
             let mut reused = None;
+            let mut announced = false;
+            let mut problem = None;
             for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
+                if observe_start && !announced {
+                    if line.starts_with("Error: Address already in use (os error ") {
+                        problem = Some("CLI reported address in use before readiness");
+                    } else if line.starts_with("Error: ") {
+                        problem = Some("CLI reported an error before readiness");
+                    } else if line.contains("panicked at ") {
+                        problem = Some("CLI panicked before readiness");
+                    }
+                }
                 if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
                     reused = summary
                         .split_whitespace()
@@ -231,12 +254,16 @@ impl Cli {
                             .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ':'))
                             .collect();
                         if let Ok(address) = address.parse() {
-                            if send.blocking_send((marker, address)).is_err() {
+                            announced = true;
+                            if send.blocking_send(Ok((marker, address))).is_err() {
                                 return reused;
                             }
                         }
                     }
                 }
+            }
+            if let Some(reason) = problem.filter(|_| !announced) {
+                let _ = send.blocking_send(Err(reason));
             }
             reused
         }));
@@ -294,7 +321,8 @@ impl Cli {
         let (actual, address) = timeout(Duration::from_secs(8), self.readiness.recv())
             .await
             .context("CLI startup timed out")?
-            .context("CLI exited before announcing readiness")?;
+            .context("CLI exited before announcing readiness")?
+            .map_err(anyhow::Error::msg)?;
         ensure!(actual == marker, "unexpected CLI readiness message");
         ensure!(address.port() != 0, "CLI did not report its assigned port");
         Ok(address)

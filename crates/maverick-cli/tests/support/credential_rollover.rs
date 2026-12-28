@@ -411,6 +411,36 @@ async fn packaged_credential_rollover_and_restore() -> Result<()> {
         .context("packaged credential rollover timed out")?
 }
 
+// Keep the assigned listener open. A failed server must never be
+// mistaken for readiness or print the underlying error and file paths.
+#[cfg(unix)]
+#[tokio::test]
+async fn rotation_reports_an_occupied_server_listener() -> Result<()> {
+    let fixture = Fixture::for_transport(false, 2)?;
+    fixture.server_config_with_metrics(false)?;
+    let dir = fixture.directory.path();
+    let reserved = TcpListener::bind("127.0.0.1:0").await?;
+    let address = reserved.local_addr()?;
+    pin_live_listener_for_restart(&dir.join("server.yaml"), address)?;
+    let mut server = Cli::spawn(
+        dir,
+        "server",
+        "server.yaml",
+        &["--report", "before.json"],
+        None,
+    )?;
+    let failure = server
+        .ready(H2_SERVER_READY)
+        .await
+        .err()
+        .context("unexpected readiness with an occupied address")?;
+    ensure!(failure.to_string() == "CLI reported address in use before readiness");
+    ensure!(!dir.join("before.json").exists());
+    drop(server);
+    drop(reserved);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prepared_rotation_and_server_summary() -> Result<()> {
@@ -422,10 +452,10 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         let dir = fixture.directory.path();
         fs::create_dir(dir.join("public"))?;
         private_file(dir, "public/index.html", "Welcome")?;
-        // The default server needs both transports on the same assigned port.
+        // Offline preparation needs a concrete address. Keep it occupied
+        // until the real server owns a different OS-assigned port.
         let reserved = reserve_test_pair().await?;
-        let addr = reserved.0.local_addr()?;
-        let address = addr.to_string();
+        let address = reserved.0.local_addr()?.to_string();
         let mut args = vec![
             "prepare-pair",
             "--address",
@@ -454,8 +484,6 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         let mut server: Value = serde_json::from_slice(&fs::read(dir.join("first/server.yaml"))?)?;
         server["advanced"]["egress"]["allow_loopback"] = true.into();
         server["metrics"] = json!({"enabled":true,"listen":"127.0.0.1:0"});
-        let original = serde_json::to_vec_pretty(&server)?;
-        private_file(dir, "server.yaml", &original)?;
         let old = "first/client/client.yaml";
         let new = "second/client/client.yaml";
         let mut client: Value = serde_json::from_slice(&fs::read(dir.join(old))?)?;
@@ -468,6 +496,37 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
             );
         }
         ensure!(client["local"]["http_connect"]["enabled"] == false);
+        ensure!(server["listen"] == address && client["server"]["address"] == address);
+
+        // Releasing a reservation before spawn lets a concurrent test
+        // claim the port. Pin the live endpoint for all subsequent starts
+        // and handoffs, including the portable copy.
+        server["listen"] = json!("127.0.0.1:0");
+        private_file(dir, "initial.yaml", serde_json::to_vec(&server)?)?;
+        let marker = if automatic {
+            DUAL_SERVER_READY
+        } else {
+            H2_SERVER_READY
+        };
+        let mut initial = Cli::spawn(
+            dir,
+            "server",
+            "initial.yaml",
+            &["--report", "before.json"],
+            None,
+        )?;
+        let addr = initial
+            .ready(marker)
+            .await
+            .context("before server startup")?;
+        ensure!(addr.ip().is_loopback() && addr != reserved.0.local_addr()?);
+        drop(reserved);
+        let address = addr.to_string();
+        server["listen"] = json!(address);
+        client["server"]["address"] = json!(address);
+        let original = serde_json::to_vec_pretty(&server)?;
+        private_file(dir, "server.yaml", &original)?;
+        fs::write(dir.join(old), serde_json::to_vec_pretty(&client)?)?;
         prepare_portable_copy(dir, old, &client).await?;
         client["local"]["http_connect"] = json!({"enabled":true,"listen":"127.0.0.1:0"});
         let before = serde_json::to_vec_pretty(&client)?;
@@ -524,7 +583,7 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         ensure!(fs::read(&server_file)? == original && fs::read(dir.join(old))? == before);
         let transition = fs::read(dir.join("second/overlap.yaml"))?;
         let retirement = fs::read(dir.join("second/retired.yaml"))?;
-        drop(reserved);
+        let mut initial = Some(initial);
         for (stage, bytes, old_slot, new_slot) in [
             ("before", &original, "active", "none"),
             ("overlap", &transition, "previous", "active"),
@@ -533,16 +592,19 @@ async fn prepared_rotation_and_server_summary() -> Result<()> {
         ] {
             fs::write(&server_file, bytes)?;
             let name = format!("{stage}.json");
-            let mut server = Cli::spawn(dir, "server", "server.yaml", &["--report", &name], None)?;
-            let reported = server
-                .ready(if automatic {
-                    DUAL_SERVER_READY
-                } else {
-                    H2_SERVER_READY
-                })
-                .await
-                .with_context(|| format!("{stage} server startup"))?;
-            ensure!(reported == addr, "{stage} server address");
+            let mut server = if let Some(first) = initial.take() {
+                ensure!(stage == "before");
+                first
+            } else {
+                let mut next =
+                    Cli::spawn(dir, "server", "server.yaml", &["--report", &name], None)?;
+                let reported = next
+                    .ready(marker)
+                    .await
+                    .with_context(|| format!("{stage} server startup"))?;
+                ensure!(reported == addr, "{stage} server address");
+                next
+            };
             let metrics = server
                 .ready(METRICS_READY)
                 .await

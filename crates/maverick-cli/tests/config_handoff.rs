@@ -666,29 +666,107 @@ async fn generated_user_private_output_is_new_and_never_echoed() -> Result<()> {
 }
 
 #[cfg(unix)]
+async fn closed_consumer(dir: &Path, args: &[&str], input: Stdio) -> Result<Output> {
+    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    Ok(timeout(
+        Duration::from_secs(10),
+        Command::new(&binary)
+            .args(args)
+            .current_dir(dir)
+            .env_remove("RUST_LOG")
+            .env("RUST_LIB_BACKTRACE", "0")
+            .stdin(input)
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?
+            .wait_with_output(),
+    )
+    .await??)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn generation_and_import_reject_a_lost_completion_report() -> Result<()> {
+    let directory = TempDir::new()?;
+    let dir = directory.path();
+    let check = |result: Output| -> Result<()> {
+        ensure!(
+            result.status.code() == Some(1),
+            "expected a controlled failure"
+        );
+        let message = std::str::from_utf8(&result.stderr)?;
+        ensure!(message.contains("Do not use any files") && message.contains("private"));
+        ensure!(!message.contains("maverick://") && !message.contains("mv1_"));
+        Ok(())
+    };
+    check(closed_consumer(dir, &["gen-config", "--h2"], Stdio::null()).await?)?;
+    for name in ["client.generated.yaml", "server.generated.yaml"] {
+        ensure!(dir.join(name).is_file(), "missing completed file");
+    }
+
+    // Use a separate successful generation for the import. Never use
+    // output from a failed handoff to prepare a new one.
+    let next = TempDir::new()?;
+    let dir = next.path();
+    ensure!(cli(dir, &["gen-config", "--h2"], None)
+        .await?
+        .status
+        .success());
+    let args = [
+        "config-uri",
+        "export",
+        "--portable",
+        "--client",
+        "client.generated.yaml",
+        "--credential-file",
+        "pair.key",
+        "--output",
+        "link",
+    ];
+    ensure!(cli(dir, &args, None).await?.status.success());
+    let args = [
+        "config-uri",
+        "import",
+        "--uri",
+        "-",
+        "--json",
+        "--credential-file",
+        "pair.key",
+        "--output",
+        "delivered.yaml",
+    ];
+    let input = fs::File::open(dir.join("link"))?;
+    check(closed_consumer(dir, &args, input.into()).await?)?;
+    let original = fs::read(dir.join("delivered.yaml"))?;
+    ensure!(!original.is_empty());
+    let retry = cli(dir, &args, Some(&fs::read(dir.join("link"))?)).await?;
+    ensure!(!retry.status.success());
+    ensure!(
+        original == fs::read(dir.join("delivered.yaml"))?,
+        "failed retry changed the private client"
+    );
+    for json in [false, true] {
+        let folder = if json { "structured" } else { "plain" };
+        let mut args = vec!["doctor", "-c", "client.generated.yaml", "--stage", folder];
+        if json {
+            args.push("--json");
+        }
+        check(closed_consumer(dir, &args, Stdio::null()).await?)?;
+        ensure!(dir.join(folder).join("client.yaml").is_file());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn generated_user_handles_a_closed_consumer_without_a_panic() -> Result<()> {
     let directory = TempDir::new()?;
-    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
     for args in [&["gen-user"][..], &["gen-user", "--stdout"]] {
-        let (reader, writer) = std::io::pipe()?;
-        drop(reader);
-        let output = timeout(
-            Duration::from_secs(10),
-            Command::new(&binary)
-                .args(args)
-                .current_dir(directory.path())
-                .env_remove("RUST_LOG")
-                .env("RUST_LIB_BACKTRACE", "0")
-                .stdin(Stdio::null())
-                .stdout(writer)
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()?
-                .wait_with_output(),
-        )
-        .await??;
+        let output = closed_consumer(directory.path(), args, Stdio::null()).await?;
         ensure!(
             output.status.code() == Some(1)
                 && output.stderr == b"Error: cannot write user YAML to stdout\n",

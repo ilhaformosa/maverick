@@ -22,6 +22,13 @@ in a protected backup. Retain the previous executable and service unit.
 These commands inspect local files. They never start a proxy, change
 network settings, deploy files or contact the endpoint.
 
+For any handoff, require a successful exit and a complete report.
+A closed pipe or full output file can interrupt confirmation even after
+the private files were written. Keep that attempt private and unused.
+Check the available space and the recipient, then repeat in a fresh
+directory. A successful write alone cannot confirm receipt by someone
+else. Never restore retired access to retry an operation.
+
 ## 1. Choose a starting point
 
 * Have a working configuration? Go to [preflight](#2-check-the-pair).
@@ -313,6 +320,11 @@ credential cannot be used at any time. Check the intended boundaries with
 the owner before preparing another window. Extending the end could grant
 access that was never available.
 
+Check whether the account is enabled before interpreting the times.
+A disabled account cannot log in, even during an `active_overlap`.
+A `ready_for_promotion` reminder never grants access. Check the
+intended handoff with `server-check` at the planned time.
+
 1. Keep all originals. Read `update/RECOVERY.txt` before making changes.
    Run both new servers from the original working directory, one at a time.
 2. Only install `overlap.yaml` inside the window. **The new key is active
@@ -497,12 +509,33 @@ After an authorized restart, confirm a new reply for A. Roll back only
 to a compatible executable with the safe configuration. Repeat both checks
 and the fresh exchange. Never reinstall the original authorization file.
 
-For an authorized replacement, start from that verified safe copy and
-[issue fresh access](#give-a-second-device-independent-access). Keep the
-removal record. Check the expanded candidate separately with A's handoff
-and the new one. After starting, confirm fresh replies for both. Where
-controlled copies of retired credentials exist, verify rejection by the
-service. A failed connection alone cannot establish revoked access.
+For an authorized replacement, start from that verified safe copy.
+Keep the removal record. If the CLI offers [prepare-user](#prepare-b-offline),
+use a new directory. Here `safe.yaml` retains only A, so the newly
+appended C is entry 2. Count disabled entries too. Require every
+command to succeed.
+
+```sh
+maverick prepare-user --server safe.yaml --client a/client.yaml --output replacement &&
+maverick check-retired --server safe.yaml --previous-server replacement/server.yaml --removed-user 2 &&
+maverick check-retired --server both.yaml --client replacement/client/client.yaml &&
+maverick server-check -c replacement/server.yaml --client a/client.yaml --client replacement/client/client.yaml
+```
+
+The first comparison deliberately uses the larger file as
+`--previous-server`. It checks that setting C aside leaves exactly
+the verified settings and accounts. It changes no files. The second
+compares C's secrets with the known credential values in the original A+B records.
+Review previous and scheduled IDs separately, including grants outside
+those records.
+Two passing handoffs alone can belong to the same account.
+
+For [manual preparation](#add-b-manually), supply the actual path to
+C and count its position in the candidate before using these comparisons.
+Review C's limits and separately staged grants. Install only a verified
+candidate. After restarting, confirm fresh replies through A and C.
+If a controlled copy of B's handoff exists, verify that the service
+rejects its credential. A failed connection alone cannot prove removal.
 
 ### When the last enabled account is lost
 

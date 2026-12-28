@@ -478,6 +478,18 @@ fn check_output_parent(output: &Path) -> Result<()> {
     Ok(())
 }
 
+// The private files may already be complete when the receiving end
+// stops reading. A failed status write must fail the handoff as well.
+fn report_handoff(mut output: impl Write, message: impl std::fmt::Display) -> Result<()> {
+    writeln!(output, "{message}")
+        .and_then(|()| output.flush())
+        .map_err(handoff_report_error)
+}
+
+fn handoff_report_error(_: std::io::Error) -> anyhow::Error {
+    anyhow::anyhow!("Cannot report completion. Nothing deployed. Do not use any files or partial output from this attempt. Keep them private and repeat with a new output directory.")
+}
+
 // Publish one complete owner-only file. A short write (e.g. a full disk)
 // must not leave a partial credential or profile at the requested name.
 fn write_private_file(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> Result<()> {
@@ -1147,6 +1159,27 @@ fallback:
         assert!(!rendered.contains("u_sensitive_server_2026"));
         assert!(!rendered.contains("u_sensitive_previous_2026"));
         assert!(!rendered.contains("u_sensitive_next_2026"));
+    }
+
+    #[test]
+    fn disabled_rotation_reports_time_without_granting_access() {
+        let (input, _, _) = rotation_example();
+        let mut cfg = ServerConfig::from_yaml_str(&input).unwrap();
+        let now = parse_rotation_timestamp("2026-06-16T00:00:00Z").unwrap();
+        for enabled in [true, false] {
+            cfg.users[0].enabled = enabled;
+            let report = rotation_lint_report(&cfg, None, now).unwrap().join("\n");
+            assert!(report.contains("state=active_overlap"));
+            assert!(report.contains("state=ready_for_promotion"));
+            assert_eq!(
+                report.contains("disabled_user_has_rotation_state"),
+                !enabled
+            );
+            assert_eq!(
+                report.contains("Window states describe timing only"),
+                !enabled
+            );
+        }
     }
 
     #[test]

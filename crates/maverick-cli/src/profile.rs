@@ -249,7 +249,7 @@ pub(super) fn run_config_uri_command(command: ConfigUriCommand) -> Result<()> {
             if let Some(path) = output {
                 write_private_file(path, format!("{text}\n"))?;
             } else {
-                println!("{text}");
+                crate::report_handoff(std::io::stdout().lock(), text)?;
             }
             Ok(())
         }
@@ -502,10 +502,13 @@ fn import_config_uri(uri: &str, dry_run: bool, output: Option<&Path>) -> Result<
     }
     let yaml = client_config_secret_yaml(&cfg);
     write_private_file(output, yaml)?;
-    println!("config-uri import wrote client config");
-    println!("output: {}", output.display());
-    println!("secret: [REDACTED]");
-    Ok(())
+    crate::report_handoff(
+        std::io::stdout().lock(),
+        format_args!(
+            "config-uri import wrote client config\noutput: {}\nsecret: [REDACTED]",
+            output.display()
+        ),
+    )
 }
 
 fn print_config_uri_import_summary(profile: &ProfileUri, output: Option<&Path>) {

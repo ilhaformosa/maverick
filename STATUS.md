@@ -68,6 +68,13 @@ the other edit and leaves the old reply in history.
 See the [listener report](CONFIG.md#read-status-from-a-child-process)
 and the [Mac guide](apps/macos/README.md).
 
+On current builds, losing the final report during pair generation,
+account preparation, credential replacement, profile import or staging
+fails the command even if it finished writing the files. Keep any output
+private and unused. Repeat in a fresh directory. See the
+[replacement checks](docs/OPERATOR.md#remove-a-user-when-the-client-file-is-lost)
+and [moving a client profile](docs/CLIENT_SETUP.md).
+
 Use `gen-user --output` for a private record. Development builds add
 an explicit `--stdout` choice for existing private consumers. Omitting
 both flags still emits the secret and is deprecated. See the

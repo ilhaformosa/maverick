@@ -11,6 +11,7 @@ use rustls::pki_types::UnixTime;
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -293,7 +294,10 @@ fn render_server(document: &Value, expected: &ServerConfig) -> Result<String> {
 fn read_client(path: &Path) -> Result<(String, ClientConfig)> {
     let (yaml, client) =
         doctor::read(path).map_err(|reason| anyhow!("client check failed ({reason})"))?;
-    println!("Relative client CA paths use the handoff directory. Start the CLI client there.");
+    writeln!(
+        std::io::stdout(),
+        "Relative client CA paths use the handoff directory. Start the CLI client there."
+    )?;
     let base = path.parent().context("missing client directory")?;
     Ok((yaml, client.with_ca_base(base)))
 }
@@ -305,14 +309,24 @@ fn unix(at: OffsetDateTime) -> Result<UnixTime> {
 }
 
 fn preflight(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
+    let mut out = std::io::stdout();
     use maverick_server::fallback::FallbackHandler;
-    println!("Run from the service working directory. Relative server paths start here.");
+    writeln!(
+        out,
+        "Run from the service working directory. Relative server paths start here."
+    )?;
     let (route, udp) = check_config::server_policy(server)?;
     check_config::check_server_listeners(server)?;
     let checked = OffsetDateTime::from_unix_timestamp(at.unix_timestamp())?
         .format(&time::format_description::well_known::Rfc3339)?;
-    println!("Server preflight at {checked}. Configured route: {route}. UDP: {udp}");
-    println!("No configured TCP overlap. Port availability is unverified.");
+    writeln!(
+        out,
+        "Server preflight at {checked}. Configured route: {route}. UDP: {udp}"
+    )?;
+    writeln!(
+        out,
+        "No configured TCP overlap. Port availability is unverified."
+    )?;
     let tls = &server.tls;
     ensure!(
         tls.cert_path.is_file() && tls.key_path.is_file(),
@@ -325,27 +339,29 @@ fn preflight(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
         "restrict TLS private key permissions to the service account"
     );
     maverick_server::check_tls_material(server)?;
-    println!("TLS chain and key match.");
+    writeln!(out, "TLS chain and key match.")?;
     let instant = unix(at)?;
     #[cfg(feature = "browser-tls")]
     {
         let remaining = maverick_client::h2_transport::staged_certificate_lifetime(&tls.cert_path,instant)
             .map_err(|_|anyhow!("check certificate dates. A certificate is expired, not yet valid or unreadable at the checked instant"))?;
-        println!(
+        writeln!(
+            out,
             "Earliest expiry in the offered chain: {} whole days and {} hours remaining.",
             remaining / 86400,
             remaining % 86400 / 3600
-        );
+        )?;
         if remaining <= 30 * 86400 {
-            println!(
+            writeln!(
+                out,
                 "Warning: an offered certificate expires within 30 days. Prepare its renewal."
-            );
+            )?;
         }
     }
     #[cfg(not(feature = "browser-tls"))]
     {
         let _ = instant;
-        println!("Standalone certificate dates unverified in this build. Use the full CLI or supply a matching client for chain verification.");
+        writeln!(out, "Standalone certificate dates unverified in this build. Use the full CLI or supply a matching client for chain verification.")?;
     }
     let handler = FallbackHandler::from_config(&server.fallback);
     tokio::runtime::Builder::new_current_thread()
@@ -355,21 +371,26 @@ fn preflight(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
             anyhow!("check fallback index access, content and size or HTTP upstream syntax")
         })?;
     match handler {
-        FallbackHandler::Static(_) => println!("Fallback index readable."),
-        FallbackHandler::ReverseProxy(_) => {
-            println!("Fallback upstream syntax accepted. No upstream connection attempted.")
-        }
+        FallbackHandler::Static(_) => writeln!(out, "Fallback index readable.")?,
+        FallbackHandler::ReverseProxy(_) => writeln!(
+            out,
+            "Fallback upstream syntax accepted. No upstream connection attempted."
+        )?,
     }
     let e = server.advanced.egress;
-    println!("Declared target exceptions: loopback={} private={} link_local={} multicast={} unspecified={}",
-        e.allow_loopback,e.allow_private,e.allow_link_local,e.allow_multicast,e.allow_unspecified);
+    writeln!(out, "Declared target exceptions: loopback={} private={} link_local={} multicast={} unspecified={}",
+        e.allow_loopback,e.allow_private,e.allow_link_local,e.allow_multicast,e.allow_unspecified)?;
     if e != Default::default() {
-        println!("Warning: review the enabled target exceptions before deployment.");
+        writeln!(
+            out,
+            "Warning: review the enabled target exceptions before deployment."
+        )?;
     }
     credential_status(server, at)
 }
 
 fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
+    let mut out = std::io::stdout();
     let users = maverick_server::users::UserStore::new(&server.users)
         .map_err(|_| anyhow!("server credential schedule rejected"))?;
     let mut enabled = 0;
@@ -413,27 +434,36 @@ fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
         enabled > 0,
         "no enabled users. Keep the service stopped until access is intended"
     );
-    println!(
+    writeln!(
+        out,
         "Enabled active users: {enabled}. Disabled: {}.",
         server.users.len() - enabled
-    );
-    println!("Previous credentials of enabled users: accepted={active} future={future} expired={expired}.");
-    println!(
+    )?;
+    writeln!(out, "Previous credentials of enabled users: accepted={active} future={future} expired={expired}.")?;
+    writeln!(
+        out,
         "Staged next credentials: scheduled={scheduled} due={due}. Neither state grants access."
-    );
+    )?;
     if empty > 0 {
-        println!("Warning: previous credentials with no valid login second: {empty}.");
+        writeln!(
+            out,
+            "Warning: previous credentials with no valid login second: {empty}."
+        )?;
     }
     if active + future + expired + empty > 0 {
-        println!("Previous keys apply to new logins from the start second up to the exclusive end. Close existing sessions separately.");
+        writeln!(out, "Previous keys apply to new logins from the start second up to the exclusive end. Close existing sessions separately.")?;
     }
     if expired > 0 {
-        println!("Review expired entries and keep a protected recovery copy before retirement.");
+        writeln!(
+            out,
+            "Review expired entries and keep a protected recovery copy before retirement."
+        )?;
     }
     Ok(())
 }
 
 fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Result<()> {
+    let mut out = std::io::stdout();
     let s = &client.server;
     ensure!(
         !check_config::client_listener_conflict(client),
@@ -460,21 +490,27 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
         } else {
             "selected for new logins"
         };
-        println!("Client next credential: {state}.");
+        writeln!(out, "Client next credential: {state}.")?;
     }
     check_config::compare(client, server, Some(at), true)?;
     if client.advanced.allow_non_loopback_listeners {
-        println!("Warning: operator-only listener policy. This client permits non-loopback listeners. Doctor and Maverick Menu will reject this handoff.");
+        writeln!(out, "Warning: operator-only listener policy. This client permits non-loopback listeners. Doctor and Maverick Menu will reject this handoff.")?;
     } else {
-        println!("Client listener policy: loopback only. Check the delivered files with doctor before starting.");
+        writeln!(out, "Client listener policy: loopback only. Check the delivered files with doctor before starting.")?;
     }
     if client.advanced.auto_h3 && !server.advanced.dual_h2_h3 {
-        println!("Warning: only part of the automatic client policy is available on this server.");
+        writeln!(
+            out,
+            "Warning: only part of the automatic client policy is available on this server."
+        )?;
     }
     let chain = &server.tls.cert_path;
     let direct;
     let identity = if let Some(inner) = &client.advanced.end_to_end {
-        println!("Checking protected origin only. Outer intermediary TLS remains unverified.");
+        writeln!(
+            out,
+            "Checking protected origin only. Outer intermediary TLS remains unverified."
+        )?;
         inner
     } else if client.advanced.tls_terminating_fronting_enabled()
         || client.advanced.cloudflare_ws_enabled()
@@ -483,7 +519,7 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
             cfg!(feature = "browser-tls"),
             "use the full CLI to verify server dates behind this intermediary"
         );
-        println!("Intermediary terminates TLS. Its public identity cannot be verified from origin files.");
+        writeln!(out, "Intermediary terminates TLS. Its public identity cannot be verified from origin files.")?;
         return Ok(());
     } else {
         if s.address
@@ -491,7 +527,7 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
             .and_then(|(_, p)| p.parse::<u16>().ok())
             != Some(server.listen.port())
         {
-            println!("Warning: the client and service ports differ. Confirm the intended forwarding arrangement.");
+            writeln!(out, "Warning: the client and service ports differ. Confirm the intended forwarding arrangement.")?;
         }
         // When the existing client has no pin, use the offered leaf only
         // inside this check. Normal chain and name verification still apply.
@@ -504,14 +540,14 @@ fn pair(server: &ServerConfig, client: &ClientConfig, at: OffsetDateTime) -> Res
             ca_cert: s.ca_cert.clone(),
             cert_pin: pin,
         };
-        println!("Direct identity check uses the supplied CA or built-in WebPKI roots. Configured leaf pin: {}.",s.cert_pin.is_some());
+        writeln!(out, "Direct identity check uses the supplied CA or built-in WebPKI roots. Configured leaf pin: {}.",s.cert_pin.is_some())?;
         &direct
     };
     if client.advanced.end_to_end.is_some() || s.cert_pin.is_some() {
-        println!("A different leaf requires reissuing this pin even if the certificate name stays the same. Verify the replacement independently.");
+        writeln!(out, "A different leaf requires reissuing this pin even if the certificate name stays the same. Verify the replacement independently.")?;
     }
     maverick_client::h2_transport::check_staged_origin_chain(identity, chain, Some(unix(at)?))?;
-    println!("Staged certificate chain and name accepted at the checked instant. Runtime trust sources can differ.");
+    writeln!(out, "Staged certificate chain and name accepted at the checked instant. Runtime trust sources can differ.")?;
     Ok(())
 }
 

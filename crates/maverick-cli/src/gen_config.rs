@@ -107,8 +107,10 @@ pub(super) fn run(options: Options) -> Result<()> {
         .with_context(|| format!("write {GENERATED_CLIENT_CONFIG}"))?;
     write_private_file(GENERATED_SERVER_CONFIG, server)
         .with_context(|| format!("write {GENERATED_SERVER_CONFIG}"))?;
-    println!("wrote {GENERATED_CLIENT_CONFIG} and {GENERATED_SERVER_CONFIG}");
-    Ok(())
+    crate::report_handoff(
+        std::io::stdout().lock(),
+        format_args!("wrote {GENERATED_CLIENT_CONFIG} and {GENERATED_SERVER_CONFIG}"),
+    )
 }
 
 pub(super) fn starter(server: ClientServerConfig) -> Result<ClientConfig> {

@@ -190,6 +190,7 @@ pub(crate) fn rotation_lint_report(
                 "warning: disabled_user_has_rotation_state user={}",
                 redact_id(&user.id)
             ));
+            report.push("This account is disabled. Window states describe timing only. Neither an overlap nor a promotion reminder permits login.".into());
         }
 
         for previous in &rotation.previous {

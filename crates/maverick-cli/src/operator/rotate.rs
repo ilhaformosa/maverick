@@ -142,8 +142,7 @@ Verify the recipient independently and deliver only the private client directory
 Check a fresh connection and reply. If verification fails, stop and issue fresh access.
 ",
             )?;
-            println!("Prepared a replacement without overlap. Nothing deployed or revoked. Stop affected services, close sessions and read RECOVERY.txt privately.");
-            return Ok(());
+            return crate::report_handoff(std::io::stdout().lock(), "Prepared a replacement without overlap. Nothing deployed or revoked. Stop affected services, close sessions and read RECOVERY.txt privately.");
         };
         let mut overlap = retirement.clone();
         let previous = PreviousCredentialConfig {
@@ -178,7 +177,10 @@ Check a fresh connection and reply. If verification fails, stop and issue fresh 
                     .is_none(),
             "unexpected previous-credential window"
         );
-        println!("Checking the replacement at the exclusive end of the previous key window.");
+        writeln!(
+            std::io::stdout(),
+            "Checking the replacement at the exclusive end of the previous key window."
+        )?;
         // A terminating intermediary can leave the offered server chain
         // outside the identity check. Inspect all offered dates again.
         preflight(&retirement, until)?;
@@ -194,7 +196,6 @@ To undo a routine update, stop both programs and restore the matching original s
 If any secret is exposed, do not re-enable it. Issue a fresh credential instead.
 No file was deployed. Certificate renewal, service restarts and client delivery are separate decisions.
 "))?;
-        println!("Checked original, overlap, exclusive end, retirement and recovery offline. Read RECOVERY.txt privately. Nothing deployed.");
-        Ok(())
+        crate::report_handoff(std::io::stdout().lock(), "Checked original, overlap, exclusive end, retirement and recovery offline. Read RECOVERY.txt privately. Nothing deployed.")
     }
 }

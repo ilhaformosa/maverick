@@ -66,6 +66,26 @@ following import command. Include only the requested options.
   --output client.yaml < transfer.uri
 ```
 
+Require a successful exit and a complete report. If confirmation
+fails, keep any new files private and unused. Repeat with a fresh name
+once you have resolved the output problem.
+
+Import preserves the CA paths you supply. Resolve relative paths from
+the directory where you ran the import. Choosing a different output
+folder leaves the certificates in place. Before moving the profile,
+run these commands in the import directory with a new destination.
+
+```sh
+"$cli" doctor -c client.yaml --stage handoff &&
+"$cli" doctor -c handoff/client.yaml --relative-to-config
+```
+
+Replace `client.yaml` in the first command with the path you wrote.
+Move the entire private `handoff/` folder. Start from that folder or
+use `--relative-to-config` with the staged client. A readable certificate
+can still belong to a different issuer. Verify the expected identity
+and confirm a fresh reply after starting.
+
 Each credential file pairs with one export. A match checks consistency.
 It cannot identify the sender. Never accept a server private key. For
 legacy links, see the [format limits](../CONFIG.md#portable-client-handoff).

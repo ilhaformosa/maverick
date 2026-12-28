@@ -120,15 +120,17 @@ Recheck on the server after changing any paths. Retain a working backup for reco
 No remote connection, DNS resolution, port binding or deployment was attempted.
 ",
         )?;
-        println!("Prepared a pinned direct pair offline. Deliver only the private client directory. Reissue for a new leaf. Live connection unverified.");
-        if self.http_port.is_some() {
-            println!("HTTP CONNECT enabled. Keep the private YAML. A portable v2 link cannot preserve this listener.");
+        let instructions = if self.http_port.is_some() {
+            "HTTP CONNECT enabled. Keep the private YAML. A portable v2 link cannot preserve this listener."
         } else if self.socks_port == 1080 {
-            println!("A portable v2 link can also use this starter port. Send its matching credential separately.");
+            "A portable v2 link can also use this starter port. Send its matching credential separately."
         } else {
-            println!("Keep the private YAML for the configured port. Only if SOCKS5 port 1080 is acceptable, export with --portable --use-starter-port.");
-        }
-        Ok(())
+            "Keep the private YAML for the configured port. Only if SOCKS5 port 1080 is acceptable, export with --portable --use-starter-port."
+        };
+        crate::report_handoff(
+            std::io::stdout().lock(),
+            format_args!("Prepared a pinned direct pair offline. Deliver only the private client directory. Reissue for a new leaf. Live connection unverified.\n{instructions}"),
+        )
     }
 }
 
@@ -211,7 +213,10 @@ impl PrepareUser {
         server.users.push(user);
         let candidate = render_server(&document, &server)?;
         preflight(&server, now)?;
-        println!("Checking the existing client against the candidate.");
+        writeln!(
+            std::io::stdout(),
+            "Checking the existing client against the candidate."
+        )?;
         pair(&server, &client, now)?;
 
         // Rebuild the handoff from typed settings. No source YAML, comments,
@@ -227,7 +232,10 @@ impl PrepareUser {
         }
         let starter = gen_config::client_yaml(&client)
             .map_err(|_| anyhow!("custom client policy cannot be preserved. Follow the manual steps in docs/OPERATOR.md"))?;
-        println!("Checking the new client against the candidate.");
+        writeln!(
+            std::io::stdout(),
+            "Checking the new client against the candidate."
+        )?;
         pair(&server, &client, now)?;
 
         create_output(&self.output)?;
@@ -243,15 +251,35 @@ Check both clients after installation. Never restore revoked credentials.
     }
 }
 
-fn report_user(mut output: impl std::io::Write) -> Result<()> {
-    writeln!(output, "Added one independent account to a private server copy. Existing accounts and policy unchanged. The new account inherits the selected limits. Deliver only the client directory. Nothing deployed.")
-        .and_then(|()| output.flush())
-        .map_err(|_| anyhow!("Cannot report completion. Nothing deployed. Do not use any files from this attempt. Keep them private and repeat with a new output directory."))
+fn report_user(output: impl std::io::Write) -> Result<()> {
+    crate::report_handoff(output, "Added one independent account to a private server copy. Existing accounts and policy unchanged. The new account inherits the selected limits. Deliver only the client directory. Nothing deployed.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::report_user;
+
+    #[test]
+    fn a_failed_final_flush_rejects_a_written_handoff() {
+        #[derive(Default)]
+        struct FlushFails(Vec<u8>);
+
+        impl std::io::Write for FlushFails {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(data);
+                Ok(data.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let mut out = FlushFails::default();
+        let error = report_user(&mut out).unwrap_err();
+        assert!(out.0.ends_with(b"Nothing deployed.\n"));
+        assert!(error.to_string().contains("Do not use any files"));
+    }
 
     #[test]
     fn incomplete_user_confirmation_rejects_the_entire_handoff() {

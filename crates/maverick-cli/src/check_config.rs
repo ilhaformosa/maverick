@@ -433,32 +433,35 @@ pub(super) fn compare(
     };
 
     if describe {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
         let verdict = |ok| if ok { "match" } else { "mismatch" };
-        println!("shared TCP carriers: {tcp}");
-        println!("shared UDP carriers: {udp}");
+        writeln!(out, "shared TCP carriers: {tcp}")?;
+        writeln!(out, "shared UDP carriers: {udp}")?;
         if dns_requested {
-            println!("configured DNS relay: {}", verdict(dns_ok));
+            writeln!(out, "configured DNS relay: {}", verdict(dns_ok))?;
         }
-        println!("origin protection: {}", verdict(protection_ok));
-        println!("tunnel path: {}", verdict(path_ok));
-        println!("authentication version/epoch: {}", verdict(auth_ok));
-        println!("TLS channel binding policy: {}", verdict(binding_ok));
-        println!(
+        writeln!(out, "origin protection: {}", verdict(protection_ok))?;
+        writeln!(out, "tunnel path: {}", verdict(path_ok))?;
+        writeln!(out, "authentication version/epoch: {}", verdict(auth_ok))?;
+        writeln!(out, "TLS channel binding policy: {}", verdict(binding_ok))?;
+        writeln!(
+            out,
             "TLS key exchange policies: client={}, server={}",
             client.advanced.tls_key_exchange.as_str(),
             server.advanced.tls_key_exchange.as_str()
-        );
-        println!("negotiated TLS group: unverified (offline)");
+        )?;
+        writeln!(out, "negotiated TLS group: unverified (offline)")?;
         if at.is_some() {
             let slot = match selected.selection {
                 ClientCredentialSelection::Active => "active",
                 ClientCredentialSelection::Next => "next",
             };
-            println!("client credential at supplied time: {slot}");
-            println!("server credential at supplied time: {server_slot}");
+            writeln!(out, "client credential at supplied time: {slot}")?;
+            writeln!(out, "server credential at supplied time: {server_slot}")?;
         }
-        println!("selected credential: {credential}");
-        println!("remote connection: unverified (offline)");
+        writeln!(out, "selected credential: {credential}")?;
+        writeln!(out, "remote connection: unverified (offline)")?;
     }
     ensure!(
         (udp_h2 || h3 || ws)

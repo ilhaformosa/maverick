@@ -176,6 +176,11 @@ async fn all_starters_round_trip_through_private_files_and_secret_free_links() -
         args.pop();
         let written = import(dir, &link, &args).await?;
         ensure!(written.status.success(), "valid private pair was rejected");
+        ensure!(
+            std::str::from_utf8(&written.stdout)?.contains("Relative CA paths")
+                == flags.contains(&"--origin-ca"),
+            "unexpected guidance about CA locations"
+        );
         let restored = client(dir, "imported.yaml")?;
         ensure!(original.server.secret == restored.server.secret);
         ensure!(serde_json::to_value(original)? == serde_json::to_value(restored)?);

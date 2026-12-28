@@ -34,10 +34,23 @@ struct SessionDocument: Sendable, Equatable {
         private let key: SymmetricKey
         private let document: HashedAuthenticationCode<SHA256>
         private let certificates: [SHA256Digest]
+        private let schedule: CheckResult.CredentialSchedule?
+
+        var activation: Date? {
+            guard let schedule, schedule.automatic, let at = schedule.nextAt else { return nil }
+            return Date(timeIntervalSince1970: TimeInterval(at))
+        }
+
+        func credentialIsCurrent(at date: Date) -> Bool {
+            guard let schedule else { return false }
+            guard let activation else { return !schedule.automatic }
+            return schedule.usingNext == (date >= activation)
+        }
 
         init(_ review: Candidate) throws {
             let key = SymmetricKey(size: .bits256)
             self.key = key
+            schedule = review.preview.identity.credentialSchedule
             document = HMAC<SHA256>.authenticationCode(for: review.document.bytes, using: key)
             certificates = try Self.certificates(in: review)
         }

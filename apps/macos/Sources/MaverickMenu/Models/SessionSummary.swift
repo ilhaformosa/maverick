@@ -82,11 +82,16 @@ struct SessionSummary {
     // event could come from an older request or from the other listener.
     var tcpRecoveryUnknown: Bool {
         let a = report.activity
-        // Older helpers cannot tie a new handshake to its first reply.
-        // An unrelated UDP delivery or TCP admission proves nothing here.
+        // A later admission has no listener ID here. An older core may
+        // leave the session uncertain without proving either port failed.
+        let admittedAfterReply = a.tcpFirstReply != nil && a.tcpAdmitted?.follows(a.tcpFirstReply) == true
         for entry in [ActivityCheck.Entry.socks, .http] {
             let tcp = entry.tcp(report.local)
-            if tcp?.unconfirmedAdmission == true { return true }
+            if tcp?.hasUnconfirmedAdmission(
+                admittedAfterReply: admittedAfterReply, totalReplies: report.tcp.flowsWithReply
+            ) == true { return true }
+            // Older helpers cannot tie a new handshake to its first reply.
+            // An unrelated UDP delivery or TCP admission proves nothing here.
             if entry.handshakeIssues(report.local) > 0 && tcp?.handshakeRecoveryPending == nil { return true }
         }
         if report.local.handshakeTimeouts > 0,

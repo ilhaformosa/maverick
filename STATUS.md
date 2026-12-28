@@ -41,6 +41,11 @@ materials again before making a revision preferred. History survives a
 change, but confirmation requires a new run and reply. With the matching
 core, the app distinguishes a request that ended without a reply from
 one still waiting, and tracks recovery on the affected TCP listener.
+A scheduled change of credential also ends the trial's eligibility.
+It leaves an existing preference and the running connection alone.
+If another edit changes the profile list, stop the proxy, reload the list
+and check the selection before a new trial. Dismissing the warning keeps
+the other edit and leaves the old reply in history.
 See the [listener report](CONFIG.md#read-status-from-a-child-process)
 and the [Mac guide](apps/macos/README.md).
 

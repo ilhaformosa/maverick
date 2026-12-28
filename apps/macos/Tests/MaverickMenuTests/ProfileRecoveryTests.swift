@@ -123,6 +123,11 @@ extension ClientTests {
         XCTAssertEqual(model.catalog.profiles.count, 1)
         XCTAssertEqual(model.catalog.selectedID, id)
         XCTAssertEqual(model.phase, .stopped)
+        XCTAssertTrue(model.libraryNeedsReload)
+        XCTAssertFalse(model.canManage)
+        model.discover()
+        XCTAssertTrue(model.canManage)
+        XCTAssertEqual(model.catalog, try library.load())
 
         let before = try FileManager.default.contentsOfDirectory(atPath: library.root.path).sorted()
         model.inspect(copy)

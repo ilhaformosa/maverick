@@ -78,7 +78,29 @@ final class ClientModel {
     private var replyWriteFailures: [UUID: UUID] = [:]
     @ObservationIgnored private var runID = UUID()
     private var runRevision: UUID?
-    private var trial: SessionDocument.Trial?
+    private(set) var libraryNeedsReload = false
+    private(set) var savedMaterialChanged = false
+    private(set) var credentialChanged = false
+    @ObservationIgnored private var activationTask: Task<Void, Never>?
+    private var trial: SessionDocument.Trial? {
+        didSet {
+            activationTask?.cancel()
+            activationTask = nil
+            // A finished trial can remain visible without any status polls.
+            guard let activation = trial?.activation, activation > .now else { return }
+            activationTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(activation.timeIntervalSinceNow))
+                guard !Task.isCancelled else { return }
+                self?.checkCredentialSchedule(at: .now)
+            }
+        }
+    }
+
+    func checkCredentialSchedule(at date: Date) {
+        guard let trial, !trial.credentialIsCurrent(at: date) else { return }
+        credentialChanged = true
+        self.trial = nil
+    }
 
     var replySaveFailed: Bool {
         guard !usingOnce, let id = catalog.selectedID else { return false }
@@ -87,8 +109,18 @@ final class ClientModel {
 
     var canPrefer: Bool { !busy && eligibleReply }
 
+    // Dismissing the message cannot restore a discarded trial. Only show
+    // this guidance for a run whose reply would otherwise qualify.
+    var requiresNewTrial: Bool {
+        !busy && trial == nil && catalog.selected?.preferred != true && hasQualifyingReply
+    }
+
     private var eligibleReply: Bool {
-        guard trial != nil, !usingOnce, preview != nil, let id = catalog.selectedID, id == runRevision,
+        !libraryNeedsReload && trial?.credentialIsCurrent(at: .now) == true && hasQualifyingReply
+    }
+
+    private var hasQualifyingReply: Bool {
+        guard !usingOnce, !reportFromEarlierSession, preview != nil, let id = catalog.selectedID, id == runRevision,
             !replySaveFailed, let summary = summary(at: .now), summary.supportsPreference
         else { return false }
         switch phase {
@@ -116,6 +148,10 @@ final class ClientModel {
     var issue: LocalIssue? {
         didSet {
             failedSelection = nil
+            if issue == .libraryChanged || issue == .missingIndex {
+                libraryNeedsReload = true
+                trial = nil
+            }
             // A new failure supersedes older confirmations, never the reverse.
             if issue != nil { notice = nil }
         }
@@ -162,7 +198,7 @@ final class ClientModel {
 
     var canImport: Bool { phase == .stopped && !busy }
     var canOpenProfileSheet: Bool { canImport && !importing && !showLibrary && !showChecks && !guide }
-    var canManage: Bool { canImport && libraryReady }
+    var canManage: Bool { canImport && libraryReady && !libraryNeedsReload }
     var canStart: Bool {
         canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
     }
@@ -180,12 +216,16 @@ final class ClientModel {
             let review = try await library.prepareRun(selected, showPins: showPins)
             defer { library.discard(review) }
             if try !trial.matches(review) {
+                savedMaterialChanged = true
                 self.trial = nil
-                notice = "The saved profile changed. Start it again and check for a new reply before making it preferred."
+                notice = "The saved profile changed. This revision needs a new reply."
             }
+            checkCredentialSchedule(at: .now)
             return review.preview
         } catch {
+            savedMaterialChanged = true
             self.trial = nil
+            if phase == .stopped { preview = nil }
             throw error
         }
     }
@@ -298,6 +338,7 @@ final class ClientModel {
                 // The installed revision failed its own check. Cancelling
                 // the proposal cannot make an earlier reply current again.
                 self.preview = nil
+                self.savedMaterialChanged = true
                 self.trial = nil
                 self.issueBeforeImport = .comparison
                 throw LocalIssue.comparison
@@ -469,6 +510,7 @@ final class ClientModel {
         guard !busy, !usingOnce, phase == .running || phase == .stopped,
             let selected = catalog.selected, selected.preferred != true
         else { return }
+        checkCredentialSchedule(at: .now)
         guard eligibleReply else {
             if issue == nil { issue = .confirmation }
             return
@@ -476,8 +518,10 @@ final class ClientModel {
         perform {
             // Files can change between the last check and confirmation.
             // The live client can also report a later failure while we check.
-            _ = try await self.reviewTrial(selected, showPins: false)
+            let checked = try await self.reviewTrial(selected, showPins: false)
             try Task.checkCancellation()
+            if self.phase == .stopped && self.savedMaterialChanged { self.preview = checked }
+            self.checkCredentialSchedule(at: .now)
             guard self.eligibleReply else {
                 if self.notice == nil && self.issue == nil { self.issue = .confirmation }
                 return
@@ -600,6 +644,9 @@ final class ClientModel {
             guide = false
             if problem != nil || !finalSample || report?.latestReply == nil { trial = nil }
             session = nil
+            // A running profile describes the original launch. Never carry
+            // that identity over to the next start after a detected change.
+            if savedMaterialChanged && !usingOnce { preview = nil }
             finishRunReview()
             updateMenu(at: .now)
             if usingOnce {
@@ -617,6 +664,7 @@ final class ClientModel {
     // Use the existing status poll, including ticks while a read is pending.
     // An unchanged read clears an overdue warning without aging the report.
     func updateMenu(at now: Date) {
+        checkCredentialSchedule(at: now)
         let current = phase == .running ? summary(at: now) : nil
         let overdue = current?.stale ?? false
         let lines = current?.menuLines ?? []
@@ -684,6 +732,7 @@ final class ClientModel {
 
     func shutdown() async {
         quitting = true
+        activationTask?.cancel()
         operation?.cancel()
         await operation?.value
         discard()
@@ -744,6 +793,8 @@ final class ClientModel {
         runID = UUID()
         runRevision = nil
         trial = nil
+        credentialChanged = false
+        savedMaterialChanged = false
         firstSaveAttempted = false
         savedReplySequence = nil
         refreshPending = false
@@ -757,6 +808,7 @@ final class ClientModel {
     func discover() {
         guard canImport, !importing, candidate == nil else { return }
         cancelRecovery()
+        libraryNeedsReload = false
         let loaded: Catalog?
         do {
             loaded = try library.load()

@@ -24,12 +24,12 @@ struct Welcome: View {
                 if !client.importing && (client.issue != nil || client.notice != nil) {
                     MessageBar(client: client).frame(maxWidth: 470)
                 } else {
-                    Text("No profile yet? Run Local Check to try Maverick on this Mac without a server.")
+                    Text("No profile yet? Run Local Check with a temporary server on this Mac.")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 VStack(alignment: .leading, spacing: 9) {
-                    Label("Import a trusted profile for an offline check.", systemImage: "1.circle")
-                    Label("Review the details and choose Start Once (⌘ Return).", systemImage: "2.circle")
+                    Label("Review a trusted file, link or QR code offline.", systemImage: "1.circle")
+                    Label("Choose Start Once (⌘ Return) to try it without saving.", systemImage: "2.circle")
                     Label("Choose Use in an App (⌘ U). Check the reply in that app.", systemImage: "3.circle")
                 }
                 .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)

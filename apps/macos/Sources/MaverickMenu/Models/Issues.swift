@@ -81,7 +81,7 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
             "The profile or its certificates changed. Review the copy again before registering it."
         case .matchChanged:
             "The saved files no longer match the handoff. Choose Back and review the files again."
-        case .libraryChanged: "The profile list changed. While stopped, use Check Again in Manage Profiles before retrying."
+        case .libraryChanged: "The profile list changed. Stop the proxy if needed, then choose Reload Profiles or Check Again in Manage Profiles."
         case .noQR: "Choose an image containing one clear Maverick QR code, or use a link file."
         }
     }

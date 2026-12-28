@@ -2484,19 +2484,23 @@ extension ClientTests {
 
 extension ClientTests {
     func testPreferenceRequiresTheMaterialsThatAnswered() async throws {
+        try await preferenceTrials(.credentials)
+        try await preferenceTrials(.trust)
+    }
+
+    func testPreferenceConflictRequiresACatalogReloadAndNewReply() async throws {
+        try await preferenceTrials(.catalog)
+    }
+
+    func testPreferenceExpiresAtTheCredentialSwitchWhileRunningAndAfterStop() async throws {
+        try await preferenceTrials(.runningSwitch)
+        try await preferenceTrials(.stoppedSwitch)
+    }
+
+    private func startPreferencePeer(in folder: URL) throws -> Process {
         guard let driver = ProcessInfo.processInfo.environment["MAVERICK_REVISION_DRIVER"] else {
             throw XCTSkip("Run the Mac checks with the isolated revision peer")
         }
-        // The peer requires a real TCP reply and UDP delivery from A, B and
-        // then A again. Keep a single catalog ID throughout each sequence.
-        try await preferenceTrials(driver: driver, credentials: true)
-        try await preferenceTrials(driver: driver, credentials: false)
-    }
-
-    private func preferenceTrials(driver: String, credentials: Bool) async throws {
-        let fixture = try LocalFixture()
-        let folder = fixture.folder
-        let library = fixture.library
         let peer = Process()
         peer.executableURL = URL(fileURLWithPath: driver)
         peer.currentDirectoryURL = folder
@@ -2506,6 +2510,127 @@ extension ClientTests {
         peer.standardOutput = FileHandle.nullDevice
         peer.standardError = FileHandle.nullDevice
         try peer.run()
+        return peer
+    }
+
+    func testClearingAndRestoringAfterExternalChangesRequireReloadAndFreshReply() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let folder = fixture.folder
+        let peer = try startPreferencePeer(in: folder)
+        defer {
+            peer.stopUnresponsiveHelper()
+            peer.waitUntilExit()
+            withExtendedLifetime(fixture) {}
+        }
+        let files = FileManager.default
+        try await until { !peer.isRunning || files.fileExists(atPath: folder.appending(path: "ready").path) }
+        guard peer.isRunning else { throw LocalIssue.unavailable }
+        let initial = try await library.prepare(.yaml(fixture.yaml))
+        var catalog = try library.save(initial, name: "Previous", in: Catalog())
+        let base = try XCTUnwrap(catalog.selected)
+        let a = try await library.prepare(.yaml(folder.appending(path: "original.yaml")), updating: base)
+        catalog = try library.save(a, name: "First trial", in: catalog)
+        let first = try XCTUnwrap(catalog.selected)
+        let b = try await library.prepare(.yaml(folder.appending(path: "update.yaml")), updating: first)
+        catalog = try library.save(b, name: "Second trial", in: catalog)
+        let second = try XCTUnwrap(catalog.selected)
+        let model = ClientModel(library: library)
+        let other = ClientModel(library: library)
+        let index = library.root.appending(path: "profiles.json")
+        let backup = library.root.appending(path: "profiles.backup.json")
+
+        for (phase, trial) in [("original", first), ("update", second), ("rollback", first)] {
+            model.select(trial, confirmed: true)
+            try await until { !model.busy }
+            XCTAssertEqual(model.catalog.selectedID, trial.id)
+            model.reviewCurrent()
+            try await until { !model.busy }
+            XCTAssertNil(model.issue)
+            XCTAssertNotNil(model.preview)
+            XCTAssertFalse(model.canPrefer, "Offline review cannot replace a new reply")
+            model.start()
+            do {
+                try await until { model.phase == .running || model.issue != nil }
+                let port = Ports(try XCTUnwrap(model.availableListeners)).socks
+                let passed = folder.appending(path: phase + ".passed")
+                try Data(String(port).utf8).write(to: folder.appending(path: phase + ".port"), options: .atomic)
+                try await until { !peer.isRunning || files.fileExists(atPath: passed.path) }
+                XCTAssertTrue(files.fileExists(atPath: passed.path))
+            } catch {
+                await model.shutdown()
+                throw error
+            }
+            await stop(model)
+            XCTAssertTrue(model.finalSample && model.canPrefer)
+            let current = try XCTUnwrap(model.catalog.selected)
+            XCTAssertTrue(current.isTrial)
+            XCTAssertNotNil(current.lastLocalReply)
+            if phase == "rollback" {
+                model.keepUpdate()
+                try await until { !model.busy }
+                XCTAssertNil(model.issue)
+                let saved = try library.load()
+                XCTAssertEqual(saved.selected?.preferred, true)
+                XCTAssertEqual(saved.selected?.name, "Renamed trial")
+                XCTAssertNotNil(saved.profiles.first { $0.id == second.id }?.lastLocalReply)
+                continue
+            }
+
+            other.discover()
+            XCTAssertTrue(other.catalog == model.catalog)
+            if phase == "original" {
+                other.rename(current, to: "Renamed trial")
+                XCTAssertEqual(other.catalog.selected?.name, "Renamed trial")
+            } else {
+                other.select(first, confirmed: true)
+                try await until { !other.busy }
+                XCTAssertEqual(other.catalog.selectedID, first.id)
+            }
+            XCTAssertNil(other.issue)
+            let changed = try Data(contentsOf: index)
+            let previous = try Data(contentsOf: backup)
+            if phase == "original" {
+                model.select(nil)
+            } else {
+                model.select(base, confirmed: true)
+            }
+            try await until { !model.busy }
+            XCTAssertEqual(model.issue, .libraryChanged)
+            XCTAssertTrue(model.libraryNeedsReload)
+            XCTAssertFalse(model.canManage)
+            XCTAssertFalse(model.canPrefer)
+            XCTAssertEqual(model.catalog.selectedID, current.id)
+            XCTAssertTrue(model.hasReport)
+            model.issue = nil
+            model.keepUpdate()
+            XCTAssertFalse(model.busy)
+            XCTAssertTrue(model.libraryNeedsReload)
+            XCTAssertFalse(model.canPrefer)
+            model.discover()
+            XCTAssertFalse(model.libraryNeedsReload)
+            XCTAssertTrue(model.canManage)
+            XCTAssertFalse(model.canPrefer)
+            XCTAssertTrue(model.catalog == other.catalog)
+            XCTAssertEqual(model.catalog.profiles.first { $0.id == current.id }?.lastLocalReply, current.lastLocalReply)
+            XCTAssertTrue(try Data(contentsOf: index) == changed)
+            XCTAssertTrue(try Data(contentsOf: backup) == previous)
+        }
+        try await until { !peer.isRunning }
+        XCTAssertEqual(peer.terminationStatus, 0)
+    }
+
+    private enum PreferenceTrial { case credentials, trust, catalog, runningSwitch, stoppedSwitch }
+
+    private func preferenceTrials(_ scenario: PreferenceTrial) async throws {
+        // The peer requires a real TCP reply and UDP delivery from A, B and
+        // then A again. Keep a single catalog ID throughout each sequence.
+        let credentials = scenario == .credentials
+        let scheduled = scenario == .runningSwitch || scenario == .stoppedSwitch
+        let fixture = try LocalFixture()
+        let folder = fixture.folder
+        let library = fixture.library
+        let peer = try startPreferencePeer(in: folder)
         defer {
             peer.stopUnresponsiveHelper()
             peer.waitUntilExit()
@@ -2513,8 +2638,14 @@ extension ClientTests {
         let files = FileManager.default
         try await until { !peer.isRunning || files.fileExists(atPath: folder.appending(path: "ready").path) }
         guard peer.isRunning else { throw LocalIssue.unavailable }
-        let a = try await library.prepare(.yaml(folder.appending(path: "original.yaml")))
-        let saved = try library.save(a, name: "Trial", in: Catalog())
+        var catalog = Catalog()
+        if scenario == .catalog || scheduled {
+            // Make Preferred is shown for a trial with an earlier revision.
+            let prior = try await library.prepare(.yaml(fixture.yaml))
+            catalog = try library.save(prior, name: "Previous", in: catalog)
+        }
+        let a = try await library.prepare(.yaml(folder.appending(path: "original.yaml")), updating: catalog.selected)
+        let saved = try library.save(a, name: "Trial", in: catalog)
         let selected = try XCTUnwrap(saved.selected)
         let file = library.client(for: selected)
         let ca = library.directory(for: selected).appending(path: "server.pem")
@@ -2536,7 +2667,18 @@ extension ClientTests {
         }
 
         for phase in ["original", "update", "rollback"] {
-            let body = phase == "update" ? update : original
+            var body = phase == "update" ? update : original
+            if scheduled && phase == "rollback" {
+                // Keep the future slot present but disable its automatic selection.
+                typealias Object = [String: Any]
+                guard var document = try JSONSerialization.jsonObject(with: body) as? Object,
+                    var auth = document["auth"] as? Object, var rotation = auth["rotation"] as? Object
+                else { throw LocalIssue.session }
+                rotation["auto_switch"] = false
+                auth["rotation"] = rotation
+                document["auth"] = auth
+                body = try JSONSerialization.data(withJSONObject: document, options: .sortedKeys)
+            }
             try body.write(to: file)
             try certificate.write(to: ca)
             model.start()
@@ -2548,6 +2690,47 @@ extension ClientTests {
                 try Data(String(port).utf8).write(to: folder.appending(path: phase + ".port"), options: .atomic)
                 try await until { !peer.isRunning || files.fileExists(atPath: passed.path) }
                 XCTAssertTrue(files.fileExists(atPath: passed.path))
+                if scenario == .catalog && phase != "rollback" {
+                    if phase == "update" { await stop(model) }
+                    try await checkPreferenceConflict(model, library: library)
+                    continue
+                }
+                if scheduled {
+                    let schedule = try XCTUnwrap(model.preview?.identity.credentialSchedule)
+                    let boundary = Date(timeIntervalSince1970: Double(try XCTUnwrap(schedule.nextAt)))
+                    XCTAssertEqual(schedule.automatic, phase != "rollback")
+                    XCTAssertEqual(schedule.usingNext, phase == "update")
+                    if phase == "original" {
+                        if scenario == .stoppedSwitch { await stop(model) }
+                        XCTAssertEqual(model.phase, scenario == .stoppedSwitch ? .stopped : .running)
+                        try await checkCredentialSwitch(model, at: boundary, library: library)
+                        XCTAssertTrue(try Data(contentsOf: file) == body)
+                        XCTAssertTrue(try Data(contentsOf: ca) == certificate)
+                        continue
+                    }
+                    // B authenticates with its scheduled slot. A on rollback has
+                    // automatic switching disabled. Both selections stay valid.
+                    model.checkCredentialSchedule(at: boundary.addingTimeInterval(1))
+                    if scenario == .runningSwitch && phase == "update" {
+                        model.refresh()
+                        try await until { model.canPrefer }
+                        XCTAssertTrue(model.preview?.identity.credentialSchedule?.usingNext == true)
+                        try original.write(to: file)
+                        model.keepUpdate()
+                        try await until { !model.busy }
+                        XCTAssertTrue(model.savedMaterialChanged)
+                        XCTAssertFalse(model.canPrefer)
+                        XCTAssertTrue(model.preview?.identity.credentialSchedule?.usingNext == true)
+                        XCTAssertEqual(model.phase, .running)
+                        await stop(model)
+                        XCTAssertNil(model.preview)
+                        XCTAssertTrue(model.hasReport)
+                        try await recheck()
+                        XCTAssertTrue(model.preview?.identity.credentialSchedule?.usingNext == false)
+                        XCTAssertFalse(model.canPrefer)
+                        continue
+                    }
+                }
             } catch {
                 await model.shutdown()
                 throw error
@@ -2556,6 +2739,16 @@ extension ClientTests {
             XCTAssertTrue(model.finalSample && model.canPrefer)
             let history = model.catalog.selected?.lastLocalReply
             XCTAssertNotNil(history)
+            if scheduled && phase == "update" {
+                try original.write(to: file)
+                model.keepUpdate()
+                try await until { !model.busy }
+                XCTAssertTrue(model.savedMaterialChanged)
+                XCTAssertTrue(model.preview?.identity.credentialSchedule?.usingNext == false)
+                XCTAssertFalse(model.canPrefer)
+                XCTAssertEqual(model.catalog.selected?.lastLocalReply, history)
+                continue
+            }
             if !credentials && phase == "rollback" {
                 // An immediate confirmation of the unmodified final run is valid.
                 model.keepUpdate()
@@ -2620,5 +2813,86 @@ extension ClientTests {
         }
         try await until { !peer.isRunning }
         XCTAssertEqual(peer.terminationStatus, 0)
+    }
+
+    private func checkCredentialSwitch(_ model: ClientModel, at boundary: Date, library: ProfileLibrary) async throws {
+        let phase = model.phase
+        if phase == .running { model.refresh() }
+        try await until { model.canPrefer && model.report?.activity.udpFirstDelivery != nil }
+        let history = try XCTUnwrap(model.catalog.selected?.lastLocalReply)
+        // Advance only the eligibility check. The peer, clocks and saved bytes stay unchanged.
+        model.checkCredentialSchedule(at: boundary.addingTimeInterval(-1))
+        XCTAssertTrue(model.canPrefer)
+        model.checkCredentialSchedule(at: boundary)
+        XCTAssertTrue(model.credentialChanged)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertTrue(model.requiresNewTrial)
+        model.checkCredentialSchedule(at: boundary.addingTimeInterval(-1))
+        XCTAssertFalse(model.canPrefer, "A clock rollback cannot restore a discarded trial")
+        if phase == .running {
+            let reading = try XCTUnwrap(model.sample)
+            model.refresh()
+            try await until { model.sample != reading }
+            XCTAssertTrue(model.requiresNewTrial, "A later status from the old run cannot qualify it")
+        }
+        model.keepUpdate()
+        try await until { !model.busy }
+        XCTAssertEqual(model.phase, phase)
+        XCTAssertEqual(model.catalog.selected?.lastLocalReply, history)
+        XCTAssertNotEqual(try library.load().selected?.preferred, true)
+        if phase == .running { await stop(model) }
+        XCTAssertTrue(model.finalSample && model.hasReport)
+        XCTAssertFalse(model.canPrefer, "The final report still belongs to the original run")
+        XCTAssertNotNil(try library.load().selected?.lastLocalReply)
+    }
+
+    private func checkPreferenceConflict(_ model: ClientModel, library: ProfileLibrary) async throws {
+        model.refresh()
+        try await until { model.canPrefer && model.report?.activity.udpFirstDelivery != nil }
+        let selected = try XCTUnwrap(model.catalog.selected)
+        XCTAssertTrue(selected.isTrial)
+        XCTAssertFalse(model.requiresNewTrial)
+        let history = try XCTUnwrap(selected.lastLocalReply)
+        let other = ClientModel(library: library)
+        let name = selected.name + " renamed"
+        other.rename(selected, to: name)
+        XCTAssertNil(other.issue)
+        let index = library.root.appending(path: "profiles.json")
+        let backup = library.root.appending(path: "profiles.backup.json")
+        let changed = try Data(contentsOf: index)
+        let previous = try Data(contentsOf: backup)
+
+        model.keepUpdate()
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .libraryChanged)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertTrue(model.requiresNewTrial)
+        XCTAssertTrue(model.hasReport)
+        model.keepUpdate()
+        XCTAssertFalse(model.busy, "A stale confirmation must not start another check")
+        try await until { !model.busy }
+        XCTAssertEqual(model.issue, .libraryChanged)
+        if model.phase == .running {
+            model.issue = nil  // Dismissing the warning does not repair a stale trial.
+            XCTAssertTrue(model.requiresNewTrial)
+            model.discover()
+            XCTAssertEqual(model.catalog.selected?.name, selected.name)
+            await stop(model)
+        }
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertTrue(model.canExportSummary)
+        model.showLibrary = true
+        model.discover()  // Check Again in Manage Profiles.
+        model.showLibrary = false
+        XCTAssertNil(model.issue)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertFalse(model.requiresNewTrial)
+        XCTAssertTrue(model.canStart)
+        XCTAssertEqual(model.catalog, other.catalog)
+        XCTAssertEqual(model.catalog.selected?.name, name)
+        XCTAssertEqual(model.catalog.selected?.lastLocalReply, history)
+        XCTAssertNotEqual(model.catalog.selected?.preferred, true)
+        XCTAssertTrue(try Data(contentsOf: index) == changed)
+        XCTAssertTrue(try Data(contentsOf: backup) == previous)
     }
 }

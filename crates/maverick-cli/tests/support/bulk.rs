@@ -446,7 +446,8 @@ async fn measure(route: &str, tls: &Tls, paced: bool) -> Result<()> {
             .context("missing pool reader")?
             .join()
             .map_err(|_| anyhow::anyhow!("pool reader failed"))?
-            .context("missing H2 shutdown count")?;
+            .context("missing H2 shutdown count")?
+            .reused;
         ensure!(
             reused == if !h3 { count - 1 } else { 0 },
             "unexpected H2 reuse count {reused}"

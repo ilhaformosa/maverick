@@ -95,10 +95,35 @@ fn tcp_step(fields: &str) -> Option<String> {
     }
 }
 
+struct H2Summary {
+    reused: u64,
+    counts: serde_json::Value,
+}
+
+impl H2Summary {
+    fn parse(summary: &str) -> Option<Self> {
+        let count = |name: &str| {
+            summary.split_whitespace().find_map(|field| {
+                let (key, value) = field.split_once('=')?;
+                (key == name).then(|| value.parse::<u64>().ok()).flatten()
+            })
+        };
+        let reused = count("streams_reused")?;
+        let counts = serde_json::json!({
+            "streams_reused":reused, "connections_created":count("connections_created"),
+            "streams_opened":count("streams_opened"), "reconnects":count("reconnects"),
+            "idle_retirements":count("idle_retirements"), "closed_retirements":count("closed_retirements"),
+            "readiness_failures":count("readiness_failures"), "stream_open_failures":count("stream_open_failures"),
+            "timeout_retirements":count("timeout_retirements"), "handshake_timeouts":count("handshake_timeouts")
+        });
+        Some(Self { reused, counts })
+    }
+}
+
 struct Cli {
     child: Child,
     readiness: mpsc::Receiver<(&'static str, SocketAddr)>,
-    reader: Option<JoinHandle<Option<u64>>>,
+    reader: Option<JoinHandle<Option<H2Summary>>>,
 }
 
 impl Cli {
@@ -162,14 +187,12 @@ impl Cli {
         let pid = process.child.id();
         let observe_selection = flags.contains(&"--diagnose-tcp");
         process.reader = Some(std::thread::spawn(move || {
-            // Keep only known events, a numeric pool counter and readiness
+            // Keep only known events, numeric pool counters and readiness
             // addresses, without credentials, paths or peer details.
             let mut reused = None;
             for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
                 if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
-                    reused = summary
-                        .split_whitespace()
-                        .find_map(|field| field.strip_prefix("streams_reused=")?.parse().ok());
+                    reused = H2Summary::parse(summary);
                 }
                 if let (Some(events), Some((_, event))) =
                     (&events, line.split_once("SOCKS UDP session="))

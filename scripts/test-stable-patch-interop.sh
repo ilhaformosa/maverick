@@ -152,6 +152,16 @@ test_baseline() {
   local baseline_dir="$scratch/$baseline_version"
   export MAVERICK_BASELINE_VERSION="$baseline_version"
   export MAVERICK_BASELINE_CLI="$baseline_dir/maverick-pilot/maverick"
+  if [[ ${MAVERICK_STAGE_H2:-} == true ]]; then
+    case "$baseline_version" in
+      1.14.0)
+        old_archive_sha="$baseline_sha"
+        old_cli_sha="$(hash_file "$MAVERICK_BASELINE_CLI")" ;;
+      1.15.0)
+        study_archive_sha="$baseline_sha"
+        study_cli_sha="$(hash_file "$MAVERICK_BASELINE_CLI")" ;;
+    esac
+  fi
   if [[ "$baseline_version" == 1.2.6 ]]; then
     stage legacy-link-migration "$baseline_version"
     migration=published_1_2_6_reexports_legacy_profile_links
@@ -491,6 +501,9 @@ h3_driver="$(test_driver maverick-cli h3_product --no-default-features --feature
   echo "Missing the compiled package test driver" >&2
   exit 1
 }
+if [[ ${MAVERICK_STAGE_H2:-} == true ]]; then
+  study_driver_sha="$(hash_file "$h3_driver")"
+fi
 
 # Static inspection uses independent private directories. Reap the full
 # batch on failure and start no installed program until every check passes.
@@ -537,3 +550,35 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Preserve only the verified programs outside the build cache for this comparison.
+if [[ ${MAVERICK_STAGE_H2:-} == true ]]; then
+  [[ ( "$target" == aarch64-apple-darwin || "$target" == x86_64-unknown-linux-gnu ) &&
+     "$selection" == --all-published &&
+     "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_HEAD_REF:-}" == phase13/h2-file-work &&
+     "${GITHUB_REPOSITORY:-}" == ilhaformosa/maverick && "${GITHUB_BASE_REF:-}" == main &&
+     "$revision" == "$MAVERICK_EXPECTED_REVISION" && "$MAVERICK_BASELINE_VERSION" == 1.15.0 &&
+     "$MAVERICK_BASELINE_CLI" == "$scratch/1.15.0/maverick-pilot/maverick" &&
+     "$MAVERICK_CANDIDATE_CLI" == "$scratch/candidate/maverick-pilot/maverick" ]] || exit 1
+  old_archive="$scratch/maverick-1.14.0-pilot-$target.tar.gz"
+  study_archive="$scratch/maverick-1.15.0-pilot-$target.tar.gz"
+  [[ "$(hash_file "$old_archive")" == "$old_archive_sha" &&
+     "$(hash_file "$study_archive")" == "$study_archive_sha" &&
+     "$(hash_file "$candidate_archive")" == "$candidate_sha" ]] || exit 1
+  study="${RUNNER_TEMP:?}/h2-inputs"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$scratch/1.14.0/maverick-pilot/maverick" "$study/old"
+  cp "$MAVERICK_BASELINE_CLI" "$study/stable"
+  cp "$MAVERICK_CANDIDATE_CLI" "$study/candidate"
+  cmp -s "$h3_driver" "$study/driver"
+  [[ "$(hash_file "$study/driver")" == "$study_driver_sha" &&
+     "$(hash_file "$study/old")" == "$old_cli_sha" &&
+     "$(hash_file "$study/stable")" == "$study_cli_sha" &&
+     "$(hash_file "$study/candidate")" == "$candidate_cli_sha" ]] || exit 1
+  tar -xzOf "$old_archive" maverick-pilot/maverick | cmp -s - "$study/old"
+  tar -xzOf "$study_archive" maverick-pilot/maverick | cmp -s - "$study/stable"
+  tar -xzOf "$candidate_archive" maverick-pilot/maverick | cmp -s - "$study/candidate"
+  (cd "$study" && shasum -a 256 driver old stable candidate >SHA256SUMS)
+  printf '%s\n' "$revision" >"$study/revision"
+fi

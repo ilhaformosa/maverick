@@ -127,14 +127,33 @@ pub(super) fn app_evidence(
     echoes.sort_unstable();
     let gap = reads.windows(2).max_by_key(|w| w[1].0 - w[0].0).map(|w| {
         let (from, to) = (w[0].0, w[1].0);
-        let during = |rows: &[(Instant, usize)]| {
+        let during = |at: Instant| at > from && at < to;
+        let activity = |rows: &[(Instant, usize)]| {
             rows.iter()
-                .filter(|(at, _)| *at > from && *at < to)
-                .map(|(_, n)| *n)
-                .sum::<usize>()
+                .filter(|(at, _)| during(*at))
+                .fold((0usize, 0usize), |(count, bytes), (_, n)| {
+                    (count + 1, bytes + n)
+                })
         };
+        let (submitted, sent_bytes) = activity(&sends);
+        let (returned, echo_bytes) = activity(&echoes);
+        let mut unread = 0;
+        let mut ambiguous_echoes = 0;
+        for record in records {
+            for (i, echo) in record.echoes.iter().take(record.sent.len()).enumerate() {
+                if let Some((_, at)) = echo {
+                    unread += usize::from(during(*at) && record.replies[i].is_none());
+                    // Both endpoints of the open interval are excluded.
+                    let possible = *at + uncertainty > from && *at < to + uncertainty;
+                    let certain = *at > from + uncertainty && *at + uncertainty < to;
+                    ambiguous_echoes += usize::from(possible && !certain);
+                }
+            }
+        }
         json!({"interval_us":[us(from,start),us(to,start)],
-            "socks_sent_bytes":during(&sends),"echo_as_socks_bytes":during(&echoes)})
+            "socks_sent_bytes":sent_bytes,"echo_as_socks_bytes":echo_bytes,
+            "sends":submitted,"echoes":returned,"echoes_without_read":unread,
+            "ambiguous_echoes":ambiguous_echoes})
     });
     let peaks =
         |rows: &[(Instant, usize)]| [1, 10].map(|ms| peak_bytes(rows, Duration::from_millis(ms)));
@@ -753,11 +772,52 @@ fn socket_evidence_excludes_the_retained_probe_and_counts_bytes_inside_the_gap()
         evidence["longest_inter_read_gap"]["interval_us"],
         json!([3000, 6000])
     );
+    let gap = &evidence["longest_inter_read_gap"];
+    assert_eq!(gap["sends"], 1);
+    assert_eq!(gap["echoes"], 2);
+    assert_eq!(gap["echoes_without_read"], 1);
+    assert_eq!(gap["ambiguous_echoes"], 0);
     assert_eq!(evidence["longest_inter_read_gap"]["socks_sent_bytes"], 1034);
     assert_eq!(
         evidence["longest_inter_read_gap"]["echo_as_socks_bytes"],
         1300
     );
+}
+
+#[test]
+fn shared_socket_orders_reads_across_targets_and_excludes_controls() {
+    let start = Instant::now();
+    let at = |us| start + Duration::from_micros(us);
+    let first = Record {
+        sent: vec![at(1), at(20)],
+        replies: vec![Some(at(10)), None, Some(at(30))],
+        echoes: vec![Some((at(2), at(3))), None, Some((at(23), at(24)))],
+        ..Record::default()
+    };
+    let second = Record {
+        sent: vec![at(8), at(50)],
+        replies: vec![Some(at(60)), Some(at(61))],
+        echoes: vec![Some((at(9), at(11))), Some((at(51), at(60)))],
+        ..Record::default()
+    };
+    let records = [first, second];
+    let evidence = app_evidence(start, &records, AUTO_ONE, vec![]);
+    let gap = &evidence["longest_inter_read_gap"];
+    assert_eq!(gap["interval_us"], json!([10, 60]));
+    assert_eq!(gap["sends"], 2);
+    assert_eq!(gap["echoes"], 1);
+    assert_eq!(gap["echoes_without_read"], 0);
+    assert_eq!(gap["ambiguous_echoes"], 0);
+    let worker = json!({"clock_uncertainty_ns":2000});
+    let offset = app_evidence(
+        start,
+        &records,
+        ONE.app(Driver::Reader, false),
+        vec![worker],
+    );
+    assert_eq!(offset["longest_inter_read_gap"]["ambiguous_echoes"], 2);
+    let one = app_evidence(start, &records[..1], ONE, vec![]);
+    assert!(one["longest_inter_read_gap"].is_null());
 }
 
 #[test]

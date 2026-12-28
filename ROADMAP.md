@@ -1,6 +1,6 @@
 # Maverick Roadmap
 
-Date: 2026-12-27
+Date: 2026-12-28
 
 Use [status](STATUS.md) for current capabilities, [the development guide](docs/DEVELOPMENT.md)
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
@@ -36,9 +36,9 @@ the full native compatibility matrix and review each failed attempt.
    not restore revoked access. Review security and release evidence
    before expanding any compatibility commitment.
 
-Keep the combined one-hour limit for every validation, including
-preparation, retries and cleanup. Compare the same executable in
-both positions and retain controls that disagree. Keep timing work
+Use the [overall validation budget](STATUS.md), including preparation,
+retries and cleanup. Compare the same executable in both positions
+and retain controls that disagree. Keep timing work
 isolated from other heavy local workloads.
 
 New platforms, system routing, credential migration and distribution

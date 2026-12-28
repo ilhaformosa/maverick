@@ -433,12 +433,20 @@ MAVERICK_STARTUP_PAIR=same MAVERICK_STARTUP_BLOCKS=1 \
   --exact bulk::startup_controls --ignored --nocapture --test-threads=1
 ```
 
-Each window records `app_driver`. Examine these fields together.
+Single-socket startup windows with UDP record `app_driver`, including
+the standard `one` and `auto-one` cases. Multiple sockets have
+independent readers. Combining them would hide gaps on one socket.
+Older windows can lack these fields. Examine them together.
 
 - `socks_send_bytes_1ms_10ms` and `socks_read_bytes_1ms_10ms` include
   the SOCKS5 header and exclude recovery probes. `longest_inter_read_gap`
   shows consecutive read times and the application sends and target
-  echoes strictly between them. A quiet target can also cause a gap.
+  echoes strictly between them. `sends` counts submissions and `echoes`
+  counts target replies. `echoes_without_read` counts those replies
+  still missing at the application cutoff. `ambiguous_echoes` counts
+  echoes whose membership in the interval depends on clock alignment.
+  A quiet target can also cause a gap. Compare `short.events_us` on
+  the same time axis to check TCP progress during that interval.
 - Each entry in `workers` has CPU time and a clock alignment bound.
   Keep it separate from the driver and both proxy processes. Each
   child takes its reference inside a local round trip. Half that
@@ -516,6 +524,12 @@ four-way sum includes unassignable late replies in `combined`. Each
 `timing_samples` record gives the usable denominators, inverted samples
 and the `unattributed_late` subset. The interval record includes the
 original endpoint timestamps for the longest reversed run.
+Within each target, `intervals.missing_up` covers numbers absent at the
+target. `intervals.missing_after_echo` covers replies sent by the target
+but absent at the application. Both report the first eight inclusive
+ranges and the longest range, with the total number of ranges. Use the
+handoff counts to locate aggregate differences. These counts cannot
+attribute an individual missing message to a proxy queue or socket.
 `app` indexes the local socket. Multiple targets may report the same
 Linux application counter. Count that socket only once. The separate
 `socket_drops_by_role` distinguishes client QUIC, client SOCKS, server
@@ -1003,13 +1017,12 @@ before changing automatic transport policy based on these local results.
 
 ## One-hour validation limit
 
-Effective 2026-12-12, reserve at most **one hour of elapsed time for an
-entire validation**. This is the routine endurance budget and the upper
-limit for every other check until the owner changes it. Count time already
-spent on builds, setup, every stage, pauses, repeated attempts and cleanup.
-Do not split a workload or reset its clock. Select a shorter duration if
-the remaining budget requires it. The test timers cannot see time spent
-outside the test process.
+The [overall budget](../STATUS.md) defaults to one hour, including
+builds, setup, every stage, pauses, repeated attempts and cleanup.
+An extension for the whole task leaves the limits below unchanged.
+[Pass the remaining time](DEVELOPMENT.md#reviewing-elapsed-time-and-failures)
+to each command. Never split a workload or reset its clock. The test
+timers cannot see time spent outside the test process.
 
 | One workload | Parameter | Largest setting for a fresh test process | Time accounted for |
 |---|---|---:|---|
@@ -2475,7 +2488,7 @@ Ordinary mixed load requires all replies and no local queue overflow.
 Saturation reports a result even if some UDP replies are missing. The
 [combined local acceptance](#combined-local-acceptance) includes recovery
 and writes an aggregate review alongside the raw evidence. Keep the
-one-hour total limit for each complete validation, including preparation
+[overall budget](../STATUS.md) for each complete validation, including preparation
 and cleanup.
 
 ### Combined results before the first 1.6.0 merge
@@ -3341,8 +3354,8 @@ and `bulk::concurrent_bursts` for concurrent TCP directions. Use
 `delayed_path::compare_delayed_paths` with `MAVERICK_DELAY_MIB=32`
 and `MAVERICK_RTT_MS=50,100,200` for the delayed single flows. The
 [combined acceptance check](#combined-local-acceptance) has a separate
-purpose and its own single elapsed-time budget. Retain the
-[one-hour limit](#one-hour-validation-limit) including setup and cleanup.
+purpose. Include it in the [overall budget](../STATUS.md) when required
+for the same validation. Keep the [local limits](#one-hour-validation-limit).
 
 ### Installed packages on both platforms
 
@@ -3797,7 +3810,7 @@ traffic, especially native UDP where retransmission is unavailable.
 Use `./scripts/check.sh load` for a new development need. It builds the
 current release-mode CLI once and runs the following groups under one
 55-minute clock, with five minutes reserved for cleanup and review.
-Start only with a fresh budget. A timeout or interruption leaves partial
+Check the remaining budget before starting. A timeout or interruption leaves partial
 evidence under the ignored `runtime-evidence/` tree. A partial group
 does not count as a pass. The wrapper expects Cargo, jq, timeout, ps,
 lsof, curl and Python 3. The two external applications contact only

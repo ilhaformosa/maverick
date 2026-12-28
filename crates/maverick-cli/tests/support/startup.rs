@@ -573,7 +573,9 @@ async fn measure(
         .as_ref()
         .ok()
         .map(|stops| udp::resumption(&records, stops));
-    let app_driver = (case.driver != Driver::Standard || plan.name == "buffer-one")
+    // The pressure clocks have stopped. Combine records only for a single
+    // application socket, including the ordinary fixed and automatic cases.
+    let app_driver = (with_udp && case.one_association)
         .then(|| udp::app_evidence(start, &records, case, workers));
     let mut sample = if let Some(endpoints) = endpoints.as_ref().filter(|_| complete) {
         endpoints.summarize(records, start)?

@@ -585,6 +585,7 @@ pub(super) fn summarize(
     let mut late = Late::default();
     let mut unanswered = Runs::default();
     let mut upstream = Runs::default();
+    let mut after_echo = Runs::default();
     let mut delayed = Runs::default();
     let mut inverted = Runs::default();
     let mut sender_late = Runs::default();
@@ -640,6 +641,8 @@ pub(super) fn summarize(
             if received[n].is_none() {
                 upstream.push(n);
                 missed_upload[n % 4] += 1;
+            } else {
+                after_echo.push(n);
             }
         }
     }
@@ -666,6 +669,7 @@ pub(super) fn summarize(
     };
     let intervals = json!({"first_us":stamp(0),"last_us":stamp(MESSAGES-1),
         "unanswered":unanswered.describe(stamp),"missing_up":upstream.describe(stamp),
+        "missing_after_echo":after_echo.describe(stamp),
         "late":delayed.describe(stamp),"sender_late":sender_late.describe(stamp),
         "inverted":inverted.describe(stamp)});
     let mut arrivals: Vec<_> = replies.into_iter().flatten().collect();
@@ -913,6 +917,20 @@ fn pressure_deadlines_separate_load_tail_and_unanswered() -> Result<()> {
     ensure!(row["in_load"] == MESSAGES - 3 && row["in_tail"] == 2);
     ensure!(row["unanswered"] == 1 && row["replies"] == MESSAGES - 1);
     ensure!(row["over_100ms"] == 3 && row["scheduled_over_100ms"] == 3);
+    ensure!(row["intervals"]["missing_after_echo"]["longest"] == json!([3, 3]));
+    ensure!(row["intervals"]["missing_up"].is_null());
+
+    // Adjacent missing sequence numbers can belong to different legs.
+    let mut data = trace();
+    data.replies[5..8].fill(None);
+    data.received[6] = None;
+    let (row, _) = check(data)?;
+    let intervals = &row["intervals"];
+    ensure!(intervals["unanswered"]["longest"] == json!([5, 7]));
+    ensure!(intervals["missing_up"]["ranges"] == json!([[6, 6]]));
+    ensure!(intervals["missing_after_echo"]["ranges"] == json!([[5, 5], [7, 7]]));
+    ensure!(intervals["missing_after_echo"]["start_us"][3].is_number());
+    ensure!(intervals["missing_after_echo"]["start_us"][4].is_null());
 
     let mut data = trace();
     data.replies[0] = Some(cutoff);

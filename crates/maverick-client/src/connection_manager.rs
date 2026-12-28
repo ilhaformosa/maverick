@@ -60,6 +60,8 @@ pub(crate) struct H2PoolShutdownSnapshot {
 
 pub(crate) struct ClientTunnelPool {
     pub(crate) stats: Arc<Observations>,
+    // Only SOCKS UDP target tasks hold receivers, one per task.
+    pub(crate) socks_udp_workers: watch::Sender<()>,
     config: Arc<ClientConfig>,
     h2: H2ConnectionManager,
     #[cfg(feature = "experimental-h3")]
@@ -72,6 +74,7 @@ impl ClientTunnelPool {
     pub(crate) fn new(config: Arc<ClientConfig>) -> Self {
         Self {
             stats: Arc::default(),
+            socks_udp_workers: watch::channel(()).0,
             h2: H2ConnectionManager::new(Arc::clone(&config)),
             #[cfg(feature = "experimental-h3")]
             h3_unavailable_until: Mutex::new(None),

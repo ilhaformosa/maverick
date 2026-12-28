@@ -234,6 +234,8 @@ impl ClientHandle {
     }
 
     /// Stop the listeners and collect counters after their workers exit.
+    /// After joining the listeners, wait up to two more seconds for SOCKS
+    /// UDP target tasks. Return an error on timeout.
     pub async fn shutdown_with_snapshot(mut self) -> Result<diagnostics::ConnectionSnapshot> {
         for tx in self.shutdowns.drain(..) {
             let _ = tx.send(());
@@ -273,6 +275,14 @@ impl ClientHandle {
         #[cfg(feature = "tun-runtime")]
         connector_result?;
         join_result?;
+        // No connection can spawn more targets now. Cancelling a connection
+        // drops its JoinSet while a target may still be recording a local send.
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            self.tunnel_pool.socks_udp_workers.closed(),
+        )
+        .await
+        .context("SOCKS UDP target shutdown timed out")?;
         Ok(self.connection_snapshot())
     }
 }
@@ -583,6 +593,35 @@ mod build_gate_tests {
             log: LogConfig::default(),
             advanced: ClientAdvancedConfig::default(),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_snapshot_waits_for_the_last_udp_target() -> Result<()> {
+        let client = start_client(test_client_config()).await?;
+        let pool = Arc::clone(&client.tunnel_pool);
+        let first = pool.socks_udp_workers.subscribe();
+        let last = pool.socks_udp_workers.subscribe();
+        let mut stop = Box::pin(client.shutdown_with_snapshot());
+        drop(first);
+        assert!(tokio::time::timeout(Duration::from_secs(1), &mut stop)
+            .await
+            .is_err());
+        pool.stats.counters().socks_udp.delivered_to_socket += 1;
+        drop(last);
+        assert_eq!(stop.await?.socks_udp.delivered_to_socket, 1);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unfinished_udp_target_prevents_a_partial_shutdown_snapshot() -> Result<()> {
+        let client = start_client(test_client_config()).await?;
+        let _worker = client.tunnel_pool.socks_udp_workers.subscribe();
+        let result =
+            tokio::time::timeout(Duration::from_secs(3), client.shutdown_with_snapshot()).await?;
+        let error = result.expect_err("returned a partial snapshot");
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        assert_eq!(error.to_string(), "SOCKS UDP target shutdown timed out");
+        Ok(())
     }
 
     #[tokio::test]

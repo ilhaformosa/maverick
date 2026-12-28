@@ -654,7 +654,10 @@ async fn serve_session_udp_associate(
         };
         let child_pool = Arc::clone(&pool);
         let local = Arc::clone(&socket);
+        // The connection can be cancelled before it joins this task.
+        let worker = pool.socks_udp_workers.subscribe();
         tasks.spawn(async move {
+            let _worker = worker;
             let config = child_pool.config();
             let mut observation = UdpObservation::opening(config);
             let result = async {

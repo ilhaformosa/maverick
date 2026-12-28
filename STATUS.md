@@ -26,6 +26,11 @@ the peer close it. The next datagram can open a new stream on the
 same SOCKS control connection. An exchange already submitted is never
 replayed.
 
+After joining the listeners, the client waits up to two more seconds
+for SOCKS5 UDP target tasks to finish recording local sends. A timeout
+returns an error. The final counters describe local sends. Only the
+receiving application can confirm it read the replies.
+
 The server also observes H2 resets during DNS and UDP rate waits.
 Cancelled work can release its flow slot without refunding the user's
 reserved bandwidth. A reset cannot recall data already sent upstream.

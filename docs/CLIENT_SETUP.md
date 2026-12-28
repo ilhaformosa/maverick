@@ -1,8 +1,9 @@
 # Use a client someone prepared for you
 
-These steps describe the [1.15.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0). Use the
-[1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt)
-with the [published 1.14.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0).
+These steps describe the [1.16.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.16.0)
+once published. Use the
+[1.15.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt)
+with the [published 1.15.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0).
 Maverick is experimental.
 
 Using a separate [local Menu build](../apps/macos/README.md#first-use)?
@@ -91,7 +92,7 @@ It cannot identify the sender. Never accept a server private key. For
 legacy links, see the [format limits](../CONFIG.md#portable-client-handoff).
 
 A v2 import uses the starter SOCKS5 port 1080, even if the sender
-used automatic ports before export. With 1.15.0, keep the original and
+used automatic ports before export. Since 1.15.0, you can keep the original and
 choose [temporary ports](#check-the-client-and-start) for one run. For
 a permanent change or a CLI through 1.14.0, you can stage an independent
 copy. That copy also contains the credential. Keep it private.
@@ -129,7 +130,7 @@ Once the review passes, start in the same directory.
 "$cli" client -c client.yaml
 ```
 
-If a loopback port is busy, 1.15.0 can request free ports for one run.
+Since 1.15.0, you can request free ports for one run if a loopback port is busy.
 After a successful file check, replace the start command above with this one.
 
 ```sh
@@ -165,7 +166,7 @@ Ask the operator for [a private directory with HTTP CONNECT](OPERATOR.md#when-th
 if that address is absent. The SOCKS5 port cannot serve HTTP CONNECT.
 For `127.0.0.1:1080` the host is `127.0.0.1` and the port is `1080`.
 Use the actual port shown at startup. It may change the next time you
-start the client. Version 1.15.0 announces each loopback listener once
+start the client. Versions since 1.15.0 announce each loopback listener once
 even with quiet logging. In older versions, a log filter can hide
 the address. Check your log settings privately if it is missing. A printed
 address confirms a local listener only. If the app has no explicit proxy

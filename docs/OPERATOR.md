@@ -1,9 +1,11 @@
 # Prepare a server and hand off access
 
-The 1.15.0 CLI adds [batch review](#review-several-handoffs) and a
-[lost-device check](#remove-a-user-when-the-client-file-is-lost).
-On older clients, use the matching guide, such as the [1.14.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt),
-and check one client at a time.
+With the 1.16.0 CLI you can [prepare a second user](#prepare-b-offline)
+without changing the running service. If a device was lost, first
+[remove its access](#remove-a-user-when-the-client-file-is-lost).
+Version 1.15.0 introduced [batch review](#review-several-handoffs) and the
+lost-device check. Use its [original guide](../crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt)
+with that version. Check one client at a time on older versions.
 The original offline retirement check is available since 1.13.0.
 Since 1.12.0 the CLI supports client-relative CA paths and a portable starter
 port choice. Credential windows and certificate lifetime checks have
@@ -313,8 +315,8 @@ boundary. Other users and their limits remain in the new server copies.
 Use `rotate-credential --server FILE --dry-run` for the existing local
 schedule inspection. Keep its output private.
 
-For existing files with fractional timestamps, the dry run in current
-source uses the same whole seconds as new logins. The start second counts
+For existing files with fractional timestamps, the 1.16.0 dry run
+uses the same whole seconds as new logins. The start second counts
 and the end second does not. An `empty_window` warning means the previous
 credential cannot be used at any time. Check the intended boundaries with
 the owner before preparing another window. Extending the end could grant
@@ -550,8 +552,8 @@ its grants, do not guess. Resolve the affected set before proceeding.
 2. If removal would leave an empty list, the result is invalid. Keep
    only a private record of the removal. If untouched disabled entries
    remain, preserve them. For a single removal, `check-retired` with
-   `--previous-server` can confirm that exact difference. Development
-   builds warn when no enabled users remain. Even a successful comparison
+   `--previous-server` can confirm that exact difference. The 1.16.0 CLI
+   warns when no enabled users remain. Even a successful comparison
    gives no permission to start. `server-check` rejects this configuration.
 3. Prepare a separate, fresh grant and handoff in a new private directory.
    For a supported direct route, use [prepare-pair](#1-choose-a-starting-point)

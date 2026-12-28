@@ -1,4 +1,4 @@
-Maverick 1.15.0
+Maverick 1.16.0
 
 Use this guide with the published Stable command-line program (CLI) for
 Apple Silicon macOS or Linux x86_64. The desktop app is a separate local
@@ -11,7 +11,7 @@ production-readiness or anonymity guarantee.
 
 Use the archive, SHA-256 file and software bill of materials for the same
 platform. Check the archive before extracting it into a fresh directory.
-Compare SOURCE.txt with the v1.15.0 Git tag from a trusted checkout.
+Compare SOURCE.txt with the v1.16.0 Git tag from a trusted checkout.
 Checksums detect changes. Use the trusted checkout and matching manifest
 for download verification. For optional GitHub release verification,
 see docs/DEPLOYMENT.md.
@@ -34,8 +34,8 @@ login, SOCKS5 TCP and UDP replies, HTTP CONNECT and listener release.
 The local DNS relay runs on H2. No system network setting changes.
 The check cannot tell you whether an external server will accept requests.
 
-The separate Menu 1.5.0 sources can use this CLI. About Maverick shows
-both versions. The previous local Menu 1.4.0 includes the 1.14.0 core.
+Maverick Menu is built separately from source. Open About Maverick
+to check the app version, its core version and their build details.
 Installing the CLI leaves the app unchanged. Keep each app together
 with its bundled program. To try a profile in Menu, choose "Import Profile".
 Check the connection address, certificate name and trust settings with
@@ -49,6 +49,10 @@ listener. When the countdown begins, switch to the other app and open a
 new TCP connection. Changing the guide's proxy type keeps the check on
 its original listener. Wait for the final reading. Confirm the reply in
 the other app. View Activity before stopping a one-time session.
+If a scheduled credential change occurs during a session, an existing
+connection can still work. Test a new connection after the change.
+If a saved profile or its trust files change after review, check the
+new material before starting.
 
 To change ports for a saved revision, stop the proxy. Open Profile,
 choose "Change Ports", enter the ports and choose "Review". Choose
@@ -74,7 +78,18 @@ This stays off by default. Use the private client folder to keep both
 listeners. A portable import creates a SOCKS5 profile.
 Give each device its own credential. Use gen-user --output new-user.yaml
 to create a private record. Keep the result out of shell history, build
-logs and public reports. Before changing a certificate, use server-check
+logs and public reports. Omitting --output still prints the secret.
+That default is deprecated. For an existing private pipe, the 1.16.0
+CLI also accepts --stdout. Earlier versions lack that flag.
+
+To add a second user to a supported pinned starter pair, see prepare-user
+in docs/OPERATOR.md. It prepares a new server file and client handoff
+offline. It keeps the original accounts. If a device was lost, remove its
+access first and check the remaining accounts before adding a replacement.
+After a handoff error, keep any files private and unused. Repeat in a
+fresh directory and verify the entire result before using it.
+
+Before changing a certificate, use server-check
 with one --client argument per handoff. A single file gets the ordinary
 pair check. With several files, review each numbered result.
 Verify the new certificate independently and replace affected pins.
@@ -172,7 +187,9 @@ if you have used this profile before. The private file stays unchanged.
 Choose SOCKS5 in one app and enter the printed host and port. Ask that
 app to forward names through the proxy. Try a request and look for its
 reply. Restore the app's settings before stopping the proxy. Stop the
-client with Control-C to write the report.
+client with Control-C to write the report. Allow the client to finish
+closing its local connections. If shutdown times out, check the receiving
+application before deciding whether it is safe to repeat an operation.
 
 With automatic selection, --diagnose-tcp includes setup stages and times
 for each new listener request. A failed request is never replayed. If a
@@ -239,21 +256,24 @@ include the completed driver. Check actual replies at the application too.
 
 5. Roll back
 
-Before upgrading, save the 1.14.0 client and server executables, their
+Before upgrading, save the 1.15.0 client and server executables, their
 original private YAML and the matching TLS materials. Stop both programs
 before switching binaries. On macOS stage a fresh file and rename it
-into place. Use the 1.14.0 guide with that CLI.
+into place. Use the 1.15.0 guide with that CLI.
 
 Restore a matching set only if it is still authorized and valid. Never
 restore revoked or exposed access. After emergency replacement, keep the
 safe replacement files even if you return to an earlier executable.
-For emergency replacement without overlap, use the 1.15.0 CLI to check
+A rotation preview uses whole seconds. A disabled account cannot log
+in even during a valid time window. Keep the service stopped if no enabled
+account remains.
+For emergency replacement without overlap, use the 1.16.0 CLI to check
 that the candidate omits the old client's credentials.
 
 ./maverick check-retired --server retired.yaml --client old-client.yaml
 
 If the client file is lost, follow the lost-device steps in docs/OPERATOR.md.
-The 1.15.0 check can compare one expected removal against the previous
+The 1.16.0 check can compare one expected removal against the previous
 server file. It cannot identify secrets held only on the missing device.
 Both checks cover only the supplied records. Stop affected services and
 close existing sessions to end running access. If removal leaves no enabled

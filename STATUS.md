@@ -16,7 +16,11 @@ and required check. Never split a task or reset its clock. Endurance
 runs over two hours still require independent hardware and field conditions.
 No 24–72 hour tests are scheduled.
 
-## Changes since 1.15.0
+## Candidate for 1.16.0
+
+The [1.16.0 release notes](docs/releases/v1.16.0.md) describe the CLI
+and SDK under qualification. The latest published CLI is still 1.15.0.
+The Mac app remains a separate local build.
 
 Credential rotation dry runs now use the same whole seconds as new logins.
 The dry run and `server-check` flag previous credentials with no valid login
@@ -68,14 +72,14 @@ the other edit and leaves the old reply in history.
 See the [listener report](CONFIG.md#read-status-from-a-child-process)
 and the [Mac guide](apps/macos/README.md).
 
-On current builds, losing the final report during pair generation,
+In 1.16.0, losing the final report during pair generation,
 account preparation, credential replacement, profile import or staging
 fails the command even if it finished writing the files. Keep any output
 private and unused. Repeat in a fresh directory. See the
 [replacement checks](docs/OPERATOR.md#remove-a-user-when-the-client-file-is-lost)
 and [moving a client profile](docs/CLIENT_SETUP.md).
 
-Use `gen-user --output` for a private record. Development builds add
+Use `gen-user --output` for a private record. Version 1.16.0 adds
 an explicit `--stdout` choice for existing private consumers. Omitting
 both flags still emits the secret and is deprecated. See the
 [migration guidance](SECURITY.md#credentials-and-configs). When a
@@ -86,7 +90,7 @@ warns the operator to [keep the service stopped](docs/OPERATOR.md#when-the-last-
 
 [Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0)
 is the Stable CLI for Apple Silicon macOS and x86-64 Linux. See the
-[installation guide](docs/STABLE_START_HERE.txt), [release notes](docs/releases/v1.15.0.md),
+[installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt), [release notes](docs/releases/v1.15.0.md),
 [unsigned manifest](docs/releases/v1.15.0.manifest) and
 [acceptance record](docs/ACCEPTANCE_1_15.md).
 
@@ -182,9 +186,9 @@ a static reading. Export describes and freezes one reading, including
 a warning when only a previous session is available. The
 summary format stays unchanged. There is no public desktop release.
 
-Menu 1.4.0 used the published 1.14.0 core. Build Menu 1.5.0 locally
-from source or use the
-[matching 1.15.0 CLI archive and manifest](apps/macos/README.md#build-from-a-trusted-source-checkout).
+Menu 1.4.0 used the published 1.14.0 core. For a local Menu build, the
+[CLI archive must match the checkout](apps/macos/README.md#build-from-a-trusted-source-checkout).
+Installing a newer CLI leaves a bundled core unchanged.
 The earlier local [Menu 1.3.1](apps/macos/README.md#first-use) uses
 the same 1.12.0 core as Menu 1.3.0. **About Maverick** shows the app and core revisions,
 build, channel, signing method and embedded core digest. The app is
@@ -247,7 +251,7 @@ Verify the [service account](docs/DEPLOYMENT.md#check-an-upgrade-before-stopping
 with the intended files.
 
 The CLI validates destination ports and certificate names before
-issuing a complete handoff. Current source after 1.15.0 adds
+issuing a complete handoff. Version 1.16.0 adds
 [`prepare-user`](docs/OPERATOR.md#prepare-b-offline) for a second
 device using a pinned direct starter profile. It writes a new private
 server candidate and an independent handoff with fresh local ports.

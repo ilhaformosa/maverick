@@ -34,7 +34,7 @@ running as that user and from unintended copies in backups. A file write
 failure never falls back to terminal output.
 
 **Omitting the destination still prints the plaintext credential.**
-Development builds deprecate that default. Migrate scripts to `--output`.
+Version 1.16.0 deprecates that default. Migrate scripts to `--output`.
 If an integration must consume the YAML from a private pipe, check
 `maverick gen-user --help` for `--stdout` before using it. Versions through
 1.15.0 lack that flag. The explicit stream and file flags are mutually
@@ -177,8 +177,9 @@ the offline switch.
 ## Download verification
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
-uses the unsigned [1.15.0 manifest](docs/releases/v1.15.0.manifest).
-See the [acceptance record](docs/ACCEPTANCE_1_15.md) for release evidence.
+uses a versioned manifest added after checking the public downloads.
+For 1.15.0 see the unsigned [manifest](docs/releases/v1.15.0.manifest)
+and [acceptance record](docs/ACCEPTANCE_1_15.md).
 
 Earlier unsigned [1.14.0](docs/releases/v1.14.0.manifest),
 [1.13.0](docs/releases/v1.13.0.manifest),

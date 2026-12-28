@@ -24,6 +24,44 @@ pub(super) async fn next_event(events: &mut mpsc::UnboundedReceiver<String>) -> 
         .context("CLI exited before its diagnostic")
 }
 
+async fn first_upload(
+    target: &UdpSocket,
+    expected: &[u8],
+    buffer: &mut [u8],
+) -> Result<SocketAddr> {
+    let (size, peer) = target.recv_from(buffer).await?;
+    let first = &buffer[..size];
+    if first == expected {
+        return Ok(peer);
+    }
+
+    // The first mismatch is final. Observe at most one more datagram inside
+    // the case deadline, without replying, retrying or logging either peer.
+    let shape = if first.is_empty() {
+        "empty"
+    } else if expected.starts_with(first) {
+        "short_prefix"
+    } else if first.starts_with(expected) {
+        "extra_bytes"
+    } else {
+        "different"
+    };
+    let next = match timeout(Duration::from_millis(100), target.recv_from(buffer)).await {
+        Ok(Ok((n, source))) => format!(
+            "matches={} same_sender={}",
+            &buffer[..n] == expected,
+            source == peer
+        ),
+        Ok(Err(_)) => "receive_error".to_owned(),
+        Err(_) => "not_seen_in_100ms".to_owned(),
+    };
+    bail!(
+        "unexpected first UDP upload: expected={} read={size} buffer_full={} shape={shape} next={next}",
+        expected.len(),
+        size == buffer.len()
+    )
+}
+
 impl DiagnosticCase {
     fn event(&self, id: u64, stage: &str, carrier: &str, reply: &str) -> String {
         format!(
@@ -82,8 +120,7 @@ impl DiagnosticCase {
             next_event(&mut events).await? == self.event(1, "admitted", carrier, "not_observed"),
             "incorrect admitted carrier"
         );
-        let (size, peer) = target.recv_from(&mut buffer).await?;
-        ensure!(&buffer[..size] == upload);
+        let peer = first_upload(&target, upload, &mut buffer).await?;
 
         // Two overlapping fixed-target sessions: the first target stays silent
         // while the second returns an empty datagram.
@@ -145,6 +182,39 @@ impl DiagnosticCase {
         );
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn a_later_expected_upload_never_hides_the_first_mismatch() -> Result<()> {
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+    let destination = target.local_addr()?;
+    let one = UdpSocket::bind("127.0.0.1:0").await?;
+    let two = UdpSocket::bind("127.0.0.1:0").await?;
+    let expected = [7; 1201];
+    for (first, next, shape, same) in [
+        (&expected[..1200], &one, "short_prefix", true),
+        (&[8; 1201][..], &two, "different", false),
+    ] {
+        one.send_to(first, destination).await?;
+        // Establish which datagram reached the target first, including
+        // when the two senders are different.
+        let (size, sender) =
+            timeout(Duration::from_secs(2), target.peek_from(&mut [0; 1280])).await??;
+        ensure!(size == first.len() && sender == one.local_addr()?);
+        next.send_to(&expected, destination).await?;
+        let error = first_upload(&target, &expected, &mut [0; 1280])
+            .await
+            .err()
+            .context("a correct second upload must not rescue a wrong first one")?;
+        ensure!(
+            error.to_string() == format!(
+                "unexpected first UDP upload: expected=1201 read={} buffer_full=false shape={shape} next=matches=true same_sender={same}",
+                first.len()
+            ),
+            "unexpected diagnostic fields"
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

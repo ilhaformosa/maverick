@@ -288,13 +288,20 @@ Capture each background exit status and wait for all peers before
 continuing. The [host fixtures](../scripts/test-ci-coverage.sh) exercise
 both sides of the concurrent rehearsal.
 
-For a series of related checks, set the absolute deadline before the
-first setup step. Keep it through review, retries, both remote revisions
-and cleanup. Never renew an expired deadline.
+Set one absolute deadline before the first setup step. Keep the original
+start through review, retries, both remote revisions and cleanup.
+Never renew an expired deadline. For a routine check use the default
+one-hour budget.
 
 ```sh
 export MAVERICK_VALIDATION_DEADLINE=$(( $(date +%s) + 3600 ))
 ```
+
+For longer qualification with a documented extension, keep the overall
+deadline separately. Set `MAVERICK_VALIDATION_DEADLINE` for each command
+to the earlier of its local limit (at most 3,600 seconds from invocation)
+and the overall deadline less time reserved for the remaining work.
+The scripts reject a deadline more than an hour away.
 
 With the variable set, `./scripts/check.sh` uses GNU `timeout` and reserves
 30 seconds for cleanup. The standalone load and comparison scripts reserve
@@ -437,10 +444,10 @@ stalled test from an unresponsive runner.
 
 ## Manual Performance and Resource Measurements
 
-**Current temporary limit.** Budget at most one hour of wall time per
-validation, including setup, all stages, retries and cleanup. Count elapsed
-time. Do not split or restart a run to extend that limit. Choose one
-appropriate workload and shorten it to fit the time remaining.
+Allow one hour by default, including setup, all stages, retries and
+cleanup. Follow the [elapsed time guidance](#reviewing-elapsed-time-and-failures).
+Choose a workload that fits. Stop if the required work cannot finish
+in the remaining budget.
 See the [combined load limits](LOCAL_VALIDATION.md#one-hour-validation-limit).
 
 For a full local acceptance pass on a changed runtime, run

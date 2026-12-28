@@ -12,8 +12,9 @@ This supersedes earlier field requirements for publication. Preserve
 the original historical decisions below.
 
 1. Verify the CLI, SDK, all product variants and changes to transport
-   behavior, performance, mixed load and recovery. Observe the total
-   [one-hour limit](../STATUS.md) per verification including all stages.
+   behavior, performance, mixed load and recovery. Apply the
+   [overall budget](../STATUS.md) from initial preparation through
+   download verification and cleanup, including all attempts.
 2. Qualify native Apple Silicon macOS and x86_64 Ubuntu LTS archives,
    historical interoperability, installation, upgrade and rollback.
 3. Review the exact PR and main [scanning results](../SECURITY.md#code-scanning-review).

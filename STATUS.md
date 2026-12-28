@@ -6,13 +6,14 @@ This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
 historical evidence; a result applies to its tested revision and workload.
 
-**Temporary validation limit, effective 2026-12-12.** Routine endurance
-work has one hour in total. Every verification task must finish within
-one hour, including all its stages, repeated attempts and cleanup.
-Count elapsed time and shorten or stop work as needed. Do not reset
-the clock by splitting or restarting tasks. This remains in force until
-the owner explicitly changes it. Runs over two hours can be reconsidered
-only when an independent device and real-network conditions exist.
+**Validation budget.** Allow one hour by default for a complete check.
+Use one clock from preparation through retries, hosted checks, review
+and cleanup. If required coverage needs longer, record the reason,
+remaining work and revised deadline before the original deadline.
+Include publication and download verification for a release. Keep every
+[local command limit](docs/LOCAL_VALIDATION.md#one-hour-validation-limit)
+and required check. Never split a task or reset its clock. Endurance
+runs over two hours still require independent hardware and field conditions.
 No 24–72 hour tests are scheduled.
 
 ## Changes since 1.15.0

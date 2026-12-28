@@ -439,6 +439,8 @@ elif [[ "$expected_version" == 1.14.0 ]]; then
   guide_sha256="4228872599360a8bd99cb61be7b2133309b0c1a81f9186ea2553ef2cea5c43c3"
 elif [[ "$expected_version" == 1.15.0 ]]; then
   guide_sha256="8262e0b9457d8792ce03a241002384bf902ba550ef1e2ccc437fc2e900ec52b5"
+elif [[ "$expected_version" == 1.16.0 ]]; then
+  guide_sha256="fb515736c6ddfa08386ec813071e2bd7c1004785f02809460c3aa47c5cfc8392"
 elif [[ "$expected_version" == 1.4.0-beta.1 ]]; then
   guide_sha256="4f979ea83167aeeba1dce818417411da6333fa38e9eaf6d6b55533b4c405e2e3"
 fi

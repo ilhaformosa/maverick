@@ -21,11 +21,15 @@ or integrate the Rust SDK directly. System routing and DNS stay unchanged.
 
 ## Which version do I have?
 
-Check `./maverick version` before following a guide.
-[Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0)
-is the Stable CLI for Apple Silicon macOS and x86-64 Linux.
-Read the [installation guide](docs/STABLE_START_HERE.txt), [release notes](docs/releases/v1.15.0.md),
-[download manifest](docs/releases/v1.15.0.manifest) and [acceptance record](docs/ACCEPTANCE_1_15.md).
+Check `./maverick version` before following a guide. After publication,
+use [Maverick 1.16.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.16.0),
+the [release notes](docs/releases/v1.16.0.md) and the
+[installation guide](docs/STABLE_START_HERE.txt). Until then, use the
+published 1.15.0 CLI.
+
+For 1.15.0 use its [release](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0),
+[original guide](crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt),
+[manifest](docs/releases/v1.15.0.manifest) and [acceptance record](docs/ACCEPTANCE_1_15.md).
 
 For 1.14.0 use its [release](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0),
 [original guide](crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt),

@@ -623,7 +623,7 @@ session that waits too long for target admission reports `target_timeout`.
 Each legacy packet exchange uses a separate `udp_idle_timeout_ms` budget.
 If an exchange fails or is cancelled in progress, its stream cannot be
 reused. A later packet can open a fresh stream without replaying the old one.
-The development client also watches for server closure
+The 1.16.0 client also watches for server closure
 between legacy exchanges. Once observed, the next packet opens a new
 stream. A packet submitted before closure is observed can still be lost.
 
@@ -978,7 +978,7 @@ different requests. A missing group in an earlier report leaves listener
 attribution unknown. Keep invalid handshakes, general capacity refusals,
 UDP deliveries and DNS events separate.
 
-In development builds, each listener also reports `latest_request_state`
+In 1.16.0, each listener also reports `latest_request_state`
 for its highest request number (`requests`). An older connection finishing
 later cannot change that state. With no valid request the value is null.
 
@@ -1018,7 +1018,7 @@ Each listener's `newest_interrupted_request` is the greatest request
 number with either failure, or zero. This can equal
 `newest_replied_request`. The listener keeps its highest unresolved
 open failure, reset or interruption in `unresolved_failure_request`.
-Development builds also include failed local success responses here.
+Version 1.16.0 also includes failed local success responses here.
 Only a subsequent first reply on a higher-numbered request on that same
 listener clears it to zero. The historical request numbers stay intact.
 `activity.tcp_reset` and

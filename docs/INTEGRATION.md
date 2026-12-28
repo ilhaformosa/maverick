@@ -3,7 +3,7 @@
 Pair the Rust SDK with the source revision of the CLI you use. The
 [release list](https://github.com/ilhaformosa/maverick/releases) provides the
 tags and packages for Apple Silicon macOS and Linux x86_64. Application
-interoperability on real networks remains unverified for 1.15.0.
+interoperability on real networks remains unverified for 1.16.0.
 
 ## Use the Rust SDK
 
@@ -21,14 +21,14 @@ The metadata still identifies the server and credential references.
 ### Connector compatibility boundary
 
 For new integrations, depend only on `maverick_sdk` for Maverick types.
-The following is the supported Rust source surface for 1.15.0.
+The following is the supported Rust source surface for 1.16.0.
 Preserve these call patterns across patch changes. Pin a reviewed
 revision and compile the application with its own lockfile before upgrading.
 
 | Task | Supported calls and types |
 |---|---|
 | Read the operator's v1 YAML | `client_config_from_yaml` returning `ClientConfig` |
-| Reuse one connection pool | `ProxyConnector::new` inside Tokio, then `close` to stop new opens |
+| Reuse one connection pool | `ProxyConnector::new` inside Tokio, then `close` to stop new opens or `close_and_wait` for bounded shutdown |
 | Relay one TCP connection | `connect_tcp(TargetAddr, port)`, `TcpSession::carrier` and `relay` |
 | Open a fixed-target UDP session | Set `UdpPolicy`, call `open_udp(TargetAddr, port)`, then `carrier`, `max_payload`, `send(Bytes)`, `recv` and `close` on `UdpSession` |
 | Describe the actual session | `TransportKind` for TCP and `UdpCarrier` for UDP. Use `as_str()` for both. |
@@ -108,10 +108,10 @@ anyhow = "1"
 ```
 
 After publication, pin the Git dependency to the tag for your package.
-For a 1.15.0 Stable binary, use this dependency.
+Once 1.16.0 is published, use this dependency with its Stable binary.
 
 ```toml
-maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.15.0", features = ["experimental-h3"] }
+maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.16.0", features = ["experimental-h3"] }
 ```
 
 The CLI's Apple
@@ -155,7 +155,7 @@ repeat the cases against the previous trusted server.
 Snapshot mode was introduced in 1.10.0. Before publication, run
 `./scripts/test-sdk-consumer.sh --snapshot FULL_COMMIT` with the reviewed
 40-character commit ID in place of `FULL_COMMIT`. After verifying the
-published tag locally, run `./scripts/test-sdk-consumer.sh --snapshot v1.15.0`.
+published tag locally, run `./scripts/test-sdk-consumer.sh --snapshot v1.16.0`.
 The script exports that tree, moves the consumer
 outside it and changes only the path to the SDK. Cargo checks the separate
 application workspace, direct dependencies and original lock. The current
@@ -230,8 +230,8 @@ before updating a stored profile.
 4. Close the connector. This stops new opens. If another owner already
    closed it, release any sessions you still hold. Create a new connector
    to resume. Keep the last observation separate from current readiness.
-5. When using the SDK built from current source after 1.15.0, keep
-   Tokio running and call `connector.close_and_wait(Duration::from_secs(3)).await?`
+5. With the 1.16.0 SDK, keep Tokio running and call
+   `connector.close_and_wait(Duration::from_secs(3)).await?`
    before exiting. You can use it in place of or after `close()`. Choose
    a deadline appropriate for your application. The wait includes
    pending opens, sessions you still own and the local pool drivers.
@@ -260,7 +260,7 @@ Even after `relay` returns successfully, stopping the runtime immediately
 after synchronous `close()` can lose the last upload bytes. A separate
 loopback host using the SDK from that tag reproduced this on both direct
 and protected H2 when the target finished writing first. Protected H2 in
-current source keeps the outer response alive for bounded shutdown.
+1.16.0 keeps the outer response alive for bounded shutdown.
 A completed `close_and_wait` means the local work has exited. A driver
 can exit with an error, and a timeout leaves delivery uncertain.
 

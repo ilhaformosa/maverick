@@ -238,6 +238,36 @@ fn client_runtime(cfg: &ClientConfig) -> Result<tokio::runtime::Runtime> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // Never mix study output into the framed control protocol.
+    #[cfg(feature = "experimental-h3")]
+    let capture = match &cli.command {
+        Commands::Client {
+            control_stdio: false,
+            ..
+        } => maverick_core::h3_channel::start_study(false),
+        Commands::Server { .. } => maverick_core::h3_channel::start_study(true),
+        _ => false,
+    };
+    #[cfg(feature = "experimental-h3")]
+    if capture {
+        let result = run(cli);
+        // The runtime and its drivers have exited. Only emit a complete line.
+        let mut line = b"early_trace ".to_vec();
+        serde_json::to_writer(&mut line, &maverick_core::h3_channel::finish_study()?)?;
+        line.push(b'\n');
+        anyhow::ensure!(
+            line.len() <= 4 * 1024 * 1024,
+            "early trace byte limit exceeded"
+        );
+        let mut out = std::io::stdout().lock();
+        out.write_all(&line).context("write early trace")?;
+        out.flush().context("flush early trace")?;
+        return result;
+    }
+    run(cli)
+}
+
+fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Client {
             config,

@@ -28,6 +28,14 @@ pub(super) struct Request {
     fin_sent: bool,
     datagrams_open: bool,
     large_tcp: bool,
+    pub offered: u64,
+    key: u64,
+    pub study_conn: usize,
+    born: u64,
+    side: bool,
+    prepared: Vec<[u64; 5]>,
+    incoming: Vec<[u64; 3]>,
+    tracking: bool,
 }
 
 pub(super) enum Action {
@@ -65,6 +73,18 @@ impl Request {
             fin_sent: false,
             datagrams_open: true,
             large_tcp: false,
+            offered: 0,
+            key: 0,
+            study_conn: 0,
+            born: if h3_channel::study_enabled() {
+                h3_channel::sample_us()
+            } else {
+                0
+            },
+            side: server,
+            prepared: Vec::new(),
+            incoming: Vec::new(),
+            tracking: false,
         }
     }
 
@@ -160,7 +180,23 @@ impl Request {
     }
 
     fn prepare(&mut self, frame: h3_channel::WireFrame, end: bool, max: usize) -> Result<()> {
+        let made = frame.1;
         self.wire_out = frame.into_bytes(max)?;
+        if self.born != 0 {
+            if self.wire_out[0] == maverick_core::FrameType::OpenTcp as u8 {
+                self.key = h3_channel::study_target(&self.wire_out[FRAME_HEADER_LEN..]);
+            }
+            self.tracking = made != 0 && self.prepared.len() < 8;
+            if self.tracking {
+                self.prepared.push([
+                    self.wire_out[0] as u64,
+                    (self.wire_out.len() - FRAME_HEADER_LEN) as u64,
+                    made,
+                    h3_channel::sample_us(),
+                    0,
+                ]);
+            }
+        }
         self.opening_left = self.opening_left.saturating_sub(1);
         self.end_out = end;
         Ok(())
@@ -179,6 +215,18 @@ impl Request {
     }
 
     fn deliver(&mut self, frame: Option<Frame>) {
+        if let Some(f) = frame.as_ref().filter(|_| self.born != 0) {
+            if f.frame_type == maverick_core::FrameType::OpenTcp {
+                self.key = h3_channel::study_target(&f.payload);
+            }
+            if self.incoming.len() < 8 && f.payload.len() <= 8192 - FRAME_HEADER_LEN {
+                self.incoming.push([
+                    f.frame_type as u64,
+                    f.payload.len() as u64,
+                    h3_channel::sample_us(),
+                ]);
+            }
+        }
         self.eof_delivered = frame.is_none();
         self.large_tcp = frame.as_ref().is_some_and(|f| {
             f.frame_type == maverick_core::FrameType::TcpData && f.payload.len() >= 16 * 1024
@@ -236,6 +284,10 @@ impl Request {
                     // quiche 0.30 leaves the input intact on a full write
                     // and replaces it with the remainder on a partial write.
                     if len == written {
+                        if self.tracking {
+                            self.prepared.last_mut().unwrap()[4] = h3_channel::sample_us();
+                            self.tracking = false;
+                        }
                         self.wire_out = Bytes::new();
                     } else {
                         debug_assert_eq!(self.wire_out.len(), len - written);
@@ -317,6 +369,27 @@ impl Request {
                 conn.stream_capacity(self.id),
                 Err(quiche::Error::InvalidStreamState(_))
             )
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        if self.key == 0 {
+            return;
+        }
+        let now = h3_channel::sample_us();
+        h3_channel::study_flow((
+            self.key,
+            self.side,
+            self.id,
+            self.study_conn,
+            self.offered,
+            self.born,
+            now,
+            std::mem::take(&mut self.prepared),
+            std::mem::take(&mut self.incoming),
+            self.reset,
+        ));
     }
 }
 

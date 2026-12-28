@@ -258,6 +258,74 @@ impl Trial {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Study {
+    mode: &'static str,
+    route: LoadRoute,
+    pool_size: u8,
+    delay_ms: u64,
+    cold: bool,
+}
+
+impl Study {
+    fn selected(
+        trials: &[Trial],
+        control: Option<fairness::Control>,
+        same: bool,
+    ) -> Result<Option<Self>> {
+        let Some(mode) = std::env::var_os("MAVERICK_EARLY_MODE") else {
+            return Ok(None);
+        };
+        let mode = match mode.to_str() {
+            Some("off") => "off",
+            Some("forward") => "forward",
+            Some("reverse") => "reverse",
+            _ => bail!("invalid observation mode"),
+        };
+        ensure!(
+            same && trials
+                .iter()
+                .all(|t| t.block == 0 && matches!(t.name, "fair-forward" | "fair-scheduled"))
+                && control.is_some_and(|c| matches!(c.streams, 16 | 32)
+                    && c.duration == LOAD
+                    && c.send == [true; 2]),
+            "expected identical programs and a single block of duplex ordering controls"
+        );
+        let route = match std::env::var("MAVERICK_EARLY_ROUTE")?.as_str() {
+            "h3" => LoadRoute::H3,
+            "auto" => LoadRoute::Auto,
+            _ => bail!("invalid study route"),
+        };
+        let pool_size = match std::env::var("MAVERICK_EARLY_POOL")?.as_str() {
+            "1" => 1,
+            "2" => 2,
+            _ => bail!("invalid study pool"),
+        };
+        let delay_ms = match std::env::var("MAVERICK_EARLY_DELAY")?.as_str() {
+            "0" => 0,
+            "150" => 150,
+            "300" => 300,
+            _ => bail!("invalid first arrival"),
+        };
+        let cold = match std::env::var("MAVERICK_EARLY_COLD")?.as_str() {
+            "0" => false,
+            "1" => true,
+            _ => bail!("invalid bulk preparation"),
+        };
+        Ok(Some(Self {
+            mode,
+            route,
+            pool_size,
+            delay_ms,
+            cold,
+        }))
+    }
+
+    fn observed(self, candidate: bool) -> bool {
+        (self.mode == "forward" && candidate) || (self.mode == "reverse" && !candidate)
+    }
+}
+
 pub(in crate::bulk) async fn compare() -> Result<()> {
     let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
     let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
@@ -300,27 +368,40 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
             "unexpected executable comparison"
         );
     }
-    println!(
-        "startup_begin {}",
-        json!({"baseline":initial[0],"candidate":initial[1],
+    let study = Study::selected(&trials, control, comparison == "same")?;
+    let mut begin = json!({"baseline":initial[0],"candidate":initial[1],
         "comparison":comparison,"debug_assertions":cfg!(debug_assertions),
-        "windows":count,"blocks":blocks,"cases":names,"workers":4})
-    );
-    let result = timeout(TIME_LIMIT, async {
+        "windows":count,"blocks":blocks,"cases":names,"workers":4});
+    if let Some(s) = study {
+        begin["study_mode"] = json!(s.mode);
+        begin["study_route"] = json!(s.route.label());
+        begin["study_pool"] = json!(s.pool_size);
+        begin["study_delay_ms"] = json!(s.delay_ms);
+        begin["study_cold"] = json!(s.cold);
+        begin["study_early"] = json!(false);
+    }
+    println!("startup_begin {begin}");
+    let budget = if study.is_some() {
+        Duration::from_secs(36)
+    } else {
+        TIME_LIMIT
+    };
+    let result = timeout(budget, async {
         let mut comparable = 0;
         for (order, plan) in trials.into_iter().enumerate() {
             if order.is_multiple_of(2) {
                 println!("startup_before {}", host_context::sample()?);
             }
             let exe = if plan.candidate { &new } else { &old };
-            let sample = timeout(Duration::from_secs(20), measure(exe, plan, order, control))
-                .await
-                .context("startup window exceeded 20 seconds")
-                .and_then(|result| result)
-                .inspect_err(|_| plan.emit("startup_aborted", order, &Value::Null))
-                .with_context(|| {
-                    format!("startup window {order}, {} slot {}", plan.name, plan.slot)
-                })?;
+            let sample = timeout(
+                Duration::from_secs(20),
+                measure(exe, plan, order, control, study),
+            )
+            .await
+            .context("startup window exceeded 20 seconds")
+            .and_then(|result| result)
+            .inspect_err(|_| plan.emit("startup_aborted", order, &Value::Null))
+            .with_context(|| format!("startup window {order}, {} slot {}", plan.name, plan.slot))?;
             comparable += usize::from(sample["comparable"] == true);
             let label = if plan.app_buffer().is_some() {
                 "buffer_window"
@@ -339,7 +420,7 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
         hashes()? == initial,
         "program changed during startup controls"
     );
-    let comparable = result.context("H3 startup controls exceeded four minutes")??;
+    let comparable = result.context("H3 startup controls exceeded their time limit")??;
     println!(
         "startup_complete {}",
         json!({"windows":count,"comparable":comparable})
@@ -395,9 +476,12 @@ pub(in crate::bulk) async fn compare_roles() -> Result<()> {
                     slot,
                     candidate: true,
                 };
-                let mut sample = timeout(Duration::from_secs(20), measure(&exe, trial, slot, None))
-                    .await
-                    .context("worker startup window exceeded 20 seconds")??;
+                let mut sample = timeout(
+                    Duration::from_secs(20),
+                    measure(&exe, trial, slot, None, None),
+                )
+                .await
+                .context("worker startup window exceeded 20 seconds")??;
                 sample["workers"] = json!(workers);
                 println!("role_{name} {sample}");
             }
@@ -417,7 +501,13 @@ pub(in crate::bulk) async fn compare_roles() -> Result<()> {
     Ok(())
 }
 
-fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Result<()> {
+fn check_admissions(
+    report: &Value,
+    end: &Value,
+    tcp: usize,
+    udp: usize,
+    connections: usize,
+) -> Result<()> {
     let pool = &report["h3_pool"];
     ensure!(
         end["tcp_flows"] == tcp
@@ -432,12 +522,46 @@ fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Resu
     );
     soak::check_relay_ends(report, tcp)?;
     ensure!(
-        pool["connections_created"] == 1
-            && pool["streams_reused"] == tcp + udp - 1
+        matches!(connections, 1 | 2)
+            && pool["connections_created"] == connections
+            && pool["streams_reused"] == tcp + udp - connections
             && pool["idle_replacements"] == 0,
-        "pressure or recovery did not use the original H3 connection"
+        "pressure or recovery did not use exactly {connections} H3 connections"
     );
     Ok(())
+}
+
+async fn open_bulk(
+    socks: SocketAddr,
+    count: usize,
+    load: Bulk,
+    layout: Option<&fairness::Layout>,
+    mut opened: Option<&mut [[Instant; 2]]>,
+) -> Result<(Vec<(usize, Pair)>, Vec<[Option<usize>; 2]>)> {
+    let mut pairs = Vec::new();
+    for index in 0..count {
+        let id = layout.map_or(index, |l| l.open[index]);
+        if let Some(stamps) = &mut opened {
+            stamps[id][0] = Instant::now();
+        }
+        // Keep the per-writer buffer fixed at the 16-stream reference.
+        pairs.push((id, pressure_pair(socks, TARGETS).await?));
+        if let Some(stamps) = &mut opened {
+            stamps[id][1] = Instant::now();
+        }
+    }
+    if let Some(l) = layout {
+        pairs.sort_unstable_by_key(|(id, _)| l.spawn_rank(*id));
+    }
+    // Keep the endpoint limits with the logical stream across permutations.
+    let mut send_buffers = vec![[None; 2]; pairs.len()];
+    if load == Bulk::Duplex {
+        for (id, (app, target)) in &pairs {
+            send_buffers[*id] =
+                [app, target].map(|s| socket2::SockRef::from(s).send_buffer_size().ok());
+        }
+    }
+    Ok((pairs, send_buffers))
 }
 
 async fn measure(
@@ -445,8 +569,13 @@ async fn measure(
     plan: Trial,
     order: usize,
     control: Option<fairness::Control>,
+    study: Option<Study>,
 ) -> Result<Value> {
-    let case = plan.case;
+    let mut case = plan.case;
+    if let Some(s) = study {
+        case.automatic = s.route == LoadRoute::Auto;
+        case.dual = case.automatic;
+    }
     let layout = control.map(|setting| setting.layout(plan));
     let with_udp = control.is_none_or(|setting| setting.udp);
     let fixture = Fixture::for_transport(true, 64)?;
@@ -461,14 +590,27 @@ async fn measure(
         LoadRoute::H3
     };
     let [client, server] = case.workers;
+    let pool_size = study.map(|s| s.pool_size);
+    let connections = usize::from(pool_size.unwrap_or(1));
+    let command = |workers| {
+        let mut child = program(exe, workers);
+        if let Some(s) = study {
+            if s.observed(plan.candidate) {
+                child.env("MAVERICK_EARLY_CAPTURE", "1");
+            } else {
+                child.env_remove("MAVERICK_EARLY_CAPTURE");
+            }
+        }
+        child
+    };
     let mut p = soak::start_routes(
         &fixture,
         [route, listener],
         true,
         true,
-        None,
-        program(exe, client),
-        program(exe, server),
+        pool_size,
+        command(client),
+        command(server),
     )
     .await?;
     let tls = identity()?;
@@ -483,28 +625,30 @@ async fn measure(
     let reference = trial("h3", Some(socks), &tls, PROBE_BYTES, PROBE_BYTES, 0).await?;
     let mut retained = socks_pair(socks).await?;
     marker(&mut retained, 1).await?;
-    let mut pairs = Vec::new();
-    if case.bulk != Bulk::None {
-        for index in 0..control.map_or(TARGETS, |setting| setting.streams) {
-            let id = layout.as_ref().map_or(index, |l| l.open[index]);
-            // Keep the per-writer buffer fixed at the 16-stream reference.
-            pairs.push((id, pressure_pair(socks, TARGETS).await?));
-        }
-    }
-    if let Some(l) = &layout {
-        pairs.sort_unstable_by_key(|(id, _)| l.spawn_rank(*id));
-    }
-    // Keep the endpoint limits with the logical stream across permutations.
-    let mut send_buffers = vec![[None; 2]; pairs.len()];
-    if case.bulk == Bulk::Duplex {
-        for (id, (app, target)) in &pairs {
-            send_buffers[*id] =
-                [app, target].map(|s| socket2::SockRef::from(s).send_buffer_size().ok());
-        }
-    }
+    let count = if case.bulk == Bulk::None {
+        0
+    } else {
+        control.map_or(TARGETS, |setting| setting.streams)
+    };
+    let cold = study.is_some_and(|s| s.cold);
+    let mut opened = study.map(|_| vec![[Instant::now(); 2]; count]);
+    let prepared = if cold {
+        None
+    } else {
+        Some(
+            open_bulk(
+                socks,
+                count,
+                case.bulk,
+                layout.as_ref(),
+                opened.as_deref_mut(),
+            )
+            .await?,
+        )
+    };
     // Warm-up, idle series, reference transfer, retained stream, pressure and fresh recovery.
     let loaded = if case.short == Short::None { 0 } else { SHORT };
-    let tcp = TARGETS + SHORT + 2 + pairs.len() + loaded + 1;
+    let tcp = TARGETS + SHORT + 2 + count + loaded + 1;
     let mut endpoints = if with_udp {
         Some(udp::Endpoints::prepare(socks, case, plan.app_buffer()).await?)
     } else {
@@ -513,6 +657,7 @@ async fn measure(
     let host = delivery::Host::sample();
     let ids = [std::process::id(), p.server.child.id(), p.client.child.id()];
     let before = soak::process_clocks(ids)?;
+    let clock = study.map(|_| delivery::StudyAnchor::capture());
     let measured = Instant::now();
     let bulk_start = measured + Duration::from_millis(20);
     let end = bulk_start + control.map_or(LOAD, |setting| setting.duration);
@@ -540,21 +685,51 @@ async fn measure(
         }
         Ok::<_, anyhow::Error>((valid, coverage, records, workers))
     };
+    // Only the bulk admission changes. The outer transport is warm in both
+    // cases. Admission consumes part of the same fixed load window.
+    let bulk = async {
+        let (pairs, buffers) = match prepared {
+            Some(ready) => ready,
+            None => {
+                sleep_until(bulk_start.into()).await;
+                open_bulk(
+                    socks,
+                    count,
+                    case.bulk,
+                    layout.as_ref(),
+                    opened.as_deref_mut(),
+                )
+                .await?
+            }
+        };
+        transfers(bulk_start, pairs, case.bulk, layout.as_ref(), &buffers).await
+    };
     let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
         udp,
-        transfers(bulk_start, pairs, case.bulk, layout.as_ref(), &send_buffers),
-        short_series(socks, start, case.short),
+        bulk,
+        short_series(socks, start, case.short, study),
         check_stream(retained, start),
         fresh,
         interrupt(start, case.pause, &p.server),
         timer_lag(start)
     );
+    let clocks = clock.map(|first| [first, delivery::StudyAnchor::capture()]);
     let after = soak::process_clocks(ids)?;
     let elapsed_us = measured.elapsed().as_micros();
     let cpu = std::array::from_fn::<_, 3, _>(|i| after[i].elapsed_ms(before[i]));
-    let requests = requests.and_then(|times| {
+    let requests = requests.and_then(|observations| {
+        let (times, extra): (Vec<_>, Vec<_>) = observations.into_iter().unzip();
         if case.short == Short::None {
             Ok(Value::Null)
+        } else if let Some(stamps) = opened.as_deref() {
+            delivery::study_progress(
+                &times,
+                &extra,
+                start,
+                end,
+                stamps,
+                clocks.context("missing study clock")?,
+            )
         } else {
             delivery::short_progress(&times, start, end, true)
         }
@@ -591,7 +766,7 @@ async fn measure(
     record_sockets(
         &mut sample,
         sockets,
-        1,
+        connections,
         if with_udp && !case.one_association {
             TARGETS
         } else {
@@ -630,6 +805,33 @@ async fn measure(
         "udp_receive_errors":local["udp_receive_errors"],"udp_send_errors":local["udp_send_errors"]});
     sample["quic"] = transport_metrics(&ended);
     sample["pool"] = stats["h3_pool"].clone();
+    if let Some(s) = study {
+        let observed = s.observed(plan.candidate);
+        let client = p.client.take_early()?;
+        let server = p.server.take_early()?;
+        ensure!(
+            client.is_empty() != observed && server.is_empty() != observed,
+            "unexpected study capture state"
+        );
+        sample["study_observed"] = json!(observed);
+        sample["study_rows"] = json!({"client":client,"server":server});
+        sample["study_pool"] = json!(connections);
+        sample["study_delay_ms"] = json!(s.delay_ms);
+        sample["study_cold"] = json!(s.cold);
+        sample["tcp"] = stats["tcp"].clone();
+        let automatic = &stats["automatic_selection"];
+        ensure!(
+            stats["configured"]["tcp_preference"] == route.label()
+                && stats["tcp"]["websocket_admitted"] == 0
+                && stats["udp"]["h2_legacy_admitted"] == 0
+                && stats["h3_pool"]["single_stream_peers"] == 0
+                && automatic["h3_unavailable"] == 0
+                && automatic["h3_cooldown_skips"] == 0
+                && automatic["h3_udp_unsupported"] == 0,
+            "study transport policy or H3 selection mismatch"
+        );
+        sample["automatic_selection"] = automatic.clone();
+    }
     sample["udp"] = stats["udp"].clone();
     sample["client_datagrams"] = stats["h3_datagrams"].clone();
     sample["route"] = json!(route.label());
@@ -648,6 +850,7 @@ async fn measure(
         &ended,
         expected,
         if with_udp { TARGETS + 1 } else { 1 },
+        connections,
     );
     if transfer_ok != Some(true) || admission.is_err() {
         if let Ok(short) = &requests {
@@ -667,6 +870,28 @@ async fn measure(
     sample["timer_lag_us"] = json!(lag?);
     sample["idle_duplex_p95_ms"] = json!(idle.p95_ms);
     sample["bulk"] = files?;
+    if let Some(stamps) = opened {
+        let signed = |at: Instant| {
+            if at >= bulk_start {
+                us(at, bulk_start) as i64
+            } else {
+                -(us(bulk_start, at) as i64)
+            }
+        };
+        for (id, bounds) in stamps.into_iter().enumerate() {
+            ensure!(
+                bounds[0] <= bounds[1]
+                    && bounds[1] < end
+                    && if cold {
+                        bounds[0] >= bulk_start
+                    } else {
+                        bounds[1] <= bulk_start
+                    },
+                "bulk admission outside preparation interval"
+            );
+            sample["bulk"]["streams"][id]["open_us"] = json!(bounds.map(signed));
+        }
+    }
     sample["short"] = requests?;
     let (stamps, progress) = old_tcp?;
     sample["retained_tcp"] = stamps;
@@ -797,11 +1022,16 @@ async fn interrupt(start: Instant, pause: bool, server: &Cli) -> Result<Vec<[Ins
 
 // Use the same request and echo in both modes. Record every timestamp,
 // including time spent waiting before a scheduled task actually ran.
-async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<Vec<ShortRequest>> {
+async fn short_series(
+    socks: SocketAddr,
+    start: Instant,
+    mode: Short,
+    study: Option<Study>,
+) -> Result<Vec<efficiency::EchoObservation>> {
     if mode == Short::None {
         return Ok(Vec::new());
     }
-    let first = start + Duration::from_millis(150);
+    let first = start + Duration::from_millis(study.map_or(150, |s| s.delay_ms));
     let mut jobs = JoinSet::new();
     let mut times = Vec::with_capacity(SHORT);
     for i in 0..SHORT {
@@ -816,7 +1046,12 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
             sleep_until(due.into()).await;
         }
         let id = i as u64 + 1;
-        let task = async move { (id, efficiency::observed_echo(socks, id, due).await) };
+        let task = async move {
+            (
+                id,
+                efficiency::observed_echo(socks, id, due, study.is_some()).await,
+            )
+        };
         if mode == Short::Scheduled {
             jobs.spawn(task);
         } else {
@@ -829,7 +1064,7 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
         let request = result.inspect_err(|_| delivery::short_failure("echo", id, times.len()))?;
         times.push(request);
     }
-    times.sort_unstable_by_key(|t| t.id);
+    times.sort_unstable_by_key(|(request, _)| request.id);
     Ok(times)
 }
 
@@ -1012,17 +1247,24 @@ fn automatic_controls_require_native_admission_and_original_pool() -> Result<()>
         "h3_datagrams":{"finished_traffic":true},
         "h3_pool":{"connections_created":1,"streams_reused":116,"idle_replacements":0}
     });
-    check_admissions(&report, &ended, 100, 17)?;
+    check_admissions(&report, &ended, 100, 17, 1)?;
+    ensure!(check_admissions(&report, &ended, 100, 17, 2).is_err());
     report["udp"]["h2_reliable_admitted"] = json!(1);
-    ensure!(check_admissions(&report, &ended, 100, 17).is_err());
+    ensure!(check_admissions(&report, &ended, 100, 17, 1).is_err());
     report["udp"]["h2_reliable_admitted"] = json!(0);
     report["h3_pool"]["connections_created"] = json!(2);
-    ensure!(check_admissions(&report, &ended, 100, 17).is_err());
+    ensure!(check_admissions(&report, &ended, 100, 17, 1).is_err());
+    ensure!(check_admissions(&report, &ended, 100, 17, 2).is_err());
+    report["h3_pool"]["streams_reused"] = json!(115);
+    check_admissions(&report, &ended, 100, 17, 2)?;
+    report["h3_pool"]["idle_replacements"] = json!(1);
+    ensure!(check_admissions(&report, &ended, 100, 17, 2).is_err());
+    report["h3_pool"]["idle_replacements"] = json!(0);
     report["h3_pool"]["connections_created"] = json!(1);
     report["udp"]["h3_native_admitted"] = json!(1);
     report["h3_pool"]["streams_reused"] = json!(100);
-    check_admissions(&report, &ended, 100, 1)?;
-    ensure!(check_admissions(&report, &ended, 100, 17).is_err());
+    check_admissions(&report, &ended, 100, 1, 1)?;
+    ensure!(check_admissions(&report, &ended, 100, 17, 1).is_err());
     Ok(())
 }
 

@@ -98,7 +98,9 @@ impl Pool {
         }
         trace.stage("h3_pool");
         let _gate = if size > 0 {
-            Some(self.gate.lock().await)
+            let guard = self.gate.lock().await;
+            trace.study("h3_gate");
+            Some(guard)
         } else {
             None
         };
@@ -108,6 +110,7 @@ impl Pool {
             }
             trace.stage("h3_reuse");
             if let Some(open) = entry.open().await? {
+                trace.study("h3_reused");
                 owner.stats.counters().h3_streams_reused += 1;
                 return Ok(Some(Checkout {
                     channel: open.channel,
@@ -189,6 +192,9 @@ impl Pool {
                 let left = deadline.saturating_duration_since(Instant::now());
                 let budget = (left / 2).min(Duration::from_secs(1));
                 if let Ok(result) = tokio::time::timeout(budget, &mut handshake).await {
+                    if result.is_ok() {
+                        trace.study("h3_authenticated");
+                    }
                     return result.map(Some);
                 }
                 // Concurrent opens can all land on the same expired ID.
@@ -206,10 +212,13 @@ impl Pool {
                     continue;
                 }
             }
-            return timeout_at(deadline, handshake)
+            let result = timeout_at(deadline, handshake)
                 .await
-                .context(OpenFailure::HandshakeTimeout)?
-                .map(Some);
+                .context(OpenFailure::HandshakeTimeout)?;
+            if result.is_ok() {
+                trace.study("h3_authenticated");
+            }
+            return result.map(Some);
         }
     }
 }

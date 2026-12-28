@@ -491,6 +491,9 @@ h3_driver="$(test_driver maverick-cli h3_product --no-default-features --feature
   echo "Missing the compiled package test driver" >&2
   exit 1
 }
+if [[ ${MAVERICK_STAGE_EARLY:-} == true ]]; then
+  study_driver_sha="$(hash_file "$h3_driver")"
+fi
 
 # Static inspection uses independent private directories. Reap the full
 # batch on failure and start no installed program until every check passes.
@@ -537,3 +540,23 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Preserve the checked programs outside the build cache until the native checks finish.
+if [[ ${MAVERICK_STAGE_EARLY:-} == true ]]; then
+  [[ "$target" == aarch64-apple-darwin && "$selection" == --all-published &&
+     "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_HEAD_REF:-}" == phase13/early-response &&
+     "${GITHUB_REPOSITORY:-}" == ilhaformosa/maverick && "${GITHUB_BASE_REF:-}" == main &&
+     "$revision" == "$MAVERICK_EXPECTED_REVISION" &&
+     "$MAVERICK_CANDIDATE_CLI" == "$scratch/candidate/maverick-pilot/maverick" &&
+     "$(hash_file "$candidate_archive")" == "$candidate_sha" ]] || exit 1
+  study="$RUNNER_TEMP/early-inputs"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$MAVERICK_CANDIDATE_CLI" "$study/cli"
+  cmp -s "$h3_driver" "$study/driver"
+  [[ "$(hash_file "$study/driver")" == "$study_driver_sha" &&
+     "$(hash_file "$study/cli")" == "$candidate_cli_sha" ]] || exit 1
+  tar -xzOf "$candidate_archive" maverick-pilot/maverick | cmp -s - "$study/cli"
+  (cd "$study" && shasum -a 256 driver cli >SHA256SUMS)
+  printf '%s\n' "$revision" >"$study/revision"
+fi

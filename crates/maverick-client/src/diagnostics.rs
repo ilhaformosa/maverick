@@ -453,6 +453,10 @@ pub(crate) struct LocalTcpRequest {
 pub(crate) struct TcpSetupTrace {
     logging: Option<(LocalTcpRequest, tokio::time::Instant)>,
     pub(crate) path: Option<AutomaticTcpPath>,
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) study_key: u64,
+    #[cfg(feature = "experimental-h3")]
+    study_seen: u16,
 }
 
 impl TcpSetupTrace {
@@ -463,6 +467,10 @@ impl TcpSetupTrace {
     ) -> Self {
         Self {
             path: None,
+            #[cfg(feature = "experimental-h3")]
+            study_key: 0,
+            #[cfg(feature = "experimental-h3")]
+            study_seen: 0,
             logging: request
                 .filter(|_| {
                     enabled
@@ -472,7 +480,39 @@ impl TcpSetupTrace {
         }
     }
 
-    pub(crate) fn stage(self, step: &'static str) {
+    #[cfg(feature = "experimental-h3")]
+    pub(crate) fn study(&mut self, step: &'static str) {
+        if self.study_key == 0 {
+            return;
+        }
+        // A replacement can revisit checkout, reuse and authentication.
+        // Keep the first observation of each and mark replacements separately.
+        let (index, label) = match step {
+            "open" => (0, "c_open"),
+            "h3_pool" => (1, "c_pool"),
+            "h3_gate" => (2, "c_gate"),
+            "h3_reuse" => (3, "c_reuse"),
+            "h3_reused" => (4, "c_reused"),
+            "h3_connect" => (5, "c_connect"),
+            "h3_authentication" => (6, "c_auth"),
+            "h3_authenticated" => (7, "c_authenticated"),
+            "h3_replacement" => (8, "c_replacement"),
+            "target_admission" => (9, "c_target"),
+            "h3" => (10, "c_admitted"),
+            "socks_write" => (11, "c_socks_write"),
+            "local_success" => (12, "c_socks_ok"),
+            _ => return,
+        };
+        let bit = 1u16 << index;
+        if self.study_seen & bit == 0 {
+            self.study_seen |= bit;
+            maverick_core::h3_channel::study_event(self.study_key, label);
+        }
+    }
+
+    pub(crate) fn stage(&mut self, step: &'static str) {
+        #[cfg(feature = "experimental-h3")]
+        self.study(step);
         if let Some((request, start)) = self.logging {
             let listener = match request.listener {
                 ConnectReply::Socks5 => "socks5",

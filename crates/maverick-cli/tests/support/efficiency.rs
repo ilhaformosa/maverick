@@ -505,36 +505,69 @@ async fn connection_memory() -> Result<()> {
 // An echo after the request FIN measures application progress through the
 // whole proxy, including setup. Give each request its own target and ID.
 async fn timed_echo(socks: SocketAddr, id: u64, due: Instant) -> Result<[Instant; 5]> {
-    Ok(observed_echo(socks, id, due).await?.events)
+    Ok(observed_echo(socks, id, due, false).await?.0.events)
 }
+
+// Private observations only for the startup control. Leave ShortRequest
+// and the installed duplex workload independent of this experiment.
+pub(super) struct EchoStudy {
+    pub(super) key: u64,
+    pub(super) target_first: Instant,
+    pub(super) target_shutdown: [Instant; 2],
+    pub(super) app_shutdown: [Instant; 2],
+    pub(super) verified: Instant,
+}
+
+pub(super) type EchoObservation = (ShortRequest, Option<EchoStudy>);
 
 pub(super) async fn observed_echo(
     socks: SocketAddr,
     id: u64,
     due: Instant,
-) -> Result<ShortRequest> {
+    study: bool,
+) -> Result<EchoObservation> {
     let start = Instant::now();
     let mut setup = [due; 5];
     let (mut app, mut peer) = socks_pair_observed(socks, Some(&mut setup)).await?;
     let connected = Instant::now();
+    let key = if study {
+        Some(maverick_core::h3_channel::study_key(
+            peer.local_addr()?.port(),
+        ))
+    } else {
+        None
+    };
+    let stamp = || if study { Instant::now() } else { start };
     let mut data = vec![0x57; 4096];
     data[..8].copy_from_slice(&id.to_be_bytes());
     let echo = async {
         let mut buf = vec![0; data.len()];
-        peer.read_exact(&mut buf).await.context("target request")?;
+        let (first, offset) = if study {
+            buf[0] = peer.read_u8().await.context("first request byte")?;
+            (Instant::now(), 1)
+        } else {
+            (start, 0)
+        };
+        peer.read_exact(&mut buf[offset..])
+            .await
+            .context("target request")?;
         let full = Instant::now();
         ensure!(peer.read(&mut [0]).await? == 0, "extra request data");
         let eof = Instant::now();
         ensure!(buf == data, "incorrect request");
         let write = Instant::now();
         peer.write_all(&buf).await?;
+        let before = stamp();
         peer.shutdown().await?;
-        Ok::<_, anyhow::Error>([write, full, eof])
+        let after = stamp();
+        Ok::<_, anyhow::Error>(([write, full, eof], first, [before, after]))
     };
     let receive = async {
         let write = Instant::now();
         app.write_all(&data).await?;
+        let before = stamp();
         app.shutdown().await?;
+        let after = stamp();
         let mut reply = vec![0; data.len()];
         reply[0] = app.read_u8().await.context("first echo byte")?;
         let first = Instant::now();
@@ -546,16 +579,26 @@ pub(super) async fn observed_echo(
         Ok::<_, anyhow::Error>((
             [write, full, eof],
             [due, start, connected, first, Instant::now()],
+            [before, after],
         ))
     };
-    let (target, (app, events)) = tokio::try_join!(echo, receive)?;
-    Ok(ShortRequest {
+    let ((target, target_first, target_shutdown), (app, events, app_shutdown)) =
+        tokio::try_join!(echo, receive)?;
+    let extra = key.map(|key| EchoStudy {
+        key,
+        target_first,
+        target_shutdown,
+        app_shutdown,
+        verified: Instant::now(),
+    });
+    let request = ShortRequest {
         id,
         events,
         setup,
         target,
         app,
-    })
+    };
+    Ok((request, extra))
 }
 
 // Match the same planned arrivals on both programs. A regular, frequent

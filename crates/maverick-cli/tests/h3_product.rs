@@ -95,10 +95,240 @@ fn tcp_step(fields: &str) -> Option<String> {
     }
 }
 
+const EARLY_LINE_LIMIT: usize = 4 * 1024 * 1024;
+
+// The private CLI emits one complete final array per observed process.
+// Neither malformed payloads nor arbitrary strings may reach test output.
+struct EarlyOutput {
+    role: u64,
+    enabled: bool,
+    rows: Option<Vec<serde_json::Value>>,
+    invalid: bool,
+}
+
+impl EarlyOutput {
+    fn for_command(program: &Command, command: &str) -> Option<Self> {
+        let (_, flag) = program
+            .get_envs()
+            .find(|(key, _)| *key == "MAVERICK_EARLY_CAPTURE")?;
+        let enabled = match flag {
+            None => false,
+            Some(value) if value == "1" => true,
+            _ => return None,
+        };
+        let role = match command {
+            "client" => 1,
+            "server" => 2,
+            _ => return None,
+        };
+        Some(Self {
+            role,
+            enabled,
+            rows: None,
+            invalid: false,
+        })
+    }
+
+    fn valid_row(&self, row: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        let Some(parts) = row.as_array() else {
+            return false;
+        };
+        let [kind, role, key, tail @ ..] = parts.as_slice() else {
+            return false;
+        };
+        if role.as_u64() != Some(self.role) || !matches!(key.as_u64(), Some(1..)) {
+            return false;
+        }
+        let numbers = |values: &[Value]| values.iter().all(Value::is_u64);
+        let frames = |v: &Value, width: usize| {
+            v.as_array().is_some_and(|rows| {
+                rows.len() <= 8
+                    && rows.iter().all(|f| {
+                        f.as_array().is_some_and(|a| {
+                            a.len() == width
+                                && numbers(a)
+                                && a[0].as_u64().is_some_and(|n| n <= u64::from(u8::MAX))
+                        })
+                    })
+            })
+        };
+        match (kind.as_str(), tail) {
+            (Some("e"), [name, time]) => {
+                time.is_u64()
+                    && matches!(
+                        (self.role, name.as_str()),
+                        (
+                            1,
+                            Some(
+                                "c_open"
+                                    | "c_pool"
+                                    | "c_gate"
+                                    | "c_reuse"
+                                    | "c_reused"
+                                    | "c_connect"
+                                    | "c_auth"
+                                    | "c_authenticated"
+                                    | "c_replacement"
+                                    | "c_target"
+                                    | "c_admitted"
+                                    | "c_socks_write"
+                                    | "c_socks_ok"
+                                    | "c_fin"
+                                    | "c_shutdown"
+                                    | "c_shutdown_done"
+                                    | "c_eof"
+                                    | "c_produced"
+                                    | "c_queued"
+                            )
+                        ) | (
+                            2,
+                            Some(
+                                "s_auth_start"
+                                    | "s_auth_end"
+                                    | "s_hello_queued"
+                                    | "s_open_received"
+                                    | "s_target_start"
+                                    | "s_target_open"
+                                    | "s_target_error"
+                                    | "s_approved"
+                                    | "s_up_fin"
+                                    | "s_shutdown_start"
+                                    | "s_shutdown_end"
+                                    | "s_shutdown_error"
+                                    | "s_eof"
+                                    | "s_produced"
+                                    | "s_queued"
+                            )
+                        )
+                    )
+            }
+            (Some("q"), [side, ids @ .., outgoing, incoming, reset]) => {
+                side.as_bool() == Some(self.role == 2)
+                    && ids.len() == 5
+                    && numbers(ids)
+                    && frames(outgoing, 5)
+                    && frames(incoming, 3)
+                    && reset.is_boolean()
+            }
+            (Some("t"), [times]) => times.as_array().is_some_and(|a| {
+                a.len() == 6
+                    && a.iter().all(|t| matches!(t.as_u64(), Some(1..)))
+                    && a.iter().map(Value::as_u64).is_sorted()
+            }),
+            _ => false,
+        }
+    }
+
+    fn capture(&mut self, line: &str) -> bool {
+        if !line.contains("early_trace") {
+            return false;
+        }
+        if self.invalid || !self.enabled || self.rows.is_some() || line.len() > EARLY_LINE_LIMIT {
+            self.invalid = true;
+            return true;
+        }
+        self.rows = line
+            .strip_suffix('\n')
+            .and_then(|s| s.strip_prefix("early_trace "))
+            .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(s).ok())
+            .filter(|rows| {
+                (1..=8192).contains(&rows.len()) && rows.iter().all(|v| self.valid_row(v))
+            });
+        self.invalid = self.rows.is_none();
+        true
+    }
+
+    fn finish(self) -> Result<Vec<serde_json::Value>> {
+        ensure!(
+            !self.invalid && self.enabled == self.rows.is_some(),
+            "invalid or missing early trace"
+        );
+        Ok(self.rows.unwrap_or_default())
+    }
+}
+
+#[test]
+fn early_reader_requires_an_explicit_arm_and_one_complete_role() {
+    let mut program = Command::new("fixture");
+    let flag = "MAVERICK_EARLY_CAPTURE";
+    assert!(EarlyOutput::for_command(&program, "client").is_none());
+    program.env(flag, "0");
+    assert!(EarlyOutput::for_command(&program, "client").is_none());
+    program.env_remove(flag);
+    let control = || EarlyOutput::for_command(&program, "client").unwrap();
+    assert!(control().finish().unwrap().is_empty());
+    let mut unexpected = control();
+    let row = "early_trace [[\"e\",1,11,\"c_gate\",3]]\n";
+    assert!(unexpected.capture(row));
+    assert!(unexpected.finish().is_err());
+
+    program.env(flag, "1");
+    let observe = |command| EarlyOutput::for_command(&program, command).unwrap();
+    let mut client = observe("client");
+    assert!(!client.capture("ordinary readiness\n"));
+    let rows = serde_json::json!([
+        ["e", 1, 11, "c_gate", 3],
+        [
+            "q",
+            1,
+            11,
+            false,
+            0,
+            1,
+            0,
+            1,
+            9,
+            [[4, 21, 3, 4, 5]],
+            [[5, 0, 6]],
+            false
+        ],
+        ["t", 1, 1, [1, 2, 2, 4, 4, 5]]
+    ]);
+    assert!(client.capture(&format!("early_trace {rows}\n")));
+    assert_eq!(client.finish().unwrap(), *rows.as_array().unwrap());
+    let mut server = observe("server");
+    assert!(server.capture("early_trace [[\"e\",2,11,\"s_approved\",3]]\n"));
+    assert_eq!(server.finish().unwrap().len(), 1);
+    assert!(observe("client").finish().is_err());
+    let mut repeated = observe("client");
+    assert!(repeated.capture(row) && repeated.capture(row));
+    assert!(repeated.finish().is_err());
+
+    for malformed in [
+        "early_trace []\n",
+        "prefix early_trace []\n",
+        "early_trace [[\"e\",1,11,\"c_gate\",3]]",
+        "early_trace [[\"e\",1,11,\"c_gate\",3]\n",
+        "early_trace [[\"e\",2,11,\"s_approved\",3]]\n",
+        "early_trace [[\"e\",1,11,\"s_approved\",3]]\n",
+        "early_trace [[\"e\",1,11,\"c_unknown\",3]]\n",
+        "early_trace [[\"e\",1,11,\"c_gate\",3,\"extra\"]]\n",
+        "early_trace [[\"q\",1,11,true,0,1,0,1,9,[],[],false]]\n",
+        "early_trace [[\"q\",1,11,false,0,1,0,1,9,[[1,2,3]],[],false]]\n",
+        "early_trace [[\"q\",1,11,false,0,1,0,1,9,[],[[1,2,\"extra\"]],false]]\n",
+        "early_trace [[\"t\",1,1,[1,2,3,4,5]]]\n",
+        "early_trace [[\"t\",1,1,[1,2,3,4,5,-1]]]\n",
+        "early_trace [[\"t\",1,1,[1,2,4,3,5,6]]]\n",
+        "early_trace [[\"e\",1,11,\"c_gate\",3],{\"extra\":1}]\n",
+    ] {
+        let mut output = observe("client");
+        assert!(output.capture(malformed));
+        assert!(output.invalid && output.rows.is_none());
+        assert!(output.capture(row));
+        assert!(output.finish().is_err());
+    }
+    let mut overflow = observe("client");
+    let too_many = vec![r#"["e",1,11,"c_gate",3]"#; 8193].join(",");
+    assert!(overflow.capture(&format!("early_trace [{too_many}]\n")));
+    assert!(overflow.finish().is_err());
+}
+
 struct Cli {
     child: Child,
     readiness: mpsc::Receiver<(&'static str, SocketAddr)>,
     reader: Option<JoinHandle<Option<u64>>>,
+    early: Option<tokio::sync::oneshot::Receiver<EarlyOutput>>,
 }
 
 impl Cli {
@@ -142,6 +372,13 @@ impl Cli {
         flags: &[&str],
         events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
+        let (early, mut capture) = if let Some(output) = EarlyOutput::for_command(&program, command)
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (Some(rx), Some((tx, output)))
+        } else {
+            (None, None)
+        };
         let mut child = program
             .args([command, "-c", config])
             .args(flags)
@@ -158,6 +395,7 @@ impl Cli {
             child,
             readiness,
             reader: None,
+            early,
         };
         let pid = process.child.id();
         let observe_selection = flags.contains(&"--diagnose-tcp");
@@ -165,7 +403,33 @@ impl Cli {
             // Keep only known events, a numeric pool counter and readiness
             // addresses, without credentials, paths or peer details.
             let mut reused = None;
-            for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
+            let mut input = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                let read = if capture.is_some() {
+                    std::io::Read::take(&mut input, EARLY_LINE_LIMIT as u64 + 1)
+                        .read_line(&mut line)
+                } else {
+                    input.read_line(&mut line)
+                };
+                let Ok(len) = read else { return reused };
+                if len == 0 {
+                    break;
+                }
+                if let Some((_, output)) = &mut capture {
+                    if len > EARLY_LINE_LIMIT || !line.ends_with('\n') {
+                        return reused;
+                    }
+                    if output.capture(&line) {
+                        continue;
+                    }
+                }
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
                 if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
                     reused = summary
                         .split_whitespace()
@@ -238,6 +502,10 @@ impl Cli {
                     }
                 }
             }
+            // Only EOF publishes. Any read error or premature return drops the sender.
+            if let Some((send, output)) = capture {
+                let _ = send.send(output);
+            }
             reused
         }));
         Ok(process)
@@ -288,6 +556,26 @@ impl Cli {
         })
         .await
         .context("CLI did not stop")?
+    }
+
+    fn take_early(&mut self) -> Result<Vec<serde_json::Value>> {
+        ensure!(
+            self.child
+                .try_wait()?
+                .is_some_and(|status| status.success()),
+            "early capture before clean process exit"
+        );
+        let mut early = self.early.take().context("early capture not configured")?;
+        let _ = self
+            .reader
+            .take()
+            .context("missing early reader")?
+            .join()
+            .map_err(|_| anyhow::anyhow!("early reader failed"))?;
+        early
+            .try_recv()
+            .context("incomplete early output")?
+            .finish()
     }
 
     async fn ready(&mut self, marker: &str) -> Result<SocketAddr> {

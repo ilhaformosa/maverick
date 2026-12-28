@@ -95,10 +95,62 @@ fn tcp_step(fields: &str) -> Option<String> {
     }
 }
 
+type ServiceRow = [u64; 96];
+
+#[derive(Default)]
+struct ServiceOutput {
+    rows: Vec<ServiceRow>,
+    invalid: bool,
+}
+
+impl ServiceOutput {
+    fn capture(&mut self, line: &str) -> bool {
+        if !line.contains("service_counters") {
+            return false;
+        }
+        match line
+            .strip_prefix("service_counters ")
+            .and_then(|payload| serde_json::from_str::<Vec<u64>>(payload).ok())
+            .and_then(|values| ServiceRow::try_from(values).ok())
+        {
+            Some(row) => self.rows.push(row),
+            // Keep draining stdout. Never echo a malformed record or
+            // accept the remaining subset as a complete observation.
+            None => self.invalid = true,
+        }
+        true
+    }
+}
+
+#[test]
+fn service_reader_accepts_only_complete_numeric_rows() {
+    let mut output = ServiceOutput::default();
+    assert!(!output.capture("ordinary event"));
+    let row = [u64::MAX; 96];
+    assert!(output.capture(&format!("service_counters {row:?}")));
+    assert!(!output.invalid && output.rows == [row]);
+    for malformed in [
+        format!("other service_counters {row:?}"),
+        format!("service_counters {row:?} trailing"),
+        format!("service_counters {:?}", [0; 32]),
+        format!("service_counters {:?}", [0; 95]),
+        format!("service_counters {:?}", [0; 97]),
+        format!("service_counters {:?}", [-1; 96]),
+        format!("service_counters {:?}", [u128::MAX; 96]),
+    ] {
+        let mut output = ServiceOutput::default();
+        assert!(output.capture(&malformed));
+        assert!(output.invalid && output.rows.is_empty());
+        assert!(output.capture(&format!("service_counters {row:?}")));
+        assert!(output.invalid && output.rows == [row]);
+    }
+}
+
 struct Cli {
     child: Child,
     readiness: mpsc::Receiver<(&'static str, SocketAddr)>,
     reader: Option<JoinHandle<Option<u64>>>,
+    service: Option<tokio::sync::oneshot::Receiver<ServiceOutput>>,
 }
 
 impl Cli {
@@ -142,6 +194,17 @@ impl Cli {
         flags: &[&str],
         events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
+        // The startup study explicitly sets or removes this variable.
+        // Capture both arms, including the control that must emit no rows.
+        let (service, mut capture) = if program
+            .get_envs()
+            .any(|(key, _)| key == std::ffi::OsStr::new("MAVERICK_COUNT_SERVICE"))
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (Some(rx), Some((tx, ServiceOutput::default())))
+        } else {
+            (None, None)
+        };
         let mut child = program
             .args([command, "-c", config])
             .args(flags)
@@ -158,6 +221,7 @@ impl Cli {
             child,
             readiness,
             reader: None,
+            service,
         };
         let pid = process.child.id();
         let observe_selection = flags.contains(&"--diagnose-tcp");
@@ -165,7 +229,15 @@ impl Cli {
             // Keep only known events, a numeric pool counter and readiness
             // addresses, without credentials, paths or peer details.
             let mut reused = None;
-            for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
+            for line in BufReader::new(stdout).lines() {
+                // A read failure drops the study sender without publishing
+                // partial data. Ordinary fixtures still return the H2 count.
+                let Ok(line) = line else { return reused };
+                if let Some((_, counters)) = &mut capture {
+                    if counters.capture(&line) {
+                        continue;
+                    }
+                }
                 if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
                     reused = summary
                         .split_whitespace()
@@ -238,6 +310,9 @@ impl Cli {
                     }
                 }
             }
+            if let Some((tx, counters)) = capture {
+                let _ = tx.send(counters);
+            }
             reused
         }));
         Ok(process)
@@ -288,6 +363,27 @@ impl Cli {
         })
         .await
         .context("CLI did not stop")?
+    }
+
+    fn take_service(&mut self) -> Result<Vec<ServiceRow>> {
+        ensure!(
+            self.child.try_wait()?.is_some_and(|s| s.success()),
+            "service capture before clean process exit"
+        );
+        let _ = self
+            .reader
+            .take()
+            .context("missing service reader")?
+            .join()
+            .map_err(|_| anyhow::anyhow!("service reader failed"))?;
+        let output = self
+            .service
+            .take()
+            .context("missing service receiver")?
+            .try_recv()
+            .context("incomplete service output")?;
+        ensure!(!output.invalid, "malformed service counters");
+        Ok(output.rows)
     }
 
     async fn ready(&mut self, marker: &str) -> Result<SocketAddr> {

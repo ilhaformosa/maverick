@@ -480,7 +480,7 @@ pub(super) struct BulkBurst {
     bytes: u64,
     acked: u64,
     until: Option<Instant>,
-    paused: bool,
+    pub(super) paused: bool,
     short_burst: bool,
     pub(super) competing: bool,
     macos_upload: bool,
@@ -507,7 +507,7 @@ fn reserve_mixed_input(socket: &UdpSocket, pending: &mut bool, streams: usize, n
 }
 
 impl BulkBurst {
-    const LARGE: usize = 16 * 1024;
+    pub(super) const LARGE: usize = 16 * 1024;
     // Allow longer bursts on macOS for large packets without competition.
     // Multiple server connections can share the same UDP socket.
     const LIMIT: u64 = if cfg!(target_os = "macos") { 384 } else { 192 } * 1024;
@@ -669,6 +669,8 @@ impl Driver {
             Role::Server { .. } | Role::Single { server: true }
         );
         let mut streams = vec![Request::new(0, app, server)];
+        let observe = service::enabled();
+        let mut submitted = 0;
         let mut order = PollOrder::default();
         let mut pending = None;
         let mut idle_since = None;
@@ -825,6 +827,8 @@ impl Driver {
                 || (burst.keep_outstanding() && resume.is_none() && burst.bytes >= burst.limit());
             let mut kept = 0;
             let mut next = 0;
+            let mut turn =
+                observe.then(|| service::Turn::begin(&self.conn, burst.paused, submitted));
             streams.retain_mut(|stream| {
                 if !stream.reset {
                     if let Ok(advanced) = stream.pump(
@@ -834,6 +838,9 @@ impl Driver {
                         &mut burst,
                     ) {
                         progress |= advanced;
+                        if let Some(t) = &mut turn {
+                            stream.observe(t, &burst);
+                        }
                         let keep = (closing && advanced) || !stream.drained(&mut self.conn);
                         kept += usize::from(keep);
                         let short_turn = recovering
@@ -859,6 +866,16 @@ impl Driver {
                 reset(&mut self.conn, stream.id, CANCELLED);
                 false
             });
+            if let Some(t) = turn {
+                submitted = t.submitted;
+                if t.inspect {
+                    for stream in &mut streams {
+                        if let Some(s) = &mut stream.service {
+                            s.finish(&t);
+                        }
+                    }
+                }
+            }
             // The first blocked writer gets the next chance. Keep the
             // next request for each poll across the rotation.
             if next != 0 && next < streams.len() {

@@ -45,9 +45,15 @@ struct ListenerTCP: Codable, Equatable, Sendable {
     // An older core could accept a destination without ever starting
     // the relay if the local success response failed. A prior reply
     // cannot account for a missing relay, even in reverse completion order.
-    var unconfirmedAdmission: Bool {
+    func hasUnconfirmedAdmission(admittedAfterReply: Bool, totalReplies: UInt64) -> Bool {
         guard newestLocalWriteErrorRequest == nil, admitted > flowsWithReply else { return false }
-        guard let ends = relayEnds else { return newestAdmittedRequest > newestRepliedRequest }
+        guard let ends = relayEnds else {
+            // With multiple replies, the session's last reply can be for a
+            // different request or listener than the highest replied number.
+            let replyMayBeEarlier = admittedAfterReply || totalReplies > 1
+            return newestAdmittedRequest > newestRepliedRequest
+                || (replyMayBeEarlier && activeRelays < admitted)
+        }
         var remaining = admitted
         for count in [activeRelays, ends.graceful, ends.reset, ends.interrupted, ends.idleTimeouts, ends.cancelled] {
             guard count <= remaining else { return true }

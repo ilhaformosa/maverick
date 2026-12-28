@@ -101,7 +101,9 @@ struct TrafficCheckResult: View {
         } else {
             Text(result.tcp.title(finished: finished)).fontWeight(.medium)
         }
-        if result.udp != nil && (result.tcp == .waiting || result.tcp == .contact) {
+        if result.sawHandshakeIssue && (result.tcp == .waiting || result.tcp == .contact) {
+            Text("Match the proxy type and \(entry.rawValue) port in your app, then open a fresh connection.")
+        } else if result.udp != nil && (result.tcp == .waiting || result.tcp == .contact) {
             Text("For a TCP check, open a fresh connection.")
         } else {
             Text(result.tcp.guidance(finished: finished, stateKnown: result.requestNumber != nil))
@@ -116,7 +118,7 @@ struct TrafficCheckResult: View {
             Text("A new \(entry.rawValue) transfer was reset or interrupted. Check the result in your app.")
         }
         if result.sawHandshakeIssue {
-            Text("A local \(entry.rawValue) handshake was incomplete or invalid. The connection may have started before this check.")
+            Text("A local \(entry.rawValue) handshake was incomplete or invalid, possibly on an earlier connection. This alone does not indicate a bad credential.")
         }
         if result.priorConnection {
             Text("Earlier TCP requests may still be active. Their replies do not count here.")
@@ -125,7 +127,7 @@ struct TrafficCheckResult: View {
             Text("\(udp.rawValue) UDP can belong to an earlier session. Confirm receipt in your app.")
         }
         if result.otherTraffic {
-            Text("Other listener activity was observed separately.")
+            Text("Activity on the other proxy port cannot confirm a reply on \(entry.rawValue).")
         }
         if result.unassignedFailure {
             Text("A local handshake timed out or capacity was reached. Check Activity for details.")

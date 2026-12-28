@@ -34,7 +34,7 @@ struct ImportView: View {
                     } else if let candidate = client.candidate {
                         Label("Profile checked offline. No server was contacted.", systemImage: "checkmark.circle")
                             .fixedSize(horizontal: false, vertical: true)
-                        if client.libraryReady {
+                        if client.libraryReady && !client.libraryNeedsReload {
                             Picker("After review", selection: $choice) {
                                 Text("Use Once").tag(Choice.once)
                                 if candidate.localPorts != nil { Text("Ports Only").tag(Choice.ports) }
@@ -50,7 +50,9 @@ struct ImportView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         } else if choice == .copy {
                             Text(
-                                "Save a separate copy with plaintext credentials in owner-only files. You can start it later."
+                                candidate.updating == nil
+                                    ? "Save and select this profile for the next start. The owner-only copy contains plaintext credentials."
+                                    : "Save and select this trial for the next start. Your preferred revision stays unchanged. The new owner-only copy contains plaintext credentials."
                             )
                             .fixedSize(horizontal: false, vertical: true)
                             TextField("Profile name", text: $name, prompt: Text("A name you’ll recognize"))
@@ -183,6 +185,9 @@ struct ImportView: View {
                 }
             }
         }.padding(22).frame(minWidth: 430, idealWidth: 560, minHeight: 430, idealHeight: 580)
+            .onChange(of: client.libraryNeedsReload) { _, needsReload in
+                if needsReload { choice = .once }
+            }
             .onChange(of: client.phase) { _, state in
                 if state == .running && client.usingOnce && !cancelling { dismiss() }
             }

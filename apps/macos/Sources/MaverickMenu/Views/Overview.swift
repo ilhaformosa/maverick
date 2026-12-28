@@ -68,13 +68,17 @@ struct Overview: View {
         } else if let preview = client.preview {
             if client.phase == .stopped {
                 if client.canRetryWithFreePorts {
-                    Text("If the port is still busy, choose Use Free Ports Once in the Proxy menu or save local port preferences.")
+                    if client.issue != .libraryChanged {
+                        Text("If the port is still busy, choose Use Free Ports Once in the Proxy menu or save local port preferences.")
+                    }
                     Button("Change Ports…") {
                         if let item = client.catalog.selected {
                             client.beginImport(updating: item, ports: true)
                         }
                     }.disabled(!client.canManage)
-                } else if client.issue == nil {
+                } else if client.issue == nil && !client.hasReport && !client.libraryNeedsReload
+                    && client.profileReviewGuidance == nil
+                {
                     Label("Profile checked offline", systemImage: "checkmark.circle")
                         .font(.headline)
                     Text(
@@ -92,12 +96,14 @@ struct Overview: View {
             }
             ProfileSummary(preview: preview, compact: true)
         } else if client.catalog.selected != nil && !client.busy {
-            Text("Choose Start Proxy to check and use this profile. Recheck Profile inspects it offline.")
-            HStack {
-                Button("Recheck Profile") { client.reviewCurrent() }
-                Button("Manage Profiles…") { client.showLibrary = true }
-            }.disabled(!client.canManage)
-        } else if !client.busy {
+            if !client.libraryNeedsReload && client.profileReviewGuidance == nil {
+                Text("Choose Start Proxy to check and use this profile. Recheck Profile inspects it offline.")
+                HStack {
+                    Button("Recheck Profile") { client.reviewCurrent() }.disabled(!client.canManage)
+                    Button("Manage Profiles…") { client.showLibrary = true }.disabled(!client.canOpenProfileSheet)
+                }
+            }
+        } else if !client.busy && !client.libraryNeedsReload {
             ContentUnavailableView(
                 "Choose a profile", systemImage: "doc.text",
                 description: Text(
@@ -150,7 +156,14 @@ private struct RevisionChoice: View {
     let item: Profile
     @State private var confirming = false
 
-    private var guidance: String {
+    private var guidance: String? {
+        // The dashboard keeps recovery steps visible even after dismissing a message.
+        if client.libraryNeedsReload || client.profileReviewGuidance != nil { return nil }
+        if client.requiresNewTrial {
+            return client.phase == .stopped
+                ? "Verify the selection in Manage Profiles. Start a new run and confirm a fresh reply in your app."
+                : "Restore your app’s settings and stop the proxy. Verify the selection in Manage Profiles before starting a new run."
+        }
         if client.canPrefer {
             return "Reply recorded in the latest run. Confirm it worked in your app before making this revision preferred."
         }
@@ -161,8 +174,8 @@ private struct RevisionChoice: View {
             if !listeners.isEmpty {
                 let names = listeners.joined(separator: ", ")
                 return client.phase == .running
-                    ? "Check for a new reply on \(names) after the failed request."
-                    : "Start this revision again and check for a new reply on \(names)."
+                    ? "Open a new TCP connection on \(names) and confirm the reply in your app."
+                    : "Start this revision again and check for a new TCP reply on \(names)."
             }
             if summary.udpRecoveryUnknown {
                 return "A UDP session failed to open. Other replies cannot confirm recovery. Restart the proxy and check a fresh request."
@@ -204,8 +217,10 @@ private struct RevisionChoice: View {
             if let other = client.savedAlternative {
                 Text(other).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            Text(guidance)
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let guidance {
+                Text(guidance)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .confirmationDialog(
             "Use this revision as your preferred copy?", isPresented: $confirming, titleVisibility: .visible

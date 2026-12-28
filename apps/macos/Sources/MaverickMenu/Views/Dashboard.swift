@@ -208,6 +208,16 @@ struct Dashboard: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         LibraryNotice(client: client)
+                        if !client.libraryNeedsReload, let review = client.profileReviewGuidance {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label(review, systemImage: "exclamationmark.triangle")
+                                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                                if section != .profile && client.phase == .stopped {
+                                    Button("Recheck Profile") { client.reviewCurrent() }
+                                        .disabled(!client.canManage || !client.canOpenProfileSheet)
+                                }
+                            }
+                        }
                         if !client.importing { MessageBar(client: client) }
                         switch section {
                         case .overview: Overview(client: client)
@@ -267,7 +277,9 @@ struct MessageBar: View {
                         Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
                     }.buttonStyle(.plain).foregroundStyle(.secondary)
                 }
-                if client.canRetryWithFreePorts {
+                if client.showingReloadIssue {
+                    ReloadProfiles(client: client)
+                } else if client.canRetryWithFreePorts {
                     Button("Use Free Ports Once") { client.retryWithFreePorts() }
                         .help("Choose fresh local ports once without changing the saved profile")
                 }

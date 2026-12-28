@@ -23,13 +23,18 @@ struct LibraryView: View {
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if client.libraryAccessFailed {
+                    if client.libraryNeedsReload {
+                        if !client.showingReloadIssue {
+                            Text("Choose Check Again to reload the profile list before making changes.")
+                                .foregroundStyle(.orange)
+                        }
+                    } else if client.libraryAccessFailed {
                         Text("Check access to the folder and its index, then choose Check Again.")
                             .foregroundStyle(.orange)
                     } else if !client.libraryReady {
                         repair
                     }
-                    if client.libraryReady {
+                    if client.libraryReady && !client.libraryNeedsReload {
                         if !client.recovery.isEmpty { recovery }
                         if let last = client.catalog.lastSuccessful {
                             Label("Last reply · \(last.name)", systemImage: "clock.arrow.circlepath")
@@ -49,7 +54,8 @@ struct LibraryView: View {
             }
             if client.message != nil { MessageBar(client: client) }
             HStack {
-                Button("Check Again") { client.discover() }.disabled(client.busy)
+                Button("Check Again") { client.discover() }
+                    .disabled(!client.canImport || client.importing || client.candidate != nil)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(client.busy)
             }
@@ -229,14 +235,30 @@ struct LibraryView: View {
 struct LibraryNotice: View {
     @Bindable var client: ClientModel
     var body: some View {
-        if client.libraryWarning != nil || client.startSaveFailed || client.replySaveFailed || !client.recovery.isEmpty {
+        if client.libraryNeedsReload {
+            // MessageBar includes the same action while the original error is visible.
+            if !client.showingReloadIssue {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(
+                        client.phase == .stopped
+                            ? "Reload the profile list and check the selection."
+                            : "Stop the proxy to reload the profile list.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    ReloadProfiles(client: client)
+                }
+                .padding(12)
+                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+            }
+        } else if client.libraryWarning != nil || client.startSaveFailed || client.replySaveFailed || !client.recovery.isEmpty {
             HStack(alignment: .firstTextBaseline) {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout).frame(minWidth: 195, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Review Library…") { client.showLibrary = true }
-                    .disabled(client.busy || client.phase != .stopped)
+                    .disabled(!client.canOpenProfileSheet)
             }.padding(12)
                 .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
         }
@@ -252,5 +274,17 @@ struct LibraryNotice: View {
             return "Recent history could not be saved. Check disk space and folder access."
         }
         return "Some copies are missing from the list. Review them while stopped."
+    }
+}
+
+struct ReloadProfiles: View {
+    let client: ClientModel
+
+    var body: some View {
+        if client.phase == .stopped && !client.showLibrary && !client.importing {
+            Button("Reload Profiles") { client.discover() }
+                .disabled(!client.canOpenProfileSheet || client.candidate != nil)
+                .help("Read the saved profile list without starting the proxy")
+        }
     }
 }

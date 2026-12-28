@@ -10,7 +10,13 @@ struct StatusMenu: View {
         if let name = client.menuProfileName { Text(name) }
         if let role = client.revisionStatus { Text(role) }
         if let other = client.savedAlternative { Text(other) }
-        if !client.libraryReady { Text("Check profile library") }
+        if client.libraryNeedsReload {
+            Text(client.phase == .stopped ? "Reload profiles in Maverick" : "Stop to reload profiles")
+        } else if !client.libraryReady {
+            Text("Check profile library")
+        } else if client.profileReviewGuidance != nil {
+            Text("Review the profile in Maverick")
+        }
         if let listeners = client.availableListeners {
             if client.replySaveFailed || client.startSaveFailed { Text("Check unsaved history in Maverick") }
             if client.temporary { Text("Temporary ports in use") }
@@ -18,7 +24,7 @@ struct StatusMenu: View {
             Text("SOCKS5 · \(listeners.socks)")
             Text("HTTP CONNECT · \(listeners.http ?? "Off for this profile")")
             ForEach(client.menuLines, id: \.self) { line in Text(line) }
-        } else if let issue = client.issue {
+        } else if let issue = client.issue, !client.showingReloadIssue {
             Text(issue == .addressInUse ? "Local port in use" : "Check details in Maverick")
         }
         Divider()
@@ -86,14 +92,42 @@ struct StatusMenu: View {
 extension ClientModel {
     var menuProfileName: String? { usingOnce ? "One-Time Session" : catalog.selected?.shortName }
 
+    var showingReloadIssue: Bool {
+        libraryNeedsReload && (issue == .libraryChanged || issue == .missingIndex)
+    }
+
+    var profileReviewGuidance: String? {
+        guard !usingOnce, catalog.selected != nil else { return nil }
+        if savedMaterialChanged {
+            if phase != .stopped {
+                return "Profile shows this run’s settings. The saved files may differ. Stop the proxy, then choose Recheck Profile."
+            }
+            if preview == nil {
+                return "The saved files changed or couldn’t be read. Recheck the profile before starting again."
+            }
+            return "The saved files were checked offline. Start the proxy and confirm a new reply in your app."
+        }
+        if credentialChanged {
+            return phase == .stopped
+                ? "The last reply cannot verify the scheduled credential. Start the proxy and check a new reply in your app."
+                : "An open connection may use the earlier credential. To verify access, restart the proxy and check a new reply in your app."
+        }
+        return nil
+    }
+
     // Keep the role and revision outside any truncated name.
     var revisionStatus: String? {
         guard let item = catalog.selected else { return nil }
-        if usingOnce { return "Next start · \(item.revisionLabel) · \(item.shortName)" }
+        if usingOnce {
+            let role = libraryNeedsReload ? "Last selection" : "Next start"
+            return "\(role) · \(item.revisionLabel) · \(item.shortName)"
+        }
         let role = switch phase {
-        case .stopped: "Next start"
+        case .stopped: libraryNeedsReload ? "Last selection" : "Next start"
         case .starting: "Starting"
-        case .running: statusOverdue ? "Selected" : "Now and on restart"
+        case .running where statusOverdue: "Selected"
+        case .running where libraryNeedsReload || savedMaterialChanged || credentialChanged: "This run"
+        case .running: "Now and on restart"
         case .stopping: "Stopping"
         }
         return "\(role) · \(item.revisionLabel)"
@@ -109,7 +143,7 @@ extension ClientModel {
 
     var menuIcon: String {
         switch phase {
-        case .stopped: issue == nil && libraryReady ? "arrow.left.arrow.right.circle" : "exclamationmark.circle"
+        case .stopped: issue == nil && libraryReady && !libraryNeedsReload ? "arrow.left.arrow.right.circle" : "exclamationmark.circle"
         case .running: statusOverdue ? "exclamationmark.circle" : "arrow.left.arrow.right.circle.fill"
         case .starting, .stopping: "ellipsis.circle"
         }

@@ -58,7 +58,11 @@ the sidebar hidden. These actions are available while stopped.
    If a second credential is included, compare the scheduled time and
    automatic switch with the operator. The local clock determines the
    estimate at review. New authentication can use a different slot after
-   activation. Existing connections do not prove later authorization.
+   activation, from the start of the scheduled second. Existing connections
+   do not prove later authorization. A switch keeps your preferred revision
+   and does not stop the proxy. To make a trial preferred after a switch,
+   restart it and confirm a new reply in your app. Even a late reply from
+   an earlier connection is insufficient.
 4. Choose **Use Once** and **Start Once** (Command-Return) for a temporary session.
    You can request automatic ports if the suggested ones are busy.
    For repeat use, choose **Save on This Mac**, name the copy, choose
@@ -88,7 +92,10 @@ the sidebar hidden. These actions are available while stopped.
    confirm a new one. A local connection can open before the check and
    close during it without completing a handshake. The guide shows
    incomplete or invalid handshakes separately, even when a new TCP
-   request gets a reply. A SOCKS5 UDP send can come from an existing session.
+   request gets a reply. Check that your app is using the port for
+   its chosen proxy type. A local handshake problem alone gives no
+   reason to replace a server credential.
+   A SOCKS5 UDP send can come from an existing session.
    With matching development builds of the app and core, the guide can
    tell when the newest request ended without a reply. Check your app
    before repeating any action, especially after a partial reply.
@@ -105,7 +112,8 @@ the sidebar hidden. These actions are available while stopped.
    different request fails later. Only the latest check stays in memory
    until you start another or stop the proxy.
 7. Restore the other app's settings before stopping the proxy with
-   Command-Return.
+   Command-Return. Stopping clears one-time activity. Saved profiles,
+   saved reply times, original handoffs and exported summaries stay on disk.
 
 A browser with manual proxy settings can usually take a separate SOCKS5
 host and port. Ask it to forward names through SOCKS5 where supported.
@@ -263,7 +271,14 @@ child too. Reopening after quit restores the selection and starts stopped.
   fresh request. A first UDP reply can belong to an earlier session.
   In development builds the app checks the saved settings, credentials
   and certificates against the materials used for the run. If they
-  changed, start the revision again and confirm a fresh reply.
+  changed during a run, **Profile** still describes that run. Stop the
+  proxy and choose **Recheck Profile** to inspect the saved files for
+  the next start. An offline check cannot confirm a new credential.
+  If another edit changed the profile list, the app keeps that edit.
+  Restore your app's settings and stop the proxy. Choose **Reload Profiles**
+  or open **Manage Profiles** (Command-L) and choose **Check Again**.
+  Verify the selection, start it and check a new reply. Dismissing
+  the warning does not restore the old confirmation.
   Earlier replies stay in history. After a failed
   recheck, restore the file and confirm a new reply. The same rule
   applies if **Import Update** or **Change Ports** cannot read the
@@ -272,11 +287,15 @@ child too. Reopening after quit restores the selection and starts stopped.
   choose **Recheck Profile** to check it again.
   An invalid new handoff alone leaves the selected copy unchanged.
   After switching revisions or relaunching, check a new request.
-  Earlier replies remain history
-  and cannot establish current authorization. Nothing switches automatically.
+  Earlier replies remain history and cannot establish current authorization.
+  A scheduled credential change does not select a different revision.
   If an older core cannot tie recovery to the failed listener, restart
   the proxy with the trial and check a fresh reply. Core 1.12.0 can
-  confirm an unambiguous later reply. Core 1.13.0 and later track
+  confirm an unambiguous later reply. It lacks individual transfer
+  endings, so an earlier reply may leave a later admission unconfirmed.
+  After several replies, the last reply time can belong to a different
+  request or listener. If the outcome is unclear, check it in a new run.
+  Core 1.13.0 and later track
   unresolved failures separately for each listener.
   The sidebar shows one revision per profile. A selected trial is the
   next start choice even when a different revision remains preferred.

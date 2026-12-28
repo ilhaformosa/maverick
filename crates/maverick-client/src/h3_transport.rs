@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use tokio::sync::watch;
 
 pub(crate) async fn connect(config: &ClientConfig) -> Result<maverick_quiche::Connected> {
     connect_to(config, &config.server.address).await
@@ -21,9 +22,10 @@ pub(crate) async fn connect(config: &ClientConfig) -> Result<maverick_quiche::Co
 pub(crate) async fn auto_connect(
     config: &ClientConfig,
     counters: Option<&Arc<TransportCounters>>,
+    lifetime: Option<watch::Receiver<bool>>,
 ) -> Result<Option<maverick_quiche::Connected>> {
     let budget = Duration::from_millis((config.advanced.connect_timeout_ms / 2).clamp(1, 1000));
-    match connect_with_budget(config, &config.server.address, budget, counters).await {
+    match connect_with_budget(config, &config.server.address, budget, counters, lifetime).await {
         Ok(connection) => Ok(Some(connection)),
         Err(error)
             if error
@@ -45,6 +47,7 @@ async fn connect_to(
         address,
         Duration::from_millis(config.advanced.connect_timeout_ms),
         None,
+        None,
     )
     .await
 }
@@ -54,6 +57,7 @@ async fn connect_with_budget(
     address: impl tokio::net::ToSocketAddrs,
     budget: Duration,
     counters: Option<&Arc<TransportCounters>>,
+    lifetime: Option<watch::Receiver<bool>>,
 ) -> Result<maverick_quiche::Connected> {
     config.validate()?;
     let deadline = tokio::time::Instant::now() + budget;
@@ -67,7 +71,7 @@ async fn connect_with_budget(
         if remaining.is_zero() {
             break;
         }
-        let connection = match maverick_quiche::connect_observed(
+        let connection = match maverick_quiche::connect_tracked(
             peer,
             &config.server.server_name,
             &config.server.tunnel_path,
@@ -77,7 +81,7 @@ async fn connect_with_budget(
                 handshake_timeout: remaining,
                 idle_timeout: Duration::from_secs(config.advanced.idle_timeout_secs),
             },
-            counters.cloned(),
+            (counters.cloned(), lifetime.clone()),
             |ssl| {
                 if let Some(pin) = &config.server.cert_pin {
                     let expected = crate::h2_transport::parse_cert_pin(pin)?;

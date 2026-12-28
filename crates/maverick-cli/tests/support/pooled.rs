@@ -34,6 +34,7 @@ async fn check_pair((local, remote): &mut (TcpStream, TcpStream), byte: u8) -> R
 #[tokio::test(flavor = "current_thread")]
 async fn two_connection_capacity_turn() -> Result<()> {
     use maverick_client::connector::{ProxyConnector, TargetAddr};
+    use maverick_client::diagnostics::OpenFailure;
 
     timeout(Duration::from_secs(30), async {
         let fixture = Fixture::new()?;
@@ -48,6 +49,8 @@ async fn two_connection_capacity_turn() -> Result<()> {
         config.advanced.auto_h3 = false;
         config.advanced.quiche_h3 = true;
         config.advanced.h3_pool_size = Some(2);
+        // Two extra SDK permits let callers reach the full 256-stream pool.
+        config.advanced.max_concurrent_flows = 258;
         let client = ProxyConnector::new(config)?;
         let target = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
         let fill = TcpListener::bind("127.0.0.1:0").await?;
@@ -73,9 +76,33 @@ async fn two_connection_capacity_turn() -> Result<()> {
         drop(held.swap_remove(1));
         let (left, right) = tokio::try_join!(
             client.connect_tcp(target.clone(), first.local_addr()?.port()),
-            client.connect_tcp(target, second.local_addr()?.port()),
+            client.connect_tcp(target.clone(), second.local_addr()?.port()),
         )
         .context("queued opens failed to use the other H3 connection")?;
+        ensure!(client.connection_snapshot().tcp_requests == 258);
+
+        // Both replacements are still live. Queue one open for capacity and
+        // another behind it, then withdraw the first without polling the second.
+        let blocked = TcpListener::bind("127.0.0.1:0").await?;
+        let port = blocked.local_addr()?.port();
+        let mut withdrawn = Box::pin(client.connect_tcp(target.clone(), port));
+        let mut queued = Box::pin(client.connect_tcp(target.clone(), port));
+        tokio::select! {
+            biased;
+            _ = &mut withdrawn => bail!("first open did not wait for capacity"),
+            _ = &mut queued => bail!("second open did not wait for capacity"),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        ensure!(client.connection_snapshot().tcp_requests == 260);
+        drop(withdrawn);
+        client.close();
+        let rejected = client
+            .connect_tcp(target, port)
+            .await
+            .err()
+            .context("open after close")?;
+        ensure!(OpenFailure::classify(&rejected) == OpenFailure::Closed);
+
         for (session, listener, tag) in [(left, first, 17), (right, second, 29)] {
             let mut peer = listener.accept().await?.0;
             let (mut local, app) = tokio::io::duplex(32);
@@ -92,7 +119,7 @@ async fn two_connection_capacity_turn() -> Result<()> {
         }
         let stats = client.connection_snapshot();
         ensure!(stats.h3_connections == 2 && stats.h3_streams_reused == 256);
-        ensure!(stats.tcp_requests == 258 && stats.tcp_h3 == 258 && stats.tcp_with_reply == 2);
+        ensure!(stats.tcp_requests == 260 && stats.tcp_h3 == 258 && stats.tcp_with_reply == 2);
         // Let the drivers handle outstanding resets in batches.
         while !held.is_empty() {
             held.truncate(held.len().saturating_sub(16));
@@ -101,6 +128,17 @@ async fn two_connection_capacity_turn() -> Result<()> {
         soak::wait_for_flows(metrics).await?;
         client.close();
         soak::wait_for_drained(metrics, true).await?;
+        // Even after remote drain the caller still owns the queued open.
+        let elapsed = client
+            .close_and_wait(Duration::from_millis(10))
+            .await
+            .unwrap_err();
+        ensure!(elapsed.is::<tokio::time::error::Elapsed>());
+        drop(queued);
+        client.close_and_wait(Duration::from_secs(2)).await?;
+        ensure!(timeout(Duration::from_millis(10), blocked.accept())
+            .await
+            .is_err());
         let end = soak::metrics(metrics).await?;
         ensure!(end["authenticated_sessions"] == 258 && end["tcp_flows"] == 258);
         ensure!(end["flow_limit_rejections"] == 0 && end["h3_packet_queue_drops"] == 0);

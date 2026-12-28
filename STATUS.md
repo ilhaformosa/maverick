@@ -238,10 +238,17 @@ was deployed.
 ## Independent SDK checks
 
 Keep the connector open until the application's TCP relays have finished.
-In a protected intermediary H2 check with the SDK built from `v1.15.0`,
-the host closed the connector before starting the relay. The relay
-returned success even though the target missed the upload. See the
-[shutdown order and observed limits](docs/INTEGRATION.md#close-an-application-and-retain-its-profiles).
+With the SDK from `v1.15.0`, closing the connector before starting a
+protected H2 relay could lose the upload. Even after a successful relay,
+immediately stopping Tokio after synchronous close can lose the last
+upload bytes on direct or protected H2.
+
+Current source adds a bounded
+[`ProxyConnector::close_and_wait`](docs/INTEGRATION.md#close-an-application-and-retain-its-profiles)
+for applications about to stop Tokio. It waits for local opens, sessions
+and pool drivers to exit. Applications still control active work.
+Protected H2 keeps the outer response open during bounded shutdown.
+Check application delivery and server capacity separately.
 
 Version 1.14.0 distinguishes proxy setup from UDP target admission,
 bounds legacy association and DNS waits, and discards incomplete exchanges.

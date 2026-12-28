@@ -230,6 +230,14 @@ before updating a stored profile.
 4. Close the connector. This stops new opens. If another owner already
    closed it, release any sessions you still hold. Create a new connector
    to resume. Keep the last observation separate from current readiness.
+5. When using the SDK built from current source after 1.15.0, keep
+   Tokio running and call `connector.close_and_wait(Duration::from_secs(3)).await?`
+   before exiting. You can use it in place of or after `close()`. Choose
+   a deadline appropriate for your application. The wait includes
+   pending opens, sessions you still own and the local pool drivers.
+   A timeout (`error.is::<tokio::time::error::Elapsed>()`) or cancelling
+   a started wait leaves the connector closed. Release outstanding
+   work and wait again if needed. The wait never forces a session to end.
 
 **Keep the connector open until both directions of a TCP transfer finish.**
 In a loopback check using the SDK built from tag `v1.15.0` with protected
@@ -238,8 +246,16 @@ intermediary H2, the host called `ProxyConnector::close` after
 The target sent a reply and closed its write half first.
 The application read through EOF and then wrote
 its upload to the local stream. The relay returned success, but the
-target received none of the upload. The same exchange delivered the
-upload when the host waited for the relay before closing the connector.
+target received none of the upload. Keeping the connector open through target
+receipt delivered the upload in the control.
+
+Even after `relay` returns successfully, stopping the runtime immediately
+after synchronous `close()` can lose the last upload bytes. A separate
+loopback host using the SDK from that tag reproduced this on both direct
+and protected H2 when the target finished writing first. Protected H2 in
+current source keeps the outer response alive for bounded shutdown.
+A completed `close_and_wait` means the local work has exited. A driver
+can exit with an error, and a timeout leaves delivery uncertain.
 
 A reply that arrived before the upload cannot confirm it. If the
 application protocol cannot confirm receipt, treat delivery as unknown
@@ -386,8 +402,8 @@ connector does not wait for their data to reach the target. Follow the
 [shutdown order](#close-an-application-and-retain-its-profiles) before
 stopping the application.
 
-Closing the connector does not wait for the server to release a
-connection slot. If you stop the Tokio runtime immediately, the H3
+Neither close operation waits for the server to release a connection
+slot. If you stop Tokio immediately after synchronous `close()`, the H3
 driver may have no chance to send its final close. A server can then
 show zero active flows while the idle connection still counts against
 the global and per-source limits. Reuse a connector for related work.

@@ -571,7 +571,8 @@ async fn native_udp_idle_reopen_preserves_the_other_target() -> Result<()> {
             let (control, udp) = socks_udp(client.local_addr).await?;
             let idle = UdpSocket::bind("127.0.0.1:0").await?;
             let live = UdpSocket::bind("127.0.0.1:0").await?;
-            let roundtrip = async |target: &UdpSocket, seq: u8| -> Result<SocketAddr> {
+            let mut expected = 0u64;
+            let mut roundtrip = async |target: &UdpSocket, seq: u8| -> Result<SocketAddr> {
                 let wire = packet(target.local_addr()?, &[seq]);
                 udp.send(&wire).await?;
                 let mut bytes = [0; 64];
@@ -580,6 +581,7 @@ async fn native_udp_idle_reopen_preserves_the_other_target() -> Result<()> {
                 target.send_to(&[seq], peer).await?;
                 let n = udp.recv(&mut bytes).await?;
                 ensure!(bytes[..n] == wire);
+                expected += 1;
                 Ok(peer)
             };
             roundtrip(&idle, 0).await?;
@@ -598,8 +600,14 @@ async fn native_udp_idle_reopen_preserves_the_other_target() -> Result<()> {
             ensure!(stats.udp_h3_native == 3 && stats.h3_connections == 1);
             ensure!(stats.udp_h2_reliable == 0 && stats.udp_open_failures == 0);
             let counts = stats.socks_udp;
+            let mode = if auto { "auto" } else { "fixed" };
             ensure!(
-                counts.received == counts.queued && counts.queued == counts.delivered_to_socket
+                counts.received == expected
+                    && counts.queued == expected
+                    && counts.target_replies == expected
+                    && counts.delivered_to_socket == expected,
+                "mode={mode} expected={expected} received={} queued={} target_replies={} delivered_to_socket={}",
+                counts.received, counts.queued, counts.target_replies, counts.delivered_to_socket
             );
             soak::wait_for_drained(metrics, true).await?;
             server.shutdown().await?;

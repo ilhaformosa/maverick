@@ -76,7 +76,7 @@ The application completes the following tasks in order.
    Require a numeric loopback server, exercise profile recovery and create
    a `ProxyConnector` from the restored selection.
 2. Open a live connection. Observe `OpenFailure::LocalCapacity` during
-   a second open, cancel the relay and wait for its task to finish.
+   a second open, then drop the relay and check it has released the slot.
 3. Reuse that slot with `connect_tcp`. Let the caller close its write side
    and verify the destination can still return a response.
 4. Use `open_udp` with an explicit policy. Check `carrier` and
@@ -104,8 +104,15 @@ The current example calls `close()` to stop new opens while a caller
 still owns a session. Once the sessions finish, the application and
 each recovery host keep Tokio running while they await
 `close_and_wait(CLOSE_TIMEOUT)` for up to three seconds per connector.
-A timeout fails the check and leaves the connector closed. A host can
-wait again. Local shutdown cannot confirm delivery or remote slot release.
+Each TCP relay runs alongside its local exchange in the same task.
+An early return or timeout drops both before the wait starts. This
+also applies when resuming a checkpoint. The two connectors share
+one 30-second deadline. A recovery process has five seconds. Only
+failed checks can spend up to half a second beyond their deadline
+on cleanup. An earlier application error takes precedence over a
+shutdown error. A shutdown timeout fails an otherwise successful
+check and leaves the connector closed. A host can wait again.
+Local shutdown cannot confirm delivery or remote slot release.
 
 The 1.11.0 example checks that each first reply follows the corresponding
 TCP or UDP admission. The direct SDK session records the UDP reply without

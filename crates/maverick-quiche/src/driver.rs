@@ -834,7 +834,7 @@ impl Driver {
                         &mut burst,
                     ) {
                         progress |= advanced;
-                        let keep = (closing && advanced) || !stream.drained(&mut self.conn);
+                        let keep = (closing && advanced) || !stream.drained(&mut self.conn, server);
                         kept += usize::from(keep);
                         let short_turn = recovering
                             && !burst.paused

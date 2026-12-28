@@ -315,6 +315,14 @@ seconds. Older peers advertising only one stream keep one connection per
 request. Save the original YAML before upgrading. Older binaries reject
 the new field and portable starters omit custom settings.
 
+On normal client shutdown, unpooled connections can still have final
+acknowledgements to send. Allow the client to exit before restarting.
+The local wait for tracked drivers and SOCKS UDP targets shares one
+two-second deadline after the listeners stop. A forced exit can leave
+a server connection occupied until its idle timeout. Check active
+connections as well as rejections. A full H3 listener can discard a
+new connection attempt before the shared admission counters see it.
+
 A stream reset or a refused target releases that request. Connection loss
 can affect every stream sharing it. If a reused connection is silent
 through the initial handshake budget, the client can replace it once

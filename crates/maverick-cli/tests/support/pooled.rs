@@ -31,6 +31,103 @@ async fn check_pair((local, remote): &mut (TcpStream, TcpStream), byte: u8) -> R
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_shutdown_waits_for_unpooled_h3() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let fixture = Fixture::new()?;
+        let server = server(&fixture, 1).await?;
+        let metrics = server.metrics_addr.context("metrics unavailable")?;
+        for index in 0..2 {
+            let mut config =
+                selection::client_config(&fixture, server.local_addr, Fault::None, index)?;
+            config.advanced.auto_h3 = index == 1;
+            config.advanced.quiche_h3 = !config.advanced.auto_h3;
+            config.advanced.h3_pool_size = Some(0);
+            let client = maverick_client::start_client(config).await?;
+            upload_after_target_fin(client.local_addr).await?;
+            let stats = client.shutdown_with_snapshot().await?;
+            ensure!(stats.tcp_h3 == 1 && stats.tcp_relay_ends.graceful == 1);
+            // This driver never had an entry in the reusable pool. Its
+            // statistics are published only when the packet loop finishes.
+            ensure!(stats.h3_finished_traffic, "H3 driver outlived shutdown");
+            soak::wait_for_drained(metrics, true).await?;
+        }
+        server.shutdown().await
+    })
+    .await
+    .context("unpooled H3 shutdown timed out")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_h3_download_releases_a_silent_target_after_upload_fin() -> Result<()> {
+    use maverick_client::connector::{ProxyConnector, TargetAddr};
+
+    timeout(Duration::from_secs(15), async {
+        let fixture = Fixture::new()?;
+        // Keep the pooled connection alive past the flow-release check.
+        // An idle connection expiring would also free the user slot.
+        let mut service = selection::server_config(&fixture)?;
+        service.advanced.idle_timeout_secs = 60;
+        service.maverick.max_concurrent_flows_per_user = 1;
+        service.metrics = Some(MetricsConfig {
+            enabled: true,
+            listen: "127.0.0.1:0".parse()?,
+        });
+        let server = maverick_server::start_server(service).await?;
+        let metrics = server.metrics_addr.context("metrics unavailable")?;
+        let mut config = selection::client_config(&fixture, server.local_addr, Fault::None, 0)?;
+        config.advanced.quiche_h3 = true;
+        config.advanced.auto_h3 = false;
+        config.advanced.idle_timeout_secs = 60;
+        let client = ProxyConnector::new(config)?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let port = target.local_addr()?.port();
+        let address = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
+        let session = client.connect_tcp(address.clone(), port).await?;
+        let mut peer = target.accept().await?.0;
+        let (mut app, local) = tokio::io::duplex(32);
+        let mut relay = Box::pin(session.relay(local));
+        tokio::select! {
+            _ = &mut relay => bail!("relay exited before cancellation"),
+            result = async {
+                app.write_u8(19).await?;
+                app.shutdown().await?;
+                ensure!(peer.read_u8().await? == 19 && peer.read(&mut [0]).await? == 0);
+                // A normal half-close still permits the response.
+                peer.write_u8(23).await?;
+                ensure!(app.read_u8().await? == 23);
+                Ok::<_, anyhow::Error>(())
+            } => result?,
+        }
+        drop(relay);
+        // Leave the target open and silent. Another write or EOF could
+        // otherwise mask a missed cancellation at the server.
+        soak::wait_for_flows(metrics).await?;
+        let next = client.connect_tcp(address, port).await?;
+        let mut fresh = target.accept().await?.0;
+        let (mut second, io) = tokio::io::duplex(32);
+        let exchange = async {
+            second.write_u8(31).await?;
+            second.shutdown().await?;
+            ensure!(fresh.read_u8().await? == 31 && fresh.read(&mut [0]).await? == 0);
+            fresh.write_u8(41).await?;
+            fresh.shutdown().await?;
+            ensure!(second.read_u8().await? == 41 && second.read(&mut [0]).await? == 0);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(next.relay(io), exchange)?;
+        let stats = client.connection_snapshot();
+        ensure!(stats.h3_connections == 1 && stats.h3_streams_reused == 1);
+        ensure!(stats.tcp_relay_ends.cancelled == 1 && stats.tcp_relay_ends.graceful == 1);
+        drop(peer);
+        client.close_and_wait(Duration::from_secs(3)).await?;
+        soak::wait_for_drained(metrics, true).await?;
+        server.shutdown().await
+    })
+    .await
+    .context("cancelled H3 download retained a flow")?
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn two_connection_capacity_turn() -> Result<()> {
     use maverick_client::connector::{ProxyConnector, TargetAddr};

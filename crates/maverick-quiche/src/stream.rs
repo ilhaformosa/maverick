@@ -303,11 +303,24 @@ impl Request {
         Ok(progress)
     }
 
-    pub fn drained(&self, conn: &mut crate::Transport) -> bool {
+    pub fn drained(&self, conn: &mut crate::Transport, server: bool) -> bool {
         if conn.is_closed() || conn.is_draining() {
             // Deliver already buffered data before closing the application channel.
             return self.pending_delivery.is_none()
                 && (self.eof_delivered || (!self.readable && !self.peer_fin));
+        }
+        // After the request FIN a silent target might never write again.
+        // Observe STOP_SENDING here so quiche can return the stream credit
+        // and dropping the channel can wake the server's response task.
+        if server
+            && self.peer_fin
+            && !self.fin_sent
+            && matches!(
+                conn.stream_capacity(self.id),
+                Err(quiche::Error::StreamStopped(_))
+            )
+        {
+            return true;
         }
         // quiche collects the bidirectional stream after its receive FIN
         // is consumed and the final nonempty DATA write + FIN are ACKed.

@@ -235,7 +235,8 @@ impl ClientHandle {
 
     /// Stop the listeners and collect counters after their workers exit.
     /// After joining the listeners, wait up to two more seconds for SOCKS
-    /// UDP target tasks. Return an error on timeout.
+    /// UDP target tasks and tracked transport drivers together. Return
+    /// an error on timeout. This does not confirm remote delivery.
     pub async fn shutdown_with_snapshot(mut self) -> Result<diagnostics::ConnectionSnapshot> {
         for tx in self.shutdowns.drain(..) {
             let _ = tx.send(());
@@ -277,12 +278,15 @@ impl ClientHandle {
         join_result?;
         // No connection can spawn more targets now. Cancelling a connection
         // drops its JoinSet while a target may still be recording a local send.
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            self.tunnel_pool.socks_udp_workers.closed(),
-        )
-        .await
-        .context("SOCKS UDP target shutdown timed out")?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        tokio::time::timeout_at(deadline, self.tunnel_pool.socks_udp_workers.closed())
+            .await
+            .context("SOCKS UDP target shutdown timed out")?;
+        // Unpooled and retired H3 drivers are absent from the listener's
+        // pool. Keep the runtime alive for their final ACKs and close.
+        tokio::time::timeout_at(deadline, self.tunnel_pool.wait_closed())
+            .await
+            .context("client transport shutdown timed out")?;
         Ok(self.connection_snapshot())
     }
 }
@@ -621,6 +625,23 @@ mod build_gate_tests {
         let error = result.expect_err("returned a partial snapshot");
         assert!(error.is::<tokio::time::error::Elapsed>());
         assert_eq!(error.to_string(), "SOCKS UDP target shutdown timed out");
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn targets_and_drivers_share_one_shutdown_deadline() -> Result<()> {
+        let client = start_client(test_client_config()).await?;
+        let target = client.tunnel_pool.socks_udp_workers.subscribe();
+        let _driver = client.tunnel_pool.lifetime();
+        let mut stop = Box::pin(client.shutdown_with_snapshot());
+        assert!(tokio::time::timeout(Duration::from_millis(1500), &mut stop)
+            .await
+            .is_err());
+        drop(target);
+        let result = tokio::time::timeout(Duration::from_secs(1), stop).await?;
+        let error = result.expect_err("returned before the driver finished");
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        assert_eq!(error.to_string(), "client transport shutdown timed out");
         Ok(())
     }
 

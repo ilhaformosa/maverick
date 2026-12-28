@@ -27,14 +27,21 @@ same SOCKS control connection. An exchange already submitted is never
 replayed.
 
 After joining the listeners, the client waits up to two more seconds
-for SOCKS5 UDP target tasks to finish recording local sends. A timeout
-returns an error. The final counters describe local sends. Only the
-receiving application can confirm it read the replies.
+for SOCKS5 UDP target tasks and tracked transport drivers together.
+Previously a client using a separate H3 connection per request could
+exit before sending the connection close. On a server limited to one
+connection this could prevent an immediate restart. A shutdown timeout
+returns an error. Only the receiving application can confirm it read
+a reply.
 
 The server also observes H2 resets during DNS and UDP rate waits.
 Cancelled work can release its flow slot without refunding the user's
 reserved bandwidth. A reset cannot recall data already sent upstream.
 See the [loopback checks](docs/DEVELOPMENT.md#check-idle-recovery-and-cancellation).
+
+The H3 server now notices a cancelled response after the upload
+finishes, even when the target stays silent. A normal upload half-close
+still allows a later response. Cancellation cannot recall sent data.
 
 An H3 client configured to reuse two or four connections can wait for
 the next available stream across a full pool. Previously a request could
@@ -265,6 +272,8 @@ for applications about to stop Tokio. It waits for local opens, sessions
 and pool drivers to exit. Applications still control active work.
 Protected H2 keeps the outer response open during bounded shutdown.
 Check application delivery and server capacity separately.
+The independent client and its recovery process now release unfinished
+relays and wait for local shutdown even after an error or timeout.
 
 Version 1.14.0 distinguishes proxy setup from UDP target admission,
 bounds legacy association and DNS waits, and discards incomplete exchanges.

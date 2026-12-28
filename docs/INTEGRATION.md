@@ -239,6 +239,13 @@ before updating a stored profile.
    a started wait leaves the connector closed. Release outstanding
    work and wait again if needed. The wait never forces a session to end.
 
+Keep ownership of your relays on error paths too. Dropping a Tokio
+task handle leaves its task running. The [sample](../examples/connector-client/README.md#use-the-interface)
+runs the relay and its local exchange together. An error or deadline
+drops unfinished work before the bounded shutdown wait. If you spawn
+separate tasks, finish the ones that must deliver and cancel and join
+the rest. Keep the first failure if shutdown also fails.
+
 **Keep the connector open until both directions of a TCP transfer finish.**
 In a loopback check using the SDK built from tag `v1.15.0` with protected
 intermediary H2, the host called `ProxyConnector::close` after

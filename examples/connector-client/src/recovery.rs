@@ -8,6 +8,7 @@ use maverick_sdk::{
 };
 use std::{
     fs::{self, File},
+    io::Write,
     path::Path,
 };
 
@@ -192,7 +193,6 @@ fn check_history(saved: &mut Saved) -> Result<()> {
 // Save only references and slot numbers. The test driver retains the
 // actual values across process exit, independently of all three records.
 fn checkpoint(saved: &Saved, case: &str, slots: &[&SecretString]) -> Result<()> {
-    use std::io::Write;
     let dir = Path::new("recovery").join(case);
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -279,6 +279,7 @@ fn check_records(case: &str, saved: &Saved) -> Result<()> {
 }
 
 pub(super) async fn resume() -> Result<()> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let (selected, history): (StoredClientProfile, Vec<StoredClientProfile>) =
         serde_json::from_reader(File::open("selected")?)?;
     let (pending, uncertain): (Vec<ProfileSecretRef>, Option<ProfileSecretRef>) =
@@ -347,10 +348,18 @@ pub(super) async fn resume() -> Result<()> {
     let recovered = check_selection(&saved, &before)?;
     super::check_endpoint(&recovered)?;
     let connector = ProxyConnector::new(recovered)?;
-    let tcp = super::tcp(&connector).await?;
-    let udp = super::udp(&connector).await?;
-    connector.close_and_wait(super::CLOSE_TIMEOUT).await?;
-    println!("Recovered TCP {} UDP {} OK", tcp.as_str(), udp.as_str());
+    let (tcp, udp) = super::with_shutdown(
+        deadline,
+        async { Ok((super::tcp(&connector).await?, super::udp(&connector).await?)) },
+        connector.close_and_wait(super::CLOSE_TIMEOUT),
+    )
+    .await?;
+    writeln!(
+        std::io::stdout(),
+        "Recovered TCP {} UDP {} OK",
+        tcp.as_str(),
+        udp.as_str()
+    )?;
     Ok(())
 }
 

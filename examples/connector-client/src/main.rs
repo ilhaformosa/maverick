@@ -10,17 +10,39 @@ use maverick_sdk::{
     TcpSession, TransportKind, UdpCarrier,
 };
 use std::{
-    io::Read,
+    future::Future,
+    io::{Read, Write},
     net::{Ipv4Addr, SocketAddrV4},
     time::Duration,
 };
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
-    time::timeout,
+    time::{timeout, timeout_at, Instant},
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
+// Drop unfinished application work before waiting for the connector. A
+// successful check must still finish by its original deadline. On failure
+// leave up to half a second beyond it to drain, inside the driver's limit.
+async fn with_shutdown<T>(
+    deadline: Instant,
+    work: impl Future<Output = Result<T>>,
+    close: impl Future<Output = Result<()>>,
+) -> Result<T> {
+    let result = timeout_at(deadline, work).await;
+    let until = if matches!(result, Ok(Ok(_))) {
+        deadline
+    } else {
+        deadline + Duration::from_millis(500)
+    };
+    let closed = timeout_at(until, close).await;
+    // The first failure identifies the operation that failed.
+    let value = result??;
+    closed??;
+    Ok(value)
+}
 
 fn loopback() -> TargetAddr {
     TargetAddr::Ipv4(Ipv4Addr::LOCALHOST)
@@ -70,17 +92,21 @@ async fn tcp(connector: &ProxyConnector) -> Result<TransportKind> {
 async fn transfer(session: TcpSession, mut target: TcpStream) -> Result<TransportKind> {
     let carrier = session.carrier();
     let (mut app, local) = io::duplex(64);
-    let relay = tokio::spawn(session.relay(local));
-    app.write_all(b"count these bytes").await?;
-    app.shutdown().await?;
-    let mut request = Vec::new();
-    target.read_to_end(&mut request).await?;
-    ensure!(request == b"count these bytes");
-    target.write_u32(request.len() as u32).await?;
-    target.shutdown().await?;
-    ensure!(app.read_u32().await? == 17);
-    ensure!(app.read(&mut [0]).await? == 0);
-    relay.await??;
+    // Both halves belong to this operation. No detached relay survives
+    // an I/O error, a failed receipt check or the application deadline.
+    let exchange = async {
+        app.write_all(b"count these bytes").await?;
+        app.shutdown().await?;
+        let mut request = Vec::new();
+        target.read_to_end(&mut request).await?;
+        ensure!(request == b"count these bytes");
+        target.write_u32(request.len() as u32).await?;
+        target.shutdown().await?;
+        ensure!(app.read_u32().await? == 17);
+        ensure!(app.read(&mut [0]).await? == 0);
+        Ok(())
+    };
+    tokio::try_join!(session.relay(local), exchange)?;
     Ok(carrier)
 }
 
@@ -137,19 +163,25 @@ async fn cancel(connector: &ProxyConnector) -> Result<()> {
         .map_err(open_failure)?;
     let (mut peer, _) = server.accept().await?;
     let (mut app, relay) = io::duplex(16);
-    let task = tokio::spawn(session.relay(relay));
-    app.write_u8(42).await?;
-    ensure!(peer.read_u8().await? == 42);
-    let full = connector
-        .connect_tcp(loopback(), port)
-        .await
-        .err()
-        .context("flow cap")?;
-    ensure!(OpenFailure::classify(&full) == OpenFailure::LocalCapacity);
-    // Back off instead of looping on LocalCapacity. The caller owns the
-    // relay task and waits for cancellation before trying the slot again.
-    task.abort();
-    ensure!(task.await.is_err_and(|e| e.is_cancelled()));
+    let check = async {
+        app.write_u8(42).await?;
+        ensure!(peer.read_u8().await? == 42);
+        let full = connector
+            .connect_tcp(loopback(), port)
+            .await
+            .err()
+            .context("flow cap")?;
+        ensure!(OpenFailure::classify(&full) == OpenFailure::LocalCapacity);
+        Ok::<_, anyhow::Error>(())
+    };
+    // Leaving select drops the running relay, including on check failure.
+    tokio::select! {
+        result = session.relay(relay) => {
+            result?;
+            anyhow::bail!("relay ended before cancellation");
+        }
+        result = check => result?,
+    }
     ensure!(connector.connection_snapshot().active_tcp_relays == 0);
     // The next operation must be able to acquire the released slot.
     Ok(())
@@ -251,8 +283,6 @@ async fn shutdown(connector: &ProxyConnector) -> Result<()> {
         .context("expected closed pool")?;
     ensure!(OpenFailure::classify(&closed) == OpenFailure::Closed);
     transfer(held, peer).await?;
-    // The caller has finished the held relay. Let the pool drivers finish too.
-    connector.close_and_wait(CLOSE_TIMEOUT).await?;
     let closed = connector
         .connect_tcp(loopback(), port)
         .await
@@ -263,6 +293,7 @@ async fn shutdown(connector: &ProxyConnector) -> Result<()> {
 }
 
 async fn run(stage: &mut &'static str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     // The isolated browser fixture supplies a second, unauthorized pair
@@ -283,49 +314,67 @@ async fn run(stage: &mut &'static str) -> Result<()> {
     *stage = "configuration";
     config.advanced.max_concurrent_flows = 1;
     let connector = ProxyConnector::new(config.clone())?;
-    *stage = "cancellation";
-    cancel(&connector).await?;
-    *stage = "TCP";
-    let tcp_carrier = tcp(&connector).await?;
-    println!("TCP {} half-close OK", tcp_carrier.as_str());
-    *stage = "UDP";
-    let udp_carrier = udp(&connector).await?;
-    println!("UDP {} empty and maximum payload OK", udp_carrier.as_str());
-    *stage = "lifecycle";
-    let stats = connector.connection_snapshot();
-    ensure!(stats.tcp_with_reply == 1 && stats.last_udp_carrier.is_some());
-    ensure!(stats.active_tcp_relays == 0);
-    // These opens were sequential on one connector. Overlapping flows
-    // cannot be paired by comparing their latest event timestamps.
-    let activity = stats.activity;
-    let open = activity.tcp_admitted.context("missing TCP admission")?;
-    let reply = activity.tcp_first_reply.context("missing TCP reply")?;
-    ensure!(reply.sequence > open.sequence && reply.at >= open.at);
-    shutdown(&connector).await?;
+    let first = async {
+        *stage = "cancellation";
+        cancel(&connector).await?;
+        *stage = "TCP";
+        let tcp_carrier = tcp(&connector).await?;
+        writeln!(
+            std::io::stdout(),
+            "TCP {} half-close OK",
+            tcp_carrier.as_str()
+        )?;
+        *stage = "UDP";
+        let udp_carrier = udp(&connector).await?;
+        writeln!(
+            std::io::stdout(),
+            "UDP {} empty and maximum payload OK",
+            udp_carrier.as_str()
+        )?;
+        *stage = "lifecycle";
+        let stats = connector.connection_snapshot();
+        ensure!(stats.tcp_with_reply == 1 && stats.last_udp_carrier.is_some());
+        ensure!(stats.active_tcp_relays == 0);
+        // These opens were sequential on one connector. Overlapping flows
+        // cannot be paired by comparing their latest event timestamps.
+        let activity = stats.activity;
+        let open = activity.tcp_admitted.context("missing TCP admission")?;
+        let reply = activity.tcp_first_reply.context("missing TCP reply")?;
+        ensure!(reply.sequence > open.sequence && reply.at >= open.at);
+        shutdown(&connector).await?;
+        Ok((tcp_carrier, udp_carrier))
+    };
+    let (tcp_carrier, udp_carrier) =
+        with_shutdown(deadline, first, connector.close_and_wait(CLOSE_TIMEOUT)).await?;
     *stage = "overlap";
     config.advanced.max_concurrent_flows = 2;
     let shared = ProxyConnector::new(config)?;
-    overlap(&shared, tcp_carrier, udp_carrier).await?;
-    shared.close_and_wait(CLOSE_TIMEOUT).await?;
-    println!("Cancellation, flow reuse, observations and shutdown OK");
+    with_shutdown(
+        deadline,
+        overlap(&shared, tcp_carrier, udp_carrier),
+        shared.close_and_wait(CLOSE_TIMEOUT),
+    )
+    .await?;
+    writeln!(
+        std::io::stdout(),
+        "Cancellation, flow reuse, observations and shutdown OK"
+    )?;
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--resume")) {
-        let result = tokio::time::timeout(Duration::from_secs(5), recovery::resume()).await;
-        return if matches!(result, Ok(Ok(()))) {
+        return if recovery::resume().await.is_ok() {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::FAILURE
         };
     }
     let mut stage = "configuration";
-    let failure = match tokio::time::timeout(Duration::from_secs(30), run(&mut stage)).await {
-        Ok(Ok(())) => return std::process::ExitCode::SUCCESS,
-        Ok(Err(e)) => failure_label(stage, &e),
-        Err(_) => "timeout",
+    let failure = match run(&mut stage).await {
+        Ok(()) => return std::process::ExitCode::SUCCESS,
+        Err(e) => failure_label(stage, &e),
     };
     eprintln!("Stage {stage}");
     eprintln!("Client check failed ({failure})");
@@ -359,4 +408,52 @@ async fn reply_deadline_keeps_its_category_with_context() {
         .unwrap_err();
     assert_eq!(failure_label("UDP", &error), "timeout");
     assert_eq!(failure_label("overlap", &error), "timeout");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn application_error_survives_shutdown_failure() {
+    let closed = std::cell::Cell::new(false);
+    let error = with_shutdown(
+        Instant::now() + Duration::from_secs(1),
+        async { Err::<(), _>(OpenFailure::TargetTimeout.into()) },
+        async {
+            closed.set(true);
+            anyhow::bail!("shutdown failed")
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(closed.get());
+    assert_eq!(failure_label("TCP", &error), "target_timeout");
+
+    let error = with_shutdown(
+        Instant::now() + Duration::from_secs(1),
+        async { Ok(()) },
+        async { anyhow::bail!("shutdown failed") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "shutdown failed");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn deadline_drops_local_io_before_waiting_for_shutdown() {
+    let (local, mut peer) = io::duplex(1);
+    let closed = std::cell::Cell::new(false);
+    let error = with_shutdown(
+        Instant::now(),
+        async move {
+            let _local = local;
+            std::future::pending::<Result<()>>().await
+        },
+        async {
+            assert_eq!(peer.read(&mut [0]).await?, 0);
+            closed.set(true);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(closed.get());
+    assert_eq!(failure_label("TCP", &error), "timeout");
 }

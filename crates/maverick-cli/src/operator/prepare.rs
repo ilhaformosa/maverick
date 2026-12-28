@@ -239,7 +239,33 @@ Check both clients after installation. Never restore revoked credentials.
 ")?;
         // Never leave an installable grant if the handoff could not be written.
         write(&self.output, "server.yaml", &candidate)?;
-        println!("Added one independent account to a private server copy. Existing accounts and policy unchanged. The new account inherits the selected limits. Deliver only the client directory. Nothing deployed.");
-        Ok(())
+        report_user(std::io::stdout().lock())
+    }
+}
+
+fn report_user(mut output: impl std::io::Write) -> Result<()> {
+    writeln!(output, "Added one independent account to a private server copy. Existing accounts and policy unchanged. The new account inherits the selected limits. Deliver only the client directory. Nothing deployed.")
+        .and_then(|()| output.flush())
+        .map_err(|_| anyhow!("Cannot report completion. Nothing deployed. Do not use any files from this attempt. Keep them private and repeat with a new output directory."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::report_user;
+
+    #[test]
+    fn incomplete_user_confirmation_rejects_the_entire_handoff() {
+        let mut complete = Vec::new();
+        report_user(&mut complete).unwrap();
+        assert!(complete.ends_with(b"Nothing deployed.\n"));
+        for limit in [0, 17, complete.len() - 1] {
+            let mut short = vec![0; limit];
+            let error = report_user(short.as_mut_slice()).unwrap_err();
+            assert_eq!(short, &complete[..limit]);
+            let message = error.to_string();
+            assert!(message.contains("Nothing deployed"));
+            assert!(message.contains("Do not use any files"));
+            assert!(message.contains("new output directory"));
+        }
     }
 }

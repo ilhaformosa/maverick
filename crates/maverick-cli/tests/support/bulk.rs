@@ -16,6 +16,12 @@ async fn delivery_controls() -> Result<()> {
     installed::controls::compare().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "matched H3 upload order and client/server controls"]
+async fn sequence_controls() -> Result<()> {
+    installed::sequence_controls().await
+}
+
 // Keep this separate from both historical workloads. In particular, the
 // installer selects ignored tests by the bulk::installed:: prefix.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

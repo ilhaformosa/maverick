@@ -144,6 +144,16 @@ async fn measure_profile(
     workers: Workers,
     upload_first: bool,
 ) -> Result<serde_json::Value> {
+    profile_pair([exe, exe], route, candidate, workers, upload_first).await
+}
+
+async fn profile_pair(
+    [client, server]: [&OsStr; 2],
+    route: LoadRoute,
+    candidate: bool,
+    workers: Workers,
+    upload_first: bool,
+) -> Result<serde_json::Value> {
     println!(
         "package trial: profile carrier={} candidate={candidate} workers={workers:?}",
         route.label()
@@ -151,7 +161,7 @@ async fn measure_profile(
     let fixture = Fixture::for_transport(route.uses_h3(), 16)?;
     // Only the latest stable peer runs the profile. Use the same YAML and
     // report flag on both sides. Older packages use mixed_versions alone.
-    let mut p = pair(&fixture, route, exe, exe, true, workers).await?;
+    let mut p = pair(&fixture, route, client, server, true, workers).await?;
     let tls = identity()?;
     let run = async |up, down| trial(route.label(), Some(p.socks), &tls, up, down, 0).await;
     let (first, _) = run(BLOCK, BLOCK).await?;
@@ -265,6 +275,75 @@ async fn measure_profile(
         "queue_drops":state["h3_packet_queue_drops"],
         "h3_pool":stats["h3_pool"]
     }))
+}
+
+// Keep the installed warm-up, checks, three rounds and admission evidence.
+// The additional experiment swaps program positions and the order of the
+// two one-way transfers. Each slot starts a fresh pair of processes.
+pub(super) async fn sequence_controls() -> Result<()> {
+    let a = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
+    let b = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
+    ensure!(std::env::var_os("TOKIO_WORKER_THREADS").is_none());
+    let batch = std::env::var("MAVERICK_SEQUENCE_BATCH")?.parse::<usize>()?;
+    let pair = ["AB", "AA", "BB", "BA", "BA", "BB", "AA", "AB"]
+        .get(batch)
+        .context("unexpected sequence batch")?;
+    let hashes = || -> Result<_> {
+        Ok([
+            controls::executable_hash(&a)?,
+            controls::executable_hash(&b)?,
+        ])
+    };
+    let initial = hashes()?;
+    let different = initial[0] != initial[1];
+    ensure!(different == matches!(*pair, "AB" | "BA"));
+    let exes = [a.as_os_str(), b.as_os_str()];
+    println!(
+        "sequence_begin {}",
+        json!({"batch":batch,"pair":pair,"programs":initial})
+    );
+    let group = async |kind: &str,
+                       outer: bool,
+                       upload_first: bool,
+                       slots: [(bool, bool); 4]|
+           -> Result<()> {
+        println!("sequence_before {}", host_context::sample()?);
+        for (slot, (client, server)) in slots.into_iter().enumerate() {
+            let programs = [client, server].map(|i| exes[usize::from(i)]);
+            let sample = profile_pair(programs, LoadRoute::H3, client, [None; 2], upload_first)
+                .await
+                .with_context(|| {
+                    format!(
+                    "batch {batch} {kind} outer={outer} upload_first={upload_first} slot {slot}"
+                )
+                })?;
+            let row = json!({
+                "batch":batch,"pair":pair,"kind":kind,"outer":outer,
+                "upload_first":upload_first,"slot":slot,"client":client,
+                "server":server,"sample":sample
+            });
+            println!("sequence_profile {row}");
+        }
+        println!("sequence_after {}", host_context::sample()?);
+        Ok(())
+    };
+    let result = timeout(Duration::from_secs(145), async {
+        for outer in [false, true] {
+            let slots = [outer, !outer, !outer, outer].map(|i| (i, i));
+            for upload_first in [outer, !outer] {
+                group("order", outer, upload_first, slots).await?;
+            }
+        }
+        if different {
+            let flip = !batch.is_multiple_of(2);
+            let slots = [(false, flip), (true, flip), (true, !flip), (false, !flip)];
+            group("roles", flip, false, slots).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    ensure!(hashes()? == initial, "program changed during sequence");
+    result.context("H3 sequence exceeded its budget")?
 }
 
 // Run separately from the installation matrix. Both orders use fresh

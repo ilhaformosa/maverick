@@ -388,6 +388,20 @@ test_baseline() {
         }
       fi
     fi
+    # The opt-in Mac study runs only after the normal packaging checks.
+    if [[ "${MAVERICK_STAGE_SEQUENCE:-}" == true ]]; then
+      [[ "$target" == aarch64-apple-darwin && "$baseline_version" == 1.15.0 ]] || return 1
+      local study="${RUNNER_TEMP:?}/native-sequence"
+      mkdir -m 700 "$study"
+      cp "$h3_driver" "$study/driver"
+      cp "$MAVERICK_BASELINE_CLI" "$study/stable"
+      cp "$MAVERICK_CANDIDATE_CLI" "$study/candidate"
+      (cd "$study" && shasum -a 256 driver stable candidate >SHA256SUMS)
+      [[ "$(hash_file "$study/driver")" == "$(hash_file "$h3_driver")" &&
+         "$(hash_file "$study/stable")" == "$(hash_file "$MAVERICK_BASELINE_CLI")" &&
+         "$(hash_file "$study/candidate")" == "$candidate_cli_sha" ]] || return 1
+      printf '%s\n' "$revision" >"$study/revision"
+    fi
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
     stage configuration-handoff "$baseline_version"

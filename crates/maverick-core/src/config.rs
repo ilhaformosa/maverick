@@ -3519,6 +3519,43 @@ auth:
     }
 
     #[test]
+    fn client_credential_selector_switches_at_the_start_of_the_unix_second() {
+        use ClientCredentialSelection::{Active, Next};
+
+        let server = client_server_config("u_active", SecretString::generate());
+        for not_before in ["2026-07-15T00:00:00.750Z", "2026-07-14T20:00:00.750-04:00"] {
+            let mut rotation = ClientCredentialRotationConfig {
+                next: Some(ClientNextCredentialConfig {
+                    id: "u_next".into(),
+                    secret: SecretString::generate(),
+                    not_before: not_before.into(),
+                }),
+                ..Default::default()
+            };
+            for (stamp, expected) in [
+                ("2026-07-14T23:59:59.999999999Z", Active),
+                ("2026-07-15T00:00:00Z", Next),
+                ("2026-07-15T00:00:00.749999999Z", Next),
+                ("2026-07-15T00:00:00.750Z", Next),
+                ("2026-07-15T00:00:00.750000001Z", Next),
+                ("2026-07-15T00:00:01Z", Next),
+            ] {
+                let now = parse_rfc3339("test.now", stamp).unwrap();
+                for enabled in [true, false] {
+                    rotation.auto_switch = enabled;
+                    let wanted = if enabled { expected } else { Active };
+                    let selected = select_client_credential(&server, &rotation, now).unwrap();
+                    let unix =
+                        select_client_credential_at_unix(&server, &rotation, now.unix_timestamp())
+                            .unwrap();
+                    assert_eq!(selected.selection, wanted);
+                    assert_eq!(unix.selection, wanted);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn client_credential_selector_keeps_active_before_not_before() {
         let active_secret = SecretString::generate();
         let next_secret = SecretString::generate();

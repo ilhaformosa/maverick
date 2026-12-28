@@ -1114,9 +1114,15 @@ auth:
 ```
 
 When `auto_switch` is false, the client always uses `server.credential_id` and
-`server.secret`. When it is true, the client switches at or after
-`auth.rotation.next.not_before`. The next secret is sensitive and diagnostic
-commands must redact it.
+`server.secret`. When it is true, new logins use the next credential from
+the start of the second containing `auth.rotation.next.not_before`.
+Diagnostic commands must redact the next secret.
+
+Use whole seconds for rotation timestamps. Client selection and server
+acceptance use the start of each RFC3339 second, including when an older
+file specifies a fraction. For example, a start at `12:00:00.900Z` takes
+effect at `12:00:00Z`. The ending second is excluded. An ordered interval
+entirely within one second remains readable but allows no new logins.
 
 Server previous credentials are bounded and time-windowed:
 

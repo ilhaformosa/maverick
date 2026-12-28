@@ -177,6 +177,8 @@ async fn local_review_explains_a_new_authentication_without_identifiers() -> Res
     for (automatic, when, expected) in [
         (false, "2000-01-01T00:00:00Z", false),
         (true, "2000-01-01T02:00:00+02:00", true),
+        (true, "2000-01-01T02:00:00.999+02:00", true),
+        (false, "2000-01-01T00:00:00.900Z", false),
         (true, "2099-01-01T00:00:00Z", false),
     ] {
         let yaml = format!(

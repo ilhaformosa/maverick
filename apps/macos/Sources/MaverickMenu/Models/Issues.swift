@@ -18,7 +18,7 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
     case originCAMissing = "origin_ca_missing"
     case originCAMismatch = "origin_ca_mismatch"
     case session, unchangedPorts, onceBusy, onceFailed
-    case invalidPort
+    case invalidPort, reviewChanged
     case confirmation, libraryChanged, missingIndex, missingClient, recoveryChanged, matchChanged
 
     var errorDescription: String? { help }
@@ -79,6 +79,8 @@ enum LocalIssue: String, Error, Sendable, LocalizedError {
             "The private client file is missing or unreadable. Restore the complete profile folder or import an authorized handoff. The index alone cannot restore access."
         case .recoveryChanged:
             "The profile or its certificates changed. Review the copy again before registering it."
+        case .reviewChanged:
+            "The checked profile or its certificates changed. The proxy stayed stopped."
         case .matchChanged:
             "The saved files no longer match the handoff. Choose Back and review the files again."
         case .libraryChanged: "The profile list changed. Stop the proxy if needed, then choose Reload Profiles or Check Again in Manage Profiles."

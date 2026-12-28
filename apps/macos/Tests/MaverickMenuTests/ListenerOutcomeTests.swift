@@ -112,6 +112,27 @@ final class ListenerOutcomeTests: XCTestCase {
         XCTAssertFalse(summary(other).supportsPreference)
     }
 
+    func testUDPFailureRequiresRestartEvenWhileTCPNeedsANewReply() throws {
+        let http: Fields = ["handshake_recovery_pending": true]
+        let local: Fields = ["http_invalid": 1, "last_failure": "http_request"]
+        let tcp = summary(try sample(http: http, local: local, events: ["local_failed": 1]))
+        let retry = try XCTUnwrap(tcp.preferenceRecovery(running: true))
+        XCTAssertTrue(retry.contains("Open a new TCP connection on HTTP CONNECT"))
+        XCTAssertFalse(retry.contains("Restart"))
+        let late = ["local_failed": 1, "udp_failed": 2, "udp_first_delivery": 3]
+        let both = summary(try sample(http: http, local: local, events: late))
+        XCTAssertFalse(both.supportsPreference)
+        let restart = try XCTUnwrap(both.preferenceRecovery(running: true))
+        XCTAssertTrue(restart.contains("UDP"))
+        XCTAssertTrue(restart.contains("Restart the proxy"))
+        XCTAssertTrue(restart.contains("HTTP CONNECT"))
+        XCTAssertTrue(try XCTUnwrap(both.preferenceRecovery(running: false)).contains("Start this revision again"))
+        let udp = summary(try sample(events: ["udp_failed": 1, "udp_first_delivery": 2]))
+        XCTAssertFalse(udp.supportsPreference)
+        XCTAssertTrue(try XCTUnwrap(udp.preferenceRecovery(running: true)).contains("Restart the proxy"))
+        XCTAssertNil(summary(try sample()).preferenceRecovery(running: true))
+    }
+
     func testOlderCoreCannotUseAReplyBeforeTheLastAdmission() throws {
         // Core 1.12 reports the highest request numbers, without relay endings.
         let legacy: Fields = ["unresolved_failure_request": NSNull()]

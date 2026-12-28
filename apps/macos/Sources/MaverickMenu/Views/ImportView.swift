@@ -10,7 +10,10 @@ struct ImportView: View {
     @State private var name = ""
     @State private var cancelling = false
     @State private var confirmedID: UUID?
-    private enum Choice { case once, ports, copy }
+    enum Choice { case once, ports, copy }
+    private var canOfferSaving: Bool { client.libraryReady && !client.libraryNeedsReload }
+    var initialChoice: Choice { client.portRevision && canOfferSaving ? .ports : .once }
+
     @State private var choice = Choice.once
     @State private var duplicate: Profile?
     @State private var freePorts = false
@@ -34,7 +37,7 @@ struct ImportView: View {
                     } else if let candidate = client.candidate {
                         Label("Profile checked offline. No server was contacted.", systemImage: "checkmark.circle")
                             .fixedSize(horizontal: false, vertical: true)
-                        if client.libraryReady && !client.libraryNeedsReload {
+                        if canOfferSaving {
                             Picker("After review", selection: $choice) {
                                 Text("Use Once").tag(Choice.once)
                                 if candidate.localPorts != nil { Text("Ports Only").tag(Choice.ports) }
@@ -44,6 +47,10 @@ struct ImportView: View {
                             .disabled(client.busy)
                         } else {
                             Label("Use Once · Your library stays untouched.", systemImage: "clock")
+                            if client.libraryNeedsReload {
+                                Text("To save changes, cancel and reload the list in Manage Profiles.")
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         if choice == .ports {
                             Text("Save only ports with this revision on this Mac. The credential file stays unchanged. You can restore the original ports in Profile.")
@@ -52,7 +59,7 @@ struct ImportView: View {
                             Text(
                                 candidate.updating == nil
                                     ? "Save and select this profile for the next start. The owner-only copy contains plaintext credentials."
-                                    : "Save and select this trial for the next start. Your preferred revision stays unchanged. The new owner-only copy contains plaintext credentials."
+                                    : "Save and select this trial for the next start. Earlier copies stay available. The new owner-only copy contains plaintext credentials."
                             )
                             .fixedSize(horizontal: false, vertical: true)
                             TextField("Profile name", text: $name, prompt: Text("A name you’ll recognize"))
@@ -185,8 +192,8 @@ struct ImportView: View {
                 }
             }
         }.padding(22).frame(minWidth: 430, idealWidth: 560, minHeight: 430, idealHeight: 580)
-            .onChange(of: client.libraryNeedsReload) { _, needsReload in
-                if needsReload { choice = .once }
+            .onChange(of: canOfferSaving) { _, available in
+                if !available { choice = .once }
             }
             .onChange(of: client.phase) { _, state in
                 if state == .running && client.usingOnce && !cancelling { dismiss() }
@@ -203,7 +210,7 @@ struct ImportView: View {
                 guard id != nil, !client.oncePortConflict else { return }
                 duplicate = nil
                 freePorts = false
-                choice = client.portRevision ? .ports : .once
+                choice = initialChoice
             }
             .task(id: portable ? link.revision : nil) {
                 guard portable, link.requirements == nil else { return }

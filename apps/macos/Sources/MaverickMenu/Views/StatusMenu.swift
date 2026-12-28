@@ -98,6 +98,9 @@ extension ClientModel {
 
     var profileReviewGuidance: String? {
         guard !usingOnce, catalog.selected != nil else { return nil }
+        if needsStartReview && phase == .stopped {
+            return "Choose Recheck Profile. Verify the address, credentials and trust settings before starting."
+        }
         if savedMaterialChanged {
             if phase != .stopped {
                 return "Profile shows this run’s settings. The saved files may differ. Stop the proxy, then choose Recheck Profile."

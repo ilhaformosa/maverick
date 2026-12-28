@@ -113,6 +113,25 @@ struct SessionSummary {
             || max(socks.newestRepliedRequest, http.newestRepliedRequest) != report.tcp.requests
     }
 
+    func preferenceRecovery(running: Bool) -> String? {
+        let listeners = waitingForReplyAfterFailure
+        let names = listeners.joined(separator: ", ")
+        if udpRecoveryUnknown {
+            let start = running ? "Restart the proxy" : "Start this revision again"
+            let next = listeners.isEmpty ? "check a fresh request" : "check a new TCP reply on \(names)"
+            return "A UDP session failed to open. Other replies cannot confirm recovery. \(start) and \(next)."
+        }
+        if !listeners.isEmpty {
+            return running
+                ? "Open a new TCP connection on \(names) and confirm the reply in your app."
+                : "Start this revision again and check for a new TCP reply on \(names)."
+        }
+        if tcpRecoveryUnknown {
+            return "This core cannot confirm the outcome. Restart the proxy and check for a fresh reply."
+        }
+        return nil
+    }
+
     var recentFailure: Event? {
         guard !stale, let failure = latestFailure,
             now.timeIntervalSince(failure.date(at: sample)) < 90

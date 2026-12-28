@@ -65,6 +65,17 @@ final class ClientModel {
     private(set) var temporary = false
     // Offline checks can replace the message without resolving a saved profile's bind failure.
     private var savedPortConflict = false
+    // The next start can still need the last review after a busy port,
+    // a cancelled run or a scheduled change that invalidated the reply.
+    private enum StartReview {
+        case checked(SessionDocument.Trial, beforeReset: Profile? = nil)
+        case changed
+    }
+    private var startReview: StartReview?
+    var needsStartReview: Bool {
+        if case .changed = startReview { return true }
+        return false
+    }
     private var once: (workspace: ReviewWorkspace, saved: Preview?, previousStart: Profile?)?
     @ObservationIgnored private var runWorkspace: ReviewWorkspace?
     var usingOnce: Bool { once != nil }
@@ -200,7 +211,8 @@ final class ClientModel {
     var canOpenProfileSheet: Bool { canImport && !importing && !showLibrary && !showChecks && !guide }
     var canManage: Bool { canImport && libraryReady && !libraryNeedsReload }
     var canStart: Bool {
-        canManage && catalog.selected != nil && candidate == nil && !importing && !showLibrary && !showChecks
+        canManage && !needsStartReview && catalog.selected != nil && candidate == nil && !importing && !showLibrary
+            && !showChecks
     }
     var canShowActivity: Bool { hasReport && !importing && !showLibrary && !showChecks }
     var canExportSummary: Bool { canShowActivity && !guide }
@@ -210,12 +222,18 @@ final class ClientModel {
 
     // A successful offline check can describe a different profile at the
     // same path. Keep the old report as history, never as proof for it.
-    private func reviewTrial(_ selected: Profile, showPins: Bool) async throws -> Preview {
-        guard let trial else { return try await library.preview(selected, showPins: showPins) }
+    private func reviewTrial(_ selected: Profile, explicit: Bool) async throws -> Preview {
         do {
-            let review = try await library.prepareRun(selected, showPins: showPins)
+            let review = try await library.prepareRun(selected, showPins: explicit)
             defer { library.discard(review) }
-            if try !trial.matches(review) {
+            try Task.checkCancellation()
+            // The first ports preview stays visible after cancellation.
+            // Bind it too, without replacing an existing check or warning.
+            if explicit || startReview == nil {
+                startReview = .checked(try SessionDocument.Trial(review))
+            }
+            if let trial, try !trial.matches(review) {
+                if !explicit { startReview = .changed }
                 savedMaterialChanged = true
                 self.trial = nil
                 notice = "The saved profile changed. This revision needs a new reply."
@@ -223,6 +241,7 @@ final class ClientModel {
             checkCredentialSchedule(at: .now)
             return review.preview
         } catch {
+            guard trial != nil else { throw error }
             savedMaterialChanged = true
             self.trial = nil
             if phase == .stopped { preview = nil }
@@ -235,7 +254,7 @@ final class ClientModel {
         preview = nil
         perform {
             do {
-                let checked = try await self.reviewTrial(selected, showPins: announce)
+                let checked = try await self.reviewTrial(selected, explicit: announce)
                 try Task.checkCancellation()
                 self.preview = checked
             } catch {
@@ -365,11 +384,13 @@ final class ClientModel {
         guard canManage, let candidate else { return false }
         do {
             if candidate.updating != nil && confirmedID != candidate.id { throw LocalIssue.confirmation }
+            let checked = try SessionDocument.Trial(candidate)
             catalog = try library.save(candidate, name: name, in: catalog)
             preview = candidate.preview
             self.candidate = nil
             issueBeforeImport = nil
             clearSession()
+            startReview = .checked(checked)
             notice =
                 candidate.updating == nil
                 ? "Saved privately on this Mac. Start when you’re ready."
@@ -391,6 +412,7 @@ final class ClientModel {
             return false
         }
         do {
+            let checked = try SessionDocument.Trial(candidate)
             var next = catalog
             try next.change(selected.id) { $0.localPorts = ports }
             try library.persist(next, replacing: catalog)
@@ -399,6 +421,7 @@ final class ClientModel {
             issueBeforeImport = nil
             discard()
             clearSession()
+            startReview = .checked(checked)
             notice = "Ports saved for this revision. No credential was copied."
             return true
         } catch {
@@ -411,7 +434,13 @@ final class ClientModel {
         guard canManage, !importing, let item = catalog.selected, item.localPorts != nil else { return }
         edit { try $0.change(item.id) { $0.localPorts = nil } }
         if catalog.selected?.localPorts == nil {
-            clearSession()
+            // The user accepted the original ports, without accepting
+            // any other change to the saved profile.
+            if case .checked(let binding, _) = startReview {
+                startReview = .checked(binding, beforeReset: item)
+            }
+            clearSession(keepingSavedReview: true)
+            savedPortConflict = false
             preview = nil
             notice = "Original ports restored. Check the addresses after starting."
         }
@@ -423,7 +452,7 @@ final class ClientModel {
             issue = .confirmation
             return false
         }
-        clearSession(keepingPortConflict: true)
+        clearSession(keepingSavedReview: true)
         phase = .starting
         do {
             try launch(
@@ -446,7 +475,7 @@ final class ClientModel {
         guard let once else { return }
         preview = once.saved
         self.once = nil
-        clearSession(keepingPortConflict: true)
+        clearSession(keepingSavedReview: true)
         defer { pendingStart = nil }
         if problem == .addressInUse, importing, !quitting, let pendingStart {
             candidate = pendingStart
@@ -481,16 +510,17 @@ final class ClientModel {
             do {
                 var next = self.catalog
                 try next.select(profile?.id)
-                var checked: Preview?
+                var checked: (preview: Preview, binding: SessionDocument.Trial)?
                 if let selected = next.selected, confirmed {
-                    checked = try await self.library.preview(selected, showPins: true, matching: self.candidate)
+                    checked = try await self.library.checkSelection(selected, matching: self.candidate)
                     try Task.checkCancellation()
                     guard self.candidate?.id == reviewID else { throw LocalIssue.confirmation }
                 }
                 try self.library.persist(next, replacing: self.catalog)
                 self.catalog = next
-                self.preview = checked
+                self.preview = checked?.preview
                 self.clearSession()
+                if let checked { self.startReview = .checked(checked.binding) }
                 if reviewID != nil {
                     self.discard()
                     self.issueBeforeImport = nil
@@ -518,7 +548,7 @@ final class ClientModel {
         perform {
             // Files can change between the last check and confirmation.
             // The live client can also report a later failure while we check.
-            let checked = try await self.reviewTrial(selected, showPins: false)
+            let checked = try await self.reviewTrial(selected, explicit: false)
             try Task.checkCancellation()
             if self.phase == .stopped && self.savedMaterialChanged { self.preview = checked }
             self.checkCredentialSchedule(at: .now)
@@ -559,7 +589,8 @@ final class ClientModel {
         guard canStart, let selected = catalog.selected else { return }
         // Keep the previous reading available for diagnosis if this start
         // never produces one. Eligibility always starts over.
-        clearSession(keepingReport: runRevision == selected.id)
+        clearSession(keepingSavedReview: true, keepingReport: runRevision == selected.id)
+        savedPortConflict = false
         runRevision = selected.id
         preview = nil
         phase = .starting
@@ -576,9 +607,18 @@ final class ClientModel {
                 guard current == self.catalog else { throw LocalIssue.libraryChanged }
                 let review = try await self.library.prepareRun(selected)
                 self.runWorkspace = review.workspace
-                self.preview = review.preview
                 try Task.checkCancellation()
-                self.trial = try SessionDocument.Trial(review)
+                let matches = try await self.matchesStartReview(review)
+                try Task.checkCancellation()
+                guard matches else {
+                    self.startReview = .changed
+                    self.savedMaterialChanged = true
+                    throw LocalIssue.reviewChanged
+                }
+                self.preview = review.preview
+                let checked = try SessionDocument.Trial(review)
+                self.startReview = .checked(checked)
+                self.trial = checked
                 try self.launch(in: review.checked, ephemeralPorts: ephemeralPorts, document: review.document)
             } catch {
                 self.trial = nil
@@ -587,6 +627,18 @@ final class ClientModel {
                 throw error
             }
         }
+    }
+
+    private func matchesStartReview(_ review: Candidate) async throws -> Bool {
+        guard case .checked(let previous, let beforeReset) = startReview else { return !needsStartReview }
+        if try previous.matches(review) { return true }
+        // Use Original Ports can intentionally change the document. Check
+        // the same saved profile with its earlier overrides for comparison
+        // only. The actual launch always uses the new review.
+        guard let beforeReset, review.localPorts == nil else { return false }
+        let comparison = try await library.prepareRun(beforeReset)
+        defer { library.discard(comparison) }
+        return try previous.matches(comparison)
     }
 
     private func finishRunReview() {
@@ -780,8 +832,11 @@ final class ClientModel {
         notice = "Saved a summary without names, addresses or credentials."
     }
 
-    private func clearSession(keepingPortConflict: Bool = false, keepingReport: Bool = false) {
-        if !keepingPortConflict { savedPortConflict = false }
+    private func clearSession(keepingSavedReview: Bool = false, keepingReport: Bool = false) {
+        if !keepingSavedReview {
+            savedPortConflict = false
+            startReview = nil
+        }
         listeners = nil
         reportFromEarlierSession = keepingReport && hasReport
         if !keepingReport {
@@ -825,7 +880,10 @@ final class ClientModel {
         let current = loaded ?? Catalog()
         if current != catalog {
             preview = nil
-            clearSession()
+            // A rename or another edit to the list does not authorize
+            // a replacement of the file behind the same selection.
+            clearSession(keepingSavedReview: current.selectedID == catalog.selectedID)
+            savedPortConflict = false
             catalog = current
         }
         guard libraryReady || !libraryAccessFailed else {

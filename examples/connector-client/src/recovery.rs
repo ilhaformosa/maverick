@@ -349,7 +349,7 @@ pub(super) async fn resume() -> Result<()> {
     let connector = ProxyConnector::new(recovered)?;
     let tcp = super::tcp(&connector).await?;
     let udp = super::udp(&connector).await?;
-    connector.close();
+    connector.close_and_wait(super::CLOSE_TIMEOUT).await?;
     println!("Recovered TCP {} UDP {} OK", tcp.as_str(), udp.as_str());
     Ok(())
 }

@@ -20,6 +20,8 @@ use tokio::{
     time::timeout,
 };
 
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
 fn loopback() -> TargetAddr {
     TargetAddr::Ipv4(Ipv4Addr::LOCALHOST)
 }
@@ -249,7 +251,8 @@ async fn shutdown(connector: &ProxyConnector) -> Result<()> {
         .context("expected closed pool")?;
     ensure!(OpenFailure::classify(&closed) == OpenFailure::Closed);
     transfer(held, peer).await?;
-    connector.close();
+    // The caller has finished the held relay. Let the pool drivers finish too.
+    connector.close_and_wait(CLOSE_TIMEOUT).await?;
     let closed = connector
         .connect_tcp(loopback(), port)
         .await
@@ -303,7 +306,7 @@ async fn run(stage: &mut &'static str) -> Result<()> {
     config.advanced.max_concurrent_flows = 2;
     let shared = ProxyConnector::new(config)?;
     overlap(&shared, tcp_carrier, udp_carrier).await?;
-    shared.close();
+    shared.close_and_wait(CLOSE_TIMEOUT).await?;
     println!("Cancellation, flow reuse, observations and shutdown OK");
     Ok(())
 }

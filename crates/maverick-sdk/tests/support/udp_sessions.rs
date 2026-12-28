@@ -97,6 +97,44 @@ async fn timing_out_reliable_udp_close_releases_the_h2_stream() -> Result<()> {
     stalled_reliable_udp_close(false).await
 }
 
+#[tokio::test]
+async fn wait_includes_a_dropped_udp_worker_after_server_shutdown() -> Result<()> {
+    timeout(Duration::from_secs(15), async {
+        let mut fixture = Fixture::start(false, 0).await?;
+        fixture.client.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
+        let connector = ProxyConnector::new(fixture.client)?;
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let session = connector
+            .open_udp(
+                TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+                target.local_addr()?.port(),
+            )
+            .await?;
+        // Keep sending but leave the 32-slot application reply queue full.
+        for n in 0u8..40 {
+            ensure!(session.send(Bytes::copy_from_slice(&[n]))?);
+            let mut bytes = [0; 2];
+            let (count, source) = target.recv_from(&mut bytes).await?;
+            ensure!(bytes[..count] == [n]);
+            target.send_to(&[n], source).await?;
+        }
+        fixture.server.shutdown().await?;
+        let error = connector
+            .close_and_wait(Duration::from_millis(50))
+            .await
+            .expect_err("the application still holds its session");
+        ensure!(error.is::<tokio::time::error::Elapsed>());
+        ensure!(connector.h2_pool_snapshot().active_streams == 1);
+        // Drop requests cancellation. It does not join the background worker.
+        drop(session);
+        connector.close_and_wait(Duration::from_secs(2)).await?;
+        assert_eq!(connector.h2_pool_snapshot().active_streams, 0);
+        Ok(())
+    })
+    .await
+    .context("UDP worker did not release its stream")?
+}
+
 fn websocket_client(address: std::net::SocketAddr) -> Result<ClientConfig> {
     let mut config = client_config_builder()
         .server_address(address.to_string())

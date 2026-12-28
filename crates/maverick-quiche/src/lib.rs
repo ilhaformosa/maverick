@@ -211,6 +211,32 @@ pub async fn connect_observed(
     counters: Option<Arc<TransportCounters>>,
     check_tls: impl FnOnce(&SslRef) -> Result<()>,
 ) -> Result<Connected> {
+    connect_tracked(
+        peer,
+        server_name,
+        path,
+        tls,
+        limits,
+        (counters, None),
+        check_tls,
+    )
+    .await
+}
+
+/// Keep the pool's optional lifetime receiver until the packet driver exits.
+/// Its value never cancels a connection still serving application streams.
+pub async fn connect_tracked(
+    peer: SocketAddr,
+    server_name: &str,
+    path: &str,
+    tls: SslContextBuilder,
+    limits: Limits,
+    (counters, lifetime): (
+        Option<Arc<TransportCounters>>,
+        Option<watch::Receiver<bool>>,
+    ),
+    check_tls: impl FnOnce(&SslRef) -> Result<()>,
+) -> Result<Connected> {
     let bind_ip = match (peer.is_ipv4(), peer.ip().is_loopback()) {
         (true, true) => IpAddr::V4(Ipv4Addr::LOCALHOST),
         (false, true) => IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -254,18 +280,20 @@ pub async fn connect_observed(
     let (role, requester) = Role::client(&conn, server_name, binding, stop.clone());
     ensure!(stream == 0, "unexpected first H3 stream");
     let (channel, app) = h3_channel::channel();
-    tokio::spawn(
-        Driver {
-            conn,
-            io,
-            h3,
-            role,
-            idle_timeout: limits.idle_timeout,
-            path: path.to_owned(),
-            max_frame_size: limits.max_frame_size,
-        }
-        .run(app, stop.notified_owned()),
-    );
+    let driver = Driver {
+        conn,
+        io,
+        h3,
+        role,
+        idle_timeout: limits.idle_timeout,
+        path: path.to_owned(),
+        max_frame_size: limits.max_frame_size,
+    };
+    tokio::spawn(async move {
+        let result = driver.run(app, stop.notified_owned()).await;
+        drop(lifetime);
+        result
+    });
     Ok(Connected {
         channel,
         binding,

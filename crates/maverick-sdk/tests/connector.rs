@@ -242,11 +242,214 @@ async fn protected_profile_roundtrip_and_connector_preserve_inner_binding() -> R
     tcp_matrix(true, 0).await
 }
 
+#[tokio::test]
+async fn protected_upload_survives_pool_shutdown_and_a_target_first_fin() -> Result<()> {
+    timeout(Duration::from_secs(12), async {
+        let fixture = Fixture::start(true, 0).await?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let connector = ProxyConnector::new(fixture.client)?;
+        let session = connector
+            .connect_tcp(
+                TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),
+                target.local_addr()?.port(),
+            )
+            .await?;
+        connector.close();
+        // The target sends its FIN before the application writes. Verify the
+        // actual request at the target even when the relay reports success.
+        transfer(session, &target, true).await?;
+        connector.close_and_wait(Duration::from_secs(4)).await?;
+        fixture.server.shutdown().await
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn h2_uploads_survive_host_runtime_exit_after_close_and_wait() -> Result<()> {
+    async fn upload(session: TcpSession, reply: &[u8], data: &[u8]) -> Result<()> {
+        let (mut app, local) = tokio::io::duplex(4096);
+        let application = async {
+            let mut received = Vec::new();
+            app.read_to_end(&mut received).await?;
+            ensure!(received == reply, "unexpected target reply");
+            app.write_all(data).await?;
+            app.shutdown().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(session.relay(local), application)?;
+        Ok(())
+    }
+
+    async fn observe(listener: TcpListener, reply: &[u8]) -> Result<Vec<u8>> {
+        let (mut target, _) = listener.accept().await?;
+        target.write_all(reply).await?;
+        target.shutdown().await?;
+        let mut data = Vec::new();
+        target.read_to_end(&mut data).await?;
+        Ok(data)
+    }
+
+    for protected in [false, true] {
+        let fixture = Fixture::start(protected, 0).await?;
+        let mut config = fixture.client;
+        config.advanced.max_concurrent_flows = 2;
+        let small = TcpListener::bind("127.0.0.1:0").await?;
+        let large = TcpListener::bind("127.0.0.1:0").await?;
+        let ports = [small.local_addr()?.port(), large.local_addr()?.port()];
+        let expected = Bytes::from(
+            (0..65_537)
+                .map(|i| (i ^ (i >> 8)) as u8)
+                .collect::<Vec<_>>(),
+        );
+        let payload = expected.clone();
+        // The host has no target-side completion signal. Its current-thread
+        // runtime stops polling drivers as soon as close_and_wait returns.
+        let host = tokio::task::spawn_blocking(move || -> Result<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async move {
+                timeout(Duration::from_secs(12), async {
+                    let connector = ProxyConnector::new(config)?;
+                    let addr = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
+                    let first = connector.connect_tcp(addr.clone(), ports[0]).await?;
+                    let second = connector.connect_tcp(addr, ports[1]).await?;
+                    let pool = connector.h2_pool_snapshot();
+                    ensure!(pool.connections_created == 1 && pool.active_streams == 2);
+                    tokio::try_join!(
+                        upload(first, b"short", b"request"),
+                        upload(second, b"large", &payload),
+                    )?;
+                    connector.close_and_wait(Duration::from_secs(4)).await
+                })
+                .await?
+            })
+        });
+        let targets = timeout(Duration::from_secs(15), async {
+            tokio::try_join!(observe(small, b"short"), observe(large, b"large"))
+        });
+        let (exit, received) = tokio::join!(host, targets);
+        let stopped = fixture.server.shutdown().await;
+        exit??;
+        let (short, long) = received.context("target timed out waiting for upload EOF")??;
+        ensure!(
+            short == b"request" && long == expected,
+            "incomplete upload after host exit (protected={protected}, lengths={}/{})",
+            short.len(),
+            long.len()
+        );
+        stopped?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "experimental-h3")]
 #[tokio::test]
 async fn h3_and_auto_sdk_features_forward_real_tcp() -> Result<()> {
     tcp_matrix(false, 1).await?;
     tcp_matrix(false, 2).await
+}
+
+async fn close_matrix(carrier: u8) -> Result<()> {
+    fn expect_closed<T>(result: Result<T>) -> Result<()> {
+        let error = result.err().context("session admitted after close")?;
+        ensure!(OpenFailure::classify(&error) == OpenFailure::Closed);
+        Ok(())
+    }
+
+    let mut fixture = Fixture::start(false, carrier).await?;
+    fixture.client.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
+    let address = TargetAddr::Ipv4(Ipv4Addr::LOCALHOST);
+    let short = Duration::from_millis(1);
+    let limit = Duration::from_secs(5);
+    let empty = ProxyConnector::new(fixture.client.clone())?;
+    empty.close_and_wait(limit).await?;
+    ensure!(empty.connection_snapshot() == ConnectionSnapshot::default());
+    ensure!(empty.h2_pool_snapshot().shutdown);
+
+    // Hold one session at a time so either missing wait is observable.
+    let tcp = ProxyConnector::new(fixture.client.clone())?;
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let port = target.local_addr()?.port();
+    let first = tcp.connect_tcp(address.clone(), port).await?;
+    transfer(first, &target, false).await?;
+    let held = tcp.connect_tcp(address.clone(), port).await?;
+    if carrier == 0 {
+        ensure!(held.carrier() == TransportKind::H2);
+    } else {
+        ensure!(held.carrier() == TransportKind::H3);
+        ensure!(tcp.connection_snapshot().h3_streams_reused == 1);
+    }
+    // An admitted TCP session belongs to its caller even before relay starts.
+    let error = tcp
+        .close_and_wait(short)
+        .await
+        .expect_err("closed with a TCP session still held");
+    ensure!(error.is::<tokio::time::error::Elapsed>());
+    expect_closed(tcp.connect_tcp(address.clone(), port).await)?;
+    transfer(held, &target, true).await?;
+    tcp.close_and_wait(limit).await?;
+    let stats = tcp.connection_snapshot();
+    ensure!(stats.tcp_relay_ends.graceful == 2 && stats.active_tcp_relays == 0);
+    ensure!(carrier == 0 || stats.h3_finished_traffic);
+
+    // An uncached H3 driver must also publish its final traffic before success.
+    if carrier != 0 {
+        fixture.client.advanced.h3_pool_size = Some(0);
+    }
+    let udp = ProxyConnector::new(fixture.client)?;
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+    let port = target.local_addr()?.port();
+    let mut held = udp.open_udp(address.clone(), port).await?;
+    let expected = if carrier == 0 {
+        UdpCarrier::H2Reliable
+    } else {
+        UdpCarrier::H3Native
+    };
+    ensure!(held.carrier() == expected);
+    let error = udp
+        .close_and_wait(short)
+        .await
+        .expect_err("closed with a UDP session still held");
+    ensure!(error.is::<tokio::time::error::Elapsed>());
+    expect_closed(udp.open_udp(address.clone(), port).await)?;
+    ensure!(held.send(Bytes::from_static(b"request"))?);
+    let mut buf = [0; 16];
+    let (n, peer) = target.recv_from(&mut buf).await?;
+    ensure!(&buf[..n] == b"request");
+    target.send_to(b"reply", peer).await?;
+    ensure!(held.recv().await?.as_ref() == b"reply");
+    held.close().await?;
+    udp.close_and_wait(limit).await?;
+    let stats = udp.connection_snapshot();
+    if carrier != 0 {
+        ensure!(stats.h3_finished_traffic);
+        ensure!(stats.h3_datagrams_sent == 1 && stats.h3_datagrams_received == 1);
+    }
+    for connector in [&empty, &tcp, &udp] {
+        let before = connector.connection_snapshot();
+        connector.close_and_wait(limit).await?;
+        ensure!(before == connector.connection_snapshot());
+        let pool = connector.h2_pool_snapshot();
+        ensure!(pool.shutdown && !pool.cached_connection && pool.active_streams == 0);
+        expect_closed(connector.open_udp(address.clone(), port).await)?;
+    }
+    fixture.server.shutdown().await
+}
+
+#[tokio::test]
+async fn close_and_wait_preserves_sessions_and_can_resume_after_timeout() -> Result<()> {
+    let carriers: &[u8] = if cfg!(feature = "experimental-h3") {
+        &[0, 1, 2]
+    } else {
+        &[0]
+    };
+    for &carrier in carriers {
+        timeout(Duration::from_secs(20), close_matrix(carrier))
+            .await
+            .context("SDK close and wait timed out")??;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -274,17 +477,22 @@ async fn connector_errors_do_not_open_target_and_dropped_opens_release_capacity(
         let error = connector.connect_tcp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST),target.local_addr()?.port()).await.err().context("silent peer opened")?;
         ensure!(OpenFailure::classify(&error)==OpenFailure::ProxyTimeout);
         drop(silent.accept().await?);
-        for _ in 0..2 {
+        for attempt in 0..2 {
             let open = connector.connect_tcp(TargetAddr::Ipv4(Ipv4Addr::LOCALHOST), target.local_addr()?.port());
             tokio::pin!(open);
             let peer = tokio::select! {
                 result = &mut open => { ensure!(result.is_ok(), "capacity was not released after cancellation"); anyhow::bail!("silent TLS peer accepted"); }
                 accepted = silent.accept() => accepted?.0,
             };
+            if attempt == 1 {
+                let error = connector.close_and_wait(Duration::from_millis(1)).await
+                    .expect_err("a pending open still owns a slot");
+                ensure!(error.is::<tokio::time::error::Elapsed>());
+            }
             drop(peer);
             // Dropping the pinned future cancels the unfinished connection.
         }
-        connector.close();
+        connector.close_and_wait(Duration::from_secs(2)).await?;
         fixture.server.shutdown().await?;
         Ok::<_, anyhow::Error>(())
     }).await.context("SDK denial/cancellation test timed out")?

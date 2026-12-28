@@ -100,6 +100,13 @@ The application completes the following tasks in order.
    and no active relays or other relay outcomes. The latest event
    timestamps alone cannot identify which flow received a reply.
 
+The current example calls `close()` to stop new opens while a caller
+still owns a session. Once the sessions finish, the application and
+each recovery host keep Tokio running while they await
+`close_and_wait(CLOSE_TIMEOUT)` for up to three seconds per connector.
+A timeout fails the check and leaves the connector closed. A host can
+wait again. Local shutdown cannot confirm delivery or remote slot release.
+
 The 1.11.0 example checks that each first reply follows the corresponding
 TCP or UDP admission. The direct SDK session records the UDP reply without
 a SOCKS delivery. The second datagram leaves that first reply unchanged.

@@ -105,15 +105,26 @@ pub struct H2Io {
     send: h2::SendStream<Bytes>,
     pending: Bytes,
     ended: bool,
+    drain_limit: Option<std::time::Duration>,
+    drain_timer: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl H2Io {
+    // Dropping a live HTTP response can reset its stream, discarding the
+    // final request bytes queued by the client after a remote TCP FIN.
+    pub fn drain_on_shutdown(mut self, limit: std::time::Duration) -> Self {
+        self.drain_limit = Some(limit);
+        self
+    }
+
     pub fn new(recv: h2::RecvStream, send: h2::SendStream<Bytes>) -> Self {
         Self {
             recv,
             send,
             pending: Bytes::new(),
             ended: false,
+            drain_limit: None,
+            drain_timer: None,
         }
     }
 }
@@ -180,13 +191,32 @@ impl AsyncWrite for H2Io {
         Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if !this.ended {
             this.send
                 .send_data(Bytes::new(), true)
                 .map_err(io::Error::other)?;
             this.ended = true;
+        }
+        if let Some(budget) = this.drain_limit {
+            use std::future::Future;
+            let timer = this
+                .drain_timer
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(budget)));
+            loop {
+                if timer.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+                }
+                let Some(bytes) = ready!(this.recv.poll_data(cx)) else {
+                    break;
+                };
+                let bytes = bytes.map_err(io::Error::other)?;
+                this.recv
+                    .flow_control()
+                    .release_capacity(bytes.len())
+                    .map_err(io::Error::other)?;
+            }
         }
         Poll::Ready(Ok(()))
     }

@@ -47,35 +47,49 @@ pub(crate) struct H2Connection {
 }
 
 pub async fn connect(config: &ClientConfig) -> Result<H2TunnelRequestSender> {
-    Ok(connect_with_status(config).await?.transport)
+    Ok(connect_with_status(config, None).await?.transport)
 }
 
-pub(crate) async fn connect_with_status(config: &ClientConfig) -> Result<H2Connection> {
+pub(crate) async fn connect_with_status(
+    config: &ClientConfig,
+    lifetime: Option<watch::Receiver<bool>>,
+) -> Result<H2Connection> {
     crate::reject_retired_v1_h3(config)?;
     if config.advanced.end_to_end.is_some() || config.advanced.udp_policy.is_some() {
         config.validate()?;
     }
     timeout(
         Duration::from_millis(config.advanced.connect_timeout_ms),
-        connect_inner(config),
+        connect_inner(config, lifetime),
     )
     .await
     .context("Maverick server connection timed out")?
 }
 
-async fn connect_inner(config: &ClientConfig) -> Result<H2Connection> {
+async fn connect_inner(
+    config: &ClientConfig,
+    lifetime: Option<watch::Receiver<bool>>,
+) -> Result<H2Connection> {
+    // An end-to-end tunnel has two independent drivers. The outer one can
+    // outlive a failed or cancelled inner handshake.
     let outer = match config.advanced.stealth.tls_fingerprint {
-        TlsFingerprintMode::RustlsDefault => connect_rustls_inner(config).await,
-        TlsFingerprintMode::BrowserMimic => connect_browser_mimic_inner(config).await,
+        TlsFingerprintMode::RustlsDefault => connect_rustls_inner(config, lifetime.clone()).await,
+        TlsFingerprintMode::BrowserMimic => {
+            connect_browser_mimic_inner(config, lifetime.clone()).await
+        }
     }?;
     if config.advanced.end_to_end.is_some() {
-        connect_end_to_end(config, outer).await
+        connect_end_to_end(config, outer, lifetime).await
     } else {
         Ok(outer)
     }
 }
 
-async fn connect_end_to_end(config: &ClientConfig, outer: H2Connection) -> Result<H2Connection> {
+async fn connect_end_to_end(
+    config: &ClientConfig,
+    outer: H2Connection,
+    lifetime: Option<watch::Receiver<bool>>,
+) -> Result<H2Connection> {
     use maverick_core::h2_io::{H2Io, CONTENT_TYPE};
     let inner = config
         .advanced
@@ -104,7 +118,8 @@ async fn connect_end_to_end(config: &ClientConfig, outer: H2Connection) -> Resul
             .is_some_and(|v| v == CONTENT_TYPE),
         "protected H2 envelope content type mismatch"
     );
-    let io = H2Io::new(response.into_body(), send);
+    let io = H2Io::new(response.into_body(), send)
+        .drain_on_shutdown(Duration::from_millis(config.advanced.connect_timeout_ms));
     // Outer and inner identities are independent. Never inherit the provider's
     // roots or pin for origin verification.
     let mut origin = config.clone();
@@ -126,7 +141,7 @@ async fn connect_end_to_end(config: &ClientConfig, outer: H2Connection) -> Resul
     TlsHandshake::rustls(tls.get_ref().1).check("origin_h2", config.advanced.tls_key_exchange)?;
     let channel_binding = rustls_client_channel_binding(tls.get_ref().1, true)?;
     let (sender, connection_closed) =
-        finish_h2_handshake(tls, H2FingerprintProfile::MaverickDefault).await?;
+        finish_h2_handshake(tls, H2FingerprintProfile::MaverickDefault, lifetime).await?;
     Ok(H2Connection {
         transport: H2TunnelRequestSender {
             sender,
@@ -138,7 +153,10 @@ async fn connect_end_to_end(config: &ClientConfig, outer: H2Connection) -> Resul
     })
 }
 
-async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
+async fn connect_rustls_inner(
+    config: &ClientConfig,
+    lifetime: Option<watch::Receiver<bool>>,
+) -> Result<H2Connection> {
     let tcp = TcpStream::connect(&config.server.address)
         .await
         .with_context(|| format!("connect {}", config.server.address))?;
@@ -162,7 +180,7 @@ async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
     } else {
         H2FingerprintProfile::MaverickDefault
     };
-    let (sender, connection_closed) = finish_h2_handshake(tls, profile).await?;
+    let (sender, connection_closed) = finish_h2_handshake(tls, profile, lifetime).await?;
     Ok(H2Connection {
         transport: H2TunnelRequestSender {
             sender,
@@ -175,12 +193,18 @@ async fn connect_rustls_inner(config: &ClientConfig) -> Result<H2Connection> {
 }
 
 #[cfg(not(feature = "browser-tls"))]
-async fn connect_browser_mimic_inner(_config: &ClientConfig) -> Result<H2Connection> {
+async fn connect_browser_mimic_inner(
+    _config: &ClientConfig,
+    _lifetime: Option<watch::Receiver<bool>>,
+) -> Result<H2Connection> {
     anyhow::bail!("advanced.stealth.tls_fingerprint=browser_mimic requires the browser-tls feature")
 }
 
 #[cfg(feature = "browser-tls")]
-async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connection> {
+async fn connect_browser_mimic_inner(
+    config: &ClientConfig,
+    lifetime: Option<watch::Receiver<bool>>,
+) -> Result<H2Connection> {
     let tcp = TcpStream::connect(&config.server.address)
         .await
         .with_context(|| format!("connect {}", config.server.address))?;
@@ -242,7 +266,7 @@ async fn connect_browser_mimic_inner(config: &ClientConfig) -> Result<H2Connecti
     let profile = H2FingerprintProfile::ChromeReference {
         direct: direct_h2(config),
     };
-    let (sender, connection_closed) = finish_h2_handshake(tls, profile).await?;
+    let (sender, connection_closed) = finish_h2_handshake(tls, profile, lifetime).await?;
     Ok(H2Connection {
         transport: H2TunnelRequestSender {
             sender,
@@ -310,6 +334,7 @@ enum H2FingerprintProfile {
 async fn finish_h2_handshake<T>(
     tls: T,
     profile: H2FingerprintProfile,
+    lifetime: Option<watch::Receiver<bool>>,
 ) -> Result<(SendRequest<Bytes>, watch::Receiver<bool>)>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -356,6 +381,7 @@ where
             debug!(error = %err, "h2 client connection closed");
         }
         let _ = closed_tx.send(true);
+        drop(lifetime);
     });
     Ok((client, closed_rx))
 }
@@ -744,6 +770,35 @@ mod tcp_socket_tests {
         enable_outer_tcp_nodelay(&client)?;
 
         assert!(client.nodelay()?);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn last_sender_can_drop_before_the_h2_driver_finishes() -> Result<()> {
+        use tokio::io::{duplex, AsyncReadExt};
+        use tokio::time::{timeout, Duration};
+
+        // Only the 24-byte H2 preface fits. The driver cannot finish its
+        // shutdown writes until the peer starts reading.
+        let (io, mut peer) = duplex(24);
+        let (shutdown, lifetime) = tokio::sync::watch::channel(false);
+        let (sender, closed) = super::finish_h2_handshake(
+            io,
+            super::H2FingerprintProfile::MaverickDefault,
+            Some(lifetime),
+        )
+        .await?;
+        shutdown.send(true)?;
+        drop(sender);
+        let budget = Duration::from_secs(1);
+        assert!(timeout(budget, shutdown.closed()).await.is_err());
+        assert!(!*closed.borrow());
+
+        let mut bytes = Vec::new();
+        timeout(budget, peer.read_to_end(&mut bytes)).await??;
+        assert!(bytes.len() > 24);
+        timeout(budget, shutdown.closed()).await?;
+        assert!(*closed.borrow());
         Ok(())
     }
 

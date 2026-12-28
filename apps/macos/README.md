@@ -65,10 +65,14 @@ the sidebar hidden. These actions are available while stopped.
    an earlier connection is insufficient.
 4. Choose **Use Once** and **Start Once** (Command-Return) for a temporary session.
    You can request automatic ports if the suggested ones are busy.
+   If an automatic switch comes due during one-time use, an open
+   connection may still use the old credential. To check the new one,
+   stop, import the original again and verify a fresh reply.
    For repeat use, choose **Save on This Mac**, name the copy, choose
    **Save Profile**, then **Start Proxy** (Command-Return). Saved
    credentials are plaintext in private files. Listening confirms only
-   local startup. **Waiting for your first request** means this run
+   local startup. A first profile needs no separate preference step.
+   **Waiting for your first request** means this run
    has not observed app activity yet. Check the other app’s address
    and port, then make a fresh request there.
 5. Open **Use in an App** (Command-U). Each run starts with SOCKS5.
@@ -232,6 +236,15 @@ child too. Reopening after quit restores the selection and starts stopped.
   missing files before retrying. The previous selection stays in place.
   Browsing the sidebar can select an ordinary profile without opening
   its private file. Use **Recheck Profile** for an offline check.
+* **Files changed after review.** In builds from current source, the app
+  compares the checked configuration and certificate copies again before
+  starting, including when using temporary ports. If they changed, the
+  proxy stays stopped. Choose **Recheck Profile**, confirm the address
+  and trust details with your operator, then start again. If a port is
+  still busy you can request temporary ports again. A scheduled credential
+  taking effect in an unchanged file does not require another review.
+  This check stays in memory for the current selection. After a relaunch
+  or a new selection, recheck any restored files before starting.
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
   In builds from current source, a saved profile keeps this option after
   an offline recheck.
@@ -246,9 +259,12 @@ child too. Reopening after quit restores the selection and starts stopped.
   automatic assignment. Select **Review**, then **Ports Only**. Check
   the changes and confirm that you trust the revision. **Save Ports**
   keeps the preference on this Mac for this revision. Select
-  **Use Original Ports** to remove it. Other revisions do not inherit it.
-  **Use Once** tries the change without
-  saving. **Full Copy** creates another file with plaintext credentials.
+  **Use Original Ports** to use the ports currently in the file.
+  Other revisions do not inherit the override. **Use Once** tries the
+  change without saving. **Full Copy** creates another file with
+  plaintext credentials. If the profile list changed elsewhere, the
+  review offers only **Use Once**. To save, cancel the review, open
+  **Manage Profiles**, choose **Check Again** and review the change again.
   Check the host, port and automatic assignment after starting, including
   when opening a library from an earlier release with unknown hosts.
 * **New handoff.** Stop and choose **Profile → Import Update**. Compare
@@ -268,7 +284,9 @@ child too. Reopening after quit restores the selection and starts stopped.
   and check its reply before choosing **Make Preferred**. A late UDP
   reply cannot confirm that the handshake issue cleared.
   After a UDP session fails to open, restart the proxy and check a
-  fresh request. A first UDP reply can belong to an earlier session.
+  fresh request. If TCP also failed, make that request on the affected
+  listener after restarting. A first UDP reply can belong to an earlier
+  session.
   In development builds the app checks the saved settings, credentials
   and certificates against the materials used for the run. If they
   changed during a run, **Profile** still describes that run. Stop the

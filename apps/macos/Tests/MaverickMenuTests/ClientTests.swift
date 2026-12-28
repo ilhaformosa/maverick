@@ -811,6 +811,79 @@ final class ClientTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testChangedSavedProfileStopsBeforeStartAndFreePortRetry() async throws {
+        for retry in [false, true] {
+            let fixture = try LocalFixture()
+            let other = try LocalFixture()
+            let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard socket >= 0 else { throw LocalIssue.localIO }
+            defer { Darwin.close(socket) }
+            if retry {
+                let port = try reserveLocalPort(socket)
+                XCTAssertEqual(Darwin.listen(socket, 1), 0)
+                let text = try String(contentsOf: fixture.yaml, encoding: .utf8)
+                let range = try XCTUnwrap(text.range(of: "127.0.0.1:0"))
+                try text.replacingCharacters(in: range, with: "127.0.0.1:\(port)")
+                    .write(to: fixture.yaml, atomically: false, encoding: .utf8)
+            }
+            let model = ClientModel(library: fixture.library)
+            model.prepare(.yaml(fixture.yaml))
+            try await until { !model.busy }
+            XCTAssertTrue(model.save(name: "Local"))
+            let original = model.catalog
+            let selected = try XCTUnwrap(original.selected)
+            let file = fixture.library.client(for: selected)
+            let index = fixture.library.root.appending(path: "profiles.json")
+            let saved = try Data(contentsOf: index)
+            model.reviewCurrent()
+            try await until { !model.busy }
+            XCTAssertNil(model.issue)
+            XCTAssertNotNil(model.preview)
+            if retry {
+                model.start()
+                try await until { model.canRetryWithFreePorts || model.phase == .running }
+                XCTAssertEqual(model.issue, .addressInUse)
+            }
+
+            let restored = try Data(contentsOf: other.yaml)
+            try restored.write(to: file)
+            if retry { model.retryWithFreePorts() } else { model.start() }
+            try await until { !model.busy && model.phase != .starting }
+            XCTAssertEqual(model.issue, .reviewChanged)
+            XCTAssertEqual(model.phase, .stopped)
+            XCTAssertNil(model.preview)
+            XCTAssertNil(model.listeners)
+            XCTAssertFalse(model.hasReport)
+            XCTAssertFalse(model.canPrefer)
+            XCTAssertEqual(model.catalog, original)
+            XCTAssertTrue(try Data(contentsOf: index) == saved)
+            XCTAssertTrue(try Data(contentsOf: file) == restored)
+            model.issue = nil
+            XCTAssertTrue(model.needsStartReview)
+            XCTAssertFalse(model.canStart)
+            XCTAssertFalse(model.canRetryWithFreePorts)
+            XCTAssertNotNil(model.profileReviewGuidance)
+
+            // The ports sheet can preview a file without a new user decision.
+            model.beginImport(updating: selected, ports: true)
+            try await until { !model.busy }
+            await model.cancelImport()
+            model.endImport()
+            XCTAssertFalse(model.canStart)
+            model.reviewCurrent()
+            try await until { !model.busy }
+            XCTAssertNil(model.issue)
+            XCTAssertTrue(model.canStart)
+            XCTAssertFalse(model.canRetryWithFreePorts)
+            model.start()
+            try await until { model.phase == .running || model.issue != nil }
+            XCTAssertEqual(model.phase, .running)
+            XCTAssertFalse(model.temporary)
+            await model.shutdown()
+            XCTAssertTrue(try Data(contentsOf: file) == restored)
+        }
+    }
+
     func testBusyPortRetryIsExplicitAndLastsOneSession() async throws {
         let fixture = try LocalFixture()
         let reserved = socket(AF_INET, SOCK_STREAM, 0)
@@ -2213,6 +2286,187 @@ extension ClientTests {
 }
 
 extension ClientTests {
+    func testRemovingAnExternalPortOverrideRestoresTheReviewedProfile() async throws {
+        let fixture = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Original"))
+        let profile = try XCTUnwrap(model.catalog.selected)
+        var external = model.catalog
+        let ports = Ports(socks: try freePort(), http: 0, dns: nil)
+        try external.change(profile.id) { $0.localPorts = ports }
+        try fixture.library.persist(external, replacing: model.catalog)
+        model.discover()
+        XCTAssertEqual(model.catalog.selected?.localPorts, ports)
+        model.resetPorts()
+        XCTAssertNil(model.catalog.selected?.localPorts)
+        model.start()
+        try await until { !model.busy && model.phase != .starting }
+        XCTAssertEqual(model.phase, .running)
+        XCTAssertNil(model.issue)
+        await model.shutdown()
+    }
+
+    func testOpeningPortsAfterRelaunchBindsTheVisibleOfflineReview() async throws {
+        let fixture = try LocalFixture()
+        let replacement = try LocalFixture()
+        let library = fixture.library
+        let candidate = try await library.prepare(.yaml(fixture.yaml))
+        let installed = try library.save(candidate, name: "Saved", in: Catalog())
+        let profile = try XCTUnwrap(installed.selected)
+        let model = ClientModel(library: library)
+        XCTAssertNil(model.preview)
+        model.beginImport(updating: profile, ports: true)
+        try await until { !model.busy }
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertNotNil(model.preview)
+        XCTAssertTrue(model.canStart)
+        try Data(contentsOf: replacement.yaml).write(to: library.client(for: profile))
+        model.start()
+        try await until { !model.busy && model.phase != .starting }
+        XCTAssertEqual(model.phase, .stopped)
+        XCTAssertEqual(model.issue, .reviewChanged)
+        XCTAssertTrue(model.needsStartReview)
+        await model.shutdown()
+    }
+
+    func testReloadingSameSelectionPreservesReviewOfRestoredFiles() async throws {
+        let fixture = try LocalFixture()
+        let replacement = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Reviewed"))
+        let profile = try XCTUnwrap(model.catalog.selected)
+        let file = fixture.library.client(for: profile)
+        let restored = try Data(contentsOf: replacement.yaml)
+        try restored.write(to: file)
+        let other = ClientModel(library: fixture.library)
+        other.rename(profile, to: "Changed elsewhere")
+        XCTAssertNil(other.issue)
+        model.discover()
+        XCTAssertEqual(model.catalog.selected?.name, "Changed elsewhere")
+        XCTAssertTrue(model.canStart)
+        model.start()
+        try await until { !model.busy && model.phase != .starting }
+        XCTAssertEqual(model.issue, .reviewChanged)
+        XCTAssertEqual(model.phase, .stopped)
+        if model.phase != .stopped { await model.shutdown(); return }
+        other.rename(profile, to: "Updated again")
+        XCTAssertNil(other.issue)
+        model.discover()
+        XCTAssertEqual(model.catalog.selected?.name, "Updated again")
+        XCTAssertFalse(model.canStart)
+        XCTAssertTrue(model.needsStartReview)
+        model.reviewCurrent()
+        try await until { !model.busy }
+        XCTAssertTrue(model.canStart)
+        XCTAssertTrue(try Data(contentsOf: file) == restored)
+    }
+
+    func testResettingPortsDoesNotAuthorizeDifferentCredentials() async throws {
+        for detectedBeforeReset in [false, true] {
+            let fixture = try LocalFixture()
+            let replacement = try LocalFixture()
+            let model = ClientModel(library: fixture.library)
+            model.prepare(.yaml(fixture.yaml))
+            try await until { !model.busy }
+            XCTAssertTrue(model.save(name: "Reviewed"))
+            let profile = try XCTUnwrap(model.catalog.selected)
+            model.beginImport(updating: profile, ports: true)
+            model.prepare(.ports(profile, Ports(socks: try freePort(), http: 0, dns: nil)))
+            try await until { !model.busy }
+            XCTAssertTrue(model.savePorts(confirmedID: model.candidate?.id))
+            model.endImport()
+            let file = fixture.library.client(for: profile)
+            let restored = try Data(contentsOf: replacement.yaml)
+            try restored.write(to: file)
+            if detectedBeforeReset {
+                model.start()
+                try await until { !model.busy && model.phase != .starting }
+                XCTAssertEqual(model.issue, .reviewChanged)
+                XCTAssertTrue(model.needsStartReview)
+            }
+            model.resetPorts()
+            XCTAssertNil(model.catalog.selected?.localPorts)
+            if !detectedBeforeReset {
+                model.start()
+                try await until { !model.busy && model.phase != .starting }
+                XCTAssertEqual(model.issue, .reviewChanged)
+            }
+            XCTAssertEqual(model.phase, .stopped)
+            XCTAssertFalse(model.canStart)
+            XCTAssertTrue(model.needsStartReview)
+            model.reviewCurrent()
+            try await until { !model.busy }
+            XCTAssertTrue(model.canStart)
+            XCTAssertTrue(try Data(contentsOf: file) == restored)
+            await model.shutdown()
+        }
+    }
+
+    func testOneTimeScheduleWarnsOnlyAfterAnAutomaticSwitchSinceReview() {
+        func switched(_ seconds: Double, automatic: Bool = true, next: Int64? = 100, usingNext: Bool = false) -> Bool {
+            let schedule = CheckResult.CredentialSchedule(
+                checkedAt: usingNext ? 100 : 90, nextAt: next, automatic: automatic,
+                nextReferenced: next != nil, usingNext: usingNext)
+            return schedule.switchedSinceReview(at: Date(timeIntervalSince1970: seconds))
+        }
+        XCTAssertFalse(switched(99.999))
+        XCTAssertTrue(switched(100))
+        XCTAssertTrue(switched(101))
+        XCTAssertFalse(switched(101, automatic: false))
+        XCTAssertFalse(switched(101, next: nil))
+        XCTAssertFalse(switched(101, usingNext: true))
+    }
+
+    func testPortReviewAfterLibraryConflictOffersOnlyUseOnce() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let checked = try await library.prepare(.yaml(fixture.yaml))
+        let saved = try library.save(checked, name: "Original", in: Catalog())
+        let profile = try XCTUnwrap(saved.selected)
+        let original = try Data(contentsOf: library.client(for: profile))
+        let model = ClientModel(library: library)
+        model.beginImport(updating: profile, ports: true)
+        try await until { !model.busy }
+        let input = ImportSource.ports(profile, Ports(socks: try freePort(), http: 0, dns: nil))
+        model.prepare(input)
+        try await until { !model.busy }
+        let first = try XCTUnwrap(model.candidate?.id)
+        XCTAssertEqual(ImportView(client: model).initialChoice, .ports)
+
+        let editor = ClientModel(library: library)
+        editor.rename(profile, to: "Changed elsewhere")
+        XCTAssertNil(editor.issue)
+        let index = library.root.appending(path: "profiles.json")
+        let edited = try Data(contentsOf: index)
+        XCTAssertFalse(model.savePorts(confirmedID: first))
+        XCTAssertEqual(model.issue, .libraryChanged)
+        XCTAssertEqual(ImportView(client: model).initialChoice, .once)
+        model.discard()
+        model.issue = nil
+        model.prepare(input)
+        try await until { !model.busy }
+        let second = try XCTUnwrap(model.candidate?.id)
+        XCTAssertNotEqual(first, second)
+        XCTAssertTrue(model.canImport)
+        XCTAssertFalse(model.canManage)
+        XCTAssertEqual(ImportView(client: model).initialChoice, .once)
+        XCTAssertFalse(model.savePorts(confirmedID: second))
+        XCTAssertFalse(model.useOnce(confirmedID: first))
+        XCTAssertEqual(model.issue, .confirmation)
+        await model.cancelImport()
+        model.endImport()
+        model.discover()
+        XCTAssertTrue(model.canManage)
+        XCTAssertTrue(model.catalog == editor.catalog)
+        XCTAssertTrue(try Data(contentsOf: index) == edited)
+        XCTAssertTrue(try Data(contentsOf: library.client(for: profile)) == original)
+    }
+
     func testLocalPortsReuseOneInstalledCredential() async throws {
         let f = try LocalFixture()
         let original = try await f.library.prepare(.yaml(f.yaml))
@@ -2681,6 +2935,8 @@ extension ClientTests {
             }
             try body.write(to: file)
             try certificate.write(to: ca)
+            // Each deliberate replacement starts with its own offline review.
+            if phase != "original" { try await recheck() }
             model.start()
             do {
                 try await until { model.phase == .running || model.issue != nil }
@@ -2725,7 +2981,10 @@ extension ClientTests {
                         await stop(model)
                         XCTAssertNil(model.preview)
                         XCTAssertTrue(model.hasReport)
+                        XCTAssertTrue(model.needsStartReview)
+                        XCTAssertFalse(model.canStart)
                         try await recheck()
+                        XCTAssertTrue(model.canStart)
                         XCTAssertTrue(model.preview?.identity.credentialSchedule?.usingNext == false)
                         XCTAssertFalse(model.canPrefer)
                         continue
@@ -2745,6 +3004,9 @@ extension ClientTests {
                 try await until { !model.busy }
                 XCTAssertTrue(model.savedMaterialChanged)
                 XCTAssertTrue(model.preview?.identity.credentialSchedule?.usingNext == false)
+                XCTAssertTrue(model.needsStartReview)
+                XCTAssertFalse(model.canStart)
+                XCTAssertTrue(model.profileReviewGuidance?.contains("Recheck Profile") == true)
                 XCTAssertFalse(model.canPrefer)
                 XCTAssertEqual(model.catalog.selected?.lastLocalReply, history)
                 continue

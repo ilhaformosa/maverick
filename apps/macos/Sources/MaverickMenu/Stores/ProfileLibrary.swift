@@ -290,17 +290,20 @@ struct ProfileLibrary: Sendable {
         return try await prepare(.yaml(file), showPins: showPins)
     }
 
-    func preview(_ profile: Profile, showPins: Bool = false, matching candidate: Candidate? = nil) async throws -> Preview {
-        let result: Preview
+    func preview(_ profile: Profile, showPins: Bool = false) async throws -> Preview {
         if profile.localPorts != nil {
             let review = try await prepareRun(profile)
             defer { discard(review) }
-            result = review.preview
-        } else {
-            result = try await core.preview(client(for: profile), showPins: showPins)
+            return review.preview
         }
+        return try await core.preview(client(for: profile), showPins: showPins)
+    }
+
+    func checkSelection(_ profile: Profile, matching candidate: Candidate?) async throws -> (Preview, SessionDocument.Trial) {
+        let review = try await prepareRun(profile, showPins: true)
+        defer { discard(review) }
         if let candidate, !matches(candidate, profile) { throw LocalIssue.matchChanged }
-        return result
+        return (review.preview, try SessionDocument.Trial(review))
     }
 
     // Compare only after selection of a full file save. Neither ordinary

@@ -11,6 +11,11 @@ struct CheckResult: Decodable, Sendable {
         let checkedAt: Int64
         let nextAt: Int64?
         let automatic, nextReferenced, usingNext: Bool
+
+        func switchedSinceReview(at date: Date) -> Bool {
+            guard automatic, !usingNext, let nextAt, checkedAt < nextAt else { return false }
+            return date.timeIntervalSince1970 >= Double(nextAt)
+        }
     }
     struct Identity: Decodable, Sendable {
         let credentialSchedule: CredentialSchedule?

@@ -49,13 +49,19 @@ the next available stream across a full pool. Previously a request could
 time out on one connection while another had room. The default remains
 one reusable connection. See [transport settings](CONFIG.md#transport).
 
-The development Mac app checks the reviewed profile and trust
-materials again before making a revision preferred. History survives a
-change, but confirmation requires a new run and reply. With the matching
+The development Mac app checks the saved profile and its trust files
+against the latest review of that selection before starting. If they
+changed, it stays stopped until a new offline review. This comparison
+is local to the current app session. It also checks the materials before
+making a revision preferred. History survives a change. Confirmation
+requires a new run and reply. With the matching
 core, the app distinguishes a request that ended without a reply from
 one still waiting, and tracks recovery on the affected TCP listener.
 A scheduled change of credential also ends the trial's eligibility.
 It leaves an existing preference and the running connection alone.
+One-time use now explains how to check new access across a scheduled
+switch. A UDP open failure still requires a restart even when a TCP
+failure can be resolved on the same listener.
 If another edit changes the profile list, stop the proxy, reload the list
 and check the selection before a new trial. Dismissing the warning keeps
 the other edit and leaves the old reply in history.

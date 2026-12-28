@@ -23,6 +23,13 @@ struct Overview: View {
         }
         if let ports = client.availableListeners {
             TimelineView(.periodic(from: .now, by: 4)) { _ in
+                if client.usingOnce, client.preview?.identity.credentialSchedule?.switchedSinceReview(at: .now) == true {
+                    Label(
+                        "The scheduled switch time has passed. Open connections may still use the earlier credential. To check new access, stop, import the original again and verify a fresh reply.",
+                        systemImage: "clock.badge.exclamationmark"
+                    )
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 if let summary = client.summary(at: .now) {
                     SessionEvidence(summary: summary)
                 }
@@ -169,20 +176,10 @@ private struct RevisionChoice: View {
         }
         if client.statusOverdue { return "Wait for a fresh status before confirming this revision." }
         if client.replySaveFailed { return "The reply time could not be saved. Review the history warning." }
-        if !client.reportFromEarlierSession, let summary = client.summary(at: .now) {
-            let listeners = summary.waitingForReplyAfterFailure
-            if !listeners.isEmpty {
-                let names = listeners.joined(separator: ", ")
-                return client.phase == .running
-                    ? "Open a new TCP connection on \(names) and confirm the reply in your app."
-                    : "Start this revision again and check for a new TCP reply on \(names)."
-            }
-            if summary.udpRecoveryUnknown {
-                return "A UDP session failed to open. Other replies cannot confirm recovery. Restart the proxy and check a fresh request."
-            }
-            if summary.tcpRecoveryUnknown {
-                return "This core cannot confirm the outcome. Restart the proxy and check for a fresh reply."
-            }
+        if !client.reportFromEarlierSession,
+            let recovery = client.summary(at: .now)?.preferenceRecovery(running: client.phase == .running)
+        {
+            return recovery
         }
         if let earlier = item.lastLocalReply {
             let next = client.phase == .running

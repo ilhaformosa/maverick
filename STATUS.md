@@ -220,8 +220,10 @@ issuing a complete handoff. Current source after 1.15.0 adds
 [`prepare-user`](docs/OPERATOR.md#prepare-b-offline) for a second
 device using a pinned direct starter profile. It writes a new private
 server candidate and an independent handoff with fresh local ports.
-The original users, limits and key schedules are preserved. Live access
-does not change until the operator installs the new configuration.
+The original users, limits and key schedules are preserved. If writing
+the final confirmation fails, the command reports failure even when all
+files exist. Discard that handoff and use a fresh output directory.
+Live access changes only when the operator installs a new configuration.
 Operators can request a loopback HTTP
 listener with `prepare-pair --http-port` and send generated user YAML
 directly to a new owner-only file with `gen-user --output`. The latter

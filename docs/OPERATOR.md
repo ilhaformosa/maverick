@@ -213,9 +213,13 @@ maverick server-check -c second/server.yaml \
 ```
 
 Require both commands to succeed. The server copy is written last.
-If a write fails, keep any partial directory private, discard its
-contents and choose a fresh directory. Both YAML files contain
-plaintext credentials. Keep them out of logs.
+Writing the final status can still fail after all files exist. A partial
+message or a complete directory cannot confirm success. If preparation
+or either client check fails, keep the entire output private. Do not
+install the server copy or send any of the client files. Correct the
+cause, repeat from the original working pair in a fresh directory and
+discard the failed output securely. Both YAML files contain plaintext
+credentials. Keep them out of logs.
 
 * Keep `second/server.yaml` and `second/README.txt` with the operator.
   The server copy preserves existing users, limits, rotation history,

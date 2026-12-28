@@ -5,6 +5,8 @@ use serde_json::Value;
 use tokio::time::sleep_until;
 use window::{us, LOAD, WARM};
 
+#[path = "cost.rs"]
+mod cost;
 #[path = "startup_fairness.rs"]
 mod fairness;
 #[path = "startup_udp.rs"]
@@ -364,6 +366,9 @@ fn role_order(direction: &str) -> Result<[Workers; 8]> {
 }
 
 pub(in crate::bulk) async fn compare_roles() -> Result<()> {
+    if let Some(mode) = std::env::var_os("MAVERICK_WORK_COST") {
+        return cost::run(&mode).await;
+    }
     let exe = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
     let direction = std::env::var("MAVERICK_ROLE_COMPARISON")?;
     let order = role_order(&direction)?;
@@ -446,6 +451,16 @@ async fn measure(
     order: usize,
     control: Option<fairness::Control>,
 ) -> Result<Value> {
+    measure_trial(exe, plan, order, control, false).await
+}
+
+async fn measure_trial(
+    exe: &OsStr,
+    plan: Trial,
+    order: usize,
+    control: Option<fairness::Control>,
+    work: bool,
+) -> Result<Value> {
     let case = plan.case;
     let layout = control.map(|setting| setting.layout(plan));
     let with_udp = control.is_none_or(|setting| setting.udp);
@@ -512,6 +527,7 @@ async fn measure(
     };
     let host = delivery::Host::sample();
     let ids = [std::process::id(), p.server.child.id(), p.client.child.id()];
+    let initial = work.then(|| Snapshot::take(&ids));
     let before = soak::process_clocks(ids)?;
     let measured = Instant::now();
     let bulk_start = measured + Duration::from_millis(20);
@@ -551,6 +567,7 @@ async fn measure(
     );
     let after = soak::process_clocks(ids)?;
     let elapsed_us = measured.elapsed().as_micros();
+    let costs = initial.map(|start| Snapshot::take(&ids).since(&start));
     let cpu = std::array::from_fn::<_, 3, _>(|i| after[i].elapsed_ms(before[i]));
     let requests = requests.and_then(|times| {
         if case.short == Short::None {
@@ -632,6 +649,20 @@ async fn measure(
     sample["pool"] = stats["h3_pool"].clone();
     sample["udp"] = stats["udp"].clone();
     sample["client_datagrams"] = stats["h3_datagrams"].clone();
+    if let Some(costs) = costs {
+        let pref = &stats["configured"]["tcp_preference"];
+        let selection = &stats["automatic_selection"];
+        ensure!(
+            pref == route.label()
+                && selection["h3_unavailable"] == 0
+                && selection["h3_cooldown_skips"] == 0,
+            "unexpected mixed workload selection"
+        );
+        sample["work"] = costs;
+        sample["preference"] = pref.clone();
+        sample["h3_admitted"] = stats["tcp"]["h3_admitted"].clone();
+        sample["h2_admitted"] = stats["tcp"]["h2_admitted"].clone();
+    }
     sample["route"] = json!(route.label());
     sample["listener"] = json!(if case.dual { "dual" } else { "h3" });
     if client == server {

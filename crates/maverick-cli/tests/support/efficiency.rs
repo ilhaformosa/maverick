@@ -269,18 +269,37 @@ async fn copy_file(
     Ok(((end - start).as_secs_f64(), io))
 }
 
-async fn file_interval(
+pub(super) async fn file_interval(
     a: TcpStream,
     b: TcpStream,
     source: &std::fs::File,
     bytes: u64,
 ) -> Result<(Instant, Instant, serde_json::Value)> {
+    copy_interval(a, b, Some(source), bytes).await
+}
+
+// Use the same blocking sockets, block numbers and half-close order in both
+// modes. The memory control generates and checks one block at a time.
+pub(super) async fn copy_interval(
+    a: TcpStream,
+    b: TcpStream,
+    source: Option<&std::fs::File>,
+    bytes: u64,
+) -> Result<(Instant, Instant, serde_json::Value)> {
     use std::io::{Read, Seek};
     let prepare = Instant::now();
     let chunk = bytes.min(BLOCK as u64) as usize;
-    let mut out = tempfile::tempfile()?;
-    let mut input = source.try_clone()?;
-    input.rewind()?;
+    ensure!(
+        chunk >= 8 && bytes.is_multiple_of(chunk as u64),
+        "expected complete numbered blocks"
+    );
+    let blocks = bytes / chunk as u64;
+    let mut out = source.map(|_| tempfile::tempfile()).transpose()?;
+    let mut input = source.map(std::fs::File::try_clone).transpose()?;
+    if let Some(file) = &mut input {
+        ensure!(file.metadata()?.len() == bytes, "incorrect source size");
+        file.rewind()?;
+    }
     let mut sender = b.into_std()?;
     let mut receiver = a.into_std()?;
     for s in [&sender, &receiver] {
@@ -289,57 +308,98 @@ async fn file_interval(
         s.set_write_timeout(Some(Duration::from_secs(10)))?;
     }
     let start = Instant::now();
-    let tx = tokio::task::spawn_blocking(move || -> Result<Duration> {
-        let mut block = vec![0; chunk];
+    let tx = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut block = vec![0x5a; chunk];
         let mut reads = Duration::ZERO;
-        for _ in 0..bytes / chunk as u64 {
-            let read = Instant::now();
-            input.read_exact(&mut block)?;
-            reads += read.elapsed();
+        for i in 0..blocks {
+            if let Some(file) = &mut input {
+                let read = Instant::now();
+                file.read_exact(&mut block)?;
+                reads += read.elapsed();
+            } else {
+                block[..8].copy_from_slice(&i.to_be_bytes());
+            }
             sender.write_all(&block)?;
         }
+        let written = Instant::now();
         sender.shutdown(std::net::Shutdown::Write)?;
-        ensure!(sender.read(&mut [0])? == 0);
-        Ok(reads)
+        let closed = Instant::now();
+        ensure!(sender.read(&mut [0])? == 0, "unexpected reverse payload");
+        Ok((reads, [written, closed, Instant::now()]))
     });
     let rx = tokio::task::spawn_blocking(move || -> Result<_> {
         receiver.shutdown(std::net::Shutdown::Write)?;
+        let closed = Instant::now();
+        let mut full = closed;
         let mut block = vec![0; chunk];
+        let mut expected = if out.is_none() {
+            vec![0x5a; chunk]
+        } else {
+            Vec::new()
+        };
         let mut writes = Duration::ZERO;
-        for _ in 0..bytes / chunk as u64 {
+        for i in 0..blocks {
             receiver.read_exact(&mut block)?;
-            let write = Instant::now();
-            out.write_all(&block)?;
-            writes += write.elapsed();
+            full = Instant::now();
+            if let Some(file) = &mut out {
+                file.write_all(&block)?;
+                writes += full.elapsed();
+            } else {
+                expected[..8].copy_from_slice(&i.to_be_bytes());
+                ensure!(block == expected, "memory contents or order differ");
+            }
         }
-        ensure!(receiver.read(&mut [0])? == 0);
-        let sync = Instant::now();
-        out.sync_data()?;
-        Ok((out, writes, sync.elapsed()))
+        ensure!(receiver.read(&mut [0])? == 0, "unexpected trailing payload");
+        let eof = Instant::now();
+        let mut flush = None;
+        let mut sync = None;
+        if let Some(file) = &mut out {
+            // The file is unbuffered. Flush alone does not prove durability.
+            let begin = Instant::now();
+            file.flush()?;
+            flush = Some(begin.elapsed().as_micros());
+            let begin = Instant::now();
+            file.sync_data()?;
+            sync = Some(begin.elapsed().as_micros());
+        }
+        Ok((out, writes, flush, sync, [closed, full, eof]))
     });
     let (sent, received) = tokio::join!(tx, rx);
-    let reads = sent??;
-    let (mut file, writes, sync) = received??;
+    let (reads, tx) = sent??;
+    let (out, writes, flush, sync, rx) = received??;
     let end = Instant::now();
-    file.rewind()?;
-    let mut block = vec![0; chunk];
-    let mut expected = vec![0x5a; chunk];
-    for i in 0..bytes / chunk as u64 {
-        expected[..8].copy_from_slice(&i.to_be_bytes());
-        file.read_exact(&mut block)?;
-        ensure!(block == expected, "file contents or order differ");
-    }
-    // Reads can overlap both writes and transmission. Do not subtract
-    // their sum from elapsed time to infer a network-only duration.
+    let readback = if let Some(mut file) = out {
+        file.rewind()?;
+        let mut block = vec![0; chunk];
+        let mut expected = vec![0x5a; chunk];
+        for i in 0..blocks {
+            expected[..8].copy_from_slice(&i.to_be_bytes());
+            file.read_exact(&mut block)?;
+            ensure!(block == expected, "file contents or order differ");
+        }
+        ensure!(
+            file.read(&mut [0])? == 0,
+            "unexpected trailing destination data"
+        );
+        Some(end.elapsed().as_micros())
+    } else {
+        None
+    };
+    // Overlapping reads and writes cannot be subtracted from elapsed time.
+    // All endpoint completion timestamps use the transfer start as origin.
+    let us = |t: Instant| (t - start).as_micros();
     Ok((
         start,
         end,
-        json!({"read_us":reads.as_micros(),"write_us":writes.as_micros(),"sync_us":sync.as_micros(),
-            "prepare_us":start.duration_since(prepare).as_micros(),"readback_us":end.elapsed().as_micros()}),
+        json!({"read_us":source.map(|_|reads.as_micros()),"write_us":source.map(|_|writes.as_micros()),
+            "flush_us":flush,"sync_us":sync,"prepare_us":start.duration_since(prepare).as_micros(),
+            "readback_us":readback,"sender_write_us":us(tx[0]),"sender_shutdown_us":us(tx[1]),
+            "sender_eof_us":us(tx[2]),"receiver_shutdown_us":us(rx[0]),
+            "receiver_full_us":us(rx[1]),"receiver_eof_us":us(rx[2])}),
     ))
 }
 
-fn file_source(size: u64) -> Result<std::fs::File> {
+pub(super) fn file_source(size: u64) -> Result<std::fs::File> {
     let chunk = size.min(BLOCK as u64) as usize;
     let mut source = tempfile::tempfile()?;
     let mut block = vec![0x5a; chunk];

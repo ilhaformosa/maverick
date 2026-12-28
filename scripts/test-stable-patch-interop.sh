@@ -152,6 +152,10 @@ test_baseline() {
   local baseline_dir="$scratch/$baseline_version"
   export MAVERICK_BASELINE_VERSION="$baseline_version"
   export MAVERICK_BASELINE_CLI="$baseline_dir/maverick-pilot/maverick"
+  if [[ ${MAVERICK_STAGE_COST:-} == true && "$baseline_version" == 1.15.0 ]]; then
+    study_archive_sha="$baseline_sha"
+    study_cli_sha="$(hash_file "$MAVERICK_BASELINE_CLI")"
+  fi
   if [[ "$baseline_version" == 1.2.6 ]]; then
     stage legacy-link-migration "$baseline_version"
     migration=published_1_2_6_reexports_legacy_profile_links
@@ -491,6 +495,9 @@ h3_driver="$(test_driver maverick-cli h3_product --no-default-features --feature
   echo "Missing the compiled package test driver" >&2
   exit 1
 }
+if [[ ${MAVERICK_STAGE_COST:-} == true ]]; then
+  study_driver_sha="$(hash_file "$h3_driver")"
+fi
 
 # Static inspection uses independent private directories. Reap the full
 # batch on failure and start no installed program until every check passes.
@@ -537,3 +544,24 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Keep the H3 driver and the last verified published peer outside the build cache.
+if [[ ${MAVERICK_STAGE_COST:-} == true ]]; then
+  [[ "$target" == x86_64-unknown-linux-gnu && "$selection" == --all-published &&
+     "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_HEAD_REF:-}" == phase13/linux-role-costs &&
+     "${GITHUB_REPOSITORY:-}" == ilhaformosa/maverick && "${GITHUB_BASE_REF:-}" == main &&
+     "$revision" == "$MAVERICK_EXPECTED_REVISION" && "$MAVERICK_BASELINE_VERSION" == 1.15.0 &&
+     "$MAVERICK_BASELINE_CLI" == "$scratch/1.15.0/maverick-pilot/maverick" ]] || exit 1
+  study_archive="$scratch/maverick-1.15.0-pilot-$target.tar.gz"
+  [[ "$(hash_file "$study_archive")" == "$study_archive_sha" ]] || exit 1
+  study="$RUNNER_TEMP/cost-inputs"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$MAVERICK_BASELINE_CLI" "$study/cli"
+  cmp -s "$h3_driver" "$study/driver"
+  [[ "$(hash_file "$study/driver")" == "$study_driver_sha" &&
+     "$(hash_file "$study/cli")" == "$study_cli_sha" ]] || exit 1
+  tar -xzOf "$study_archive" maverick-pilot/maverick | cmp -s - "$study/cli"
+  (cd "$study" && sha256sum driver cli >SHA256SUMS)
+  printf '%s\n' "$revision" >"$study/revision"
+fi

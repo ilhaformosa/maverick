@@ -141,6 +141,10 @@ jobs:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: x86_64-unknown-linux-gnu
+      MAVERICK_STAGE_COST: >-
+        ${{ github.event_name == 'pull_request' && github.repository == 'ilhaformosa/maverick' &&
+            github.base_ref == 'main' && github.head_ref == 'phase13/linux-role-costs' &&
+            github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - &linux-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,6 +353,28 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+      - name: Observe Linux workload cost with the verified Stable 1.15.0 CLI
+        if: success() && env.MAVERICK_STAGE_COST == 'true'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          study="$RUNNER_TEMP/cost-inputs"
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" &&
+             -f "$study/revision" && "$(cat "$study/revision")" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          (cd "$study" && sha256sum driver cli | cmp -s - SHA256SUMS)
+          epoch=$(git show -s --format=%ct "$MAVERICK_EXPECTED_REVISION")
+          export MAVERICK_VALIDATION_DEADLINE=$((epoch + 1950))
+          bash scripts/observe-cost.sh "$study/driver" "$study/cli"
+      - name: Remove staged workload study programs
+        if: always() && env.MAVERICK_STAGE_COST == 'true'
+        run: |
+          set -euo pipefail
+          study="$RUNNER_TEMP/cost-inputs"
+          [[ ! -L "$study" ]] || exit 1
+          if [[ -d "$study" ]]; then
+            rm -f "$study"/{driver,cli,SHA256SUMS,revision}
+            rmdir "$study"
+          fi
 
   # Run both alternate builds on a separate standard Linux host. The
   # same verified dependency cache is read once here and never saved.

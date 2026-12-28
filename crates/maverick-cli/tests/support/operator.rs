@@ -1186,6 +1186,11 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
         "--not-after",
         &end,
     ];
+    let fractional = from.replace_nanosecond(100_000_000)?.format(&Rfc3339)?;
+    args[8] = &fractional;
+    ensure!(run(dir, &args, false).await?.contains("whole-second"));
+    ensure!(!dir.join("update").exists());
+    args[8] = &start;
     args[10] = &start;
     run(dir, &args, false).await?;
     ensure!(!dir.join("update").exists());
@@ -1225,6 +1230,33 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
     let update = dir.join("update");
     let transition: Value = serde_json::from_slice(&fs::read(update.join("overlap.yaml"))?)?;
     let retirement: Value = serde_json::from_slice(&fs::read(update.join("retired.yaml"))?)?;
+    // Older hand-edited files can contain a positive interval with no login second.
+    let mut hand_edited = transition.clone();
+    let previous = &mut hand_edited["users"][0]["rotation"]["previous"][0];
+    previous["not_before"] = fractional.as_str().into();
+    previous["not_after"] = from
+        .replace_nanosecond(900_000_000)?
+        .format(&Rfc3339)?
+        .into();
+    private_file(
+        &dir.join("short.yaml"),
+        &serde_json::to_string(&hand_edited)?,
+    )?;
+    let inside = from.replace_nanosecond(500_000_000)?.format(&Rfc3339)?;
+    let mut check = [
+        "server-check",
+        "-c",
+        "short.yaml",
+        "--at",
+        &inside,
+        "--client",
+        "update/client/client.yaml",
+    ];
+    let report = run(dir, &check, true).await?;
+    ensure!(report.contains("previous credentials with no valid login second: 1."));
+    check[6] = "h2/client/client.yaml";
+    let denied = run(dir, &check, false).await?;
+    ensure!(denied.contains("no enabled credential in its acceptance window"));
     for file in [&base, &transition, &retirement] {
         ensure!(file["users"][1] == other, "rotation changed another user");
         for user in file["users"].as_array().unwrap() {

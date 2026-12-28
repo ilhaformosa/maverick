@@ -1051,8 +1051,7 @@ fallback:
         assert!(!rendered.contains("u_sensitive_next_2026"));
     }
 
-    #[test]
-    fn rotation_lint_reports_windows_without_leaking_secrets() {
+    fn rotation_example() -> (String, SecretString, SecretString) {
         let secret = SecretString::generate();
         let previous_secret = SecretString::generate();
         let input = format!(
@@ -1085,11 +1084,61 @@ fallback:
             secret.expose_secret(),
             previous_secret.expose_secret()
         );
+        (input, secret, previous_secret)
+    }
+
+    #[test]
+    fn rotation_lint_matches_the_server_at_fractional_boundaries() {
+        let input = rotation_example()
+            .0
+            .replace("2026-06-01T00:00:00Z", "2026-06-01T02:00:00.900+02:00")
+            .replace("2026-06-20T00:00:00Z", "2026-06-01T00:00:01.700Z")
+            .replace("2026-06-15T00:00:00Z", "2026-06-01T00:00:00.900Z");
+        let cfg = ServerConfig::from_yaml_str(&input).unwrap();
+        let users = maverick_server::users::UserStore::new(&cfg.users).unwrap();
+        for (when, previous, next) in [
+            ("2026-05-31T23:59:59.999Z", "pending", "scheduled"),
+            (
+                "2026-06-01T00:00:00Z",
+                "active_overlap",
+                "ready_for_promotion",
+            ),
+            (
+                "2026-06-01T00:00:00.500Z",
+                "active_overlap",
+                "ready_for_promotion",
+            ),
+            ("2026-06-01T00:00:01Z", "expired", "ready_for_promotion"),
+        ] {
+            let at = parse_rotation_timestamp(when).unwrap();
+            let report = rotation_lint_report(&cfg, None, at).unwrap().join("\n");
+            assert!(report.contains("start of each stated second"));
+            assert!(report.contains(&format!("state={previous} ")), "{when}");
+            assert!(report.contains(&format!("state={next} ")), "{when}");
+            let accepted = users
+                .lookup_secret("u_sensitive_previous_2026", at.unix_timestamp())
+                .is_some();
+            assert_eq!(accepted, previous == "active_overlap");
+        }
+
+        let empty = input.replace("00:00:01.700Z", "00:00:00.950Z");
+        let cfg = ServerConfig::from_yaml_str(&empty).unwrap();
+        let at = parse_rotation_timestamp("2026-06-01T00:00:00.920Z").unwrap();
+        let report = rotation_lint_report(&cfg, None, at).unwrap().join("\n");
+        assert!(report.contains("state=empty_window"));
+        assert!(report.contains("warning: previous_credential_empty_window"));
+        assert!(!report.contains("u_sensitive"));
+    }
+
+    #[test]
+    fn rotation_lint_reports_windows_without_leaking_secrets() {
+        let (input, secret, previous_secret) = rotation_example();
         let cfg = ServerConfig::from_yaml_str(&input).unwrap();
         let now = parse_rotation_timestamp("2026-06-26T12:00:00Z").unwrap();
         let report = rotation_lint_report(&cfg, Some("u_sensitive_server_2026"), now).unwrap();
         let rendered = report.join("\n");
         assert!(rendered.contains("warnings: 2"));
+        assert!(!rendered.contains("start of each stated second"));
         assert!(rendered.contains("state=expired"));
         assert!(rendered.contains("state=ready_for_promotion"));
         assert!(rendered.contains("secret=[REDACTED]"));

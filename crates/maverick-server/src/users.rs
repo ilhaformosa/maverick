@@ -256,6 +256,51 @@ mod tests {
     }
 
     #[test]
+    fn fractional_rotation_windows_use_whole_unix_seconds() {
+        let start = 1_780_272_000; // 2026-06-01 00:00:00 UTC
+        let rotation = UserCredentialRotationConfig {
+            previous: vec![
+                previous("utc", "2026-06-01T00:00:00.9Z", "2026-06-01T00:00:02.9Z"),
+                previous(
+                    "offset",
+                    "2026-06-01T05:30:00.9+05:30",
+                    "2026-06-01T05:30:02.9+05:30",
+                ),
+                // Both bounds fall in the same second. Never widen this window.
+                previous("empty", "2026-06-01T00:00:00.1Z", "2026-06-01T00:00:00.9Z"),
+            ],
+            next: Some(NextCredentialConfig {
+                id: "reminder".into(),
+                not_before: "2026-06-01T00:00:00.9Z".into(),
+            }),
+        };
+        let store = UserStore::new(&[user("current", true, Some(rotation))]).unwrap();
+        for now in start - 1..=start + 3 {
+            let previous = (start..start + 2)
+                .contains(&now)
+                .then_some(CredentialState::Previous);
+            for (id, expected) in [
+                ("current", Some(CredentialState::Active)),
+                ("utc", previous),
+                ("offset", previous),
+                ("empty", None),
+                ("reminder", None),
+            ] {
+                assert_eq!(
+                    store.lookup_credential(id, now).map(|c| c.state),
+                    expected,
+                    "{id} at {now}"
+                );
+                assert_eq!(
+                    store.lookup_secret(id, now).map(|c| c.state),
+                    expected,
+                    "{id} at {now}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn disabled_user_rejects_previous_credentials() {
         let old = previous(
             "u_abc_2026_06",

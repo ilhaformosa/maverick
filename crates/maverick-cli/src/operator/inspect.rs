@@ -158,6 +158,8 @@ pub(crate) fn rotation_lint_report(
         cfg.users.iter().collect()
     };
 
+    let now = now.unix_timestamp();
+    let mut fractional = false;
     let mut warnings = 0usize;
     let mut report = Vec::new();
     for user in users {
@@ -193,9 +195,15 @@ pub(crate) fn rotation_lint_report(
         for previous in &rotation.previous {
             let not_before = parse_rotation_timestamp(&previous.not_before)?;
             let not_after = parse_rotation_timestamp(&previous.not_after)?;
-            let state = if now < not_before {
+            fractional |= not_before.nanosecond() != 0 || not_after.nanosecond() != 0;
+            let start = not_before.unix_timestamp();
+            let end = not_after.unix_timestamp();
+            let state = if start == end {
+                warnings += 1;
+                "empty_window"
+            } else if now < start {
                 "pending"
-            } else if now >= not_after {
+            } else if now >= end {
                 warnings += 1;
                 "expired"
             } else {
@@ -208,7 +216,13 @@ pub(crate) fn rotation_lint_report(
                 previous.not_before,
                 previous.not_after
             ));
-            if state == "expired" {
+            if state == "empty_window" {
+                report.push(format!(
+                    "warning: previous_credential_empty_window user={} credential={} no login second in this window",
+                    redact_id(&user.id),
+                    redact_id(&previous.id)
+                ));
+            } else if state == "expired" {
                 report.push(format!(
                     "warning: previous_credential_expired user={} credential={} not_after={}",
                     redact_id(&user.id),
@@ -220,7 +234,8 @@ pub(crate) fn rotation_lint_report(
 
         if let Some(next) = &rotation.next {
             let not_before = parse_rotation_timestamp(&next.not_before)?;
-            let state = if now >= not_before {
+            fractional |= not_before.nanosecond() != 0;
+            let state = if now >= not_before.unix_timestamp() {
                 warnings += 1;
                 "ready_for_promotion"
             } else {
@@ -243,6 +258,11 @@ pub(crate) fn rotation_lint_report(
         } else {
             report.push("next_credential: absent".into());
         }
+    }
+    if fractional {
+        report.push(
+            "Rotation uses the start of each stated second. The end second is excluded.".into(),
+        );
     }
     report.insert(0, format!("warnings: {warnings}"));
     Ok(report)

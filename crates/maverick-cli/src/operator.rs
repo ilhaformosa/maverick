@@ -376,6 +376,7 @@ fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
     let mut active = 0;
     let mut future = 0;
     let mut expired = 0;
+    let mut empty = 0;
     let mut scheduled = 0;
     let mut due = 0;
     for user in server.users.iter().filter(|user| user.enabled) {
@@ -391,14 +392,16 @@ fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
                 }
             }
             for previous in &rotation.previous {
-                if users
+                let start = crate::parse_rotation_timestamp(&previous.not_before)?.unix_timestamp();
+                let end = crate::parse_rotation_timestamp(&previous.not_after)?.unix_timestamp();
+                if start == end {
+                    empty += 1;
+                } else if users
                     .lookup_secret(&previous.id, at.unix_timestamp())
                     .is_some()
                 {
                     active += 1;
-                } else if crate::parse_rotation_timestamp(&previous.not_before)?.unix_timestamp()
-                    > at.unix_timestamp()
-                {
+                } else if start > at.unix_timestamp() {
                     future += 1;
                 } else {
                     expired += 1;
@@ -418,7 +421,10 @@ fn credential_status(server: &ServerConfig, at: OffsetDateTime) -> Result<()> {
     println!(
         "Staged next credentials: scheduled={scheduled} due={due}. Neither state grants access."
     );
-    if active + future + expired > 0 {
+    if empty > 0 {
+        println!("Warning: previous credentials with no valid login second: {empty}.");
+    }
+    if active + future + expired + empty > 0 {
         println!("Previous keys apply to new logins from the start second up to the exclusive end. Close existing sessions separately.");
     }
     if expired > 0 {

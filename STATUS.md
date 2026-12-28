@@ -17,6 +17,10 @@ No 24–72 hour tests are scheduled.
 
 ## Changes since 1.15.0
 
+Credential rotation dry runs now use the same whole seconds as new logins.
+The dry run and `server-check` flag previous credentials with no valid login
+second. Existing credentials and their acceptance windows are unchanged.
+
 The SOCKS5 client retires an idle legacy H2 UDP stream when it sees
 the peer close it. The next datagram can open a new stream on the
 same SOCKS control connection. An exchange already submitted is never

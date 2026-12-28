@@ -302,6 +302,13 @@ boundary. Other users and their limits remain in the new server copies.
 Use `rotate-credential --server FILE --dry-run` for the existing local
 schedule inspection. Keep its output private.
 
+For existing files with fractional timestamps, the dry run in current
+source uses the same whole seconds as new logins. The start second counts
+and the end second does not. An `empty_window` warning means the previous
+credential cannot be used at any time. Check the intended boundaries with
+the owner before preparing another window. Extending the end could grant
+access that was never available.
+
 1. Keep all originals. Read `update/RECOVERY.txt` before making changes.
    Run both new servers from the original working directory, one at a time.
 2. Only install `overlap.yaml` inside the window. **The new key is active

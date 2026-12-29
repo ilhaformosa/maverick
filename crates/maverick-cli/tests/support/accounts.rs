@@ -1,5 +1,5 @@
-//! Compare the verified CLI with the same study build both with and
-//! without timing counters. Each position starts five fresh processes.
+//! Single-server transfer and interaction controls with four loopback clients.
+//! The candidate does not emit internal timing data.
 use super::*;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -9,13 +9,26 @@ mod account_fixture;
 mod account_io;
 
 const MIB: usize = 1024 * 1024;
-const SHAPES: [&str; 3] = ["up", "down", "duplex"];
-const MODES: [&str; 3] = ["stable", "off", "on"];
-const CONTROLS: [&str; 3] = ["equal", "fast", "shared"];
+const SCENARIOS: [(&str, &str, usize, bool); 12] = [
+    ("mixed", "down", 8, false),
+    ("mixed", "down", 16, false),
+    ("mixed", "down", 32, false),
+    ("mixed", "up", 8, false),
+    ("mixed", "duplex", 16, false),
+    ("fast", "down", 16, false),
+    ("fast", "duplex", 16, false),
+    ("shared", "duplex", 16, false),
+    ("mixed", "down", 16, true),
+    ("fast", "down", 16, true),
+    ("fast", "duplex", 16, true),
+    ("shared", "duplex", 16, true),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Trial {
     group: usize,
+    case: usize,
+    slot: usize,
     mode: &'static str,
     kind: &'static str,
     rotation: usize,
@@ -23,141 +36,90 @@ struct Trial {
     shape: &'static str,
     bytes: usize,
     rates: [u64; 4],
+    probe: bool,
 }
 
 fn schedule(smoke: bool) -> Vec<Trial> {
     let mut out = Vec::new();
     for rotation in 0..4 {
-        for j in 0..12 {
-            let k = if rotation % 2 == 0 { j } else { 11 - j };
-            if smoke && (rotation > 0 || !matches!(k, 0 | 4 | 8 | 11)) {
+        let reverse = rotation % 2 == 1;
+        for j in 0..SCENARIOS.len() {
+            let case = if reverse { SCENARIOS.len() - 1 - j } else { j };
+            if smoke && (rotation > 0 || !matches!(case, 0 | 3 | 6 | 8 | 11)) {
                 continue;
             }
-            let (kind, shape, bytes, rates) = if k < 9 {
-                (
-                    "mixed",
-                    SHAPES[k % 3],
-                    [8, 16, 32][k / 3] * MIB,
-                    [8, 12, 20, 32],
-                )
-            } else {
-                (
-                    CONTROLS[k - 9],
-                    "duplex",
-                    16 * MIB,
-                    [if k == 9 { 8 } else { 32 }; 4],
-                )
-            };
-            // Cover each quota at all four client indices and all four
-            // admission ranks even after reversing the odd rounds.
+            let (kind, shape, mb, probe) = SCENARIOS[case];
             let mask = [0, 1, 3, 2][rotation];
-            let rates: [u64; 4] = std::array::from_fn(|id| rates[id ^ mask]);
-            let mut modes = MODES;
-            modes.rotate_left((k + rotation / 2) % 3);
-            if rotation % 2 == 1 {
-                modes.reverse();
-            }
-            let group = out.len() / 3;
-            for mode in modes {
+            let caps = if kind == "mixed" {
+                [8, 12, 20, 32]
+            } else {
+                [32; 4]
+            };
+            let rates = std::array::from_fn(|id| caps[id ^ mask] * MIB as u64);
+            let group = out.len() / 4;
+            for slot in 0..4 {
+                let inner = slot == 1 || slot == 2;
+                let mode = if inner ^ ((case + rotation) % 2 == 1) {
+                    "trial"
+                } else {
+                    "stable"
+                };
                 out.push(Trial {
                     group,
+                    case,
+                    slot,
                     mode,
                     kind,
                     rotation,
-                    reverse: rotation % 2 == 1,
+                    reverse,
                     shape,
-                    bytes: if smoke { MIB / 4 } else { bytes },
-                    rates: rates.map(|n| n * MIB as u64),
+                    bytes: if smoke { MIB / 4 } else { mb * MIB },
+                    rates,
+                    probe,
                 });
             }
         }
     }
     out
 }
+
 impl Trial {
-    fn active(self) -> [bool; 2] {
-        [self.shape != "down", self.shape != "up"]
-    }
-
-    fn check_pace(self, pace: &Value) -> Result<()> {
-        let rows = pace.as_array().context("missing account records")?;
-        let shared = self.kind == "shared";
-        if self.mode != "on" {
-            ensure!(rows.is_empty(), "counters in a control");
-            return Ok(());
-        }
-        ensure!(
-            rows.len() == if shared { 1 } else { 4 },
-            "incomplete user counters"
-        );
-        for (i, row) in rows.iter().enumerate() {
-            ensure!(
-                row[0] == i && row[1] == self.rates[i] && row[2] == 0,
-                "wrong policy or truncated series"
-            );
-            let mut sums = [0u64; 2];
-            for v in row[3].as_array().context("missing reservation events")? {
-                // The fixture accepts only integer records of length seven.
-                let direction = v[0].as_u64().context("missing direction")? as usize;
-                let bytes = v[1].as_u64().context("missing reservation")?;
-                ensure!(
-                    direction < 2 && bytes > 0 && v[6].as_u64().is_some_and(|t| t > 0),
-                    "incomplete reservation"
-                );
-                sums[direction] += bytes;
-            }
-            let total = self.bytes as u64 * if shared { 4 } else { 1 };
-            ensure!(
-                sums == self.active().map(|on| if on { total } else { 0 }),
-                "incorrect reservation totals"
-            );
-        }
-        Ok(())
-    }
-
     async fn run(self, exe: &OsStr, index: usize, stage: &mut u8) -> Result<Value> {
         let before = host_context::sample()?;
-        let g = account_fixture::start(
-            exe,
-            self.kind == "shared",
-            [8; 4],
-            self.rates,
-            self.mode == "on",
-        )
-        .await?;
+        let shared = self.kind == "shared";
+        let limits = [if shared { 12 } else { 8 }; 4];
+        let mut g = account_fixture::start(exe, shared, limits, self.rates, self.probe).await?;
         *stage = 1;
         let mut ids = [std::process::id(); 6];
         ids[1] = g.server.child.id();
         for (slot, client) in ids[2..].iter_mut().zip(&g.clients) {
             *slot = client.child.id();
         }
+        let active = [self.shape != "down", self.shape != "up"];
         let begin = soak::process_clocks(ids)?;
-        let load = account_io::run(
+        let (load, probes) = account_io::run(
             g.socks,
             1 + self.group as u32,
             self.bytes,
-            self.active(),
+            active,
             self.reverse,
+            self.probe,
         )
         .await?;
         let end = soak::process_clocks(ids)?;
         let cpu = std::array::from_fn::<_, 6, _>(|i| end[i].elapsed_ms(begin[i]));
         *stage = 2;
         soak::wait_for_flows(g.metrics).await?;
+        let recovery = g.recover().await?;
         *stage = 3;
-        let mut reports = g.finish().await?;
+        let reports = g.finish().await?;
         *stage = 4;
-        let pace = reports
-            .as_object_mut()
-            .context("missing reports")?
-            .remove("pace")
-            .context("missing pace counters")?;
-        self.check_pace(&pace)?;
         let after = host_context::sample()?;
         Ok(
-            json!({"index":index,"group":self.group,"kind":self.kind,"mode":self.mode,"rotation":self.rotation,
-  "reverse":self.reverse,"shape":self.shape,"bytes":self.bytes,"rates":self.rates,
-  "cpu_ms":cpu,"load":load,"pace":pace,"reports":reports,"before":before,"after":after}),
+            json!({"index":index,"group":self.group,"case":self.case,"slot":self.slot,
+  "kind":self.kind,"mode":self.mode,"rotation":self.rotation,"reverse":self.reverse,
+  "shape":self.shape,"bytes":self.bytes,"rates":self.rates,"probe":self.probe,
+  "cpu_ms":cpu,"load":load,"probes":probes,"recovery":recovery,"reports":reports,"before":before,"after":after}),
         )
     }
 }
@@ -182,20 +144,19 @@ async fn account_delivery() -> Result<()> {
         "unexpected account mode"
     );
     ensure!(
-        std::env::var_os("MAVERICK_ACCOUNT_PACING").is_none()
-            && std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
+        std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
         "unexpected account settings"
     );
     let stable = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
-    let observed = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing study CLI")?;
+    let candidate = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing study CLI")?;
     let a = digest(&stable)?;
-    let b = digest(&observed)?;
+    let b = digest(&candidate)?;
     ensure!(a != b, "missing separate control");
     let plan = schedule(smoke);
     let windows = plan.len();
     println!(
         "accounts_begin {}",
-        json!({"stable":a,"observed":b,"mode":mode,"workers":4,"windows":windows,"debug_assertions":cfg!(debug_assertions)})
+        json!({"stable":a,"candidate":b,"mode":mode,"workers":4,"windows":windows,"debug_assertions":cfg!(debug_assertions)})
     );
     std::io::stdout().flush()?;
     for (index, trial) in plan.into_iter().enumerate() {
@@ -203,7 +164,7 @@ async fn account_delivery() -> Result<()> {
         let exe = if trial.mode == "stable" {
             &stable
         } else {
-            &observed
+            &candidate
         };
         let result = timeout(Duration::from_secs(30), trial.run(exe, index, &mut stage)).await;
         let row = result
@@ -216,7 +177,7 @@ async fn account_delivery() -> Result<()> {
         std::io::stdout().flush()?;
     }
     ensure!(
-        digest(&stable)? == a && digest(&observed)? == b,
+        digest(&stable)? == a && digest(&candidate)? == b,
         "account programs changed"
     );
     println!("accounts_complete {}", json!({"windows":windows}));
@@ -224,72 +185,48 @@ async fn account_delivery() -> Result<()> {
 }
 
 #[test]
-fn rotates_rates_and_reverses_the_same_account_controls() {
+fn delivery_orders_pair_each_rate_and_admission_rank() {
     let plan = schedule(false);
-    assert_eq!(plan.len(), 144);
-    assert_eq!(schedule(true).len(), 12);
-    for (group, trials) in plan.as_chunks::<3>().0.iter().enumerate() {
-        let mut modes = trials.map(|v| v.mode);
-        modes.sort();
-        assert_eq!(modes, ["off", "on", "stable"]);
-        for v in trials {
-            assert_eq!(v.group, group);
+    assert_eq!(plan.len(), 192);
+    assert_eq!(schedule(true).len(), 20);
+    for (i, group) in plan.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(group[0].mode, group[3].mode);
+        assert_eq!(group[1].mode, group[2].mode);
+        assert_ne!(group[0].mode, group[1].mode);
+        for (slot, &trial) in group.iter().enumerate() {
+            assert_eq!(trial.group, i);
+            assert_eq!(trial.slot, slot);
             assert_eq!(
-                *v,
+                trial,
                 Trial {
-                    mode: v.mode,
-                    ..trials[0]
+                    slot,
+                    mode: trial.mode,
+                    ..group[0]
                 }
             );
         }
     }
-    for i in 0..2 {
-        let left = &plan[i * 72..i * 72 + 36];
-        for (a, b) in left
+    for (case, (kind, _, _, probe)) in SCENARIOS.iter().enumerate() {
+        let rows: Vec<_> = plan
             .iter()
-            .zip(plan[i * 72 + 36..(i + 1) * 72].iter().rev())
-        {
-            assert_eq!(
-                (a.kind, a.bytes, a.shape, a.mode),
-                (b.kind, b.bytes, b.shape, b.mode)
-            );
-            assert!(!a.reverse && b.reverse);
+            .filter(|v| v.case == case && v.slot == 0)
+            .collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.iter().filter(|t| t.mode == "stable").count(), 2);
+        assert!(rows.iter().all(|v| v.probe == *probe));
+        if *kind == "mixed" {
+            for id in 0..4 {
+                for mb in [8_u64, 12, 20, 32] {
+                    let rate = mb * MIB as u64;
+                    assert_eq!(rows.iter().filter(|x| x.rates[id] == rate).count(), 1);
+                    assert_eq!(
+                        rows.iter()
+                            .filter(|x| x.rates[if x.reverse { 3 - id } else { id }] == rate)
+                            .count(),
+                        1
+                    );
+                }
+            }
         }
     }
-    for id in 0..4 {
-        for mb in [8, 12, 20, 32] {
-            assert_eq!(
-                plan.iter()
-                    .filter(|v| v.kind == "mixed"
-                        && v.rates[if v.reverse { 3 - id } else { id }] == mb * MIB as u64)
-                    .count(),
-                27
-            );
-            assert_eq!(
-                plan.iter()
-                    .filter(|v| v.kind == "mixed" && v.rates[id] == mb * MIB as u64)
-                    .count(),
-                27
-            );
-        }
-    }
-}
-
-#[test]
-fn a_cancelled_or_truncated_reservation_cannot_verify_delivery() -> Result<()> {
-    let t = schedule(true).into_iter().find(|v| v.mode == "on").unwrap();
-    let mut pace = json!(t
-        .rates
-        .into_iter()
-        .enumerate()
-        .map(|(i, rate)| json!([i, rate, 0, [[0, t.bytes, 0, 1, 2, 3, 4]]]))
-        .collect::<Vec<_>>());
-    t.check_pace(&pace)?;
-    let mut bad = pace.clone();
-    bad[3][2] = json!(1);
-    ensure!(t.check_pace(&bad).is_err());
-    pace[1][3][0][6] = json!(0);
-    ensure!(t.check_pace(&pace).is_err());
-    ensure!(Trial { mode: "off", ..t }.check_pace(&pace).is_err());
-    Ok(())
 }

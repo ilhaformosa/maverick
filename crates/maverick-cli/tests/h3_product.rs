@@ -191,10 +191,6 @@ impl Cli {
                         problem = Some("CLI panicked before readiness");
                     }
                 }
-                if let (Some(events), Some(record)) = (&events, line.strip_prefix("pace_detail ")) {
-                    let _ = events.send(record.to_owned());
-                    continue;
-                }
                 if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
                     reused = summary
                         .split_whitespace()

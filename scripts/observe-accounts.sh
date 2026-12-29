@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Compare account reservations on one native job, after the install checks.
+# Compare account delivery and peer latency on one native job, after the install checks.
 set -euo pipefail
 umask 077
 # shellcheck source=scripts/validation-budget.sh
 source scripts/validation-budget.sh
 [[ $# == 1 && "$1" == "${RUNNER_TEMP:?}/account-service" && -d "$1" && ! -L "$1" &&
    "${MAVERICK_STAGE_ACCOUNTS:-}" == true && -n "${MAVERICK_VALIDATION_DEADLINE:-}" &&
-   -z ${TOKIO_WORKER_THREADS+x} && -z ${MAVERICK_ACCOUNT_PACING+x} &&
+   -z ${TOKIO_WORKER_THREADS+x} &&
    -z ${MAVERICK_ACCOUNT_STUDY+x} && "$(uname -sm)" == "Linux x86_64" ]] || exit 1
-for file in driver stable observed SHA256SUMS revision; do
+for file in driver stable candidate SHA256SUMS revision; do
   [[ -f "$1/$file" && ! -L "$1/$file" ]] || exit 1
 done
 [[ "$(cat "$1/revision")" == "${MAVERICK_EXPECTED_REVISION:?}" ]] || exit 1
@@ -32,7 +32,7 @@ root = Path(sys.argv[1])
 start = time.monotonic()
 stop = start + int(sys.argv[2])
 stable = "33add6f1f4a3ecc2f151f6fa51b6390a5aadb22eaf409a60ab0772a724ae8c0c"
-names = ("driver", "stable", "observed")
+names = ("driver", "stable", "candidate")
 
 
 def emit(label, **data):
@@ -69,8 +69,8 @@ def collect(child, pins):
     phase = "begin"
     index = 0
     passed = False
-    allowed = {"stable", "off", "on", "mixed", "shared", "fast", "equal", "up", "down",
-               "duplex", "h3", "linux", pins["stable"], pins["observed"]}
+    allowed = {"stable", "trial", "mixed", "shared", "fast", "up", "down",
+               "duplex", "h3", "linux", pins["stable"], pins["candidate"]}
     for line in child.stdout:
         if b"test result: ok. 1 passed; 0 failed;" in line:
             passed = True
@@ -91,26 +91,29 @@ def collect(child, pins):
             raise ValueError("account window aborted")
         require(kind == phase)
         if kind == "begin":
-            require(row["stable"] == stable and row["observed"] == pins["observed"] and
-                    row["mode"] == "linux" and row["workers"] == 4 and row["windows"] == 144)
+            require(row["stable"] == stable and row["candidate"] == pins["candidate"] and
+                    row["mode"] == "linux" and row["workers"] == 4 and row["windows"] == 192)
             emit(kind, **row)
             phase = "window"
         elif kind == "complete":
-            require(row == {"windows": 144})
+            require(row == {"windows": 192})
             emit(kind, **row)
             phase = "done"
         else:
-            require(row["index"] == index and row["group"] == index // 3 and
+            require(row["index"] == index and row["group"] == index // 4 and
                     len(row["load"]) == len(row["reports"]["clients"]) == 4)
-            require(len(row["pace"]) == ((1 if row["kind"] == "shared" else 4)
-                                         if row["mode"] == "on" else 0))
+            require(row["mode"] in ("stable", "trial") and row["slot"] == index % 4)
+            require(type(row["probe"]) is bool and len(row["probes"]) == (4 if row["probe"] else 0))
+            require(all(p["id"] == i and len(p["rows"]) == 16 and
+                        all(len(v) == 9 for v in p["rows"]) for i, p in enumerate(row["probes"])))
+            require(len(row["recovery"]) == 4 and all(len(r) == 2 for r in row["recovery"]))
             packed = base64.b64encode(zlib.compress(body, 1)).decode()
             emit("window", index=index, size=len(body), encoded=len(packed),
                  digest=hashlib.sha256(body).hexdigest())
             for k in range(0, len(packed), 10000):
                 emit("part", index=index, offset=k, value=packed[k:k+10000])
             index += 1
-            if index == 144:
+            if index == 192:
                 phase = "complete"
     require(phase == "done" and passed)
 
@@ -118,7 +121,7 @@ def collect(child, pins):
 def run(pins):
     with tempfile.TemporaryDirectory(dir=root) as scratch:
         env = dict(PATH=os.environ["PATH"], HOME=scratch, TMPDIR=scratch, LC_ALL="C",
-                   MAVERICK_BASELINE_CLI=str(root / "stable"), MAVERICK_CANDIDATE_CLI=str(root / "observed"),
+                   MAVERICK_BASELINE_CLI=str(root / "stable"), MAVERICK_CANDIDATE_CLI=str(root / "candidate"),
                    MAVERICK_ACCOUNT_STUDY="linux")
         child = subprocess.Popen([root / "driver", "--exact", "accounts::account_delivery",
                                   "--ignored", "--nocapture", "--test-threads=1"],

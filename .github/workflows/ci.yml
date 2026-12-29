@@ -353,7 +353,7 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
-      - name: Observe account delivery with the verified CLI and instrumented test build
+      - name: Compare account delivery and peer latency with both verified builds
         if: success() && env.MAVERICK_STAGE_ACCOUNTS == 'true'
         timeout-minutes: 15
         run: |
@@ -371,7 +371,7 @@ jobs:
           study="${RUNNER_TEMP:?}/account-service"
           [[ ! -L "$study" ]] || exit 1
           if [[ -d "$study" ]]; then
-            rm -f "$study"/{driver,stable,observed,SHA256SUMS,revision}
+            rm -f "$study"/{driver,stable,candidate,SHA256SUMS,revision}
             rmdir "$study"
           fi
 

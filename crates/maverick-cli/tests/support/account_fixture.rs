@@ -1,8 +1,10 @@
 //! Four local clients with either one shared account or independent quotas.
 use super::*;
+use crate::native_udp::{packet, socks_udp};
 use maverick_core::{ClientConfig, ServerConfig};
 use serde_json::{json, Value};
 use std::{ffi::OsStr, fs};
+use tokio::net::UdpSocket;
 
 // Cli reaps its owned process and reader on drop. Keep the directory alive
 // through that cleanup, including when a measurement returns early.
@@ -13,8 +15,7 @@ pub(super) struct Group {
     pub(super) socks: [SocketAddr; 4],
     pub(super) metrics: SocketAddr,
     users: [usize; 4],
-    expected: Vec<(usize, u64)>,
-    events: mpsc::UnboundedReceiver<String>,
+    probe: bool,
 }
 
 // Edit only the private files created by Fixture. The typed config serializer
@@ -114,14 +115,12 @@ fn configure_client(
     Ok(())
 }
 
-const PACING: &str = "MAVERICK_ACCOUNT_PACING";
-
 pub(super) async fn start(
     exe: &OsStr,
     shared: bool,
     limits: [usize; 4],
     rates: [u64; 4],
-    observe: bool,
+    probe: bool,
 ) -> Result<Group> {
     ensure!(
         std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
@@ -130,21 +129,7 @@ pub(super) async fn start(
     let fixture = Fixture::for_transport(true, 16)?;
     let config = configure_server(&fixture, shared, limits, rates)?;
     let dir = fixture.directory.path();
-    let mut expected = Vec::new();
-    let mut command = Command::new(exe);
-    if observe {
-        command.env(PACING, "1");
-        for (slot, user) in config.users.iter().enumerate() {
-            if let Some(rate) = &user.rate_limit {
-                expected.push((slot, rate.bytes_per_second));
-            }
-        }
-    } else {
-        command.env_remove(PACING);
-    }
-    // Collect even on the control arm so unexpected instrumentation cannot pass.
-    let (tx, events) = mpsc::unbounded_channel();
-    let mut server = Cli::spawn_command(command, dir, "server", "server.yaml", &[], Some(tx))?;
+    let mut server = Cli::spawn_binary(exe, dir, "server", "server.yaml", &[], None)?;
     let address = server.ready(SERVER_READY).await?;
     let metrics = server.ready(METRICS_READY).await?;
     let users = if shared { [0; 4] } else { [0, 1, 2, 3] };
@@ -152,10 +137,8 @@ pub(super) async fn start(
     let mut socks = [SocketAddr::from(([127, 0, 0, 1], 0)); 4];
     for (id, user) in users.into_iter().enumerate() {
         configure_client(&fixture, address, &config, id, user)?;
-        let mut command = Command::new(exe);
-        command.env_remove(PACING);
-        let mut client = Cli::spawn_command(
-            command,
+        let mut client = Cli::spawn_binary(
+            exe,
             dir,
             "client",
             &format!("client-{id}.yaml"),
@@ -173,8 +156,7 @@ pub(super) async fn start(
         socks,
         metrics,
         users,
-        expected,
-        events,
+        probe,
     })
 }
 
@@ -192,13 +174,13 @@ fn counts(source: &Value, keys: &[&str], zero: &[&str]) -> Result<Value> {
     Ok(out)
 }
 
-fn client_report(raw: &Value, id: usize, user: usize) -> Result<Value> {
+fn client_report(raw: &Value, id: usize, user: usize, expected: usize) -> Result<Value> {
     let source = &raw["tcp"];
-    soak::check_relay_ends(raw, 1)?;
+    soak::check_relay_ends(raw, expected).with_context(|| format!("account {id} TCP endings"))?;
     ensure!(
         raw["compiled_h3"] == true
             && raw["configured"]["tcp_preference"] == "h3"
-            && source["h3_admitted"] == 1
+            && source["h3_admitted"] == expected
             && source["last_admitted_carrier"] == "h3"
             && source["last_failure"].is_null()
             && raw["local"]["socks_tcp"]["newest_failure_reason"].is_null(),
@@ -217,6 +199,15 @@ fn client_report(raw: &Value, id: usize, user: usize) -> Result<Value> {
     )?;
     tcp["last_admitted_carrier"] = json!("h3");
     tcp["last_failure"] = Value::Null;
+    // Every short exchange and the recovery require replies. The bulk
+    // direction determines whether the remaining flow has one.
+    let replies = tcp["flows_with_reply"]
+        .as_u64()
+        .context("missing reply count")?;
+    ensure!(
+        ((expected - 1) as u64..=expected as u64).contains(&replies),
+        "incorrect account {id} TCP reply count"
+    );
     tcp["relay_ends"] = counts(
         &source["relay_ends"],
         &["graceful"],
@@ -230,13 +221,14 @@ fn client_report(raw: &Value, id: usize, user: usize) -> Result<Value> {
     )?;
     let udp = counts(
         &raw["udp"],
-        &[],
         &[
             "h3_native_admitted",
             "received",
             "queued",
             "target_replies",
             "delivered_to_socket",
+        ],
+        &[
             "h2_legacy_admitted",
             "h2_reliable_admitted",
             "open_failures",
@@ -247,10 +239,24 @@ fn client_report(raw: &Value, id: usize, user: usize) -> Result<Value> {
             "session_closed",
         ],
     )?;
+    let traffic = &raw["h3_datagrams"];
+    ensure!(
+        udp["h3_native_admitted"] == 1
+            && udp["received"] == 1
+            && udp["queued"] == 1
+            && udp["target_replies"] == 1
+            && udp["delivered_to_socket"] == 1
+            && raw["udp"]["last_session_carrier"] == "h3_native"
+            && raw["udp"]["last_failure"].is_null()
+            && traffic["finished_traffic"] == true
+            && traffic["datagrams_sent"] == 1
+            && traffic["datagrams_received"] == 1,
+        "incomplete account {id} UDP recovery"
+    );
     let pool = counts(
         &raw["h3_pool"],
-        &["connections_created"],
-        &["streams_reused", "idle_replacements", "single_stream_peers"],
+        &["connections_created", "streams_reused", "idle_replacements"],
+        &["single_stream_peers"],
     )?;
     let local = counts(
         &raw["local"],
@@ -266,9 +272,22 @@ fn client_report(raw: &Value, id: usize, user: usize) -> Result<Value> {
             "udp_send_errors",
         ],
     )?;
+    // An early finisher may need a new connection after waiting for its
+    // peers. A silent checkout followed by a replacement is an extra attempt.
+    let created = pool["connections_created"]
+        .as_u64()
+        .context("missing connection count")?;
+    let reused = pool["streams_reused"]
+        .as_u64()
+        .context("missing reuse count")?;
+    let retries = pool["idle_replacements"]
+        .as_u64()
+        .context("missing replacement count")?;
+    let total = expected + 1; // One SOCKS association opens one native UDP stream.
     ensure!(
-        pool["connections_created"] == 1 && local["socks_accepted"] == 1,
-        "unexpected connection count for role {id}"
+        (1..=2).contains(&created) && reused == total as u64 - created && retries == 0
+            && local["socks_accepted"] == total,
+        "account {id} expected {total} streams, created {created}, reused {reused}, replacements {retries}"
     );
     Ok(
         json!({"id":id, "user":user, "tcp":tcp, "udp":udp, "h3_pool":pool,
@@ -276,10 +295,86 @@ fn client_report(raw: &Value, id: usize, user: usize) -> Result<Value> {
     )
 }
 
-type Pace = (usize, u64, u64, Vec<[u64; 7]>);
+fn recovery_data(size: usize, id: usize, tag: u8) -> Vec<u8> {
+    let mut data = vec![tag; size];
+    data[..8].copy_from_slice(&(id as u64 + 1).to_be_bytes());
+    data
+}
+
+async fn recover_one(proxy: SocketAddr, id: usize) -> Result<[u64; 2]> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let request = recovery_data(4096, id, b'T');
+    let response = recovery_data(4096, id, b't');
+    let mut buf = vec![0; request.len()];
+    let start = Instant::now();
+    let (mut app, status) = socks_connect(proxy, listener.local_addr()?).await?;
+    ensure!(status == 0, "recovery TCP open rejected");
+    let mut target = listener.accept().await?.0;
+    app.write_all(&request).await?;
+    app.shutdown().await?;
+    target.read_exact(&mut buf).await?;
+    ensure!(
+        buf == request && target.read(&mut [0]).await? == 0,
+        "invalid TCP request or EOF"
+    );
+    target.write_all(&response).await?;
+    target.shutdown().await?;
+    app.read_exact(&mut buf).await?;
+    ensure!(
+        buf == response && app.read(&mut [0]).await? == 0,
+        "invalid TCP response or EOF"
+    );
+    let tcp_us = start.elapsed().as_micros() as u64;
+
+    let target = UdpSocket::bind("127.0.0.1:0").await?;
+    let address = target.local_addr()?;
+    let request = recovery_data(256, id, b'P');
+    let response = recovery_data(256, id, b'p');
+    let wire = packet(address, &request);
+    let start = Instant::now();
+    let (mut control, app) = socks_udp(proxy).await?;
+    ensure!(app.send(&wire).await? == wire.len(), "short UDP send");
+    let (n, peer) = target.recv_from(&mut buf).await?;
+    ensure!(buf[..n] == request, "wrong UDP request");
+    ensure!(
+        target.send_to(&response, peer).await? == response.len(),
+        "short UDP reply"
+    );
+    let n = app.recv(&mut buf).await?;
+    ensure!(buf[..n] == packet(address, &response), "wrong UDP reply");
+    let udp_us = start.elapsed().as_micros() as u64;
+
+    // Require the association to close before signalling any client.
+    control.shutdown().await?;
+    ensure!(
+        control.read(&mut [0]).await? == 0,
+        "unexpected UDP control data"
+    );
+    for socket in [&target, &app] {
+        ensure!(
+            matches!(socket.try_recv_from(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "unexpected queued UDP data"
+        );
+    }
+    Ok([tcp_us, udp_us])
+}
 
 impl Group {
+    pub(super) async fn recover(&mut self) -> Result<Value> {
+        let mut times = [[0; 2]; 4];
+        for (id, proxy) in self.socks.into_iter().enumerate() {
+            times[id] = timeout(Duration::from_secs(8), recover_one(proxy, id))
+                .await
+                .with_context(|| format!("account {id} recovery timed out"))?
+                .with_context(|| format!("account {id} recovery failed"))?;
+        }
+        soak::wait_for_flows(self.metrics).await?;
+        Ok(json!(times))
+    }
+
     pub(super) async fn finish(mut self) -> Result<Value> {
+        // One bulk flow, optional serial probes, and one recovery flow.
+        let expected = 2 + 16 * usize::from(self.probe);
         let mut clients = Vec::with_capacity(4);
         for (id, client) in self.clients.iter_mut().enumerate() {
             client.stop("-INT").await?;
@@ -290,7 +385,7 @@ impl Group {
                 .join(format!("report-{id}.json"));
             let raw = serde_json::from_slice(&fs::read(path)?)
                 .map_err(|_| anyhow::anyhow!("invalid client report for role {id}"))?;
-            clients.push(client_report(&raw, id, self.users[id])?);
+            clients.push(client_report(&raw, id, self.users[id], expected)?);
         }
         soak::wait_for_drained(self.metrics, true).await?;
         let raw = soak::metrics(self.metrics).await?;
@@ -300,6 +395,8 @@ impl Group {
             &[
                 "authenticated_sessions",
                 "tcp_flows",
+                "h3_to_target",
+                "h3_from_target",
                 "h3_packet_queue_drops",
                 "h3_inbound_datagram_drops",
                 "h3_outbound_datagram_drops",
@@ -307,8 +404,6 @@ impl Group {
                 "h3_finished_stream_retransmitted_bytes",
             ],
             &[
-                "h3_to_target",
-                "h3_from_target",
                 "flow_limit_rejections",
                 "connection_limit_rejections",
                 "source_connection_limit_rejections",
@@ -329,26 +424,14 @@ impl Group {
             ],
         )?;
         ensure!(
-            server["tcp_flows"] == 4 && server["authenticated_sessions"] == 4,
+            server["tcp_flows"] == 4 * expected
+                && server["authenticated_sessions"] == 4 * (expected + 1)
+                && server["h3_to_target"] == 4
+                && server["h3_from_target"] == 4
+                && raw["h3_finished_datagrams_sent"] == 4
+                && raw["h3_finished_datagrams_received"] == 4,
             "unexpected server admissions"
         );
-        // Process exit can precede the reader's last send. Wait for EOF and
-        // keep only typed counters, never an event or a parser diagnostic.
-        let mut pace = Vec::with_capacity(self.expected.len());
-        while let Some(event) = self.events.recv().await {
-            if !event.trim_start().starts_with('[') {
-                continue;
-            }
-            ensure!(pace.len() < self.expected.len(), "unexpected pacing report");
-            let row: Pace = serde_json::from_str(&event)
-                .map_err(|_| anyhow::anyhow!("invalid pacing report"))?;
-            pace.push(row);
-        }
-        pace.sort_unstable_by_key(|row| row.0);
-        ensure!(
-            pace.iter().map(|row| (row.0, row.1)).eq(self.expected),
-            "missing or inconsistent account pacing reports"
-        );
-        Ok(json!({"clients":clients, "server":server, "pace":pace}))
+        Ok(json!({"clients":clients, "server":server}))
     }
 }

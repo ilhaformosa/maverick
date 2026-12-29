@@ -557,11 +557,11 @@ if [[ ${MAVERICK_STAGE_ACCOUNTS:-} == true ]]; then
   mkdir -m 700 "$study"
   cp "$h3_driver" "$study/driver"
   cp "$MAVERICK_BASELINE_CLI" "$study/stable"
-  cp "$MAVERICK_CANDIDATE_CLI" "$study/observed"
+  cp "$MAVERICK_CANDIDATE_CLI" "$study/candidate"
   [[ "$(hash_file "$study/driver")" == "$study_driver_sha" &&
-     "$(hash_file "$study/observed")" == "$candidate_cli_sha" ]] || exit 1
-  tar -xzOf "$candidate_archive" maverick-pilot/maverick | cmp -s - "$study/observed"
+     "$(hash_file "$study/candidate")" == "$candidate_cli_sha" ]] || exit 1
+  tar -xzOf "$candidate_archive" maverick-pilot/maverick | cmp -s - "$study/candidate"
   tar -xzOf "$scratch/maverick-1.16.0-pilot-$target.tar.gz" maverick-pilot/maverick | cmp -s - "$study/stable"
-  (cd "$study" && shasum -a 256 driver stable observed >SHA256SUMS)
+  (cd "$study" && shasum -a 256 driver stable candidate >SHA256SUMS)
   printf '%s\n' "$revision" >"$study/revision"
 fi

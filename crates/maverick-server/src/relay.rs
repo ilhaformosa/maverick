@@ -29,49 +29,6 @@ const TARGET_OPEN_LATENCY_BUCKET_COUNT: usize = TARGET_OPEN_LATENCY_BUCKETS_MS.l
 pub struct RateLimiter {
     bytes_per_second: u64,
     next_available: Mutex<Instant>,
-    #[cfg(feature = "experimental-h3")]
-    pacing: Option<Pacing>,
-}
-
-// Loopback H3 TCP study only. Each reservation owns one row, read once after
-// all H3 tasks have joined. The last timestamp stays zero on cancellation.
-#[cfg(feature = "experimental-h3")]
-#[derive(Debug)]
-struct Pacing {
-    slot: usize,
-    origin: Instant,
-    count: std::sync::atomic::AtomicUsize,
-    rows: Box<[[AtomicU64; 7]]>,
-}
-
-#[cfg(feature = "experimental-h3")]
-impl Pacing {
-    fn new(slot: usize, origin: Instant) -> Self {
-        Self {
-            slot,
-            origin,
-            count: Default::default(),
-            rows: (0..16_384)
-                .map(|_| std::array::from_fn(|_| AtomicU64::new(0)))
-                .collect(),
-        }
-    }
-
-    fn nanos(&self, at: Instant) -> u64 {
-        at.duration_since(self.origin).as_nanos() as u64
-    }
-
-    fn snapshot(&self) -> (usize, Vec<[u64; 7]>) {
-        let count = self.count.load(Ordering::Relaxed);
-        let overflow = count.saturating_sub(self.rows.len());
-        let rows = self
-            .rows
-            .iter()
-            .take(count)
-            .map(|row| row.each_ref().map(|n| n.load(Ordering::Relaxed)))
-            .collect();
-        (overflow, rows)
-    }
 }
 
 #[derive(Clone)]
@@ -280,34 +237,15 @@ pub struct PaddingEmission {
 
 impl RateLimiter {
     pub fn new(bytes_per_second: u64) -> Self {
-        Self::for_slot(bytes_per_second, None)
-    }
-
-    pub(crate) fn for_slot(bytes_per_second: u64, slot: Option<usize>) -> Self {
-        #[cfg(not(feature = "experimental-h3"))]
-        let _ = slot;
-        let origin = Instant::now();
         Self {
             bytes_per_second,
-            next_available: Mutex::new(origin),
-            #[cfg(feature = "experimental-h3")]
-            pacing: slot.map(|slot| Pacing::new(slot, origin)),
+            next_available: Mutex::new(Instant::now()),
         }
     }
 
     #[cfg(feature = "experimental-h3")]
-    pub(crate) fn report_pacing(&self) -> io::Result<()> {
-        use std::io::Write;
-        if let Some(pacing) = &self.pacing {
-            let (overflow, rows) = pacing.snapshot();
-            writeln!(
-                io::stdout().lock(),
-                "pace_detail [{},{},{overflow},{rows:?}]",
-                pacing.slot,
-                self.bytes_per_second
-            )?;
-        }
-        Ok(())
+    pub(crate) fn bytes_per_second(&self) -> u64 {
+        self.bytes_per_second
     }
 
     pub fn delay_for(&self, bytes: usize) -> Duration {
@@ -318,23 +256,6 @@ impl RateLimiter {
     }
 
     pub async fn throttle(&self, bytes: usize) {
-        self.throttle_inner(bytes, None).await;
-    }
-
-    #[cfg(feature = "experimental-h3")]
-    pub(crate) async fn throttle_h3_tcp(&self, bytes: usize, download: bool) {
-        self.throttle_inner(bytes, Some(download)).await;
-    }
-
-    async fn throttle_inner(&self, bytes: usize, download: Option<bool>) {
-        #[cfg(not(feature = "experimental-h3"))]
-        let _ = download;
-        #[cfg(feature = "experimental-h3")]
-        let request = self
-            .pacing
-            .as_ref()
-            .zip(download)
-            .map(|(pacing, direction)| (pacing, direction, Instant::now()));
         let delay = self.delay_for(bytes);
         if delay.is_zero() {
             return;
@@ -344,30 +265,8 @@ impl RateLimiter {
         let start_at = (*next_available).max(now);
         let wake_at = start_at + delay;
         *next_available = wake_at;
-        // Assign the row in reservation order, then release the existing
-        // mutex before populating it, just as for the wait itself.
-        #[cfg(feature = "experimental-h3")]
-        let sample = request.and_then(|(pacing, direction, entered)| {
-            let index = pacing.count.fetch_add(1, Ordering::Relaxed);
-            pacing
-                .rows
-                .get(index)
-                .map(|row| (pacing, row, direction, entered))
-        });
         drop(next_available);
-        #[cfg(feature = "experimental-h3")]
-        if let Some((pacing, row, direction, entered)) = sample {
-            row[0].store(u64::from(direction), Ordering::Relaxed);
-            row[1].store(bytes as u64, Ordering::Relaxed);
-            for (cell, at) in row[2..6].iter().zip([entered, now, start_at, wake_at]) {
-                cell.store(pacing.nanos(at), Ordering::Relaxed);
-            }
-        }
         sleep_until(wake_at).await;
-        #[cfg(feature = "experimental-h3")]
-        if let Some((pacing, row, ..)) = sample {
-            row[6].store(pacing.nanos(Instant::now()), Ordering::Relaxed);
-        }
     }
 }
 
@@ -1311,56 +1210,6 @@ mod tests {
         let limiter = RateLimiter::new(1_000);
         assert_eq!(limiter.delay_for(500), Duration::from_millis(500));
         assert_eq!(limiter.delay_for(0), Duration::ZERO);
-    }
-
-    #[cfg(feature = "experimental-h3")]
-    #[tokio::test(start_paused = true)]
-    async fn h3_pacing_preserves_cancelled_reservations_across_directions() {
-        let limiter = RateLimiter::for_slot(1_000, Some(2));
-        let mut upload = Box::pin(limiter.throttle_h3_tcp(200, false));
-        assert!(poll!(upload.as_mut()).is_pending());
-        advance(Duration::from_millis(25)).await;
-        drop(upload);
-
-        let mut download = Box::pin(limiter.throttle_h3_tcp(100, true));
-        assert!(poll!(download.as_mut()).is_pending());
-        advance(Duration::from_millis(225)).await;
-        assert!(poll!(download.as_mut()).is_pending());
-        advance(Duration::from_millis(51)).await;
-        download.await;
-        // Neither an empty frame nor untagged traffic adds a sample.
-        limiter.throttle_h3_tcp(0, true).await;
-        limiter.throttle(10).await;
-        let (overflow, rows) = limiter.pacing.as_ref().unwrap().snapshot();
-        assert_eq!(overflow, 0);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], [0, 200, 0, 0, 0, 200_000_000, 0]);
-        assert_eq!(
-            rows[1][..6],
-            [1, 100, 25_000_000, 25_000_000, 200_000_000, 300_000_000]
-        );
-        assert!(rows[1][6] >= 301_000_000);
-    }
-
-    #[cfg(feature = "experimental-h3")]
-    #[tokio::test(start_paused = true)]
-    async fn h3_pacing_overflow_preserves_the_first_row_and_all_waits() {
-        let mut limiter = RateLimiter::for_slot(1_000, Some(0));
-        limiter.pacing.as_mut().unwrap().rows =
-            Box::new([std::array::from_fn(|_| AtomicU64::new(0))]);
-        let mut upload = Box::pin(limiter.throttle_h3_tcp(100, false));
-        let mut download = Box::pin(limiter.throttle_h3_tcp(200, true));
-        assert!(poll!(upload.as_mut()).is_pending());
-        assert!(poll!(download.as_mut()).is_pending());
-        advance(Duration::from_millis(150)).await;
-        upload.await;
-        assert!(poll!(download.as_mut()).is_pending());
-        download.await;
-        let (overflow, rows) = limiter.pacing.as_ref().unwrap().snapshot();
-        assert_eq!(overflow, 1);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0][..6], [0, 100, 0, 0, 0, 100_000_000]);
-        assert!(rows[0][6] >= 150_000_000);
     }
 
     fn target_metric_sinks() -> TargetOpenMetricSinks {

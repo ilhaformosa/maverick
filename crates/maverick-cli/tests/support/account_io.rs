@@ -1,22 +1,107 @@
-//! One admitted TCP stream per client. Keep the send and receive tasks
-//! independent so a busy writer cannot postpone polling its own verifier.
+//! One bulk TCP stream per client, optionally sharing its connection with
+//! a serial series of short requests. Keep bulk readers independently polled.
 use super::*;
 use serde_json::{json, Value};
 use tokio::{task::JoinSet, time::sleep_until};
 
 const BLOCK: usize = 64 * 1024;
+const PROBES: usize = 16;
+const PROBE_BYTES: usize = 4096;
 
 fn elapsed(start: Instant) -> u64 {
     start.elapsed().as_micros() as u64
 }
 
-// Both endpoints construct their own copy. The first eight bytes change
-// for every block and the remaining bytes identify this trial and stream.
-fn payload(marker: u32, id: usize, tag: u8) -> Vec<u8> {
-    let mut data = vec![tag; BLOCK];
+// The first eight bytes carry the bulk offset or short sequence number.
+// Distinct tags separate the two directions of each workload.
+fn payload(size: usize, marker: u32, id: usize, tag: u8) -> Vec<u8> {
+    let mut data = vec![tag; size];
     data[8..12].copy_from_slice(&marker.to_be_bytes());
     data[12..16].copy_from_slice(&(id as u32).to_be_bytes());
     data
+}
+
+async fn short(
+    proxy: SocketAddr,
+    marker: u32,
+    id: usize,
+    seq: usize,
+    start: Instant,
+) -> Result<[u64; 9]> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let numbered = |tag| {
+        let mut data = payload(PROBE_BYTES, marker, id, tag);
+        data[..8].copy_from_slice(&(seq as u64).to_be_bytes());
+        data
+    };
+    let request = numbered(b'Q');
+    let response = numbered(b'R');
+    let mut uploaded = vec![0; PROBE_BYTES];
+    let mut downloaded = vec![0; PROBE_BYTES];
+    let planned = Duration::from_millis(35 + 25 * seq as u64);
+    let due = start + planned;
+    if Instant::now() < due {
+        sleep_until(due.into()).await;
+    }
+    let target = async {
+        let mut peer = listener.accept().await?.0;
+        peer.read_exact(&mut uploaded).await?;
+        ensure!(uploaded == request, "wrong short request");
+        let full = elapsed(start);
+        ensure!(peer.read(&mut [0]).await? == 0, "trailing short request");
+        let eof = elapsed(start);
+        // The response cannot start until the request half is closed.
+        peer.write_all(&response).await?;
+        peer.shutdown().await?;
+        Ok::<_, anyhow::Error>((full, eof))
+    };
+    let application = async {
+        let began = elapsed(start);
+        let (mut app, status) = socks_connect(proxy, address).await?;
+        let connected = elapsed(start);
+        ensure!(status == 0, "short admission rejected");
+        app.write_all(&request).await?;
+        app.shutdown().await?;
+        let n = app.read(&mut downloaded).await?;
+        let first = elapsed(start);
+        ensure!(n > 0, "missing short response");
+        app.read_exact(&mut downloaded[n..]).await?;
+        ensure!(downloaded == response, "wrong short response");
+        let full = elapsed(start);
+        ensure!(app.read(&mut [0]).await? == 0, "trailing short response");
+        Ok::<_, anyhow::Error>((began, connected, first, full, elapsed(start)))
+    };
+    let ((peer_full, peer_eof), (began, connected, first, full, eof)) =
+        tokio::try_join!(target, application)?;
+    Ok([
+        planned.as_micros() as u64,
+        began,
+        connected,
+        peer_full,
+        peer_eof,
+        first,
+        full,
+        eof,
+        elapsed(start),
+    ])
+}
+
+// One task per client, with only one short request outstanding. A late
+// response never moves the next deadline or suppresses a planned request.
+async fn series(
+    proxy: SocketAddr,
+    marker: u32,
+    id: usize,
+    start: Instant,
+) -> Result<(usize, [[u64; 9]; PROBES])> {
+    let mut rows = [[0; 9]; PROBES];
+    for (seq, row) in rows.iter_mut().enumerate() {
+        *row = short(proxy, marker, id, seq, start)
+            .await
+            .with_context(|| format!("account {id} short request {seq}"))?;
+    }
+    Ok((id, rows))
 }
 
 struct Trace {
@@ -54,7 +139,8 @@ pub(super) async fn run(
     bytes: usize,
     active: [bool; 2],
     reverse: bool,
-) -> Result<Value> {
+    probe: bool,
+) -> Result<(Value, Value)> {
     ensure!(
         active.contains(&true) && bytes > 0 && bytes.is_multiple_of(BLOCK),
         "expected an active direction and whole account blocks"
@@ -97,7 +183,7 @@ pub(super) async fn run(
         for (lane, (mut writer, mut reader, tag)) in paths.into_iter().enumerate() {
             let size = sizes[lane];
             jobs.spawn(async move {
-                let mut block = payload(marker, id, tag);
+                let mut block = payload(BLOCK, marker, id, tag);
                 let mut blocks = Vec::with_capacity(size / BLOCK);
                 sleep_until(start.into()).await;
                 let start_us = elapsed(start);
@@ -118,7 +204,7 @@ pub(super) async fn run(
                 Ok::<_, anyhow::Error>((id, lane, true, trace))
             });
             jobs.spawn(async move {
-                let mut expected = payload(marker, id, tag);
+                let mut expected = payload(BLOCK, marker, id, tag);
                 let mut block = vec![0; BLOCK];
                 let mut blocks = Vec::with_capacity(size / BLOCK);
                 sleep_until(start.into()).await;
@@ -149,6 +235,13 @@ pub(super) async fn run(
         }
     }
 
+    let mut probes = JoinSet::new();
+    if probe {
+        for (id, proxy) in socks.into_iter().enumerate() {
+            probes.spawn(series(proxy, marker, id, start));
+        }
+    }
+
     // Defer JSON allocation until the slowest reader has observed EOF.
     let mut results: [[Direction; 2]; 4] = Default::default();
     while let Some(job) = jobs.join_next().await {
@@ -160,13 +253,25 @@ pub(super) async fn run(
             direction.rx = Some(trace);
         }
     }
+    // Preserve every scheduled exchange, even after a fast bulk stream
+    // finishes. Each verified full timestamp credits exactly 4096 bytes.
+    let mut completed = Vec::new();
+    while let Some(job) = probes.join_next().await {
+        completed.push(job??);
+    }
+    ensure!(completed.len() == if probe { socks.len() } else { 0 });
+    completed.sort_unstable_by_key(|row| row.0);
+    let probes = completed
+        .into_iter()
+        .map(|(id, rows)| json!({"id":id,"rows":rows}))
+        .collect();
     let mut rows = Vec::new();
     for (id, [up, down]) in results.into_iter().enumerate() {
         let up = up.report(sizes[0])?;
         let down = down.report(sizes[1])?;
         rows.push(json!({"id":id, "open_us":open_us[id], "up":up, "down":down}));
     }
-    Ok(Value::Array(rows))
+    Ok((Value::Array(rows), Value::Array(probes)))
 }
 
 #[test]

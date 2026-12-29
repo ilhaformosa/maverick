@@ -256,6 +256,28 @@ async fn send(
     Ok(())
 }
 
+// Keep the first paced read small. At 16 MiB/s a subsequent 32 KiB
+// read reserves less than two milliseconds of the shared quota.
+fn download_read_limits(policy: &relay::TunnelRelayPolicy, max: usize) -> (usize, usize) {
+    let first = if !policy.padding.is_enabled() && policy.rate_limiter.is_none() {
+        64 * 1024
+    } else {
+        16 * 1024
+    };
+    let next = if !policy.padding.is_enabled()
+        && !policy.cover_traffic.is_enabled()
+        && policy
+            .rate_limiter
+            .as_ref()
+            .is_some_and(|rate| rate.bytes_per_second() >= 16 * 1024 * 1024)
+    {
+        32 * 1024
+    } else {
+        first
+    };
+    (first.min(max), next.min(max))
+}
+
 async fn relay_tcp<R, W>(
     (mut read, mut write): (R, W),
     tunnel: FrameChannel,
@@ -292,7 +314,7 @@ where
             match frame.frame_type {
                 FrameType::TcpData => {
                     if let Some(rate) = &policy.rate_limiter {
-                        rate.throttle_h3_tcp(frame.payload.len(), false).await;
+                        rate.throttle(frame.payload.len()).await;
                     }
                     let mut bytes = frame.payload.as_ref();
                     while !bytes.is_empty() {
@@ -332,14 +354,7 @@ where
             .await?;
             return Ok(());
         }
-        // Fill native send batches on the download path without changing
-        // the byte budget per paced or padded read.
-        let chunk = if !policy.padding.is_enabled() && policy.rate_limiter.is_none() {
-            64 * 1024
-        } else {
-            16 * 1024
-        };
-        let chunk = chunk.min(max);
+        let (mut chunk, next) = download_read_limits(&policy, max);
         let mut buf = bytes::BytesMut::new();
         loop {
             // Once our response FIN is sent, this direction is done and the
@@ -352,13 +367,14 @@ where
             let fin = frame.frame_type == FrameType::TcpFin;
             if !fin {
                 if let Some(rate) = &policy.rate_limiter {
-                    rate.throttle_h3_tcp(frame.payload.len(), true).await;
+                    rate.throttle(frame.payload.len()).await;
                 }
             }
             send(&outbound, frame, fin, max, &policy).await?;
             if fin {
                 return Ok::<_, anyhow::Error>(());
             }
+            chunk = next;
         }
     };
     let relay = async {
@@ -617,11 +633,6 @@ async fn serve_listener(
     if let Some(join) = metrics_join {
         join.await??;
     }
-    for policy in server.state.policies.users.values() {
-        if let Some(rate) = &policy.rate_limiter {
-            rate.report_pacing()?;
-        }
-    }
     result.and(driver_result)
 }
 
@@ -861,6 +872,142 @@ mod tests {
             cover_traffic: RuntimeCoverTraffic::disabled(),
             shaping_metrics: None,
         }
+    }
+
+    fn paced_policy(rate: u64) -> relay::TunnelRelayPolicy {
+        relay::TunnelRelayPolicy {
+            rate_limiter: Some(Arc::new(relay::RateLimiter::new(rate))),
+            ..relay_policy()
+        }
+    }
+
+    #[test]
+    fn h3_paced_download_respects_the_threshold_shaping_and_frame_limit() {
+        let threshold = 16 * 1024 * 1024;
+        let small = (16_384, 16_384);
+        assert_eq!(
+            download_read_limits(&relay_policy(), 65_536),
+            (65_536, 65_536)
+        );
+        assert_eq!(
+            download_read_limits(&paced_policy(threshold - 1), 65_536),
+            small
+        );
+        let mut policy = paced_policy(threshold);
+        assert_eq!(download_read_limits(&policy, 65_536), (16_384, 32_768));
+        assert_eq!(download_read_limits(&policy, 24_000), (16_384, 24_000));
+        assert_eq!(download_read_limits(&policy, 8_000), (8_000, 8_000));
+        let shaping = maverick_core::config::ShapingConfig {
+            enabled: true,
+            cover_traffic: true,
+            cover_traffic_operator_approved: true,
+            ..Default::default()
+        };
+        policy.padding = RuntimePadding::from_config(Mode::Private, &shaping);
+        assert_eq!(download_read_limits(&policy, 65_536), small);
+        policy.padding = RuntimePadding::disabled();
+        policy.cover_traffic = RuntimeCoverTraffic::from_config(Mode::Private, &shaping);
+        assert_eq!(download_read_limits(&policy, 65_536), small);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h3_paced_download_forwards_a_short_tail_before_eof() -> Result<()> {
+        let (channel, mut transport) = h3_channel::channel();
+        let (target, mut peer) = tokio::io::duplex(65_536);
+        let policy = paced_policy(20 * 1024 * 1024);
+        let rate = policy.rate_limiter.clone().unwrap();
+        let payload = [vec![1; 16_384], vec![2; 32_768], vec![3; 7]].concat();
+        peer.write_all(&payload).await?;
+        transport
+            .inbound
+            .send(Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))))
+            .await?;
+        let started = Instant::now();
+        let task = tokio::spawn(relay_tcp(
+            tokio::io::split(target),
+            channel,
+            relay::TcpFlow {
+                id: 1,
+                initial_data: Bytes::new(),
+            },
+            65_536,
+            policy,
+        ));
+        let mut offset = 0;
+        for len in [16_384, 32_768, 7] {
+            let (wire, end) = timeout(Duration::from_millis(10), transport.outbound.recv())
+                .await?
+                .context("missing paced response")?;
+            assert!(!end);
+            let frame = wire.decode(65_536)?;
+            assert_eq!(frame.frame_type, FrameType::TcpData);
+            assert_eq!(frame.payload.as_ref(), &payload[offset..offset + len]);
+            offset += len;
+            assert!(started.elapsed() >= rate.delay_for(offset));
+        }
+        peer.shutdown().await?;
+        task.await??;
+        let (fin, end) = transport.outbound.try_recv()?;
+        assert!(end);
+        assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn h3_paced_download_keeps_one_reservation_through_backpressure_and_reset() -> Result<()>
+    {
+        for blocked_send in [false, true] {
+            let (channel, transport) = h3_channel::channel();
+            let policy = paced_policy(16 * 1024 * 1024);
+            let rate = policy.rate_limiter.clone().unwrap();
+            let data = vec![0u8; 16_384 + 32_768 + 7];
+            let mut source = data.as_slice();
+            let mut relay = Box::pin(relay_tcp(
+                (&mut source, tokio::io::sink()),
+                channel,
+                relay::TcpFlow {
+                    id: 1,
+                    initial_data: Bytes::new(),
+                },
+                65_536,
+                policy,
+            ));
+            assert!(poll!(relay.as_mut()).is_pending());
+            assert!(transport.outbound.is_empty());
+            sleep(Duration::from_millis(3)).await;
+            assert!(poll!(relay.as_mut()).is_pending());
+            assert_eq!(transport.outbound.len(), 1);
+            let reserved = Instant::now();
+            if blocked_send {
+                // Keep the first frame in the one-slot channel until after
+                // the second frame has paid for its entire byte count.
+                sleep(Duration::from_millis(4)).await;
+                assert!(poll!(relay.as_mut()).is_pending());
+            }
+            transport
+                .inbound
+                .send(Ok(Some(Frame::new(
+                    FrameType::TcpReset,
+                    0,
+                    1,
+                    Bytes::new(),
+                ))))
+                .await?;
+            assert!(matches!(poll!(relay.as_mut()), Poll::Ready(Err(_))));
+            drop(relay);
+            assert_eq!(
+                source.len(),
+                7,
+                "read ahead during a reservation or blocked send"
+            );
+            if !blocked_send {
+                // A new reservation on the same account must still wait for
+                // all 32 KiB of the cancelled frame.
+                rate.throttle(16_384).await;
+                assert!(reserved.elapsed() >= rate.delay_for(32_768) + rate.delay_for(16_384));
+            }
+        }
+        Ok(())
     }
 
     #[test]

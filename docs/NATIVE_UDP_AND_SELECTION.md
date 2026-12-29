@@ -241,6 +241,30 @@ cancels the children. No task is created per packet. Resolved destinations are
 checked against egress policy before target sockets open; replies come only
 from the connected peer.
 
+### When a native UDP reply is missing
+
+For a SOCKS5 exchange that expects a reply, check the exact message at
+the target and at the receiving application. A timeout alone leaves
+both questions open. In an isolated run, compare the changes in the
+[server metrics](../CONFIG.md#metrics) with the client's
+[final report](../CONFIG.md#local-connection-report).
+
+* If the target saw nothing, check `udp.oversize` on the client.
+  Admission can succeed before discovery finds room for the first
+  payload. The server's `h3_to_target` counts successful socket writes.
+* If the target replied, check `h3_from_target` for a server read and
+  `h3_outbound_datagram_drops` for a rejected submission. The return
+  path can have a different size limit.
+* If `udp.target_replies` and `udp.delivered_to_socket` both increased,
+  check the application's own reads and socket drops. During bursts,
+  keep reading promptly and check the effective receive buffer on that
+  socket. The [Linux results](ACCEPTANCE_1_16.md#native-package-results)
+  include missing replies after successful local sends.
+
+These counters cover multiple exchanges. With concurrent traffic, match
+message numbers at both ends before assigning a loss to a specific hop.
+A later reply to a different request cannot fill the gap.
+
 ### After idle or cancellation
 
 On a persistent SOCKS association, the same destination can be used

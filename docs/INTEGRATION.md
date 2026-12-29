@@ -263,6 +263,9 @@ and protected H2 when the target finished writing first. Protected H2 in
 1.16.0 keeps the outer response alive for bounded shutdown.
 A completed `close_and_wait` means the local work has exited. A driver
 can exit with an error, and a timeout leaves delivery uncertain.
+For protected H2, the local driver can reach its own deadline before
+the intermediary ends the outer response. Even a successful local
+wait cannot establish that the intermediary finished cleanly.
 
 A reply that arrived before the upload cannot confirm it. If the
 application protocol cannot confirm receipt, treat delivery as unknown
@@ -282,8 +285,27 @@ carrier against the first pool.
 A `GuiClientRuntime` has an additional local lifecycle. Inspect
 `connection_snapshot().local` on a present snapshot to distinguish
 a bad SOCKS5 or HTTP request from a failed remote open. Statistics
-belong to one runtime. Clear them on disconnect and start a fresh view
-when restarting. Listener startup cannot establish reachability.
+belong to one runtime. Start a fresh view when restarting. Listener
+startup cannot establish reachability.
+
+#### Collect the final listener counters
+
+On development source after 1.16.0, call
+`client.shutdown_with_snapshot().await?` on a `MaverickClient` to
+consume it and get its final `ConnectionSnapshot`. For a
+`GuiClientRuntime`, call `runtime.disconnect_with_snapshot().await?`.
+It returns `Some(snapshot)` for the run it stopped and `None` if there
+was no client. The GUI runtime does not retain an earlier snapshot.
+The original `shutdown` and `disconnect` calls still return `()` on
+success.
+
+A relay active at the last live observation can end as cancelled during
+shutdown. A final UDP send to the local socket can also finish after
+that observation. A shutdown error returns no partial snapshot. Keep
+the original error and treat unconfirmed results as unknown. Wait for
+the receiving application to confirm important data before stopping.
+
+#### Retain a profile across restarts
 
 For a stored profile, stage a new revision under fresh references. Record
 the intended reference before each write, including any scheduled slot.
@@ -564,9 +586,10 @@ no final SOCKS5 socket.
 ### Connection observations
 
 The SDK exposes `connection_snapshot()` on `ProxyConnector`,
-`MaverickClient` and `GuiClientRuntime`. The latter two return an option
-when no runtime is held. Read it before shutdown/close. Keep the local
-listener state separate from these cumulative observations. For one
+`MaverickClient` and `GuiClientRuntime`. The latter two return `None`
+when no runtime is held. Read the live snapshot or use the
+[final listener counters](#collect-the-final-listener-counters) when
+stopping. Keep local listener state separate from these observations. For one
 particular flow use the session's `carrier()`. A successful TCP admission
 counts even when the peer sends no reply. The first successful write of
 target data to the caller's stream increments `tcp_with_reply` once.

@@ -10,6 +10,8 @@
 //! Finish sessions before [ProxyConnector::close] when stopping an application.
 //! Use [ProxyConnector::close_and_wait] before tearing down the runtime
 //! when you need to wait for local connection drivers to exit.
+//! For local listeners, [MaverickClient::shutdown_with_snapshot] and
+//! [GuiClientRuntime::disconnect_with_snapshot] return final local counters.
 //! Packet runtime, platform helpers and experimental features have separate
 //! support boundaries. Pin the same source revision as the application CLI.
 
@@ -115,9 +117,19 @@ impl MaverickClient {
             .and_then(maverick_client::ClientHandle::tun_runtime_snapshot)
     }
 
-    pub async fn shutdown(mut self) -> Result<()> {
+    /// Stop the listeners and discard their final counters.
+    pub async fn shutdown(self) -> Result<()> {
+        self.shutdown_with_snapshot().await.map(|_| ())
+    }
+
+    /// Stop the listeners and return their final local observations.
+    ///
+    /// Stopping can cancel active relays. Finish required transfers and check
+    /// receipt in the application first. A successful shutdown does not prove
+    /// delivery. A shutdown error returns no partial snapshot.
+    pub async fn shutdown_with_snapshot(mut self) -> Result<ConnectionSnapshot> {
         let handle = self.handle.take().ok_or_else(already_shutdown)?;
-        handle.shutdown().await
+        handle.shutdown_with_snapshot().await
     }
 }
 

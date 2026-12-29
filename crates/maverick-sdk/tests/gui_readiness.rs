@@ -146,6 +146,11 @@ async fn local_bind_failure_is_error_without_a_listening_handle() -> Result<()> 
         );
         assert!(!runtime.is_listening());
         assert!(runtime.local_addr().is_none());
+        assert!(runtime.disconnect_with_snapshot().await?.is_none());
+        assert_eq!(
+            runtime.last_start_failure(),
+            Some(StartFailure::AddressInUse)
+        );
         runtime.disconnect().await?;
         Ok::<_, anyhow::Error>(())
     })
@@ -325,8 +330,13 @@ async fn gui_reports_local_refusal_separately_and_clears_it_after_restart() -> R
         ensure!(timeout(Duration::from_millis(80), peer.accept())
             .await
             .is_err());
-        runtime.disconnect().await?;
+        let final_stats = runtime
+            .disconnect_with_snapshot()
+            .await?
+            .context("missing final listener observation")?;
+        ensure!(final_stats == snapshot);
         ensure!(runtime.connection_snapshot().is_none());
+        ensure!(runtime.disconnect_with_snapshot().await?.is_none());
         runtime.connect().await?;
         let fresh = runtime
             .connection_snapshot()

@@ -339,6 +339,13 @@ Check application delivery and server capacity separately.
 The independent client and its recovery process now release unfinished
 relays and wait for local shutdown even after an error or timeout.
 
+On development source, embedded listeners can return their
+[final local counters](docs/INTEGRATION.md#collect-the-final-listener-counters)
+through `MaverickClient::shutdown_with_snapshot` or
+`GuiClientRuntime::disconnect_with_snapshot`. A relay may be
+cancelled during shutdown. The receiving application still needs to
+confirm delivery. The existing shutdown calls remain available.
+
 Version 1.14.0 distinguishes proxy setup from UDP target admission,
 bounds legacy association and DNS waits, and discards incomplete exchanges.
 WebSocket datagrams and strict native requests on fixed H2 fail

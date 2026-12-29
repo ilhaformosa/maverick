@@ -126,6 +126,10 @@ if [[ -n "${MAVERICK_SWIFT_JOBS:-}" ]]; then
   [[ "$MAVERICK_SWIFT_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive Swift job count" >&2; exit 2; }
   swift_args+=(--jobs "$MAVERICK_SWIFT_JOBS")
 fi
+# Keep local source and object paths out of the delivered Menu binary.
+if [[ "$MODE" == --package ]]; then
+  swift_args+=(-debug-info-format none)
+fi
 swift build "${swift_args[@]}"
 binary="$(swift build "${swift_args[@]}" --show-bin-path)/MaverickMenu"
 mkdir -p "$tmp/Maverick.app/Contents/"{MacOS,Helpers,Resources}

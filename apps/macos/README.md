@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.5.0 is an experimental local client for
+Maverick Menu 1.6.0 is an experimental local client for
 Apple Silicon and macOS 14 or later. Start a proxy for applications
 you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -443,7 +443,10 @@ stay outside the summary. No report is uploaded automatically.
 
 ## Identify your build
 
-The welcome screen and sidebar show the Menu and core versions together.
+The welcome screen and sidebar show the Menu version, build number
+and embedded core version. Compare the build numbers when two copies
+show the same versions. Check the source revisions in **About Maverick**
+before choosing which copy to keep.
 Installing a newer CLI separately leaves the embedded core unchanged.
 Choose **About Maverick** on the welcome screen or in the menu bar.
 With a profile, choose **Options → About Maverick** in the dashboard.
@@ -470,13 +473,15 @@ identity or guarantee credential access across upgrades.
 Keep the old application, zip and original private handoffs. Stop the proxy,
 quit the app and copy the entire private library to a protected backup.
 Compare the ZIP digest with the value retained by the trusted builder.
-From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.5.0.zip.sha256`.
+From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.6.0.zip.sha256`.
 The adjacent checksum alone cannot establish who supplied the files.
 Unpack into a new folder. Leave system protections enabled. Open the new app
 without running the old copy alongside it. Check the remembered selection,
 run the local check and review the profile. Confirm a fresh reply before
 retiring the old version. To roll back, quit, keep the newer folder and
-restore a matching app and library copy. Never reuse a revoked or exposed
+restore the previous app with a copy of its complete pre-upgrade library.
+Keep the backup intact. A local rollback cannot restore access that the
+server has revoked. Never reuse a revoked or exposed
 credential. Menu 1.2.0 uses the ports in the saved handoff. It cannot
 apply a newer **Ports Only** preference. Verify the original ports before
 starting. Menu 1.2.0 may discard newer port choices, address history
@@ -501,7 +506,7 @@ reject a mismatched core, changed revisions and damaged signed resources.
 
 To package both app and core from source, run `./script/build_and_run.sh --package`
 from a clean, reviewed commit. This creates `Maverick.app`, its ZIP and a
-separate `.zip.sha256` file under `dist/Maverick-Mac-1.5.0/`. For another
+separate `.zip.sha256` file under `dist/Maverick-Mac-1.6.0/`. For another
 build use a fresh absolute `MAVERICK_MAC_OUTPUT` directory. The packager
 verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.

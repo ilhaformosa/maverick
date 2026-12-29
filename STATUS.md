@@ -189,7 +189,12 @@ The app separates local and server limits, setup timeouts, UDP slot
 and byte pressure and interruptions after a reply. Where an older core
 cannot establish recovery, check a new run before preferring a revision.
 
-Menu 1.5.0 in current source separates the next start from a preferred
+Menu 1.6.0 shows the build number alongside the Menu and core versions
+on the welcome screen and in the sidebar. Check the source revisions in
+**About Maverick** when choosing between local copies. The app remains
+a separate local build.
+
+Since Menu 1.5.0 the app separates the next start from a preferred
 revision and shows which port preferences belong to a matching file.
 An unsuccessful review keeps the earlier selection. Before repairing a
 damaged list, [save the complete private library](apps/macos/README.md#back-up-and-restore-the-complete-library).

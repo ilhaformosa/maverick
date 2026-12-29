@@ -101,11 +101,31 @@ final class ClientTests: XCTestCase {
         }
     }
 
+    func testBuildLabelDistinguishesPackagesWithTheSameVersions() {
+        let info = ["CFBundleShortVersionString": "1.6.0", "CFBundleVersion": "1700000000"]
+        let first = BuildLabel(core: "1.16.0", info: info)
+        XCTAssertEqual(first.summary, "Menu 1.6.0 · Build 1700000000 · Core 1.16.0 · Experimental")
+        var next = info
+        next["CFBundleVersion"] = "1700000001"
+        XCTAssertNotEqual(first.summary, BuildLabel(core: "1.16.0", info: next).summary)
+        next["CFBundleVersion"] = ""
+        XCTAssertEqual(
+            BuildLabel(core: "1.16.0", info: next).summary,
+            "Menu 1.6.0 · Build unavailable · Core 1.16.0 · Experimental")
+        XCTAssertEqual(
+            BuildLabel(core: "", info: [:]).summary,
+            "Menu unavailable · Build unavailable · Core unavailable · Experimental")
+    }
+
     func testBuildLabelLeavesRoomForControlsInTheSmallestSidebar() {
         // The split view probes the sidebar at zero size. Wrapping one
         // character per line can push Start and Stop outside the window.
-        for core in ["1.13.0", ""] {
-            let label = NSHostingController(rootView: BuildLabel(core: core))
+        let info = ["CFBundleShortVersionString": "1.6.0", "CFBundleVersion": "1700000000"]
+        for view in [
+            BuildLabel(core: "1.16.0", info: info), BuildLabel(core: "", info: [:]),
+            BuildLabel(core: "1.13.0"), BuildLabel(core: ""),
+        ] {
+            let label = NSHostingController(rootView: view)
             let minimum = label.sizeThatFits(in: .zero)
             XCTAssertLessThanOrEqual(minimum.height, 100)
             let narrow = label.sizeThatFits(in: CGSize(width: 142, height: 100))

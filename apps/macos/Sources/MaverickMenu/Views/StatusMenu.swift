@@ -10,6 +10,7 @@ struct StatusMenu: View {
         if let name = client.menuProfileName { Text(name) }
         if let role = client.revisionStatus { Text(role) }
         if let other = client.savedAlternative { Text(other) }
+        if client.onceSwitchDue { Text("Scheduled switch time passed · Check Maverick") }
         if client.libraryNeedsReload {
             Text(client.phase == .stopped ? "Reload profiles in Maverick" : "Stop to reload profiles")
         } else if !client.libraryReady {

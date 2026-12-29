@@ -102,10 +102,15 @@ making a revision preferred. History survives a change. Confirmation
 requires a new run and reply. With the matching core, the app
 distinguishes a request that ended without a reply from
 one still waiting, and tracks recovery on the affected TCP listener.
+When a reply qualifies a trial but a later request has no reply,
+the preference prompt identifies the latest outcome on each affected
+listener. Confirm important transfers with the recipient.
+
 A scheduled change of credential also ends the trial's eligibility.
 It leaves an existing preference and the running connection alone.
-One-time use now explains how to check new access across a scheduled
-switch. A UDP open failure still requires a restart even when a TCP
+During one-time use, the reminder stays above the active page and in
+the app guide, including while listener status is overdue.
+A UDP open failure still requires a restart even when a TCP
 failure can be resolved on the same listener.
 If another edit changes the profile list, stop the proxy, reload the list
 and check the selection before a new trial. Dismissing the warning keeps
@@ -206,7 +211,11 @@ The app separates local and server limits, setup timeouts, UDP slot
 and byte pressure and interruptions after a reply. Where an older core
 cannot establish recovery, check a new run before preferring a revision.
 
-Menu 1.6.0 shows the build number alongside the Menu and core versions
+Menu 1.7.0 keeps review requirements through profile recovery and
+port edits. It distinguishes the latest request from an earlier reply
+and keeps the one-time credential reminder visible across pages.
+
+Since Menu 1.6.0 the app shows the build number alongside the Menu and core versions
 on the welcome screen and in the sidebar. Check the source revisions in
 **About Maverick** when choosing between local copies. The app remains
 a separate local build.

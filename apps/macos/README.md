@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.6.0 is an experimental local client for
+Maverick Menu 1.7.0 is an experimental local client for
 Apple Silicon and macOS 14 or later. Start a proxy for applications
 you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -66,7 +66,9 @@ the sidebar hidden. These actions are available while stopped.
 4. Choose **Use Once** and **Start Once** (Command-Return) for a temporary session.
    You can request automatic ports if the suggested ones are busy.
    If an automatic switch comes due during one-time use, an open
-   connection may still use the old credential. To check the new one,
+   connection may still use the old credential. Look for the reminder
+   above the active page or in **Use in an App**, even during a 45s check
+   or while the latest status is overdue. To check the new credential,
    stop, import the original again and verify a fresh reply.
    For repeat use, choose **Save on This Mac**, name the copy, choose
    **Save Profile**, then **Start Proxy** (Command-Return). Saved
@@ -282,9 +284,13 @@ child too. Reopening after quit restores the selection and starts stopped.
   remain available. Check for a fresh reply
   in your own app. **Make Preferred** requires both a local
   reply record and your confirmation. It uses the current run or its
-  clean final reading while this revision stays selected. A subsequent
-  failed start, failed profile recheck, newer failed request, stale
-  reading or missing history prevents confirmation. After a local
+  clean final reading while this revision stays selected. A later one-way
+  request can end without a reply. Before confirming, check the latest
+  result shown for each affected TCP listener. An earlier reply can still
+  qualify this revision. Check important uploads with the recipient
+  before stopping and avoid repeating an unconfirmed action.
+  A subsequent failed start, failed profile recheck, unresolved failure,
+  stale reading or missing history prevents confirmation. After a local
   handshake warning, open a new TCP request on that same listener
   and check its reply before choosing **Make Preferred**. A late UDP
   reply cannot confirm that the handshake issue cleared.
@@ -478,7 +484,7 @@ identity or guarantee credential access across upgrades.
 Keep the old application, zip and original private handoffs. Stop the proxy,
 quit the app and copy the entire private library to a protected backup.
 Compare the ZIP digest with the value retained by the trusted builder.
-From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.6.0.zip.sha256`.
+From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.7.0.zip.sha256`.
 The adjacent checksum alone cannot establish who supplied the files.
 Unpack into a new folder. Leave system protections enabled. Open the new app
 without running the old copy alongside it. Check the remembered selection,
@@ -511,7 +517,7 @@ reject a mismatched core, changed revisions and damaged signed resources.
 
 To package both app and core from source, run `./script/build_and_run.sh --package`
 from a clean, reviewed commit. This creates `Maverick.app`, its ZIP and a
-separate `.zip.sha256` file under `dist/Maverick-Mac-1.6.0/`. For another
+separate `.zip.sha256` file under `dist/Maverick-Mac-1.7.0/`. For another
 build use a fresh absolute `MAVERICK_MAC_OUTPUT` directory. The packager
 verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.

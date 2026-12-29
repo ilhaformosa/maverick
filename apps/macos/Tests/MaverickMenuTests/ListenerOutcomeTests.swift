@@ -99,6 +99,57 @@ final class ListenerOutcomeTests: XCTestCase {
         XCTAssertEqual(ActivityCheck.compare(pending, idle, for: .socks)?.tcp, .waiting)
     }
 
+    func testPreferenceDescribesTheLatestRequestOnEachListener() throws {
+        var socks: Fields = [
+            "requests": 2, "admitted": 2, "newest_admitted_request": 2,
+            "flows_with_reply": 1, "newest_replied_request": 1,
+            "newest_local_write_error_request": 0,
+        ]
+        let events = ["tcp_first_reply": 1, "tcp_requested": 2, "tcp_admitted": 3]
+        for (state, text) in [
+            ("graceful", "Connection ended without a reply"),
+            ("idle_timeout", "Idle timeout without a reply"),
+            ("cancelled", "Cancelled without a reply"),
+            ("admitted", "No reply recorded yet"),
+        ] {
+            socks["latest_request_state"] = state
+            let result = summary(try sample(socks: socks, events: events))
+            XCTAssertTrue(result.supportsPreference)
+            let prompt = try XCTUnwrap(result.preferenceCaution)
+            XCTAssertTrue(prompt.contains("Latest SOCKS5 TCP request · \(text)"))
+            XCTAssertFalse(prompt.contains("HTTP CONNECT"))
+            XCTAssertTrue(prompt.contains("Check any important upload with the recipient."))
+        }
+
+        socks["latest_request_state"] = "idle_timeout"
+        var http = socks
+        http["latest_request_state"] = "cancelled"
+        let replies = ["tcp_requested": 4, "tcp_admitted": 5, "tcp_first_reply": 6]
+        let both = summary(try sample(socks: socks, http: http, events: replies))
+        let prompt = try XCTUnwrap(both.preferenceCaution)
+        XCTAssertTrue(prompt.contains("Latest SOCKS5 TCP request · Idle timeout without a reply"))
+        XCTAssertTrue(prompt.contains("Latest HTTP CONNECT TCP request · Cancelled without a reply"))
+
+        http["flows_with_reply"] = 2
+        http["newest_replied_request"] = 2
+        http["latest_request_state"] = "graceful"
+        let other = summary(try sample(socks: socks, http: http, events: replies))
+        XCTAssertTrue(other.supportsPreference)
+        let remaining = try XCTUnwrap(other.preferenceCaution)
+        XCTAssertTrue(remaining.contains("SOCKS5"))
+        XCTAssertFalse(remaining.contains("HTTP CONNECT"))
+        XCTAssertNil(summary(try sample(http: http, events: replies)).preferenceCaution)
+
+        for ending in ["interrupted", "reset"] {
+            socks["latest_request_state"] = ending
+            socks["newest_interrupted_request"] = 2
+            socks["unresolved_failure_request"] = 2
+            let failed = summary(try sample(socks: socks, http: http, events: replies))
+            XCTAssertFalse(failed.supportsPreference)
+            XCTAssertNil(failed.preferenceCaution)
+        }
+    }
+
     func testDelayedDatagramCannotClearAnotherOpenFailure() throws {
         let events = ["udp_admitted": 1, "udp_failed": 2, "udp_first_reply": 3, "udp_first_delivery": 4]
         let late = summary(try sample(events: events))

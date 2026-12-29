@@ -1,7 +1,7 @@
 # Use a client someone prepared for you
 
 These steps describe the [1.16.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.16.0)
-once published. Use the
+and its [verified downloads](ACCEPTANCE_1_16.md#release-identity). Use the
 [1.15.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt)
 with the [published 1.15.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0).
 Maverick is experimental.

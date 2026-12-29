@@ -1,40 +1,37 @@
 # Maverick Roadmap
 
-Date: 2026-12-28
+Date: 2026-12-29
 
 Use [status](STATUS.md) for current capabilities, [the development guide](docs/DEVELOPMENT.md)
 for checks and the [historical plan](docs/archive/history/through-1.9.0/ROADMAP.md)
 for earlier decisions.
 
-## After 1.15.0
+## After 1.16.0
 
-Use the [acceptance record](docs/ACCEPTANCE_1_15.md) for the CLI and
-the [separate local app guide](apps/macos/README.md) for Menu. Keep
-the full native compatibility matrix and review each failed attempt.
+See the [CLI acceptance record](docs/ACCEPTANCE_1_16.md) and the
+[local Mac guide](apps/macos/README.md). Maintain both native targets,
+the installed upgrade and recovery matrix and the independent Rust client.
 
-1. Keep everyday recovery first. Check new replies after idle,
-   cancellation, stop, restart and profile switching. Preserve a
-   working library when the index or credentials cannot be read.
-   Exercise visible focus, keyboard recovery, assistive navigation
-   and interruption on a suitable isolated desktop before claiming
-   that experience.
-2. Trace a repeatable [late short request](docs/H3_RECOVERY.md#which-part-of-the-request-was-late)
-   before changing service order. For four clients, locate per-input
-   backlog before the transport accepts a packet. Require a change
-   in numbered application delivery and verify both directions
-   before adopting an input preference. Preserve the weakest
-   individual transfer as well as aggregate throughput.
-3. Reconsider worker placement on Linux when comparable measurements
-   can explain migration or wakeup costs. Control for the receiving
-   application's socket. Preserve the user's chosen limits, short
-   waits and simultaneous client capacity. Reopen broader performance
-   work only on a reproducible regression or a measured reduction in
-   end-to-end cost. Retain the [cost study](docs/TRANSPORT_COSTS.md).
-4. Keep checking revocation, certificate changes and the independent
-   client against each supported release. Prepare replacement access
-   on a safe copy. Rehearse rollback with compatible files that do
-   not restore revoked access. Review security and release evidence
-   before expanding any compatibility commitment.
+1. Keep everyday recovery first. Verify receipt before exit, a fresh
+   connection after cancellation, authorization after account replacement
+   and safe recovery from an unreadable profile. Keep the Mac selection,
+   review, trial and stored preference consistent. Check keyboard focus,
+   assistive navigation and interruption on an isolated desktop before
+   claiming that experience.
+2. Locate [delayed and missing traffic](docs/ACCEPTANCE_1_16.md#mac-startup-under-pressure)
+   on one timeline. Check whether other requests, transfers and application
+   reads continue during a stall. Trace connection setup, first reply and
+   completion separately. Recheck fixed H3 with one UDP receiver, consecutive
+   uploads, automatic duplex transfers and mixed client and server versions.
+3. On Linux, separate the cost of serving two protocols from the effect
+   of the worker count. Check the weakest download during sustained work
+   and progress following a partial write. Include other users during
+   cancellation, rate limiting and restart. Preserve simultaneous H2 and
+   H3 service, actual throughput and short requests.
+4. Distinguish rare H2 upload stalls from normal recovery after idle.
+   Compare equal delivered work and pacing before changing CPU use.
+   Keep the [cost study](docs/TRANSPORT_COSTS.md) and require an independent
+   check with the shipping program for any performance change.
 
 Use the [overall validation budget](STATUS.md), including preparation,
 retries and cleanup. Compare the same executable in both positions

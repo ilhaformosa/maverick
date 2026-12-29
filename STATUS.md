@@ -40,6 +40,12 @@ Read the [Mac transfer results](docs/ACCEPTANCE_1_16.md#mac-transfer-order)
 before drawing conclusions about speed, especially with mixed versions.
 Maverick remains experimental. The Mac app is a separate local build.
 
+In two [post-release Mac stress checks](docs/H3_RECOVERY.md#mac-stress-checks-with-1160)
+configured for 32 simultaneous two-way TCP transfers, the targets
+recorded none of the 16,000 numbered UDP messages in each affected
+window. A separate fixed H3 check timed out without concurrent UDP
+load. The cause and the effect of the CLI version remain unresolved.
+
 Credential rotation dry runs now use the same whole seconds as new logins.
 The dry run and `server-check` flag previous credentials with no valid login
 second. Existing credentials and their acceptance windows are unchanged.

@@ -18,18 +18,22 @@ the installed upgrade and recovery matrix and the independent Rust client.
    review, trial and stored preference consistent. Check keyboard focus,
    assistive navigation and interruption on an isolated desktop before
    claiming that experience.
-2. Locate [delayed and missing traffic](docs/ACCEPTANCE_1_16.md#mac-startup-under-pressure)
-   on one timeline. Check whether other requests, transfers and application
-   reads continue during a stall. Trace connection setup, first reply and
-   completion separately. Recheck fixed H3 with one UDP receiver, consecutive
-   uploads, automatic duplex transfers and mixed client and server versions.
-3. On Linux, separate the cost of serving two protocols from the effect
-   of the worker count. Check the weakest download during sustained work
-   and progress following a partial write. Include other users during
-   cancellation, rate limiting and restart. Preserve simultaneous H2 and
-   H3 service, actual throughput and short requests.
-4. Distinguish rare H2 upload stalls from normal recovery after idle.
-   Compare equal delivered work and pacing before changing CPU use.
+2. Investigate the [incomplete 32-stream Mac checks](docs/H3_RECOVERY.md#mac-stress-checks-with-1160)
+   before the next release decision. Record the last successful handoff
+   and check whether the sender, receiver and measurement tasks still
+   make progress. Compare automatic and fixed H3, with and without UDP.
+   Preserve the first failure and verify shutdown independently.
+   Retain consecutive uploads and mixed versions as separate controls.
+3. On Linux, protect the slowest upload and download separately. A
+   [larger read on paced downloads](https://github.com/ilhaformosa/maverick/pull/310)
+   improved total throughput in some cases but delayed uploads and
+   short requests on a shared account. Keep both directions within
+   the same account budget. Check simultaneous H2 and H3 service and
+   other users before changing the worker count.
+4. Trace application writes and the next client read during rare
+   [H2 upload stalls](https://github.com/ilhaformosa/maverick/pull/311).
+   Direct local forwarding also had stalls over 100 ms. Keep normal
+   idle recovery separate and compare equal delivered work and pacing.
    Keep the [cost study](docs/TRANSPORT_COSTS.md) and require an independent
    check with the shipping program for any performance change.
 

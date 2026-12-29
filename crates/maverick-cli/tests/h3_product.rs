@@ -758,12 +758,38 @@ async fn packaged_command(dir: &Path, args: &[&str]) -> std::io::Result<std::pro
 }
 
 #[cfg(unix)]
+fn expect_local_rejection(
+    output: &std::process::Output,
+    role: &'static str,
+    case: &'static str,
+    step: &'static str,
+    message: &'static str,
+) -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+
+    // A busy first listener can prevent startup from reaching the second.
+    // Keep the original assertions and never include child output or arguments.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let matched = stderr.contains(message);
+    ensure!(
+        !output.status.success() && matched,
+        "{role} {case} {step} rejection mismatch: code={:?} signal={:?} \
+         expected_message={matched} socks_bind={} address_in_use={}",
+        output.status.code(),
+        output.status.signal(),
+        stderr.contains("bind local.socks5.listen"),
+        stderr.contains("Address already in use"),
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
 async fn correct_local_settings(
     dir: &Path,
-    role: &str,
+    role: &'static str,
     file: &str,
     address: SocketAddr,
-    bind_error: &str,
+    bind_error: &'static str,
 ) -> Result<()> {
     use std::{fs, os::unix::fs::PermissionsExt};
 
@@ -773,20 +799,24 @@ async fn correct_local_settings(
     let conflicting = original.replace("listen: '127.0.0.1:0'", &fixed);
     let check = ["check-config", "--kind", role, "--check-local", "-c", file];
     let start = [role, "-c", file];
-    for (yaml, mode, check_error, start_error) in [
-        (&conflicting, 0o600, "overlap on TCP", bind_error),
-        (&original, 0o640, "chmod 600", "refusing to start"),
+    for (case, yaml, mode, check_error, start_error) in [
+        ("overlap", &conflicting, 0o600, "overlap on TCP", bind_error),
+        (
+            "permissions",
+            &original,
+            0o640,
+            "chmod 600",
+            "refusing to start",
+        ),
     ] {
         fs::write(&path, yaml)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
-        for (args, message) in [
-            (check.as_slice(), check_error),
-            (start.as_slice(), start_error),
+        for (step, args, message) in [
+            ("check", check.as_slice(), check_error),
+            ("start", start.as_slice(), start_error),
         ] {
             let out = packaged_command(dir, args).await?;
-            ensure!(
-                !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(message)
-            );
+            expect_local_rejection(&out, role, case, step, message)?;
         }
     }
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
@@ -806,6 +836,66 @@ fn pin_live_listener_for_restart(path: &Path, address: SocketAddr) -> Result<()>
     );
     std::fs::write(path, fixed)?;
     Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn preflight_distinguishes_a_busy_first_listener() -> Result<()> {
+    let fixture = Fixture::for_transport(false, 2)?;
+    let dir = fixture.directory.path();
+    let held = TcpListener::bind("127.0.0.1:0").await?;
+    let address = held.local_addr()?;
+    fixture.client_config("client.yaml", address, false, Fault::None)?;
+    pin_live_listener_for_restart(&dir.join("client.yaml"), address)?;
+    let out = timeout(
+        Duration::from_secs(10),
+        packaged_command(dir, &["client", "-c", "client.yaml"]),
+    )
+    .await
+    .context("occupied SOCKS listener check timed out")??;
+    let error = expect_local_rejection(
+        &out,
+        "client",
+        "overlap",
+        "start",
+        "bind local.http_connect.listen",
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "client overlap start rejection mismatch: code=Some(1) signal=None \
+         expected_message=false socks_bind=true address_in_use=true"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_does_not_echo_unexpected_output() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let mut out = std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: b"private output".to_vec(),
+        stderr: b"private input: chmod 600".to_vec(),
+    };
+    let check = |out: &std::process::Output| {
+        expect_local_rejection(out, "server", "permissions", "check", "chmod 600")
+    };
+    assert_eq!(
+        check(&out).unwrap_err().to_string(),
+        "server permissions check rejection mismatch: code=Some(0) signal=None \
+         expected_message=true socks_bind=false address_in_use=false"
+    );
+    out.status = std::process::ExitStatus::from_raw(1 << 8);
+    assert!(check(&out).is_ok());
+    out.status = std::process::ExitStatus::from_raw(9);
+    out.stderr = b"unexpected failure\xff".to_vec();
+    assert_eq!(
+        check(&out).unwrap_err().to_string(),
+        "server permissions check rejection mismatch: code=None signal=Some(9) \
+         expected_message=false socks_bind=false address_in_use=false"
+    );
 }
 
 #[cfg(unix)]

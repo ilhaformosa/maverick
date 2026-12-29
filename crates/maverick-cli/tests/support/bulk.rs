@@ -9,6 +9,13 @@ mod efficiency;
 #[path = "installed.rs"]
 mod installed;
 
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual comparison of two verified Mac releases"]
+async fn transfer_transitions() -> Result<()> {
+    installed::transition_controls().await
+}
+
 // Keep the opt-in control matrix outside the installed release gate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual H3 delivery and scheduling controls"]

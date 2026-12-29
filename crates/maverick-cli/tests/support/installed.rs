@@ -17,6 +17,12 @@ use controls::Plan;
 mod delivery;
 #[path = "startup.rs"]
 pub(super) mod startup;
+#[cfg(target_os = "macos")]
+#[path = "transition.rs"]
+mod transition;
+#[cfg(target_os = "macos")]
+#[path = "transition_clocks.rs"]
+mod transition_clocks;
 #[path = "window.rs"]
 pub(super) mod window;
 
@@ -144,14 +150,24 @@ async fn measure_profile(
     workers: Workers,
     upload_first: bool,
 ) -> Result<serde_json::Value> {
+    profile_pair([exe, exe], route, candidate, workers, upload_first).await
+}
+
+async fn profile_pair(
+    [client, server]: [&OsStr; 2],
+    route: LoadRoute,
+    candidate: bool,
+    workers: Workers,
+    upload_first: bool,
+) -> Result<serde_json::Value> {
     println!(
         "package trial: profile carrier={} candidate={candidate} workers={workers:?}",
         route.label()
     );
     let fixture = Fixture::for_transport(route.uses_h3(), 16)?;
-    // Only the latest stable peer runs the profile. Use the same YAML and
-    // report flag on both sides. Older packages use mixed_versions alone.
-    let mut p = pair(&fixture, route, exe, exe, true, workers).await?;
+    // The installed profile still runs both endpoints from one program.
+    // Only the separate Mac comparison selects independent releases.
+    let mut p = pair(&fixture, route, client, server, true, workers).await?;
     let tls = identity()?;
     let run = async |up, down| trial(route.label(), Some(p.socks), &tls, up, down, 0).await;
     let (first, _) = run(BLOCK, BLOCK).await?;
@@ -265,6 +281,146 @@ async fn measure_profile(
         "queue_drops":state["h3_packet_queue_drops"],
         "h3_pool":stats["h3_pool"]
     }))
+}
+
+// Exactly one command from the parent per fresh pair. The parent brackets
+// the origin on its own clock so host counters can be related to each step.
+#[cfg(target_os = "macos")]
+pub(super) async fn transition_controls() -> Result<()> {
+    let a = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
+    let b = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
+    ensure!(std::env::var_os("TOKIO_WORKER_THREADS").is_none());
+    let batch = std::env::var("MAVERICK_TRANSITION_BATCH")?.parse::<usize>()?;
+    let hashes = || -> Result<_> {
+        Ok([
+            controls::executable_hash(&a)?,
+            controls::executable_hash(&b)?,
+        ])
+    };
+    let initial = hashes()?;
+    ensure!(initial[0] != initial[1]);
+    let (route, shape, pairs) = transition_batch(batch)?;
+    println!(
+        "transfer_begin {}",
+        json!({"batch":batch,"route":route.label(),"shape":shape,
+        "pairs":pairs,"programs":initial,"before":host_context::sample()?})
+    );
+    for (slot, pair) in pairs.iter().enumerate() {
+        let program = |id| {
+            if id == b'A' {
+                a.as_os_str()
+            } else {
+                b.as_os_str()
+            }
+        };
+        let exes = [program(pair.as_bytes()[0]), program(pair.as_bytes()[1])];
+        let key = json!({"batch":batch,"slot":slot,"pair":pair});
+        println!("transfer_ready {key}");
+        std::io::stdout().flush()?;
+        let mut command = String::new();
+        std::io::stdin().read_line(&mut command)?;
+        ensure!(command == "start\n");
+        let origin = Instant::now();
+        println!("transfer_started {key}");
+        std::io::stdout().flush()?;
+        let mut progress = transition::Progress::default();
+        let action = async {
+            if shape == "profile" {
+                profile_pair(exes, route, false, [None; 2], false).await
+            } else {
+                transition::measure(route, exes[0], exes[1], shape, origin, &mut progress).await
+            }
+        };
+        let sample = match timeout(Duration::from_secs(20), action).await {
+            Ok(Ok(sample)) => sample,
+            failure => {
+                let reason = match failure {
+                    Err(_) => "timeout",
+                    Ok(Err(ref err)) if err.is::<std::io::Error>() => "io",
+                    _ => "check",
+                };
+                // Do not print the error or an unfinished step as a sample.
+                // Preserve earlier complete operations before leaving the driver.
+                println!(
+                    "transfer_unfinished {}",
+                    json!({
+                        "batch":batch,"slot":slot,"pair":pair,"route":route.label(),"shape":shape,
+                        "reason":reason,"step":progress.step.unwrap_or(shape),
+                        "completed":progress.completed,
+                    })
+                );
+                bail!("incomplete transfer position");
+            }
+        };
+        let row = json!({"batch":batch,"slot":slot,"route":route.label(),"shape":shape,
+                         "pair":pair,"elapsed_us":origin.elapsed().as_micros(),"sample":sample});
+        println!("transfer_sample {row}");
+    }
+    ensure!(
+        hashes()? == initial,
+        "verified release changed during comparison"
+    );
+    println!(
+        "transfer_complete {}",
+        json!({"batch":batch,"positions":pairs.len(),"after":host_context::sample()?})
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn transition_batch(batch: usize) -> Result<(LoadRoute, &'static str, [&'static str; 8])> {
+    let roles = ["AA", "BA", "BB", "AB", "AB", "BB", "BA", "AA"];
+    let original = ["AA", "AB", "AB", "AA", "AB", "AA", "AA", "AB"];
+    match batch {
+        6 => Ok((LoadRoute::H3, "history", roles)),
+        7 => Ok((LoadRoute::Auto, "history", roles)),
+        8 => Ok((LoadRoute::H3, "profile", original)),
+        0..=5 | 9..=14 => {
+            let cell = batch.min(14 - batch);
+            let route = if cell < 3 {
+                LoadRoute::H3
+            } else {
+                LoadRoute::Auto
+            };
+            let shape = ["history", "change", "alone"][cell % 3];
+            let pairs = if batch < 6 {
+                ["AA", "BB", "BB", "AA", "AA", "AA", "BB", "BB"]
+            } else {
+                ["BB", "BB", "AA", "AA", "BB", "AA", "AA", "BB"]
+            };
+            Ok((route, shape, pairs))
+        }
+        _ => bail!("unexpected transfer batch"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn separates_repeated_releases_and_cross_version_transfers() -> Result<()> {
+    for batch in 0..6 {
+        let (route, shape, pairs) = transition_batch(batch)?;
+        let (rev, mirrored, other) = transition_batch(14 - batch)?;
+        ensure!(route == rev && shape == mirrored && route.uses_h3());
+        for (order, swapped) in [(pairs, 0), (other, 4)] {
+            for id in ["AA", "BB"] {
+                ensure!(order.iter().filter(|p| **p == id).count() == 4);
+            }
+            ensure!(order[swapped] != order[swapped + 1]);
+            ensure!(order[swapped] == order[swapped + 3]);
+            ensure!(order[swapped + 1] == order[swapped + 2]);
+            let repeat = 4 - swapped;
+            ensure!(order[repeat] == order[repeat + 1] && order[repeat + 2] == order[repeat + 3]);
+        }
+    }
+    for batch in 6..=7 {
+        let roles = transition_batch(batch)?.2;
+        for role in ["AA", "BA", "BB", "AB"] {
+            ensure!(roles.iter().filter(|p| **p == role).count() == 2);
+        }
+    }
+    ensure!(transition_batch(8)?.2.iter().all(|p| p.starts_with('A')));
+    ensure!(transition_batch(15).is_err());
+    Ok(())
 }
 
 // Run separately from the installation matrix. Both orders use fresh

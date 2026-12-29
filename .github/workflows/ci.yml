@@ -447,6 +447,10 @@ jobs:
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: aarch64-apple-darwin
       MAVERICK_SBOM_TARGET: aarch64-apple-darwin
+      MAVERICK_STAGE_TRANSITION: >-
+        ${{ github.event_name == 'pull_request' && github.repository == 'ilhaformosa/maverick' &&
+            github.base_ref == 'main' && github.head_ref == 'phase14/transfer-transition' &&
+            github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -657,6 +661,27 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+      - name: Compare H3 uploads and the transition to two-way transfers
+        if: success() && env.MAVERICK_STAGE_TRANSITION == 'true'
+        timeout-minutes: 13
+        run: |
+          set -euo pipefail
+          study="${RUNNER_TEMP:?}/transfer-transition"
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" &&
+             -f "$study/revision" && "$(cat "$study/revision")" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          epoch=$(git show -s --format=%ct "$MAVERICK_EXPECTED_REVISION")
+          export MAVERICK_VALIDATION_DEADLINE=$((epoch + 2100))
+          bash scripts/observe-transfer-transition.sh "$study"
+      - name: Remove staged transition programs
+        if: always() && env.MAVERICK_STAGE_TRANSITION == 'true'
+        run: |
+          set -euo pipefail
+          study="${RUNNER_TEMP:?}/transfer-transition"
+          [[ ! -L "$study" ]] || exit 1
+          if [[ -d "$study" ]]; then
+            rm -f "$study"/{driver,previous,current,SHA256SUMS,revision}
+            rmdir "$study"
+          fi
 
   # Keep H3 checks off the Mac running the serial installed restarts.
   # Restore the same dependency cache without saving this job's outputs.

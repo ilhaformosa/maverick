@@ -884,11 +884,10 @@ final class ClientTests: XCTestCase {
             XCTAssertFalse(model.canRetryWithFreePorts)
             XCTAssertNotNil(model.profileReviewGuidance)
 
-            // The ports sheet can preview a file without a new user decision.
+            // Changing ports cannot dismiss an outstanding review.
+            XCTAssertFalse(model.canChangePorts)
             model.beginImport(updating: selected, ports: true)
-            try await until { !model.busy }
-            await model.cancelImport()
-            model.endImport()
+            XCTAssertFalse(model.importing)
             XCTAssertFalse(model.canStart)
             model.reviewCurrent()
             try await until { !model.busy }
@@ -2384,6 +2383,162 @@ extension ClientTests {
         try await until { !model.busy }
         XCTAssertTrue(model.canStart)
         XCTAssertTrue(try Data(contentsOf: file) == restored)
+    }
+
+    func testReviewSurvivesTemporaryIndexLoss() async throws {
+        for (wholeFolder, changed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let fixture = try LocalFixture()
+            let other = try LocalFixture()
+            let model = ClientModel(library: fixture.library)
+            model.prepare(.yaml(fixture.yaml))
+            try await until { !model.busy }
+            XCTAssertTrue(model.save(name: "Reviewed"))
+            let selected = try XCTUnwrap(model.catalog.selected)
+            let file = fixture.library.client(for: selected)
+            let target = wholeFolder ? fixture.library.root : fixture.library.root.appending(path: "profiles.json")
+            let held = fixture.folder.appending(path: "held")
+            try FileManager.default.moveItem(at: target, to: held)
+            model.discover()
+            XCTAssertEqual(model.libraryReady, wholeFolder)
+            XCTAssertNil(model.catalog.selected)
+            XCTAssertFalse(model.canStart)
+            try FileManager.default.moveItem(at: held, to: target)
+            if changed { try Data(contentsOf: other.yaml).write(to: file) }
+            let restored = try Data(contentsOf: file)
+            model.discover()
+            XCTAssertEqual(model.catalog.selectedID, selected.id)
+            XCTAssertFalse(model.canPrefer)
+            model.start()
+            try await until { !model.busy && model.phase != .starting }
+            XCTAssertEqual(model.phase, changed ? .stopped : .running)
+            XCTAssertEqual(model.needsStartReview, changed)
+            if changed {
+                XCTAssertEqual(model.issue, .reviewChanged)
+                XCTAssertTrue(model.listeners == nil)
+            }
+            XCTAssertTrue(try Data(contentsOf: file) == restored)
+            await model.shutdown()
+        }
+    }
+
+    func testRestoringIndexCannotDismissAnEarlierReviewWarning() async throws {
+        let fixture = try LocalFixture()
+        let other = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Reviewed"))
+        let selected = try XCTUnwrap(model.catalog.selected)
+        let file = fixture.library.client(for: selected)
+        let original = try Data(contentsOf: file)
+        try Data(contentsOf: other.yaml).write(to: file)
+        model.start()
+        try await until { !model.busy && model.phase != .starting }
+        XCTAssertTrue(model.needsStartReview)
+        let index = fixture.library.root.appending(path: "profiles.json")
+        let contents = try Data(contentsOf: index)
+        try Data("interrupted".utf8).write(to: index)
+        model.discover()
+        model.discover()
+        XCTAssertFalse(model.libraryReady)
+        try original.write(to: file)
+        try contents.write(to: index)
+        model.repair(fromBackup: true)
+        XCTAssertEqual(model.catalog.selectedID, selected.id)
+        XCTAssertTrue(model.needsStartReview)
+        XCTAssertFalse(model.canStart)
+        XCTAssertFalse(model.canPrefer)
+        model.beginImport(updating: selected, ports: true)
+        XCTAssertFalse(model.importing)
+        model.reviewCurrent()
+        try await until { !model.busy }
+        XCTAssertTrue(model.canStart)
+        XCTAssertTrue(try Data(contentsOf: index) == contents)
+    }
+
+    func testRestoredIndexRespectsAnExplicitSwitchOrClearedSelection() async throws {
+        for clear in [false, true] {
+            let fixture = try LocalFixture()
+            let other = try LocalFixture()
+            let library = fixture.library
+            let first = try await library.prepare(.yaml(fixture.yaml))
+            let catalog = try library.save(first, name: "First", in: Catalog())
+            let alternate = try XCTUnwrap(catalog.selected)
+            let second = try await library.prepare(.yaml(other.yaml))
+            let saved = try library.save(second, name: "Second", in: catalog)
+            let selected = try XCTUnwrap(saved.selected)
+            let model = ClientModel(library: library)
+            model.reviewCurrent()
+            try await until { !model.busy }
+            try Data(contentsOf: fixture.yaml).write(to: library.client(for: selected))
+            model.start()
+            try await until { !model.busy && model.phase != .starting }
+            XCTAssertTrue(model.needsStartReview)
+
+            let index = library.root.appending(path: "profiles.json")
+            let held = fixture.folder.appending(path: "held")
+            try FileManager.default.moveItem(at: index, to: held)
+            model.discover()
+            try FileManager.default.moveItem(at: held, to: index)
+            let editor = ClientModel(library: library)
+            if clear { editor.select(nil) } else { editor.select(alternate, confirmed: true) }
+            try await until { !editor.busy }
+            XCTAssertNil(editor.issue)
+            model.discover()
+            XCTAssertEqual(model.catalog.selectedID, clear ? nil : alternate.id)
+            XCTAssertFalse(model.needsStartReview)
+            XCTAssertEqual(model.canStart, !clear)
+            XCTAssertFalse(model.canPrefer)
+            XCTAssertTrue(try library.load() == editor.catalog)
+        }
+    }
+
+    func testPortEditDoesNotAcceptAReplacedProfile() async throws {
+        let fixture = try LocalFixture()
+        let other = try LocalFixture()
+        let model = ClientModel(library: fixture.library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Reviewed"))
+        let selected = try XCTUnwrap(model.catalog.selected)
+        let file = fixture.library.client(for: selected)
+        let replacement = try Data(contentsOf: other.yaml)
+        let input = ImportSource.ports(selected, Ports(socks: try freePort(), http: 0, dns: nil))
+        model.beginImport(updating: selected, ports: true)
+        try replacement.write(to: file)
+        model.prepare(input)
+        try await until { !model.busy }
+        XCTAssertTrue(model.candidate == nil)
+        XCTAssertEqual(model.issue, .reviewChanged)
+        XCTAssertTrue(model.needsStartReview)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertFalse(model.canStart)
+        XCTAssertTrue(try fixture.library.load().selected == selected)
+        XCTAssertTrue(try Data(contentsOf: file) == replacement)
+        model.reviewCurrent()
+        try await until { !model.busy }
+        model.beginImport(updating: selected, ports: true)
+        model.prepare(input)
+        try await until { !model.busy }
+        let candidate = try XCTUnwrap(model.candidate)
+        XCTAssertTrue(model.savePorts(confirmedID: candidate.id))
+        model.endImport()
+        XCTAssertTrue(model.canStart)
+        XCTAssertTrue(try Data(contentsOf: file) == replacement)
+
+        // Restoring the original ports is a deliberate change. The same
+        // reviewed profile can still be edited without another recheck.
+        model.resetPorts()
+        model.beginImport(updating: selected, ports: true)
+        try await until { !model.busy }
+        model.prepare(input)
+        try await until { !model.busy }
+        XCTAssertNotNil(model.candidate?.localPorts)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertNil(model.catalog.selected?.localPorts)
+        XCTAssertTrue(model.canStart)
     }
 
     func testResettingPortsDoesNotAuthorizeDifferentCredentials() async throws {

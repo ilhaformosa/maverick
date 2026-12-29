@@ -243,8 +243,13 @@ child too. Reopening after quit restores the selection and starts stopped.
   and trust details with your operator, then start again. If a port is
   still busy you can request temporary ports again. A scheduled credential
   taking effect in an unchanged file does not require another review.
-  This check stays in memory for the current selection. After a relaunch
-  or a new selection, recheck any restored files before starting.
+  This check stays in memory for the current selection. It still applies
+  if the index or library folder disappears briefly and the same selection
+  returns. After a relaunch or a new selection, recheck any restored files
+  before starting.
+  **Change Ports** also checks the selected files against that review.
+  If they changed, cancel the port edit, choose **Recheck Profile** and
+  verify the new settings before trying again.
 * **Busy port.** Choose **Use Free Ports Once** for this start only.
   In builds from current source, a saved profile keeps this option after
   an offline recheck.

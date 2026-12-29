@@ -79,11 +79,13 @@ one reusable connection. See [transport settings](CONFIG.md#transport).
 
 The development Mac app checks the saved profile and its trust files
 against the latest review of that selection before starting. If they
-changed, it stays stopped until a new offline review. This comparison
-is local to the current app session. It also checks the materials before
+changed, it stays stopped until a new offline review. The same review
+applies when editing local ports or returning to the same selection
+after a temporary loss of the index or library folder. The comparison
+lasts only for this app session. The app also checks the files before
 making a revision preferred. History survives a change. Confirmation
-requires a new run and reply. With the matching
-core, the app distinguishes a request that ended without a reply from
+requires a new run and reply. With the matching core, the app
+distinguishes a request that ended without a reply from
 one still waiting, and tracks recovery on the affected TCP listener.
 A scheduled change of credential also ends the trial's eligibility.
 It leaves an existing preference and the running connection alone.

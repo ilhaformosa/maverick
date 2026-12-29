@@ -72,6 +72,7 @@ final class ClientModel {
         case changed
     }
     private var startReview: StartReview?
+    @ObservationIgnored private var interruptedReview: (selection: UUID, review: StartReview)?
     var needsStartReview: Bool {
         if case .changed = startReview { return true }
         return false
@@ -210,6 +211,7 @@ final class ClientModel {
     var canImport: Bool { phase == .stopped && !busy }
     var canOpenProfileSheet: Bool { canImport && !importing && !showLibrary && !showChecks && !guide }
     var canManage: Bool { canImport && libraryReady && !libraryNeedsReload }
+    var canChangePorts: Bool { canManage && !needsStartReview }
     var canStart: Bool {
         canManage && !needsStartReview && catalog.selected != nil && candidate == nil && !importing && !showLibrary
             && !showChecks
@@ -287,7 +289,7 @@ final class ClientModel {
     }
 
     func beginImport(updating original: Profile? = nil, ports: Bool = false) {
-        guard canOpenProfileSheet,
+        guard canOpenProfileSheet, !ports || canChangePorts,
             original == nil || (libraryReady && original?.id == catalog.selectedID)
         else { return }
         updating = original
@@ -350,17 +352,22 @@ final class ClientModel {
             defer { self.reviewProgress = nil }
             let candidate: Candidate
             do {
-                candidate = try await review.prepare(source, updating: self.updating) {
+                candidate = try await review.prepare(
+                    source, updating: self.updating, matchesPortBase: self.matchesStartReview
+                ) {
                     self.reviewProgress = $0
                 }
-            } catch LocalIssue.comparison where self.updating != nil {
+            } catch let failure as LocalIssue
+                where self.updating != nil && (failure == .comparison || failure == .reviewChanged)
+            {
                 // The installed revision failed its own check. Cancelling
                 // the proposal cannot make an earlier reply current again.
+                if failure == .reviewChanged { self.startReview = .changed }
                 self.preview = nil
                 self.savedMaterialChanged = true
                 self.trial = nil
-                self.issueBeforeImport = .comparison
-                throw LocalIssue.comparison
+                self.issueBeforeImport = failure
+                throw failure
             }
             if candidate.previous != nil && self.issueBeforeImport == .comparison {
                 self.issueBeforeImport = nil
@@ -404,7 +411,7 @@ final class ClientModel {
     }
 
     func savePorts(confirmedID: UUID?) -> Bool {
-        guard canManage, let candidate, let ports = candidate.localPorts,
+        guard canChangePorts, let candidate, let ports = candidate.localPorts,
             let selected = catalog.selected, candidate.updating?.id == selected.id
         else { return false }
         guard confirmedID == candidate.id else {
@@ -866,7 +873,7 @@ final class ClientModel {
         libraryNeedsReload = false
         let loaded: Catalog?
         do {
-            loaded = try library.load()
+            loaded = try library.loadIfPresent()
             if issue == .libraryChanged || issue == .missingIndex || issue == .library || (!libraryReady && issue == .save) {
                 issue = nil
             }
@@ -877,6 +884,11 @@ final class ClientModel {
             indexIssue = problem ?? .library
             libraryAccessFailed = problem != .library && problem != .missingIndex
         }
+        // An unavailable index hides the selection. Keep only its
+        // start check, never a reply or a runnable cached profile.
+        if loaded == nil, let selection = catalog.selectedID, let startReview {
+            interruptedReview = (selection, startReview)
+        }
         let current = loaded ?? Catalog()
         if current != catalog {
             preview = nil
@@ -885,6 +897,10 @@ final class ClientModel {
             clearSession(keepingSavedReview: current.selectedID == catalog.selectedID)
             savedPortConflict = false
             catalog = current
+        }
+        if let loaded, let interruptedReview {
+            if loaded.selectedID == interruptedReview.selection { startReview = interruptedReview.review }
+            self.interruptedReview = nil
         }
         guard libraryReady || !libraryAccessFailed else {
             recovery = []
@@ -916,6 +932,7 @@ final class ClientModel {
         }
         do {
             catalog = try library.repair(fromBackup: fromBackup)
+            interruptedReview = nil
             indexIssue = nil
             if issue == .save { issue = nil }
             cancelRecovery()

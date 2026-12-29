@@ -111,7 +111,9 @@ struct ImportView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         ProfileSummary(preview: candidate.preview)
                     } else if client.portRevision {
-                        if let preview = client.preview {
+                        if client.needsStartReview {
+                            Text("Cancel and choose Recheck Profile before changing ports.")
+                        } else if let preview = client.preview {
                             PortFields(
                                 socks: $socksPort, http: $httpPort, dns: $dnsPort,
                                 current: preview.identity.listeners)
@@ -171,7 +173,7 @@ struct ImportView: View {
                     if choice == .ports {
                         Button("Save Ports") {
                             if client.savePorts(confirmedID: confirmedID) { dismiss() }
-                        }.keyboardShortcut(.defaultAction).disabled(!allowed || !client.canManage)
+                        }.keyboardShortcut(.defaultAction).disabled(!allowed || !client.canChangePorts)
                     } else if choice == .copy {
                         Button(client.updating == nil ? "Save Profile" : "Save Revision") {
                             if client.save(name: name, confirmedID: confirmedID) { dismiss() }
@@ -239,7 +241,7 @@ struct ImportView: View {
     }
 
     private var canReview: Bool {
-        if client.portRevision { return client.preview != nil }
+        if client.portRevision { return client.preview != nil && !client.needsStartReview }
         if portable { return link.source != nil }
         return yaml != nil
     }

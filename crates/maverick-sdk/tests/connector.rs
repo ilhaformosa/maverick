@@ -135,6 +135,44 @@ async fn transfer(session: TcpSession, target: &TcpListener, target_first: bool)
     Ok(())
 }
 
+#[tokio::test]
+async fn listener_shutdown_snapshot_includes_a_relay_cancelled_during_stop() -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let mut fixture = Fixture::start(false, 0).await?;
+        fixture.client.local.socks5.listen = "127.0.0.1:0".parse()?;
+        let client = MaverickClient::start(fixture.client).await?;
+        let address = client.local_addr().context("missing listener")?;
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let mut local = tokio::net::TcpStream::connect(address).await?;
+        local.write_all(&[5, 1, 0]).await?;
+        let mut greeting = [0; 2];
+        local.read_exact(&mut greeting).await?;
+        ensure!(greeting == [5, 0]);
+        let mut request = vec![5, 1, 0, 1, 127, 0, 0, 1];
+        request.extend(target.local_addr()?.port().to_be_bytes());
+        local.write_all(&request).await?;
+        let mut accepted = [0; 10];
+        local.read_exact(&mut accepted).await?;
+        ensure!(accepted[..2] == [5, 0]);
+        let (mut peer, _) = target.accept().await?;
+        peer.write_u8(37).await?;
+        ensure!(local.read_u8().await? == 37);
+
+        let before = client
+            .connection_snapshot()
+            .context("missing live counters")?;
+        ensure!(before.active_tcp_relays == 1 && before.tcp_relay_ends.cancelled == 0);
+        let stopped = client.shutdown_with_snapshot().await?;
+        ensure!(stopped.tcp_requests == 1 && stopped.tcp_with_reply == 1);
+        ensure!(stopped.active_tcp_relays == 0 && stopped.tcp_relay_ends.cancelled == 1);
+        ensure!(stopped.tcp_relay_ends.graceful == 0);
+        let _rebound = TcpListener::bind(address).await?;
+        fixture.server.shutdown().await
+    })
+    .await
+    .context("listener shutdown observation timed out")?
+}
+
 async fn tcp_matrix(protected: bool, carrier: u8) -> Result<()> {
     timeout(Duration::from_secs(20), async {
         let mut fixture = Fixture::start(protected, carrier).await?;

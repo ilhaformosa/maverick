@@ -100,11 +100,20 @@ impl GuiClientRuntime {
 
     /// Stops the local runtime and releases its listeners.
     pub async fn disconnect(&mut self) -> Result<()> {
+        self.disconnect_with_snapshot().await.map(|_| ())
+    }
+
+    /// Disconnect and return the final local counters for this run.
+    ///
+    /// Returns `Ok(None)` when no client is running. The runtime does not
+    /// retain the counters across disconnects. See
+    /// [MaverickClient::shutdown_with_snapshot] for delivery limitations.
+    pub async fn disconnect_with_snapshot(&mut self) -> Result<Option<ConnectionSnapshot>> {
         let Some(client) = self.client.take() else {
-            return Ok(());
+            return Ok(None);
         };
-        client.shutdown().await?;
+        let snapshot = client.shutdown_with_snapshot().await?;
         self.last_start_failure = None;
-        Ok(())
+        Ok(Some(snapshot))
     }
 }

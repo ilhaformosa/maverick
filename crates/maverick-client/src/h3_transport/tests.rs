@@ -281,6 +281,97 @@ async fn retired_requester_keeps_the_driver_tracked_until_socket_release() -> Re
 }
 
 #[tokio::test]
+async fn listener_shutdown_drains_queued_upload_after_response_fin() -> Result<()> {
+    use maverick_core::auth::{ClientHello, ServerHello};
+    use maverick_core::frame::TargetAddr;
+
+    timeout(Duration::from_secs(15), async {
+        let mut peer = Peer::start().await?;
+        let config = peer.config();
+        let client = crate::start_client(config.clone()).await?;
+        let address = peer.address;
+        let server = async {
+            let mut stream = peer.accepted.recv().await.context("missing peer")?;
+            let channel = &mut stream.channel;
+            let frame = channel.read(MAX_FRAME).await?.context("missing hello")?;
+            let hello = ClientHello::decode(&frame.payload)?;
+            let response = ServerHello::try_new_with_channel_binding(
+                &config.server.secret,
+                &hello.client_nonce,
+                MAX_FRAME as u32,
+                4,
+                hello.feature_flags,
+                Some(stream.binding),
+            )?;
+            channel
+                .send(
+                    Frame::new(FrameType::ServerHello, 0, 0, response.encode()),
+                    false,
+                    MAX_FRAME,
+                )
+                .await?;
+            let open = channel.read(MAX_FRAME).await?.context("missing open")?;
+            assert_eq!(open.frame_type, FrameType::OpenTcp);
+            for (kind, end) in [(FrameType::WindowUpdate, false), (FrameType::TcpFin, true)] {
+                channel
+                    .send(
+                        Frame::new(kind, 0, open.flow_id, Bytes::new()),
+                        end,
+                        MAX_FRAME,
+                    )
+                    .await?;
+            }
+            let data = channel.read(MAX_FRAME).await?.context("missing upload")?;
+            assert_eq!(data.frame_type, FrameType::TcpData);
+            assert_eq!(data.flow_id, open.flow_id);
+            assert_eq!(data.payload.len(), MAX_FRAME);
+            assert!(data.payload.iter().all(|&b| b == 37));
+            let fin = channel
+                .read(MAX_FRAME)
+                .await?
+                .context("missing request FIN")?;
+            assert_eq!(fin.frame_type, FrameType::TcpFin);
+            assert_eq!(fin.flow_id, open.flow_id);
+            assert!(channel.read(MAX_FRAME).await?.is_none());
+            Ok::<_, anyhow::Error>(())
+        };
+        let application = async {
+            let pool = &client.tunnel_pool;
+            let deadline = pool.setup_deadline();
+            let tunnel = pool.open_until(deadline, &mut Default::default()).await?;
+            let mut tunnel = crate::session::open_tcp_on_tunnel(
+                tunnel,
+                TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST),
+                address.port(),
+                deadline,
+            )
+            .await?;
+            let reply = tunnel
+                .read_next_frame()
+                .await?
+                .context("missing early FIN")?;
+            assert_eq!(reply.frame_type, FrameType::TcpFin);
+            assert!(tunnel.read_next_frame().await?.is_none());
+            // The last send returns when the frame enters the local queue.
+            // Stop immediately, before observing any receipt at the peer.
+            let bytes = Bytes::from(vec![37; MAX_FRAME]);
+            tunnel
+                .send_frame(Frame::new(FrameType::TcpData, 0, 1, bytes), false)
+                .await?;
+            tunnel
+                .send_frame(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()), true)
+                .await?;
+            drop(tunnel);
+            client.shutdown().await
+        };
+        tokio::try_join!(server, application)?;
+        peer.shutdown().await
+    })
+    .await
+    .context("listener shutdown left the final upload unfinished")?
+}
+
+#[tokio::test]
 async fn listener_shutdown_notifies_established_peer() -> Result<()> {
     timeout(Duration::from_secs(15), async {
         let mut peer = Peer::start().await?;

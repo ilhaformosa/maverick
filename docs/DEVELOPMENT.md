@@ -208,6 +208,9 @@ loopback cases. The full product and H3 groups already include them.
 ```sh
 cargo test --locked -p maverick-tests --test tcp_relay -- cancels_upstream h2_reset_cancels_ local_tcp_reset_cancels_pending
 cargo test --locked -p maverick-cli --features experimental-h3 --test h3_product -- legacy_h2_udp_reopens reliable_udp_reopens native_udp_idle_reopen control_stdio_reports configured_h3_client_recovers
+cargo test --locked -p maverick-client --features experimental-h3 --lib listener_shutdown_drains_queued_upload_after_response_fin
+cargo test --locked -p maverick-server --features experimental-h3 --lib -- cancelled_paced_response paced_upload_after_response_fin blocked_upload_after_response_fin
+cargo test --locked -p maverick-quiche --lib cancelled_upload_does_not_wait_for_a_blocked_body_after_peer_fin
 ```
 
 The first group checks the only user slot with a silent upstream and
@@ -223,6 +226,15 @@ listener release on controller exit and recovery after a server restart.
 Run the `auto_silent_reuse_and_replacement` case in the same H3 test
 binary to include the real cooldown. A fresh reply does not change
 the outcome of an earlier failed request.
+
+The last three groups cover both directions after a half-close. The
+client test checks that the H3 peer gets the queued upload and request
+FIN during listener shutdown. The server tests cover a blocked target
+write and cancellation while waiting for either upload or download
+bandwidth. The next byte must still wait its turn. The transport test
+distinguishes a queued final frame from an abandoned upload. For an
+application-level check, verify the entire payload and wait for a
+separate receipt from the target before stopping.
 
 ### Local build reuse and retention
 

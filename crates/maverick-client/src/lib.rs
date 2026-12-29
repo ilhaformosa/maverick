@@ -282,8 +282,8 @@ impl ClientHandle {
         tokio::time::timeout_at(deadline, self.tunnel_pool.socks_udp_workers.closed())
             .await
             .context("SOCKS UDP target shutdown timed out")?;
-        // Unpooled and retired H3 drivers are absent from the listener's
-        // pool. Keep the runtime alive for their final ACKs and close.
+        // Include unpooled and retired H3 drivers, including uploads that
+        // were still queued when the listener released its pool.
         tokio::time::timeout_at(deadline, self.tunnel_pool.wait_closed())
             .await
             .context("client transport shutdown timed out")?;

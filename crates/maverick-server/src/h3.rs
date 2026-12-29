@@ -275,36 +275,68 @@ where
         mut inbound,
         datagrams,
     } = tunnel;
-    // This request has selected TCP. Drop its unused datagram endpoints
-    // before the relay starts, including on a long-lived multiplexed session.
+    // The driver closes the response receiver after our FIN, even on a
+    // live upload. Its capacity publisher lives for the entire request.
+    // Keep only that lifetime signal, not either datagram endpoint.
+    let mut request = datagrams.available.clone();
     drop(datagrams);
     let activity = RelayActivity::default();
     let upstream = async {
+        let mut terminal = None;
         loop {
-            let frame = flow
-                .next_upload(h3_channel::read_frame(&mut inbound, max))
-                .await?
-                .context("H3 request ended without TCP FIN")?;
+            let frame = match terminal.take() {
+                Some(frame) => frame,
+                None => flow
+                    .next_upload(h3_channel::read_frame(&mut inbound, max))
+                    .await?
+                    .context("H3 request ended without TCP FIN")?,
+            };
             activity.mark();
             if frame.flow_id != flow_id {
                 continue;
             }
             match frame.frame_type {
                 FrameType::TcpData => {
-                    if let Some(rate) = &policy.rate_limiter {
-                        rate.throttle(frame.payload.len()).await;
-                    }
-                    let mut bytes = frame.payload.as_ref();
-                    while !bytes.is_empty() {
-                        let written = timeout(policy.idle_timeout, write.write(bytes))
-                            .await
-                            .context("target relay write timed out")??;
-                        anyhow::ensure!(
-                            written > 0,
-                            "target relay writer closed before the frame was complete"
-                        );
-                        bytes = &bytes[written..];
-                        activity.mark();
+                    // Keep a single reservation and the original per-write
+                    // deadlines if a complete upload outlives its transport.
+                    let forward = async {
+                        if let Some(rate) = &policy.rate_limiter {
+                            rate.throttle(frame.payload.len()).await;
+                        }
+                        let mut bytes = frame.payload.as_ref();
+                        while !bytes.is_empty() {
+                            let written = timeout(policy.idle_timeout, write.write(bytes))
+                                .await
+                                .context("target relay write timed out")??;
+                            anyhow::ensure!(
+                                written > 0,
+                                "target relay writer closed before the frame was complete"
+                            );
+                            bytes = &bytes[written..];
+                            activity.mark();
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    tokio::pin!(forward);
+                    tokio::select! {
+                        biased;
+                        result = &mut forward => result?,
+                        _ = async { while request.changed().await.is_ok() {} } => {
+                            // Inspect the single queued frame only after all
+                            // upload senders have gone away.
+                            if inbound.is_closed() {
+                                let end = h3_channel::read_frame(&mut inbound, max)
+                                    .await?
+                                    .context("H3 request ended without TCP FIN")?;
+                                anyhow::ensure!(
+                                    end.flow_id == flow_id
+                                        && matches!(end.frame_type, FrameType::TcpFin | FrameType::CloseFlow),
+                                    "H3 request lost during target upload"
+                                );
+                                terminal = Some(end);
+                            }
+                            forward.await?;
+                        }
                     }
                 }
                 FrameType::TcpFin | FrameType::CloseFlow => {
@@ -352,7 +384,12 @@ where
             let fin = frame.frame_type == FrameType::TcpFin;
             if !fin {
                 if let Some(rate) = &policy.rate_limiter {
-                    rate.throttle(frame.payload.len()).await;
+                    // Losing the response during the wait ends this flow.
+                    // The shared limiter keeps any bytes already reserved.
+                    tokio::select! {
+                        _ = outbound.closed() => anyhow::bail!("H3 response transport closed"),
+                        _ = rate.throttle(frame.payload.len()) => {}
+                    }
                 }
             }
             send(&outbound, frame, fin, max, &policy).await?;
@@ -949,6 +986,125 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn cancelled_paced_response_releases_relay_without_refunding_bytes() -> Result<()> {
+        for cancel in [false, true] {
+            let (channel, mut transport) = h3_channel::channel();
+            let (target, mut peer) = tokio::io::duplex(8);
+            let rate = Arc::new(relay::RateLimiter::new(10));
+            let mut policy = relay_policy();
+            policy.rate_limiter = Some(rate.clone());
+            let mut relay = Box::pin(relay_tcp(
+                tokio::io::split(target),
+                channel,
+                relay::TcpFlow {
+                    id: 1,
+                    initial_data: Bytes::new(),
+                },
+                65_536,
+                policy,
+            ));
+            transport
+                .inbound
+                .try_send(Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))))
+                .map_err(|_| anyhow::anyhow!("cannot queue upload FIN"))?;
+            let start = Instant::now();
+            assert!(poll!(relay.as_mut()).is_pending());
+            assert_eq!(peer.read(&mut [0]).await?, 0);
+            peer.write_all(b"response").await?;
+            peer.shutdown().await?;
+            assert!(poll!(relay.as_mut()).is_pending());
+            advance(Duration::from_millis(100)).await;
+            assert!(poll!(relay.as_mut()).is_pending());
+            assert!(transport.outbound.is_empty());
+
+            if cancel {
+                transport.outbound.close();
+                assert!(matches!(poll!(relay.as_mut()), Poll::Ready(Err(_))));
+                assert!(transport.inbound.is_closed());
+            } else {
+                advance(Duration::from_millis(700)).await;
+                assert!(poll!(relay.as_mut()).is_pending());
+                let (data, end) = transport.outbound.try_recv()?;
+                assert!(!end);
+                assert_eq!(data.decode(65_536)?.payload.as_ref(), b"response");
+                relay.await?;
+                let (fin, end) = transport.outbound.try_recv()?;
+                assert!(end);
+                assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
+            }
+            // The next byte still follows the original eight-byte reservation.
+            rate.throttle(1).await;
+            assert_eq!(start.elapsed(), Duration::from_millis(900));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paced_upload_after_response_fin_preserves_only_complete_requests() -> Result<()> {
+        for complete in [true, false] {
+            let (channel, mut transport) = h3_channel::channel();
+            let (target, mut peer) = tokio::io::duplex(1);
+            let rate = Arc::new(relay::RateLimiter::new(1));
+            let mut policy = relay_policy();
+            policy.rate_limiter = Some(rate.clone());
+            let mut relay = Box::pin(relay_tcp(
+                tokio::io::split(target),
+                channel,
+                relay::TcpFlow {
+                    id: 1,
+                    initial_data: Bytes::new(),
+                },
+                65_536,
+                policy,
+            ));
+            peer.shutdown().await?;
+            assert!(poll!(relay.as_mut()).is_pending());
+            let (fin, end) = transport.outbound.try_recv()?;
+            assert!(end);
+            assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
+            transport.outbound.close();
+
+            let start = Instant::now();
+            let data = Frame::new(FrameType::TcpData, 0, 1, Bytes::from_static(b"x"));
+            transport
+                .inbound
+                .try_send(Ok(Some(data)))
+                .map_err(|_| anyhow::anyhow!("cannot queue paced upload"))?;
+            assert!(poll!(relay.as_mut()).is_pending());
+            assert_eq!(transport.inbound.capacity(), 1);
+            if complete {
+                transport
+                    .inbound
+                    .try_send(Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))))
+                    .map_err(|_| anyhow::anyhow!("cannot queue upload FIN"))?;
+            }
+            advance(Duration::from_millis(100)).await;
+            assert!(poll!(relay.as_mut()).is_pending());
+            assert!(poll!(Box::pin(peer.read_u8()).as_mut()).is_pending());
+            drop(transport);
+
+            if complete {
+                assert!(poll!(relay.as_mut()).is_pending());
+                advance(Duration::from_millis(900)).await;
+                relay.await?;
+                assert_eq!(peer.read_u8().await?, b'x');
+                assert_eq!(start.elapsed(), Duration::from_secs(1));
+            } else {
+                assert!(
+                    matches!(poll!(relay.as_mut()), Poll::Ready(Err(_))),
+                    "cancelled upload waited for its rate reservation"
+                );
+                assert_eq!(start.elapsed(), Duration::from_millis(100));
+            }
+            assert_eq!(peer.read(&mut [0]).await?, 0);
+            // Both paths must leave the original one-byte reservation intact.
+            rate.throttle(1).await;
+            assert_eq!(start.elapsed(), Duration::from_secs(2));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn full_terminals_release_both_h3_directions_without_target_eof() -> Result<()> {
         for kind in [FrameType::CloseFlow, FrameType::Error, FrameType::TcpReset] {
             let (channel, mut transport) = h3_channel::channel();
@@ -1094,6 +1250,98 @@ mod tests {
             Poll::Pending => anyhow::bail!("final upload FIN did not reach target"),
         }
         assert!(transport.inbound.is_closed());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocked_upload_after_response_fin_requires_a_queued_terminal_on_transport_loss(
+    ) -> Result<()> {
+        for (next, keep_upload) in [
+            (Some(FrameType::TcpFin), false),
+            (Some(FrameType::CloseFlow), false),
+            (Some(FrameType::TcpData), true),
+            (Some(FrameType::TcpData), false),
+            (None, false),
+        ] {
+            let (channel, mut transport) = h3_channel::channel();
+            let (target, mut peer) = tokio::io::duplex(1);
+            let mut relay = Box::pin(relay_tcp(
+                tokio::io::split(target),
+                channel,
+                relay::TcpFlow {
+                    id: 1,
+                    initial_data: Bytes::new(),
+                },
+                65_536,
+                relay_policy(),
+            ));
+            let started = Instant::now();
+            peer.shutdown().await?;
+            assert!(poll!(relay.as_mut()).is_pending());
+            let (fin, end) = transport.outbound.try_recv()?;
+            assert!(end);
+            assert_eq!(fin.decode(65_536)?.frame_type, FrameType::TcpFin);
+            transport.outbound.close();
+
+            let queue = |kind, payload| {
+                transport
+                    .inbound
+                    .try_send(Ok(Some(Frame::new(
+                        kind,
+                        0,
+                        1,
+                        Bytes::from_static(payload),
+                    ))))
+                    .map_err(|_| anyhow::anyhow!("cannot queue test upload"))
+            };
+            queue(FrameType::TcpData, b"abc")?;
+            assert!(poll!(relay.as_mut()).is_pending());
+            assert_eq!(peer.read_u8().await?, b'a');
+            // The second byte fills the target buffer. Its last byte cannot
+            // make progress until the target resumes reading.
+            assert!(poll!(relay.as_mut()).is_pending());
+            if let Some(kind) = next {
+                queue(
+                    kind,
+                    if kind == FrameType::TcpData {
+                        b"d"
+                    } else {
+                        b""
+                    },
+                )?;
+            }
+            transport.datagrams.available.send_replace(Some(1200));
+            assert!(poll!(relay.as_mut()).is_pending());
+            let sender = keep_upload.then(|| transport.inbound.clone());
+            drop(transport);
+
+            if let Some(sender) = sender {
+                // A separate upload sender can still complete the request.
+                assert!(poll!(relay.as_mut()).is_pending());
+                assert_eq!(peer.read_u8().await?, b'b');
+                assert!(poll!(relay.as_mut()).is_pending());
+                sender
+                    .try_send(Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))))
+                    .map_err(|_| anyhow::anyhow!("cannot finish test upload"))?;
+                drop(sender);
+                assert_eq!(peer.read_u8().await?, b'c');
+                relay.await?;
+                assert_eq!(peer.read_u8().await?, b'd');
+            } else if matches!(next, Some(FrameType::TcpFin | FrameType::CloseFlow)) {
+                assert!(poll!(relay.as_mut()).is_pending());
+                assert_eq!(peer.read_u8().await?, b'b');
+                relay.await?;
+                assert_eq!(peer.read_u8().await?, b'c');
+            } else {
+                assert!(
+                    matches!(poll!(relay.as_mut()), Poll::Ready(Err(_))),
+                    "lost request retained a blocked target with queued {next:?}"
+                );
+                assert_eq!(peer.read_u8().await?, b'b');
+            }
+            assert_eq!(peer.read(&mut [0]).await?, 0);
+            assert_eq!(Instant::now(), started);
+        }
         Ok(())
     }
 

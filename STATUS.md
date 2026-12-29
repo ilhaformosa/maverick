@@ -44,7 +44,10 @@ In two [post-release Mac stress checks](docs/H3_RECOVERY.md#mac-stress-checks-wi
 configured for 32 simultaneous two-way TCP transfers, the targets
 recorded none of the 16,000 numbered UDP messages in each affected
 window. A separate fixed H3 check timed out without concurrent UDP
-load. The cause and the effect of the CLI version remain unresolved.
+load. In a follow-up with fixed H3, all 32 streams connected but
+neither side recorded another complete data block after the first
+19 ms of load. The cause and the effect of the CLI version remain
+unresolved.
 
 Credential rotation dry runs now use the same whole seconds as new logins.
 The dry run and `server-check` flag previous credentials with no valid login
@@ -62,6 +65,18 @@ exit before sending the connection close. On a server limited to one
 connection this could prevent an immediate restart. A shutdown timeout
 returns an error. Only the receiving application can confirm it read
 a reply.
+
+With 1.16.0, stopping the listener after an early response could cut
+short an upload even when the local relay had finished normally. The
+development client lets an active H3 driver send the queued end of an
+upload during shutdown. Stopping still cancels unfinished relays. Wait
+for an application receipt before stopping if delivery matters.
+
+The development server releases a cancelled H3 response waiting for
+bandwidth. With both ends updated, a cancelled upload can also release
+a user slot while the target has stopped reading. Completed uploads
+keep their turn and reserved bytes still count toward the limit.
+[Mixed versions can retain a slot](CONFIG.md#transport).
 
 The server also observes H2 resets during DNS and UDP rate waits.
 Cancelled work can release its flow slot without refunding the user's

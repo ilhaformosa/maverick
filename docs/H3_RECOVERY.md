@@ -44,6 +44,28 @@ share a cause and whether behavior changed between CLI versions.
 Investigate admission, first reply, progress in each direction and
 shutdown separately before drawing conclusions about transfer speed.
 
+A [fourth check](https://github.com/ilhaformosa/maverick/actions/runs/52604300479/job/162778099475)
+used the same two published 1.16.0 programs with an independent
+supervisor. Four controls completed, including 16 two-way transfers,
+32 uploads and 32 streams split evenly between upload and download.
+
+On the first fixed H3 window with 32 two-way transfers, all 32 streams
+connected. The targets verified six 64 KiB blocks and the applications
+verified 23. Neither side recorded another complete block after the
+first 19 ms of load. The first short request started about 153 ms into
+the load and never reported a connection. A fresh recovery attempt
+also failed. The test timer advanced while the sampled client and server
+CPU totals stayed unchanged for about 19 seconds.
+
+The window timed out after 20 seconds. The test driver did not exit
+by the 48-second batch limit. The supervisor forced the group to stop
+but could not verify that all its members exited. The study stopped
+there. The test did not run the remaining controls, including the
+automatic case with concurrent UDP. Local writes, partial blocks,
+application receipt and process exit are separate observations.
+The available evidence establishes a failure before teardown. It
+does not identify where either program was waiting.
+
 ## Short requests and four clients after 1.14.0
 
 The installed 1.14.0 CLI is the reference for the driver study. The

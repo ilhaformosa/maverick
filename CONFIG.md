@@ -315,13 +315,19 @@ seconds. Older peers advertising only one stream keep one connection per
 request. Save the original YAML before upgrading. Older binaries reject
 the new field and portable starters omit custom settings.
 
-On normal client shutdown, unpooled connections can still have final
-acknowledgements to send. Allow the client to exit before restarting.
-The local wait for tracked drivers and SOCKS UDP targets shares one
-two-second deadline after the listeners stop. A forced exit can leave
-a server connection occupied until its idle timeout. Check active
-connections as well as rejections. A full H3 listener can discard a
-new connection attempt before the shared admission counters see it.
+Before stopping the proxy, wait for the receiving application to confirm
+any important upload. A reply sent before it finished reading is insufficient.
+Stopping cancels unfinished relays. On normal shutdown, H3 connections
+can still have queued uploads and acknowledgements to send. The local wait
+for tracked drivers and SOCKS UDP targets shares one two-second deadline
+after the listeners stop. Allow the client to exit before restarting.
+
+After a forced exit, check both active flows and active connections on
+the server. A request still in progress can occupy the user's last flow
+slot until idle expiry. A full listener can also affect other accounts
+and discard a new H3 connection before the shared rejection counters see
+it. In automatic mode, check the actual transport on a fresh request.
+A working H2 connection can occupy the last slot while H3 is unavailable.
 
 A stream reset or a refused target releases that request. Connection loss
 can affect every stream sharing it. If a reused connection is silent
@@ -366,9 +372,17 @@ Other requests on the connection may continue.
 If the H3 transport ends while the server is opening a target connection, the
 server stops waiting and releases the session's connection and user-flow slots.
 Closing only the request's TCP upload direction still permits a response.
-While an established H3 flow waits for target response data, loss of the H3
-transport also ends the relay and releases its target connection and flow slot.
-Normal target-first TCP FIN still allows the client's remaining upload.
+If the client cancels an H3 response while the server is waiting for
+target data or download bandwidth, the server releases the target
+connection and flow slot. A bandwidth reservation already made still
+counts against the same user's limit.
+A target can finish sending its reply and keep reading the upload.
+If an unfinished request is reset while waiting for upload bandwidth or
+a blocked target write, the server can release the flow. A queued upload
+end still allows the final bytes to reach the target. Update both peers
+for this behavior. With older peers, a stalled upload can still occupy
+a slot after local cancellation, even if the connection count is zero.
+
 After the response ends, transport closure also ends a client relay waiting
 for local upload. A normal request FIN still allows the response to finish.
 
@@ -1006,7 +1020,7 @@ fields on older clients leave the corresponding outcomes unknown.
 
 | Category | Observation |
 |---|---|
-| `graceful` | Protocol forwarding closed normally. Verify delivery in the application. |
+| `graceful` | The local relay finished normally. The receiver must confirm the complete upload before you rely on delivery. |
 | `reset` | The peer sent an explicit Maverick reset or error frame. |
 | `interrupted` | Another error interrupted the relay, including local I/O, protocol or transport failure. |
 | `idle_timeouts` | The local idle timer expired. The global value repeats `tcp.idle_timeouts`. |

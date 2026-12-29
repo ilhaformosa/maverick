@@ -337,7 +337,7 @@ fn main() -> Result<()> {
         }
         Commands::PinCert { cert } => {
             let input = fs::read(&cert).with_context(|| format!("read {}", cert.display()))?;
-            println!("{}", cert_pin_from_pem(&input)?);
+            writeln!(std::io::stdout(), "{}", cert_pin_from_pem(&input)?)?;
             Ok(())
         }
         Commands::GenConfig(options) => gen_config::run(options),
@@ -684,7 +684,7 @@ fn read_server_config_for_start(
 
 fn warn_if_config_permissions_loose(path: &Path) -> Result<()> {
     if let Some(warning) = config_permission_warning(path)? {
-        eprintln!("{warning}");
+        writeln!(std::io::stderr(), "{warning}")?;
     }
     Ok(())
 }

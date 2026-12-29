@@ -26,6 +26,10 @@ fn site_with_issuer(dir: &Path, name: &str) -> Result<()> {
 }
 
 async fn run(dir: &Path, args: &[&str], success: bool) -> Result<String> {
+    run_with_status(dir, args, if success { 0 } else { 1 }).await
+}
+
+async fn run_with_status(dir: &Path, args: &[&str], expected: i32) -> Result<String> {
     let result = cli(dir, args, None).await?;
     let text = format!(
         "{}{}",
@@ -43,7 +47,7 @@ async fn run(dir: &Path, args: &[&str], success: bool) -> Result<String> {
         ensure!(!text.contains(forbidden), "operator printed private data");
     }
     ensure!(
-        result.status.success() == success,
+        result.status.code() == Some(expected),
         "unexpected {} result, status {}",
         args[0],
         result.status
@@ -506,6 +510,65 @@ async fn check_portable_handoff(dir: &Path, mut expected: ClientConfig) -> Resul
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn offline_checks_fail_cleanly_when_the_report_reader_closes() -> Result<()> {
+    let temp = TempDir::new()?;
+    let dir = temp.path();
+    site(dir)?;
+    let busy = TcpListener::bind("127.0.0.1:0")?;
+    run(dir, &prepare(&busy.local_addr()?.to_string(), "h2"), true).await?;
+    let server = "h2/server.yaml";
+    let client = "h2/client/client.yaml";
+    private_file(
+        &dir.join("old.yaml"),
+        &client_yaml(&SecretString::generate()),
+    )?;
+
+    for args in [
+        &["check-config", "--kind", "server", "-c", server][..],
+        &[
+            "check-config",
+            "--kind",
+            "client",
+            "-c",
+            client,
+            "--privacy",
+            "--explain",
+        ],
+        &["check-pair", "--server", server, "--client", client],
+        &[
+            "server-check",
+            "-c",
+            server,
+            "--client",
+            client,
+            "--client",
+            client,
+        ],
+        &["check-retired", "--server", server, "--client", "old.yaml"],
+        &["pin-cert", "--cert", "cert.pem"],
+        &["key-inventory", "--kind", "client", "-c", client],
+        &["rotate-credential", "--server", server, "--dry-run"],
+    ] {
+        // A bad fixture would also exit with 1. First prove it can succeed.
+        ensure!(
+            cli(dir, args, None).await?.status.success(),
+            "{} setup",
+            args[0]
+        );
+        let stopped = closed_consumer(dir, args, Stdio::null()).await?;
+        ensure!(
+            stopped.status.code() == Some(1),
+            "{} lost its reader",
+            args[0]
+        );
+        let report = std::str::from_utf8(&stopped.stderr)?;
+        ensure!(!report.contains("panicked") && !report.contains("mv1_"));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn preflight_catches_access_policy_and_pair_failures() -> Result<()> {
     let temp = TempDir::new()?;
@@ -800,12 +863,13 @@ async fn lost_handoff_removal_preserves_others_and_checks_shared_material() -> R
     ];
     let message = run(dir, &args, true).await?;
     ensure!(message.contains("User entry 2 absent") && message.contains("remain unverified"));
-    for index in ["0", "1", "4"] {
+    // Clap rejects zero or a missing index before the actual comparison.
+    for (index, expected) in [("0", 2), ("1", 1), ("4", 1)] {
         let mut wrong = args;
         wrong[6] = index;
-        run(dir, &wrong, false).await?;
+        run_with_status(dir, &wrong, expected).await?;
     }
-    run(dir, &args[..5], false).await?;
+    run_with_status(dir, &args[..5], 2).await?;
     let mut both = args.to_vec();
     both.extend(["--client", "missing.yaml"]);
     ensure!(cli(dir, &both, None).await?.status.code() == Some(2));
@@ -1337,7 +1401,7 @@ async fn independent_rotation_preserves_other_users_and_existing_policy() -> Res
     immediate.push("--no-overlap");
     let mut conflicting = immediate.clone();
     conflicting.extend(["--not-before", &start, "--not-after", &end]);
-    run(dir, &conflicting, false).await?;
+    run_with_status(dir, &conflicting, 2).await?;
     let emergency = dir.join("emergency");
     ensure!(!emergency.exists());
     // Distinct user IDs may share one secret. Replacing just one ID

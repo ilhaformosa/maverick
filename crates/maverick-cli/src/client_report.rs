@@ -9,7 +9,7 @@ use maverick_client::transport::{TransportKind, UdpRoute};
 use maverick_client::udp_session::UdpCarrier;
 use maverick_core::{ClientConfig, Mode};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{io::Write, path::Path};
 
 fn dns_listener(config: &ClientConfig) -> bool {
     config.local.dns.as_ref().is_some_and(|dns| dns.enabled)
@@ -19,25 +19,45 @@ fn client_shaping(config: &ClientConfig) -> bool {
     config.mode != Mode::Stable && config.advanced.shaping.enabled
 }
 
-pub(super) fn print_privacy(config: &ClientConfig) {
-    println!("scope: applications using the configured local listeners only");
-    println!("system-wide routing and DNS: unchanged");
-    println!("local UDP DNS relay configured: {}", dns_listener(config));
-    println!("target names sent to the proxy: resolved at the server");
-    println!("DNS already performed by applications: outside the tunnel");
-    println!("actual application DNS path: unverified (offline)");
-    println!("server visibility: target addresses and any plaintext application data");
+pub(super) fn print_privacy(mut out: impl Write, config: &ClientConfig) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "scope: applications using the configured local listeners only"
+    )?;
+    writeln!(out, "system-wide routing and DNS: unchanged")?;
+    writeln!(
+        out,
+        "local UDP DNS relay configured: {}",
+        dns_listener(config)
+    )?;
+    writeln!(
+        out,
+        "target names sent to the proxy: resolved at the server"
+    )?;
+    writeln!(
+        out,
+        "DNS already performed by applications: outside the tunnel"
+    )?;
+    writeln!(out, "actual application DNS path: unverified (offline)")?;
+    writeln!(
+        out,
+        "server visibility: target addresses and any plaintext application data"
+    )?;
     if config.advanced.end_to_end.is_some() {
-        println!("intermediary: inner TLS required, timing, volume and origin name remain visible");
+        writeln!(
+            out,
+            "intermediary: inner TLS required, timing, volume and origin name remain visible"
+        )?;
     } else if config.advanced.tls_terminating_fronting_enabled() {
-        println!("intermediary: provider can read tunnel contents");
+        writeln!(out, "intermediary: provider can read tunnel contents")?;
     }
-    println!("encrypted ClientHello: unavailable");
-    println!(
+    writeln!(out, "encrypted ClientHello: unavailable")?;
+    writeln!(
+        out,
         "client shaping enabled for this mode: {}",
         client_shaping(config)
-    );
-    println!("peer mode agreement: unverified");
+    )?;
+    writeln!(out, "peer mode agreement: unverified")
 }
 
 pub(super) fn template(path: &Path, config: &ClientConfig) -> Result<Value> {

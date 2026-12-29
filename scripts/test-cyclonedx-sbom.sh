@@ -121,17 +121,35 @@ expect_generator_failure() {
   local output_path="$output_dir/$linux_name"
   local output_log="$private_tmp/generator-$name-output"
   local expected_log="$private_tmp/generator-$name-expected"
+  local generator_status=0 comparison=0
   mkdir -m 0700 "$output_dir"
-  if env "$@" "$generator" \
+  env "$@" "$generator" \
     --expected-version "$version" \
     --expected-revision "$revision" \
     --target "$linux_target" \
-    --output "$output_path" >"$output_log" 2>&1; then
-    fail
-  fi
+    --output "$output_path" >"$output_log" 2>&1 || generator_status=$?
   printf 'CycloneDX SBOM generation failed: %s\n' "$expected_stage" \
     >"$expected_log"
-  cmp -s "$expected_log" "$output_log" || fail
+  cmp -s "$expected_log" "$output_log" || comparison=$?
+  case "$name" in
+    verification-closure | verification-graph-closure)
+      # An earlier inventory error can produce the exact same rejection.
+      # Only fixed labels and exit codes may leave the private fixture.
+      local mock=unreached
+      if [[ -f "$private_tmp/$name.reached" ]]; then
+        mock=unconfirmed
+        if [[ -f "$private_tmp/$name.injected" ]]; then
+          mock=injected
+        fi
+      fi
+      if [[ "$mock" != injected || "$generator_status" -ne 1 || "$comparison" -ne 0 ]]; then
+        printf 'SBOM %s mock=%s generator=%d comparison=%d\n' \
+          "$name" "$mock" "$generator_status" "$comparison" >&2
+        fail
+      fi
+      ;;
+  esac
+  [[ "$generator_status" -ne 0 && "$comparison" -eq 0 ]] || fail
   [[ ! -e "$output_path" && ! -L "$output_path" ]] || fail
   negative_checks=$((negative_checks + 1))
 }
@@ -824,15 +842,21 @@ mkdir -m 0700 "$mock_verification_closure_dir"
 cat >"$mock_verification_closure_dir/cmp" <<'CMP'
 #!/usr/bin/env bash
 case "${CHECK:?} ${2:-} ${3:-}" in
-  "closure "*"/expected-components /"*"/actual-components") exit 1 ;;
-  "graph-closure "*"/expected-graph.json /"*"/actual-graph.json") exit 1 ;;
+  "closure "*"/expected-components /"*"/actual-components" | \
+  "graph-closure "*"/expected-graph.json /"*"/actual-graph.json")
+    : >"${MOCK_POINT:?}.reached" || exit 42
+    "${REAL_CMP:?}" "$@" || exit 42
+    : >"$MOCK_POINT.injected" || exit 42
+    exit 1
+    ;;
 esac
 exec "${REAL_CMP:?}" "$@"
 CMP
 chmod 0700 "$mock_verification_closure_dir/cmp"
 for check in closure graph-closure; do
   expect_generator_failure "verification-$check" "verification-$check" \
-    "PATH=$mock_verification_closure_dir:$PATH" "CHECK=$check" "REAL_CMP=$real_cmp"
+    "PATH=$mock_verification_closure_dir:$PATH" "CHECK=$check" "REAL_CMP=$real_cmp" \
+    "MOCK_POINT=$private_tmp/verification-$check"
 done
 
 mock_verification_malformed_dir="$private_tmp/mock-verification-malformed"

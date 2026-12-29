@@ -354,8 +354,12 @@ fixed-H2 pair and also works with H2-only builds. `gen-config --quiche-h3` creat
 explicit-H3 pair when the CLI was built with `experimental-h3`; an unsupported
 build rejects the option before writing either file. `maverick version` includes
 `quiche-h3` in its feature list only for a capable build. This reports compiled
-capability, not the carrier selected by a configuration. Old binaries reject an
-explicitly configured new field instead of silently using another carrier.
+capability. Use `check-config --explain` to inspect a profile's selection
+policy. The entries in `maverick experimental list` come from a static
+registry. They include reserved names and disabled research tracks.
+They cannot establish what this binary supports or which transport a
+connection used. Old binaries reject an explicitly configured new field
+instead of silently using another carrier.
 
 H3 supports SOCKS TCP, HTTP CONNECT and native SOCKS UDP. Fronting/WebSocket
 combinations, the local DNS listener, TUN, and `rustls_default` are rejected.
@@ -2157,18 +2161,19 @@ Legacy Mode is compatibility metadata, not a sixth v2 policy axis:
   byte `0` only as separate internal legacy compatibility metadata; and
 - that metadata does not claim that the server confirmed the Mode.
 
-The first positive T010b result is limited to one strictly valid config-v1
-client input whose effective behavior is all of the following:
+The first T010b projection requires a valid config-v1 client that meets
+all of the following conditions.
 
-- legacy `Mode::Auto`;
-- H2 only, with no H3 attempt or fallback;
-- `direct_to_maverick`;
-- plain SNI;
-- traffic shaping disabled; and
-- no WebSocket, mixed TrustRoute, cross-boundary fallback, or other mapping
-  blocker.
+- Legacy `Mode::Auto`
+- H2 only, with no H3 attempt, fallback or inner TLS
+- No explicit `advanced.udp_policy`
+- `direct_to_maverick`
+- Plain SNI
+- Traffic shaping disabled
+- No WebSocket, mixed TrustRoute, cross-boundary fallback or other mapping
+  blocker
 
-Its policy-only output is exactly:
+The projection returns this policy.
 
 ```yaml
 version: 2
@@ -2184,21 +2189,19 @@ traffic_shaping:
   policy: disabled
 ```
 
-The projection must write `transport.strategy: h2`, not `auto`, so any later
-change to Auto eligibility cannot change the preserved v1 behavior. Under the
-policy-only v2 projection is not the runnable `advanced.auto_h3` selector and
-does not migrate its behavior. It must not
-write the legacy Mode into this policy document. Existing auth v1 or v2
-selection remains a separate compatibility fact and is not changed by the
-projection.
+The projection sets `transport.strategy: h2` to preserve v1 behavior even
+if Auto eligibility changes later. The legacy Mode and the existing
+auth v1 or v2 selection stay separate from this policy document.
+The runtime's `advanced.auto_h3` selection remains a v1 decision.
 
 Stable and Private Mode, complete server migration, WebSocket, mixed
 TrustRoute, enabled shaping, and peer policy confirmation remain distinct typed
 migration blockers. T010b must not collapse them into one generic readiness
 result; this docs-only contract does not freeze their public Rust names.
 The retired `advanced.experimental_h3` flag fails source validation first and
-projects as `InvalidSourceConfig`. The explicit `advanced.quiche_h3` path
-returns `H3Configured`; it cannot be silently projected as H2.
+projects as `InvalidSourceConfig`. Fixed and automatic H3 also prevent
+projection to H2. The [order of checks](#t010b-autoh2-client-policy-projection-foundation)
+determines which reason is reported.
 
 The only positive readiness label allowed by this contract is **client policy
 projection ready**. It does not mean that a complete or runnable config-v2
@@ -2267,10 +2270,22 @@ conclusion.
 `maverick_core::config::v2::project_v1_client_policy(&ClientConfig)` is the
 only public T010b entry point. It returns a typed policy-only projection or a
 typed, value-free blocker. It first applies canonical config-v1 client
-validation, then checks blockers in this fixed order: legacy Mode, configured
-explicit quiche H3, WebSocket, any TLS-terminating front, and enabled traffic
-shaping. The retired H3 flag fails source validation with its fixed error;
-the new explicit quiche carrier returns `H3Configured`.
+validation. The retired `advanced.experimental_h3` flag fails that step.
+For a valid input, the first applicable blocker wins.
+
+| Order | Setting | Result |
+|---|---|---|
+| 1 | Stable or Private Mode | `StableMode` or `PrivateMode` |
+| 2 | `advanced.end_to_end` | `EndToEndConfigured` |
+| 3 | Explicit `advanced.udp_policy` | `UdpPolicyConfigured` |
+| 4 | `advanced.quiche_h3` or `advanced.auto_h3` | `H3Configured` |
+| 5 | WebSocket | `WebSocketConfigured` |
+| 6 | TLS-terminating front | `TlsTerminatingFrontConfigured` |
+| 7 | Enabled traffic shaping | `EnabledTrafficShaping` |
+
+For example, a valid Auto Mode client with automatic H3 and
+`native_required` UDP returns `UdpPolicyConfigured`. A blocker limits
+this projection. It does not by itself invalidate a working v1 profile.
 
 The successful result exposes only the five-axis `Policy`, the retained legacy
 Mode, and whether a peer confirmed that Mode. For this first subset the retained
@@ -2278,8 +2293,8 @@ Mode is Auto, its existing `wire_id()` remains `0`, and peer confirmation is
 always false. The wire byte has no separate stored or serialized copy, and
 legacy Mode never enters Policy.
 
-Valid direct-H2 channel-binding choices and valid configuration fields outside
-the five policy axes do not block projection. Those fields are not migrated.
+Valid direct-H2 channel-binding choices do not block projection.
+They stay in the original configuration.
 This API has no raw-YAML adapter or serializer and does not produce a complete
 or runnable config-v2 client, server agreement, or runtime result.
 

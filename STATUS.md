@@ -294,6 +294,12 @@ against the original server file and [review several handoffs](docs/OPERATOR.md#
 for a planned certificate change. The removal check covers only the
 supplied records. Close live sessions and test the remaining accounts.
 
+On development source, a failed report write during configuration
+checks, batch preflight or retirement review now returns a command
+error. Read the whole report and check the exit status. A complete
+pair description can still end in a rejection. A new login check
+cannot confirm delivery of the handoff to its recipient.
+
 For a busy local port, use `client --ephemeral-ports` with a loopback
 profile to request different ports for this run. Read the actual
 addresses at startup and keep the saved handoff unchanged. In 1.14.0

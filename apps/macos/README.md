@@ -508,11 +508,10 @@ and compares every file. No developer identity, enrollment or upload is required
 
 To use a published core, the checkout and the archive must have matching
 core versions. For this checkout, use the [1.16.0 CLI](https://github.com/ilhaformosa/maverick/releases/tag/v1.16.0)
-once published. Until then, build the core from source.
-Installing the CLI leaves existing apps and their
-bundled cores unchanged.
-Keep the matching local Git tag and download manifest.
-The manifest is added after publication and is absent at the tag itself.
+and the [matching manifest](../../docs/releases/v1.16.0.manifest).
+Installing the CLI leaves existing apps and their bundled cores unchanged.
+Keep the matching local Git tag. The manifest was added after publication
+and is absent at the tag itself.
 [Verify all three Mac files](../../docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 and keep them together. For a sibling `downloads` directory, run
 

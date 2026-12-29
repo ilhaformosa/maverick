@@ -19,8 +19,8 @@ Some older source tags describe the preceding download. Verify the files
 against the selected release, using its own [manifest](releases/) when
 available. Follow `START_HERE.txt` inside the verified archive.
 
-After publication, open the [1.16.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.16.0).
-Until then, use the [1.15.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt)
+Open the [1.16.0 release](https://github.com/ilhaformosa/maverick/releases/tag/v1.16.0).
+For the previous version, use the [1.15.0 guide](../crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt)
 with the [1.15.0 downloads](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0).
 
 The commands below are for 1.16.0.
@@ -58,7 +58,7 @@ Compare each full 64-character SHA-256 digest with its corresponding
 release asset. Stop if a file or digest is missing or differs. These
 hashes establish agreement with the release page. For stronger local
 checks, use a separately trusted checkout containing the
-matching manifest, added after publication, to
+[1.16.0 manifest](releases/v1.16.0.manifest) to
 [verify the package and inventory](DEPLOYMENT.md#check-downloaded-files-before-extraction).
 
 Extract into a fresh directory. Keep the old installation and its matching

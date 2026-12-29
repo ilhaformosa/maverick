@@ -178,8 +178,10 @@ the offline switch.
 
 The [offline verifier](docs/DEPLOYMENT.md#check-downloaded-files-before-extraction)
 uses a versioned manifest added after checking the public downloads.
-For 1.15.0 see the unsigned [manifest](docs/releases/v1.15.0.manifest)
-and [acceptance record](docs/ACCEPTANCE_1_15.md).
+For 1.16.0 see the unsigned [manifest](docs/releases/v1.16.0.manifest)
+and [acceptance record](docs/ACCEPTANCE_1_16.md). The previous
+[1.15.0 manifest](docs/releases/v1.15.0.manifest) and
+[acceptance record](docs/ACCEPTANCE_1_15.md) remain available.
 
 Earlier unsigned [1.14.0](docs/releases/v1.14.0.manifest),
 [1.13.0](docs/releases/v1.13.0.manifest),

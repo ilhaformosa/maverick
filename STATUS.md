@@ -1,6 +1,6 @@
 # Maverick Status
 
-Date: 2026-12-28
+Date: 2026-12-29
 
 This is the current product-state record. [ROADMAP.md](ROADMAP.md) gives the
 next deliverables. Git, pull requests, Actions and release records retain
@@ -16,11 +16,29 @@ and required check. Never split a task or reset its clock. Endurance
 runs over two hours still require independent hardware and field conditions.
 No 24–72 hour tests are scheduled.
 
-## Candidate for 1.16.0
+## Maverick 1.16.0
 
-The [1.16.0 release notes](docs/releases/v1.16.0.md) describe the CLI
-and SDK under qualification. The latest published CLI is still 1.15.0.
-The Mac app remains a separate local build.
+[Maverick 1.16.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.16.0)
+is the Stable CLI for Apple Silicon macOS and x86-64 Linux. See the
+[installation guide](docs/STABLE_START_HERE.txt), [release notes](docs/releases/v1.16.0.md),
+[unsigned manifest](docs/releases/v1.16.0.manifest) and
+[acceptance record](docs/ACCEPTANCE_1_16.md).
+
+[Qualification](https://github.com/ilhaformosa/maverick/actions/runs/52404691734)
+covered 27 previous releases and 810 installed cases per platform.
+The [release job](https://github.com/ilhaformosa/maverick/actions/runs/52414122500)
+used those main artifacts. All six downloads matched the reviewed files
+and passed individual verification. The one-commit approval was retired.
+The installation matrix now includes 28 releases and 840 cases per
+platform, including 1.16.0.
+
+The [independent SDK client](docs/ACCEPTANCE_1_16.md#independent-client)
+ran from both the full commit and the annotated tag. Use an application
+receipt to check delivery before retrying. Under heavy load, datagrams
+can still go missing and short requests can take hundreds of milliseconds.
+Read the [Mac transfer results](docs/ACCEPTANCE_1_16.md#mac-transfer-order)
+before drawing conclusions about speed, especially with mixed versions.
+Maverick remains experimental. The Mac app is a separate local build.
 
 Credential rotation dry runs now use the same whole seconds as new logins.
 The dry run and `server-check` flag previous credentials with no valid login
@@ -89,8 +107,8 @@ warns the operator to [keep the service stopped](docs/OPERATOR.md#when-the-last-
 ## Maverick 1.15.0
 
 [Maverick 1.15.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.15.0)
-is the Stable CLI for Apple Silicon macOS and x86-64 Linux. See the
-[installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt), [release notes](docs/releases/v1.15.0.md),
+was the previous Stable CLI for Apple Silicon macOS and x86-64 Linux.
+See the [installation guide](crates/maverick-tests/fixtures/release/START_HERE.1.15.0.txt), [release notes](docs/releases/v1.15.0.md),
 [unsigned manifest](docs/releases/v1.15.0.manifest) and
 [acceptance record](docs/ACCEPTANCE_1_15.md).
 
@@ -98,8 +116,8 @@ is the Stable CLI for Apple Silicon macOS and x86-64 Linux. See the
 prior Stable releases and 780 cases per platform. The
 [publication workflow](https://github.com/ilhaformosa/maverick/actions/runs/52058439724) reused
 the six qualified files. The public downloads and their individual
-proofs were verified. Including this release, the baseline list has
-27 versions and 810 installed cases per platform.
+proofs were verified. After that release the installed matrix covered
+27 versions and 810 cases per platform.
 
 UDP handoff after idle and cancellation of H2 upstream waits are
 [separate repairs](docs/ACCEPTANCE_1_15.md#recovery-in-ordinary-use).
@@ -110,7 +128,7 @@ Maverick remains experimental. Menu is a separate local app.
 ## Maverick 1.14.0
 
 [Maverick 1.14.0](https://github.com/ilhaformosa/maverick/releases/tag/v1.14.0)
-was the previous Stable CLI for Apple Silicon macOS and x86-64 Linux.
+was a Stable CLI for Apple Silicon macOS and x86-64 Linux.
 See the [guide](crates/maverick-tests/fixtures/release/START_HERE.1.14.0.txt), [release notes](docs/releases/v1.14.0.md),
 [manifest](docs/releases/v1.14.0.manifest) and
 [acceptance record](docs/ACCEPTANCE_1_14.md).

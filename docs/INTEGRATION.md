@@ -107,8 +107,8 @@ tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 ```
 
-After publication, pin the Git dependency to the tag for your package.
-Once 1.16.0 is published, use this dependency with its Stable binary.
+Pin the Git dependency to the tag for your package. Use the following
+dependency with the [Stable 1.16.0 CLI](ACCEPTANCE_1_16.md#independent-client).
 
 ```toml
 maverick-sdk = { git = "https://github.com/ilhaformosa/maverick", tag = "v1.16.0", features = ["experimental-h3"] }
@@ -166,7 +166,7 @@ product cache. Native package jobs retain their in-checkout builds.
 Run the detached check for release qualification and again for the tag.
 
 To check an older application's source against the current SDK, run
-`./scripts/test-sdk-consumer.sh --upgrade-from v1.14.0` with a trusted
+`./scripts/test-sdk-consumer.sh --upgrade-from v1.15.0` with a trusted
 local revision. Only the example source comes from that revision. The
 invoking checkout supplies its application manifest, independent lock
 and SDK. A verified `MAVERICK_BASELINE_CLI` repeats each case with the

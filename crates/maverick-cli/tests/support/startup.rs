@@ -258,6 +258,89 @@ impl Trial {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StudyTurn {
+    Off,
+    Forward,
+    Reverse,
+}
+
+impl StudyTurn {
+    fn selected(
+        trials: &mut [Trial],
+        control: Option<fairness::Control>,
+        same: bool,
+        turn: Option<&OsStr>,
+        route: Option<&OsStr>,
+    ) -> Result<Option<Self>> {
+        let Some(turn) = turn else {
+            ensure!(route.is_none(), "study route requires a study turn");
+            return Ok(None);
+        };
+        let c = control.context("service study requires ordering controls")?;
+        let supported = match c.send {
+            [false, true] => {
+                c.streams == TARGETS
+                    && (c.duration == LOAD || c.duration == 3 * LOAD)
+                    && trials.iter().all(|t| {
+                        matches!(t.name, "fair-forward" | "fair-spawn" | "fair-shuffle-spawn")
+                    })
+            }
+            [true, _] => {
+                matches!(c.streams, 16 | 32)
+                    && c.duration == LOAD
+                    && trials
+                        .iter()
+                        .all(|t| matches!(t.name, "fair-forward" | "fair-scheduled"))
+            }
+            _ => false,
+        };
+        ensure!(
+            same && supported && !c.udp && trials.iter().all(|t| t.block == 0),
+            "service study requires identical programs and one supported TCP-only block"
+        );
+        let turn = match turn.to_str() {
+            Some("off") => Self::Off,
+            Some("forward") => Self::Forward,
+            Some("reverse") => Self::Reverse,
+            _ => bail!("expected off, forward or reverse service study"),
+        };
+        let automatic = match route.unwrap_or_else(|| OsStr::new("auto")).to_str() {
+            Some("auto") => true,
+            Some("h3") => false,
+            _ => bail!("expected auto or h3 study route"),
+        };
+        // Bind both sides together, including the uninstrumented positions.
+        for trial in trials {
+            trial.case.automatic = automatic;
+            trial.case.dual = automatic;
+        }
+        Ok(Some(turn))
+    }
+
+    fn observed(self, candidate: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Forward => candidate,
+            Self::Reverse => !candidate,
+        }
+    }
+}
+
+fn study_program(exe: &OsStr, workers: Option<usize>, observed: Option<bool>) -> Command {
+    let mut child = program(exe, workers);
+    if let Some(enabled) = observed {
+        child.env_remove("MAVERICK_STUDY_TURN");
+        child.env_remove("MAVERICK_STUDY_ROUTE");
+        if enabled {
+            child.env("MAVERICK_COUNT_SERVICE", "1");
+        } else {
+            child.env_remove("MAVERICK_COUNT_SERVICE");
+        }
+    }
+    child
+}
+
 pub(in crate::bulk) async fn compare() -> Result<()> {
     let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
     let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
@@ -269,7 +352,7 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     let blocks = std::env::var("MAVERICK_STARTUP_BLOCKS")
         .unwrap_or_else(|_| "1".into())
         .parse()?;
-    let trials = schedule(&names, blocks)?;
+    let mut trials = schedule(&names, blocks)?;
     let control = fairness::Control::selected(&trials)?;
     let count = trials.len();
     ensure!(
@@ -288,6 +371,13 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     } else {
         "different"
     };
+    let study = StudyTurn::selected(
+        &mut trials,
+        control,
+        comparison == "same",
+        std::env::var_os("MAVERICK_STUDY_TURN").as_deref(),
+        std::env::var_os("MAVERICK_STUDY_ROUTE").as_deref(),
+    )?;
     if trials.iter().any(|p| p.app_buffer().is_some()) {
         ensure!(
             comparison == "same" && trials.iter().all(|p| p.app_buffer().is_some()),
@@ -313,14 +403,16 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
                 println!("startup_before {}", host_context::sample()?);
             }
             let exe = if plan.candidate { &new } else { &old };
-            let sample = timeout(Duration::from_secs(20), measure(exe, plan, order, control))
-                .await
-                .context("startup window exceeded 20 seconds")
-                .and_then(|result| result)
-                .inspect_err(|_| plan.emit("startup_aborted", order, &Value::Null))
-                .with_context(|| {
-                    format!("startup window {order}, {} slot {}", plan.name, plan.slot)
-                })?;
+            let observed = study.map(|turn| turn.observed(plan.candidate));
+            let sample = timeout(
+                Duration::from_secs(20),
+                measure(exe, plan, order, control, observed),
+            )
+            .await
+            .context("startup window exceeded 20 seconds")
+            .and_then(|result| result)
+            .inspect_err(|_| plan.emit("startup_aborted", order, &Value::Null))
+            .with_context(|| format!("startup window {order}, {} slot {}", plan.name, plan.slot))?;
             comparable += usize::from(sample["comparable"] == true);
             let label = if plan.app_buffer().is_some() {
                 "buffer_window"
@@ -395,9 +487,12 @@ pub(in crate::bulk) async fn compare_roles() -> Result<()> {
                     slot,
                     candidate: true,
                 };
-                let mut sample = timeout(Duration::from_secs(20), measure(&exe, trial, slot, None))
-                    .await
-                    .context("worker startup window exceeded 20 seconds")??;
+                let mut sample = timeout(
+                    Duration::from_secs(20),
+                    measure(&exe, trial, slot, None, None),
+                )
+                .await
+                .context("worker startup window exceeded 20 seconds")??;
                 sample["workers"] = json!(workers);
                 println!("role_{name} {sample}");
             }
@@ -440,11 +535,112 @@ fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Resu
     Ok(())
 }
 
+fn service_sample(
+    bulk: &Value,
+    control: fairness::Control,
+    observed: bool,
+    mut server: Vec<crate::ServiceRow>,
+    mut client: Vec<crate::ServiceRow>,
+) -> Result<Value> {
+    if !observed {
+        ensure!(
+            server.is_empty() && client.is_empty(),
+            "unexpected counters in control process"
+        );
+        return Ok(
+            json!({"observed":false,"server":[],"client":[],"prefix_rows":0,"total_rows":0}),
+        );
+    }
+    let mut streams: Vec<_> = bulk["streams"]
+        .as_array()
+        .context("missing stream template")?
+        .iter()
+        .collect();
+    streams.sort_unstable_by_key(|stream| stream["opened"].as_u64());
+    let count = streams.len();
+    ensure!(
+        count == control.streams && bulk["udp_pressure"] == false,
+        "unexpected service workload"
+    );
+    // All opens before the timed probes are serial. The reference and
+    // retained streams follow setup and idle exchanges on a single pool.
+    let prefix = TARGETS + SHORT + 2;
+    let end = prefix + count;
+    // The fresh TCP exchange, one UDP recovery and final transfer are
+    // additional to the pressure requests, even in a TCP-only study.
+    let total = end + SHORT + 3;
+    for (rows, role) in [(&mut server, 1), (&mut client, 0)] {
+        rows.sort_unstable_by_key(|row| row[0]);
+        ensure!(
+            rows.len() == total
+                && rows
+                    .iter()
+                    .enumerate()
+                    .all(|(i, row)| row[0] == 4 * i as u64 && row[1] == role),
+            "wrong process, missing or repeated H3 service stream"
+        );
+    }
+    let mut associations = 0;
+    for (i, (c, s)) in client.iter().zip(&server).enumerate() {
+        let [up, down] = if i < TARGETS {
+            [BLOCK as u64; 2]
+        } else if i < TARGETS + SHORT {
+            [4096; 2]
+        } else if i == prefix - 2 || i == total - 1 {
+            [PROBE_BYTES as u64; 2]
+        } else if i == prefix - 1 {
+            [3 * 64; 2]
+        } else if i < end {
+            // Do not use a size threshold, even for a single-block transfer.
+            let opened = i - prefix;
+            let stream = streams[opened];
+            let up = stream["up"].as_u64().context("missing upload bytes")?;
+            let down = stream["down"].as_u64().context("missing download bytes")?;
+            ensure!(
+                stream["id"] == opened
+                    && stream["opened"] == opened
+                    && [up > 0, down > 0] == control.send,
+                "ambiguous opening or direction at bulk stream {opened}"
+            );
+            [up, down]
+        } else if c[2] == 0 && c[3] == 0 {
+            // UDP recovery can interleave with late short requests.
+            associations += 1;
+            [0; 2]
+        } else {
+            // The 32 short requests and fresh recovery carry the same bytes.
+            [4096; 2]
+        };
+        ensure!(
+            [c[2], c[3]] == [up, down] && [s[2], s[3]] == [down, up],
+            "service payload mismatch at opening {i}"
+        );
+        ensure!(
+            [c[4], c[5]] == [s[5], s[4]] && [c[4] > 0, c[5] > 0] == [up > 0, down > 0],
+            "service frame count mismatch at opening {i}"
+        );
+    }
+    ensure!(associations == 1, "unexpected UDP control stream count");
+    // Keep only the exact bulk interval after both full sets of rows agree.
+    let server: Vec<_> = server[prefix..end]
+        .iter()
+        .map(|row| row.as_slice())
+        .collect();
+    let client: Vec<_> = client[prefix..end]
+        .iter()
+        .map(|row| row.as_slice())
+        .collect();
+    Ok(
+        json!({"observed":true,"server":server,"client":client,"prefix_rows":prefix,"total_rows":total}),
+    )
+}
+
 async fn measure(
     exe: &OsStr,
     plan: Trial,
     order: usize,
     control: Option<fairness::Control>,
+    observed_service: Option<bool>,
 ) -> Result<Value> {
     let case = plan.case;
     let layout = control.map(|setting| setting.layout(plan));
@@ -467,8 +663,8 @@ async fn measure(
         true,
         true,
         None,
-        program(exe, client),
-        program(exe, server),
+        study_program(exe, client, observed_service),
+        study_program(exe, server, observed_service),
     )
     .await?;
     let tls = identity()?;
@@ -484,11 +680,26 @@ async fn measure(
     let mut retained = socks_pair(socks).await?;
     marker(&mut retained, 1).await?;
     let mut pairs = Vec::new();
+    // Keep endpoint timing identical between the off and on arms, and
+    // leave ordinary fairness runs on their original single-cutoff path.
+    let mut admission = control
+        .filter(|_| observed_service.is_some())
+        .map(|c| Admission {
+            opened_us: vec![[0; 2]; c.streams],
+            submitted_us: vec![[0; 2]; c.streams],
+            epoch: Instant::now(),
+        });
     if case.bulk != Bulk::None {
         for index in 0..control.map_or(TARGETS, |setting| setting.streams) {
             let id = layout.as_ref().map_or(index, |l| l.open[index]);
+            if let Some(a) = &mut admission {
+                a.opened_us[id][0] = us(Instant::now(), a.epoch);
+            }
             // Keep the per-writer buffer fixed at the 16-stream reference.
             pairs.push((id, pressure_pair(socks, TARGETS).await?));
+            if let Some(a) = &mut admission {
+                a.opened_us[id][1] = us(Instant::now(), a.epoch);
+            }
         }
     }
     if let Some(l) = &layout {
@@ -542,7 +753,14 @@ async fn measure(
     };
     let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
         udp,
-        transfers(bulk_start, pairs, case.bulk, layout.as_ref(), &send_buffers),
+        transfers(
+            bulk_start,
+            pairs,
+            case.bulk,
+            layout.as_ref(),
+            &send_buffers,
+            admission
+        ),
         short_series(socks, start, case.short),
         check_stream(retained, start),
         fresh,
@@ -625,6 +843,7 @@ async fn measure(
     soak::wait_for_drained(p.metrics, true).await?;
     let ended = soak::metrics(p.metrics).await?;
     p.server.stop("-INT").await?;
+    let service = observed_service.map(|on| (on, p.server.take_service(), p.client.take_service()));
     let stats: Value =
         serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
     let local = &stats["local"];
@@ -650,7 +869,35 @@ async fn measure(
         &ended,
         expected,
         if with_udp { TARGETS + 1 } else { 1 },
-    );
+    )
+    .and_then(|()| {
+        if observed_service.is_some() {
+            ensure!(
+                stats["configured"]["tcp_preference"] == route.label()
+                    && stats["tcp"]["websocket_admitted"] == 0
+                    && stats["udp"]["h2_legacy_admitted"] == 0
+                    && stats["h3_pool"]["single_stream_peers"] == 0
+                    && stats["automatic_selection"]["h3_unavailable"] == 0
+                    && stats["automatic_selection"]["h3_cooldown_skips"] == 0
+                    && stats["automatic_selection"]["h3_udp_unsupported"] == 0,
+                "unexpected study route or fallback"
+            );
+            ensure!(
+                stats["udp"]["received"] == 1
+                    && stats["udp"]["queued"] == 1
+                    && stats["udp"]["target_replies"] == 1
+                    && stats["udp"]["delivered_to_socket"] == 1
+                    && stats["h3_datagrams"]["datagrams_sent"] == 1
+                    && stats["h3_datagrams"]["datagrams_received"] == 1
+                    && ended["h3_finished_datagrams_received"] == 1
+                    && ended["h3_to_target"] == 1
+                    && ended["h3_from_target"] == 1
+                    && ended["h3_finished_datagrams_sent"] == 1,
+                "missing or additional UDP recovery traffic"
+            );
+        }
+        Ok(())
+    });
     if transfer_ok != Some(true) || admission.is_err() {
         if let Ok(short) = &requests {
             sample["short"] = short.clone();
@@ -676,6 +923,10 @@ async fn measure(
     sample["fresh"] = new_paths?;
     let recovered = recovery.context("incomplete startup measurement")??;
     admission?;
+    if let Some((on, server, client)) = service {
+        let control = control.context("missing service study control")?;
+        sample["service"] = service_sample(&sample["bulk"], control, on, server?, client?)?;
+    }
     sample["duplex_probe"] = json!({"bytes_each_way":PROBE_BYTES,"after_load_us":recovery_start,
         "setup_ms":[reference.0,recovered.0],"seconds":[reference.1,recovered.1]});
     if with_udp {
@@ -835,6 +1086,14 @@ async fn short_series(socks: SocketAddr, start: Instant, mode: Short) -> Result<
     Ok(times)
 }
 
+// Only the service study records setup, from before the first open.
+// Endpoint starts remain relative to the scheduled start of the load.
+struct Admission {
+    epoch: Instant,
+    opened_us: Vec<[u64; 2]>,
+    submitted_us: Vec<[u64; 2]>,
+}
+
 // Keep both endpoints independently schedulable. The paced control sends
 // 112 blocks over 1.4 seconds per direction on each of the 16 streams.
 async fn transfers(
@@ -843,6 +1102,7 @@ async fn transfers(
     load: Bulk,
     layout: Option<&fairness::Layout>,
     send_buffers: &[[Option<usize>; 2]],
+    mut admission: Option<Admission>,
 ) -> Result<Value> {
     if load == Bulk::None {
         return Ok(Value::Null);
@@ -851,14 +1111,44 @@ async fn transfers(
     ensure!(pairs.len() == count, "missing admitted TCP stream");
     let active = layout.map_or([true; 2], |l| l.control.send);
     let deadline = start + layout.map_or(LOAD, |l| l.control.duration);
+    let study = admission.is_some();
+    let segmented = study && layout.is_some_and(|l| l.control.duration == 3 * LOAD);
+    let intervals = if segmented { 3 } else { 1 };
     let mut jobs = JoinSet::new();
-    for (i, (a, b)) in pairs {
+    for (rank, (i, (a, b))) in pairs.into_iter().enumerate() {
+        if let Some(l) = layout.filter(|_| study) {
+            ensure!(l.spawn[rank] == i, "unexpected task submission order");
+        }
         for (stream, direction) in [(a, 2 * i), (b, 2 * i + 1)] {
             let send = active[direction % 2];
+            if let Some(clock) = &mut admission {
+                clock.submitted_us[i][direction % 2] = us(Instant::now(), clock.epoch);
+            }
             jobs.spawn(async move {
                 sleep_until(start.into()).await;
                 let began = Instant::now();
-                let counts = if load == Bulk::Paced {
+                let mut timing = None;
+                let counts = if study {
+                    let until = if send { deadline } else { began };
+                    let (sent, received, verified, measurements) = if segmented {
+                        window::transfer_study(
+                            stream,
+                            until,
+                            window::segment_cutoffs(deadline),
+                            direction as u8,
+                        )
+                        .await?
+                    } else {
+                        window::transfer_study(stream, until, [deadline], direction as u8).await?
+                    };
+                    timing = Some(measurements);
+                    (
+                        sent,
+                        received,
+                        Some(verified[intervals - 1]),
+                        Some(verified),
+                    )
+                } else if load == Bulk::Paced {
                     let sender = if direction.is_multiple_of(2) {
                         i as u8
                     } else {
@@ -873,7 +1163,7 @@ async fn transfers(
                     endpoint(stream, n, n, 5 * MIB as u64, BLOCK, start, sender)
                         .await
                         .with_context(|| format!("paced stream {i}, {side}"))?;
-                    (n, n, None)
+                    (n, n, None, None)
                 } else {
                     // An expired write deadline half-closes this endpoint
                     // immediately. Its reader still verifies every peer block.
@@ -881,9 +1171,9 @@ async fn transfers(
                     let (sent, received, in_load) =
                         window::transfer_until(stream, until, deadline, direction as u8, false)
                             .await?;
-                    (sent, received, Some(in_load))
+                    (sent, received, Some(in_load), None)
                 };
-                Ok::<_, anyhow::Error>((direction, counts, began, Instant::now()))
+                Ok::<_, anyhow::Error>((direction, counts, began, Instant::now(), timing))
             });
         }
     }
@@ -897,8 +1187,9 @@ async fn transfers(
     let mut bytes = 0;
     let mut end = start;
     for (id, pair) in results.as_chunks::<2>().0.iter().enumerate() {
-        let (app, (up, down, down_in_load), a, sent) = pair[0];
-        let (target, (sent_back, received, up_in_load), b, back) = pair[1];
+        let (app, (up, down, down_in_load, down_cutoffs), a, sent, app_timing) = pair[0];
+        let (target, (sent_back, received, up_in_load, up_cutoffs), b, back, target_timing) =
+            pair[1];
         ensure!(
             app == id * 2
                 && target == app + 1
@@ -928,6 +1219,40 @@ async fn transfers(
                 .context("missing stream")?);
             row["spawned"] = json!(l.spawn_rank(id));
             row["finished_us"] = json!([us(sent, start), us(back, start)]);
+            if let Some(clock) = &admission {
+                let [tx, down_rx] = app_timing.context("missing application service timing")?;
+                let [down_tx, rx] = target_timing.context("missing target service timing")?;
+                let up_verified = up_cutoffs.context("missing upload cutoffs")?;
+                let down_verified = down_cutoffs.context("missing download cutoffs")?;
+                for (verified, supply, total) in
+                    [(up_verified, tx, up), (down_verified, down_tx, down)]
+                {
+                    // The write which ends the loop completes at or after the
+                    // cutoff. The independently verified reader may lag it.
+                    ensure!(
+                        verified[..intervals].is_sorted()
+                            && verified[intervals - 1] <= total
+                            && supply[..intervals].is_sorted()
+                            && supply[intervals - 1] == total.saturating_sub(BLOCK) as u64,
+                        "inconsistent study cutoff totals"
+                    );
+                }
+                row["open_us"] = json!(clock.opened_us[id]);
+                row["submit_us"] = json!(clock.submitted_us[id]);
+                row["up_verified_cutoffs"] = json!(&up_verified[..intervals]);
+                row["down_verified_cutoffs"] = json!(&down_verified[..intervals]);
+                // Preserve the primary direction in both existing formats.
+                // A download-only study uses target writes and app reads.
+                if active[0] {
+                    row["tx_study"] = json!(tx);
+                    row["rx_study"] = json!(rx);
+                    row["down_tx_study"] = json!(down_tx);
+                    row["down_rx_study"] = json!(down_rx);
+                } else {
+                    row["tx_study"] = json!(down_tx);
+                    row["rx_study"] = json!(down_rx);
+                }
+            }
         }
         rows.push(row);
     }
@@ -941,7 +1266,195 @@ async fn transfers(
         result["probe_start_us"] = json!(us(deadline - LOAD, start));
         result["udp_pressure"] = json!(l.control.udp);
     }
+    if let Some(clock) = admission {
+        result["clock_to_start_us"] = json!(us(start, clock.epoch));
+    }
     Ok(result)
+}
+
+#[test]
+fn service_turn_reverses_only_the_observation() {
+    for candidate in [false, true] {
+        assert!(!StudyTurn::Off.observed(candidate));
+        assert_eq!(StudyTurn::Forward.observed(candidate), candidate);
+        assert_eq!(StudyTurn::Reverse.observed(candidate), !candidate);
+    }
+    for observed in [None, Some(false), Some(true)] {
+        let child = study_program(OsStr::new("unused"), None, observed);
+        let setting = |name: &str| {
+            child
+                .get_envs()
+                .find(|(k, _)| *k == OsStr::new(name))
+                .map(|(_, v)| v)
+        };
+        assert_eq!(setting("MAVERICK_STUDY_TURN"), observed.map(|_| None));
+        assert_eq!(setting("MAVERICK_STUDY_ROUTE"), observed.map(|_| None));
+        assert_eq!(
+            setting("MAVERICK_COUNT_SERVICE"),
+            observed.map(|on| on.then_some(OsStr::new("1")))
+        );
+    }
+}
+
+#[test]
+fn service_study_binds_both_routes_only_for_supported_controls() -> Result<()> {
+    let down = fairness::Control {
+        streams: 16,
+        duration: 3 * LOAD,
+        send: [false, true],
+        udp: false,
+    };
+    let up = fairness::Control {
+        streams: 32,
+        duration: LOAD,
+        send: [true, false],
+        udp: false,
+    };
+    let off = Some(OsStr::new("off"));
+    let h3 = Some(OsStr::new("h3"));
+    for (control, names) in [
+        (down, "fair-forward,fair-spawn,fair-shuffle-spawn"),
+        (
+            fairness::Control {
+                duration: LOAD,
+                ..down
+            },
+            "fair-forward",
+        ),
+        (up, "fair-forward,fair-scheduled"),
+        (
+            fairness::Control {
+                streams: 16,
+                send: [true; 2],
+                ..up
+            },
+            "fair-scheduled",
+        ),
+    ] {
+        for (route, auto) in [(None, true), (Some(OsStr::new("auto")), true), (h3, false)] {
+            let mut trials = schedule(names, 1)?;
+            let selected = StudyTurn::selected(&mut trials, Some(control), true, off, route)?;
+            ensure!(matches!(selected, Some(StudyTurn::Off)));
+            ensure!(trials.len() == names.split(',').count() * 4);
+            ensure!(trials
+                .iter()
+                .all(|t| t.case.automatic == auto && t.case.dual == auto));
+        }
+    }
+    let mut t = schedule("fair-forward", 1)?;
+    ensure!(StudyTurn::selected(&mut t, Some(up), true, None, None)?.is_none());
+    ensure!(StudyTurn::selected(&mut t, Some(up), true, None, h3).is_err());
+    ensure!(StudyTurn::selected(&mut t, Some(up), false, off, h3).is_err());
+    ensure!(StudyTurn::selected(&mut t, Some(up), true, off, Some(OsStr::new("h2"))).is_err());
+    for (control, names, blocks) in [
+        (up, "fair-forward", 2),
+        (up, "fair-spawn", 1),
+        (down, "fair-scheduled", 1),
+        (fairness::Control { udp: true, ..up }, "fair-forward", 1),
+        (
+            fairness::Control {
+                duration: 3 * LOAD,
+                ..up
+            },
+            "fair-forward",
+            1,
+        ),
+        (
+            fairness::Control {
+                streams: 32,
+                ..down
+            },
+            "fair-forward",
+            1,
+        ),
+    ] {
+        let mut invalid = schedule(names, blocks)?;
+        ensure!(StudyTurn::selected(&mut invalid, Some(control), true, off, h3).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn service_rows_match_opening_order_and_both_payload_totals() -> Result<()> {
+    for (count, send) in [(16, [false, true]), (16, [true, false]), (32, [true; 2])] {
+        let control = fairness::Control {
+            streams: count,
+            duration: LOAD,
+            send,
+            udp: false,
+        };
+        let sample = |bulk: &Value, observed, server, client| {
+            service_sample(bulk, control, observed, server, client)
+        };
+        let mut streams = Vec::new();
+        let mut sizes = vec![[BLOCK as u64; 2]; TARGETS];
+        sizes.extend([[4096; 2]; SHORT]);
+        sizes.extend([[PROBE_BYTES as u64; 2], [192; 2]]);
+        let prefix = sizes.len();
+        for opened in 0..count {
+            let size = ((opened + 1) * BLOCK) as u64;
+            let up = if send[0] { size } else { 0 };
+            let down = if send[1] { 2 * size } else { 0 };
+            streams.push(json!({"id":opened,"opened":opened,"up":up,"down":down}));
+            sizes.push([up, down]);
+        }
+        sizes.extend([[4096; 2]; SHORT]);
+        sizes.extend([[0; 2], [4096; 2], [PROBE_BYTES as u64; 2]]);
+        let mut server = Vec::new();
+        let mut client = Vec::new();
+        for (i, [up, down]) in sizes.into_iter().enumerate() {
+            let id = 4 * i as u64;
+            let [uf, df] = [up, down].map(|n| n.div_ceil(BLOCK as u64));
+            let mut s = [0; 320];
+            s[..6].copy_from_slice(&[id, 1, down, up, df, uf]);
+            s[319] = id + 1;
+            server.push(s);
+            let mut c = [0; 320];
+            c[..6].copy_from_slice(&[id, 0, up, down, uf, df]);
+            c[319] = id + 2;
+            client.push(c);
+        }
+        streams.reverse();
+        let bulk = json!({"streams":streams,"udp_pressure":false});
+        let mut unordered = server.clone();
+        unordered.rotate_left(3);
+        let result = sample(&bulk, true, unordered, client.clone())?;
+        ensure!(result["prefix_rows"] == 50 && result["total_rows"] == 85 + count);
+        ensure!(result["server"][0][0] == 200 && result["client"][0][0] == 200);
+        ensure!(result["server"][1][319] == 205 && result["client"][1][319] == 206);
+        ensure!(result["server"].as_array().unwrap().len() == count);
+        sample(&bulk, false, vec![], vec![])?;
+        ensure!(sample(&bulk, false, server.clone(), vec![]).is_err());
+        ensure!(sample(&bulk, true, server.clone(), client[1..].to_vec()).is_err());
+        let mut extra = server.clone();
+        extra.push(server[0]);
+        ensure!(sample(&bulk, true, extra, client.clone()).is_err());
+        for (index, field) in [
+            (0, 2),
+            (prefix - 1, 3),
+            (prefix, 2),
+            (prefix, 3),
+            (prefix, 4),
+            (prefix, 5),
+            (prefix + count, 1),
+            (client.len() - 1, 3),
+        ] {
+            let mut wrong = client.clone();
+            wrong[index][field] += 1;
+            ensure!(sample(&bulk, true, server.clone(), wrong).is_err());
+        }
+        let mut duplicate = client.clone();
+        duplicate[0][0] = duplicate[1][0];
+        ensure!(sample(&bulk, true, server.clone(), duplicate).is_err());
+        let mut swapped = bulk.clone();
+        swapped["streams"][0]["opened"] = json!(1);
+        ensure!(sample(&swapped, true, server.clone(), client.clone()).is_err());
+        // A matching but extra empty stream cannot replace a short exchange.
+        server[prefix + count][2..6].fill(0);
+        client[prefix + count][2..6].fill(0);
+        ensure!(sample(&bulk, true, server, client).is_err());
+    }
+    Ok(())
 }
 
 #[test]

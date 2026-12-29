@@ -5,6 +5,81 @@ use crate::frame::{Frame, FRAME_HEADER_LEN};
 
 const GRPC_MESSAGE_HEADER_LEN: usize = 5;
 
+// This manual H2 study puts process-local monotonic durations on a common
+// relative scale. The wall clock is sampled only at the two boundaries.
+// Never emit an absolute time, an address, a credential or payload bytes.
+#[derive(Clone, Copy)]
+pub struct StudyClock {
+    anchor: std::time::Instant,
+    offset: u64,
+    origin: u64,
+    error: u64,
+}
+
+impl StudyClock {
+    fn wall() -> Option<u64> {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos()
+            .try_into()
+            .ok()
+    }
+
+    pub fn origin() -> Option<u64> {
+        Self::wall()
+    }
+
+    pub fn from_env() -> Option<Self> {
+        Self::at(std::env::var("MAVERICK_H2_CLOCK_NS").ok()?.parse().ok()?)
+    }
+
+    pub fn at(origin: u64) -> Option<Self> {
+        let before = std::time::Instant::now();
+        let offset = Self::wall()?.checked_sub(origin)?;
+        let anchor = std::time::Instant::now();
+        if offset > 60_000_000_000 {
+            return None;
+        }
+        let error = anchor.duration_since(before).as_nanos().try_into().ok()?;
+        Some(Self {
+            anchor,
+            offset,
+            origin,
+            error,
+        })
+    }
+
+    pub fn now(&self) -> u64 {
+        self.offset + self.anchor.elapsed().as_nanos() as u64
+    }
+
+    // Uncertainty includes both clock-read brackets. Retain wall-clock
+    // disagreement apart from that estimate, without adjusting an event.
+    pub fn finish(&self) -> [u64; 4] {
+        let end = self.now();
+        let wall = Self::wall().and_then(|stamp| stamp.checked_sub(self.origin));
+        let bracket = self.now() - end;
+        [
+            self.offset,
+            end,
+            self.error + bracket,
+            wall.map_or(u64::MAX, |stamp| stamp.abs_diff(end)),
+        ]
+    }
+}
+
+#[test]
+fn h2_clock_retains_relative_times_and_rejects_an_invalid_origin() {
+    assert!(StudyClock::at(u64::MAX).is_none());
+    assert!(StudyClock::at(0).is_none());
+    let origin = StudyClock::origin().unwrap();
+    let clock = StudyClock::at(origin).unwrap();
+    let sample = clock.now();
+    let [start, end, _, _] = clock.finish();
+    assert!(start <= sample && sample <= end);
+}
+
 /// The DATA payload must fit both the TCP read and its two wire headers.
 /// This affects HTTP/2 receive framing only. Maverick payload limits remain
 /// independently checked before encoding and after reassembly.

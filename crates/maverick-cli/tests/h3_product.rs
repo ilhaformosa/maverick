@@ -97,10 +97,90 @@ fn tcp_step(fields: &str) -> Option<String> {
 
 type Readiness = Result<(&'static str, SocketAddr), &'static str>;
 
+struct H2Summary {
+    reused: u64,
+    counts: serde_json::Value,
+}
+
+impl H2Summary {
+    fn parse(summary: &str) -> Option<Self> {
+        let count = |name: &str| {
+            summary.split_whitespace().find_map(|field| {
+                let (key, value) = field.split_once('=')?;
+                (key == name).then(|| value.parse::<u64>().ok()).flatten()
+            })
+        };
+        let reused = count("streams_reused")?;
+        let counts = serde_json::json!({
+            "streams_reused":reused, "connections_created":count("connections_created"),
+            "streams_opened":count("streams_opened"), "reconnects":count("reconnects"),
+            "idle_retirements":count("idle_retirements"), "closed_retirements":count("closed_retirements"),
+            "readiness_failures":count("readiness_failures"), "stream_open_failures":count("stream_open_failures"),
+            "timeout_retirements":count("timeout_retirements"), "handshake_timeouts":count("handshake_timeouts")
+        });
+        Some(Self { reused, counts })
+    }
+}
+
+// Study output is deliberately restricted to bounded arrays of counters.
+// A malformed or excessive report invalidates the whole sample.
+#[derive(Default)]
+struct H2Path {
+    rows: Vec<serde_json::Value>,
+    invalid: bool,
+}
+
+impl H2Path {
+    fn accept(&mut self, line: &str, server: bool) -> bool {
+        if !line.starts_with("h2_path_") {
+            return false;
+        }
+        let (label, width) = if server {
+            ("h2_path_server ", 5)
+        } else {
+            ("h2_path_client ", 8)
+        };
+        let row = line
+            .strip_prefix(label)
+            .filter(|text| text.len() < 1024 * 1024)
+            .and_then(|text| {
+                serde_json::from_str::<(u64, u64, u64, u64, Vec<Vec<u64>>)>(text).ok()
+            });
+        match row {
+            Some((a, b, error, drift, values))
+                if self.rows.len() < 20
+                    && a <= b
+                    && !values.is_empty()
+                    && values.len() <= 4096
+                    && values.iter().all(|v| v.len() == width) =>
+            {
+                self.rows
+                    .push(serde_json::json!([a, b, error, drift, values]));
+            }
+            _ => self.invalid = true,
+        }
+        true
+    }
+}
+
+#[test]
+fn h2_path_rejects_unexpected_roles_and_non_numeric_reports() {
+    let input = "h2_path_server [1,2,3,4,[[1,2,3,4,5]]]";
+    let mut paths = H2Path::default();
+    assert!(paths.accept(input, true));
+    assert!(!paths.invalid && paths.rows.len() == 1);
+    assert!(paths.accept(input, false));
+    assert!(paths.invalid);
+    let mut bad = H2Path::default();
+    assert!(bad.accept("h2_path_server [1,2,3,4,[[1,2,-1,4,5]]]", true));
+    assert!(bad.invalid && bad.rows.is_empty());
+}
+
 struct Cli {
     child: Child,
     readiness: mpsc::Receiver<Readiness>,
-    reader: Option<JoinHandle<Option<u64>>>,
+    reader: Option<JoinHandle<Option<H2Summary>>>,
+    h2_path: Option<tokio::sync::oneshot::Receiver<H2Path>>,
 }
 
 impl Cli {
@@ -147,6 +227,16 @@ impl Cli {
         // A rotation server can fail between releasing its reservation
         // and binding. Read its error on the same pipe, keeping only a
         // fixed category if the process exits before the first marker.
+        let study = program
+            .get_envs()
+            .any(|(key, _)| key == "MAVERICK_H2_CLOCK_NS");
+        let server_side = command == "server";
+        let (h2_path, mut path_output) = if study {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (Some(rx), Some((tx, H2Path::default())))
+        } else {
+            (None, None)
+        };
         let observe_start = command == "server" && flags.contains(&"--report") && events.is_none();
         let (stdout, writer) = std::io::pipe()?;
         let errors = if observe_start {
@@ -170,11 +260,12 @@ impl Cli {
             child,
             readiness,
             reader: None,
+            h2_path,
         };
         let pid = process.child.id();
         let observe_selection = flags.contains(&"--diagnose-tcp");
         process.reader = Some(std::thread::spawn(move || {
-            // Keep only known events, a numeric pool counter and readiness
+            // Keep only known events, numeric pool counters and readiness
             // addresses, without credentials, paths or peer details.
             let mut reused = None;
             let mut announced = false;
@@ -189,10 +280,13 @@ impl Cli {
                         problem = Some("CLI panicked before readiness");
                     }
                 }
+                if let Some((_, trace)) = &mut path_output {
+                    if trace.accept(&line, server_side) {
+                        continue;
+                    }
+                }
                 if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
-                    reused = summary
-                        .split_whitespace()
-                        .find_map(|field| field.strip_prefix("streams_reused=")?.parse().ok());
+                    reused = H2Summary::parse(summary);
                 }
                 if let (Some(events), Some((_, event))) =
                     (&events, line.split_once("SOCKS UDP session="))
@@ -265,9 +359,29 @@ impl Cli {
             if let Some(reason) = problem.filter(|_| !announced) {
                 let _ = send.blocking_send(Err(reason));
             }
+            if let Some((tx, trace)) = path_output {
+                let _ = tx.send(trace);
+            }
             reused
         }));
         Ok(process)
+    }
+
+    fn study_rows(&mut self) -> Result<(Option<H2Summary>, Vec<serde_json::Value>)> {
+        ensure!(
+            self.child.try_wait()?.is_some_and(|rc| rc.success()),
+            "H2 study process still active"
+        );
+        let summary = self
+            .reader
+            .take()
+            .context("missing reader")?
+            .join()
+            .map_err(|_| anyhow::anyhow!("H2 reader failed"))?;
+        let mut out = self.h2_path.take().context("missing trace channel")?;
+        let trace = out.try_recv().context("missing trace record")?;
+        ensure!(!trace.invalid, "invalid H2 path report");
+        Ok((summary, trace.rows))
     }
 
     fn signal(&self, signal: &str) -> Result<()> {

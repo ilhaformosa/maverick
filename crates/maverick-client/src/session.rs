@@ -513,21 +513,30 @@ where
     let combine = local_write.is_write_vectored() && tunnel.max_frame_size <= 64 * 1024;
     let (mut sender, mut receiver) = tunnel.split(Some(&activity));
     let unshaped = !batcher.is_enabled() && sender.unshaped();
+    let mut study = if unshaped {
+        crate::tunnel::UploadStudy::from_env()
+    } else {
+        None
+    };
+    let mut sent_fin = false;
     let completion: Result<(RelayClose, bool)> = {
         let upload = async {
             if unshaped {
                 let first_read = chunk_size.min(H2_REQUEST_READ);
                 let mut buf = bytes::BytesMut::new();
                 loop {
+                    let begin = study.as_ref().map_or(0, |path| path.now());
                     let (data, count) = tokio::select! {
                         read = maverick_core::grpc::read_tcp_block(
                             &mut local_read, &mut buf, FLOW_ID, first_read, full_read
                         ) => read?,
                         reset = sender.wait_for_reset() => return reset,
                     };
+                    let sample = study.as_mut().and_then(|path| path.payload(begin, count));
                     activity.mark();
-                    sender.send_tcp_message(data, count == 0).await?;
+                    sender.send_tcp_message(data, count == 0, sample).await?;
                     if count == 0 {
+                        sent_fin = true;
                         return Ok::<_, anyhow::Error>(());
                     }
                 }
@@ -627,6 +636,11 @@ where
         receiver.finish_response(false).await?;
         if close == RelayClose::Graceful {
             flushed?;
+        }
+    }
+    if sent_fin && close == RelayClose::Graceful {
+        if let Some(study) = study {
+            study.report();
         }
     }
     Ok(close)

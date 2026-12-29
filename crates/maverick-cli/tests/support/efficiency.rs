@@ -2,6 +2,8 @@
 use super::*;
 use soak::LoadRoute;
 
+#[path = "h2_idle.rs"]
+mod h2_idle;
 #[path = "short.rs"]
 mod short;
 

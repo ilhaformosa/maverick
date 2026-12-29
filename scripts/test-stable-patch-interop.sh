@@ -491,6 +491,9 @@ h3_driver="$(test_driver maverick-cli h3_product --no-default-features --feature
   echo "Missing the compiled package test driver" >&2
   exit 1
 }
+if [[ ${MAVERICK_STAGE_H2:-} == true ]]; then
+  study_driver_sha="$(hash_file "$h3_driver")"
+fi
 
 # Static inspection uses independent private directories. Reap the full
 # batch on failure and start no installed program until every check passes.
@@ -537,3 +540,28 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Run the separate study after package checks. Retain the two actual
+# programs, not credentials, service configuration or the build directory.
+if [[ ${MAVERICK_STAGE_H2:-} == true ]]; then
+  phase=h2-study-preparation
+  phase_version=candidate
+  [[ "$selection" == --all-published && "${GITHUB_EVENT_NAME:-}" == pull_request &&
+     "${GITHUB_HEAD_REF:-}" == phase14/h2-service && "${GITHUB_BASE_REF:-}" == main &&
+     "${GITHUB_REPOSITORY:-}" == ilhaformosa/maverick && "$revision" == "$MAVERICK_EXPECTED_REVISION" &&
+     "$MAVERICK_BASELINE_VERSION" == 1.16.0 && "$latest" == 1.16.0 &&
+     "$MAVERICK_BASELINE_CLI" == "$scratch/1.16.0/maverick-pilot/maverick" &&
+     "$MAVERICK_CANDIDATE_CLI" == "$scratch/candidate/maverick-pilot/maverick" &&
+     "$(hash_file "$candidate_archive")" == "$candidate_sha" ]] || exit 1
+  study="${RUNNER_TEMP:?}/h2-service"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$MAVERICK_BASELINE_CLI" "$study/stable"
+  cp "$MAVERICK_CANDIDATE_CLI" "$study/observed"
+  [[ "$(hash_file "$study/driver")" == "$study_driver_sha" &&
+     "$(hash_file "$study/observed")" == "$candidate_cli_sha" ]] || exit 1
+  tar -xzOf "$candidate_archive" maverick-pilot/maverick | cmp -s - "$study/observed"
+  tar -xzOf "$scratch/maverick-1.16.0-pilot-$target.tar.gz" maverick-pilot/maverick | cmp -s - "$study/stable"
+  (cd "$study" && shasum -a 256 driver stable observed >SHA256SUMS)
+  printf '%s\n' "$revision" >"$study/revision"
+fi

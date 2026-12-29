@@ -202,6 +202,7 @@ struct Dashboard: View {
                 sectionPicker.pickerStyle(.segmented).labelsHidden().fixedSize()
                 sectionPicker.pickerStyle(.menu)
             }
+            OnceSwitchNotice(client: client)
             // Have the surrounding controls determine the room left for scrolling.
             // A changing timestamp should not resize the adaptive picker above it.
             Color.clear.overlay(alignment: .topLeading) {
@@ -252,6 +253,24 @@ struct Dashboard: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 18)
+    }
+}
+
+/// Keep the warning outside the scrolling activity and setup instructions.
+struct OnceSwitchNotice: View {
+    let client: ClientModel
+
+    var body: some View {
+        if client.onceSwitchDue {
+            Label(
+                "The scheduled switch time has passed. Open connections may still use the earlier credential. To check new access, stop, import the original again and verify a fresh reply.",
+                systemImage: "clock.badge.exclamationmark"
+            )
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
+            // The split view probes at zero width. Keep it from measuring
+            // a line per character and pushing Stop outside the window.
+            .frame(minWidth: 240, alignment: .leading)
+        }
     }
 }
 

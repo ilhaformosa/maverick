@@ -401,6 +401,21 @@ final class CredentialSessionTests: XCTestCase {
         } catch MemoryVault.Failure.denied {}
         store.failRead = nil
         let next = try XCTUnwrap(second.index.next)
+        // Exercise selective denial in the reopened host. The active slot
+        // still works, but only the complete earlier revision may be used.
+        store.deniedRead = next
+        _ = try store.read(second.index.active)
+        do {
+            _ = try second.reopen(store)
+            XCTFail("A partial revision was opened")
+        } catch MemoryVault.Failure.denied {}
+        _ = try first.reopen(store)
+        XCTAssertTrue(store.entries == priorEntries)
+        XCTAssertTrue(try Data(contentsOf: file) == originalSettings)
+        XCTAssertTrue(try Data(contentsOf: references) == savedReferences)
+        store.deniedRead = nil
+        _ = try second.reopen(store)
+
         let saved = try XCTUnwrap(store.entries.removeValue(forKey: next))
         do {
             _ = try second.reopen(store)

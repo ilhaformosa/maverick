@@ -74,6 +74,26 @@ struct SessionSummary {
         return waitingForReplyAfterFailure.isEmpty && !tcpRecoveryUnknown && !udpRecoveryUnknown
     }
 
+    // Preference records a working revision. A different request, even on
+    // the same listener, may still need confirmation in the user's app.
+    var preferenceCaution: String? {
+        guard supportsPreference else { return nil }
+        let details = [ActivityCheck.Entry.socks, .http].compactMap { entry -> String? in
+            guard let tcp = entry.tcp(report.local), tcp.requests > 0 else { return nil }
+            let latest = tcp.latestResult ?? .unknown
+            let text: String
+            switch latest {
+            case .replied: return nil
+            case .requested, .admitted: text = "No reply recorded yet"
+            default: text = latest.title(finished: true)
+            }
+            return "Latest \(entry.rawValue) TCP request · \(text)"
+        }
+        guard !details.isEmpty else { return nil }
+        return (["A reply was recorded during this run."] + details
+            + ["Check any important upload with the recipient."]).joined(separator: "\n")
+    }
+
     // An older association can deliver its first reply after a different
     // open failed. This report has no request number for UDP delivery.
     var udpRecoveryUnknown: Bool { report.activity.udpFailed != nil || report.udp.openFailures > 0 }

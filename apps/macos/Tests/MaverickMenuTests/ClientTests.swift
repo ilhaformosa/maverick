@@ -102,16 +102,16 @@ final class ClientTests: XCTestCase {
     }
 
     func testBuildLabelDistinguishesPackagesWithTheSameVersions() {
-        let info = ["CFBundleShortVersionString": "1.6.0", "CFBundleVersion": "1700000000"]
+        let info = ["CFBundleShortVersionString": "1.7.0", "CFBundleVersion": "1700000000"]
         let first = BuildLabel(core: "1.16.0", info: info)
-        XCTAssertEqual(first.summary, "Menu 1.6.0 · Build 1700000000 · Core 1.16.0 · Experimental")
+        XCTAssertEqual(first.summary, "Menu 1.7.0 · Build 1700000000 · Core 1.16.0 · Experimental")
         var next = info
         next["CFBundleVersion"] = "1700000001"
         XCTAssertNotEqual(first.summary, BuildLabel(core: "1.16.0", info: next).summary)
         next["CFBundleVersion"] = ""
         XCTAssertEqual(
             BuildLabel(core: "1.16.0", info: next).summary,
-            "Menu 1.6.0 · Build unavailable · Core 1.16.0 · Experimental")
+            "Menu 1.7.0 · Build unavailable · Core 1.16.0 · Experimental")
         XCTAssertEqual(
             BuildLabel(core: "", info: [:]).summary,
             "Menu unavailable · Build unavailable · Core unavailable · Experimental")
@@ -120,7 +120,7 @@ final class ClientTests: XCTestCase {
     func testBuildLabelLeavesRoomForControlsInTheSmallestSidebar() {
         // The split view probes the sidebar at zero size. Wrapping one
         // character per line can push Start and Stop outside the window.
-        let info = ["CFBundleShortVersionString": "1.6.0", "CFBundleVersion": "1700000000"]
+        let info = ["CFBundleShortVersionString": "1.7.0", "CFBundleVersion": "1700000000"]
         for view in [
             BuildLabel(core: "1.16.0", info: info), BuildLabel(core: "", info: [:]),
             BuildLabel(core: "1.13.0"), BuildLabel(core: ""),
@@ -3067,6 +3067,45 @@ extension ClientTests {
         let files = FileManager.default
         try await until { !peer.isRunning || files.fileExists(atPath: folder.appending(path: "ready").path) }
         guard peer.isRunning else { throw LocalIssue.unavailable }
+        if scenario == .runningSwitch {
+            let temporary = ClientModel(library: library)
+            temporary.beginImport()
+            temporary.prepare(.yaml(folder.appending(path: "original.yaml")))
+            try await until { !temporary.busy }
+            XCTAssertTrue(temporary.useOnce(freePorts: true))
+            temporary.endImport()
+            do {
+                try await until { temporary.phase == .running || temporary.issue != nil }
+                XCTAssertNil(temporary.issue)
+                let next = try XCTUnwrap(temporary.preview?.identity.credentialSchedule?.nextAt)
+                let boundary = Date(timeIntervalSince1970: Double(next))
+                temporary.updateMenu(at: boundary.addingTimeInterval(-1))
+                XCTAssertFalse(temporary.onceSwitchDue)
+                temporary.updateMenu(at: boundary)
+                XCTAssertTrue(temporary.onceSwitchDue)
+                XCTAssertTrue(temporary.statusOverdue)
+                XCTAssertNil(temporary.availableListeners)
+                XCTAssertFalse(temporary.canPrefer)
+                // The split view also asks for the minimum at zero width.
+                // Leave space for the header, Stop and the section picker.
+                let notice = NSHostingController(rootView: OnceSwitchNotice(client: temporary))
+                let minimum = notice.sizeThatFits(in: .zero)
+                XCTAssertGreaterThan(minimum.height, 0)
+                XCTAssertLessThanOrEqual(minimum.height, 120)
+                XCTAssertLessThanOrEqual(minimum.width, 305)
+                fits(OnceSwitchNotice(client: temporary), "switch notice", width: 305)
+                fits(AppGuide(client: temporary), "switch while status is overdue")
+                temporary.updateMenu(at: .now)
+                XCTAssertTrue(temporary.onceSwitchDue)
+            } catch {
+                await temporary.shutdown()
+                throw error
+            }
+            await stop(temporary)
+            XCTAssertFalse(temporary.onceSwitchDue)
+            XCTAssertFalse(temporary.credentialChanged)
+            XCTAssertTrue(try library.load().profiles.isEmpty)
+        }
         var catalog = Catalog()
         if scenario == .catalog || scheduled {
             // Make Preferred is shown for a trial with an earlier revision.

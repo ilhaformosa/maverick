@@ -108,7 +108,17 @@ final class ClientModel {
         }
     }
 
+    var onceSwitchDue: Bool { usingOnce && phase == .running && credentialChanged }
+
     func checkCredentialSchedule(at date: Date) {
+        if usingOnce {
+            // Status ticks continue while a read is pending. Remember the
+            // switch for this run even if the listener report is overdue.
+            if !credentialChanged, preview?.identity.credentialSchedule?.switchedSinceReview(at: date) == true {
+                credentialChanged = true
+            }
+            return
+        }
         guard let trial, !trial.credentialIsCurrent(at: date) else { return }
         credentialChanged = true
         self.trial = nil
@@ -120,6 +130,11 @@ final class ClientModel {
     }
 
     var canPrefer: Bool { !busy && eligibleReply }
+
+    var preferenceCaution: String? {
+        guard canPrefer else { return nil }
+        return summary(at: .now)?.preferenceCaution
+    }
 
     // Dismissing the message cannot restore a discarded trial. Only show
     // this guidance for a run whose reply would otherwise qualify.

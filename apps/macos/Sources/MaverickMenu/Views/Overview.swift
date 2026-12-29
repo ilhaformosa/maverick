@@ -23,13 +23,6 @@ struct Overview: View {
         }
         if let ports = client.availableListeners {
             TimelineView(.periodic(from: .now, by: 4)) { _ in
-                if client.usingOnce, client.preview?.identity.credentialSchedule?.switchedSinceReview(at: .now) == true {
-                    Label(
-                        "The scheduled switch time has passed. Open connections may still use the earlier credential. To check new access, stop, import the original again and verify a fresh reply.",
-                        systemImage: "clock.badge.exclamationmark"
-                    )
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
                 if let summary = client.summary(at: .now) {
                     SessionEvidence(summary: summary)
                 }
@@ -172,6 +165,7 @@ private struct RevisionChoice: View {
                 : "Restore your app’s settings and stop the proxy. Verify the selection in Manage Profiles before starting a new run."
         }
         if client.canPrefer {
+            if let caution = client.preferenceCaution { return caution }
             return "Reply recorded in the latest run. Confirm it worked in your app before making this revision preferred."
         }
         if client.statusOverdue { return "Wait for a fresh status before confirming this revision." }
@@ -189,6 +183,12 @@ private struct RevisionChoice: View {
         return client.phase == .running
             ? "Send a request in your app. Look for a new reply before keeping this revision."
             : "Start this revision and look for a reply in your app before keeping it."
+    }
+
+    private var confirmationMessage: String {
+        let message = "Confirm your app worked with this revision. Earlier copies stay in history."
+        guard let caution = client.preferenceCaution else { return message }
+        return "\(caution)\n\n\(message)"
     }
 
     var body: some View {
@@ -225,7 +225,7 @@ private struct RevisionChoice: View {
             Button("I Checked My App · Make Preferred") { client.keepUpdate() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Confirm your app worked with this revision. Earlier copies stay in history.")
+            Text(confirmationMessage)
         }
     }
 }

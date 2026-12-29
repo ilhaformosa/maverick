@@ -14,6 +14,7 @@ struct AppGuide: View {
         let entry = client.guideEntry
         return VStack(alignment: .leading, spacing: 16) {
             Label("Use in an App", systemImage: "square.on.square").font(.title2.bold())
+            OnceSwitchNotice(client: client)
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     if let endpoints = client.listeners {

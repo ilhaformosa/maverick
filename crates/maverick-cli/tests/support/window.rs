@@ -730,6 +730,7 @@ pub(super) async fn run(
     plan: Plan,
     pause: Option<&Cli>,
     started: tokio::sync::oneshot::Sender<Instant>,
+    observe_cutoffs: bool,
 ) -> Result<(serde_json::Value, SocketDrops, Instant, Instant)> {
     let mut peers = Vec::new();
     for &(socks, pid) in proxies {
@@ -774,9 +775,10 @@ pub(super) async fn run(
                         (plan.direction, direction & 1),
                         (controls::Direction::Upload, 1) | (controls::Direction::Download, 0)
                     );
-                    let counts = transfer(stream, start + LOAD, direction, one_block)
-                        .await
-                        .with_context(|| format!("pressure window TCP client {i}"))?;
+                    let counts =
+                        transfer_until(stream, start + LOAD, start + LOAD, direction, one_block)
+                            .await
+                            .with_context(|| format!("pressure window TCP client {i}"))?;
                     ensure!(
                         !one_block || counts.0 == BLOCK,
                         "missing reverse control block"
@@ -797,8 +799,14 @@ pub(super) async fn run(
                     left.0 == right.1 && left.1 == right.0 && left.0 > 0 && left.1 > 0,
                     "pressure window TCP client {i} sent/received {left:?} and {right:?}"
                 );
-                let (up, down) = if first & 1 == 0 { left } else { right };
-                Ok::<_, anyhow::Error>((up, down, t1.max(t2)))
+                // Even IDs write uploads and receive downloads. Count each
+                // direction at its own reader, including data still in flight.
+                let (app, target) = if first & 1 == 0 {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                Ok::<_, anyhow::Error>((app.0, app.1, t1.max(t2), target.2, app.2))
             };
             let (data, udp) =
                 tokio::try_join!(tcp, numbered(app, target, start, source, packets, pace))?;
@@ -854,7 +862,7 @@ pub(super) async fn run(
         max_gap = max_gap.max(now.duration_since(last));
         last = now;
         let Some(row) = event else { continue };
-        let (i, (up, down, t), (udp, sent), drops) = row?.with_context(|| {
+        let (i, (up, down, t, in_up, in_down), (udp, sent), drops) = row?.with_context(|| {
             format!(
                 "pressure window after {} ms, largest driver gap {} ms",
                 start.elapsed().as_millis(),
@@ -867,6 +875,11 @@ pub(super) async fn run(
         elapsed = elapsed.max(t);
         by_client[i] = json!({"mbps":n as f64*8e-6/t,"upload_bytes":up,
             "download_bytes":down,"udp":udp});
+        if observe_cutoffs {
+            ensure!(in_up <= up && in_down <= down);
+            by_client[i]["up_verified_in_load"] = json!(in_up);
+            by_client[i]["down_verified_in_load"] = json!(in_down);
+        }
         if let Some(drops) = drops {
             others.merge(drops);
             by_client[i]["socket_drops"] = drops.by_client();

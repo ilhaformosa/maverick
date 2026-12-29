@@ -98,7 +98,7 @@ async fn native_udp_drops_lost_packets_and_survives_packet_reordering() -> Resul
         config.server.ca_cert = Some(fixture.directory.path().join("ca.pem"));
         let mode = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::new(AtomicUsize::new(0));
-        let reordered = Arc::new(AtomicUsize::new(0));
+        let reordered = Arc::new(tokio::sync::Notify::new());
         let (m, d, r) = (Arc::clone(&mode), Arc::clone(&dropped), Arc::clone(&reordered));
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
         let relay = tokio::spawn(async move {
@@ -122,8 +122,8 @@ async fn native_udp_drops_lost_packets_and_survives_packet_reordering() -> Resul
                                     socket.send_to(&buffer[..size], address).await?;
                                     if let Some(packet) = held.take() {
                                         socket.send_to(&packet, address).await?;
-                                        r.fetch_add(1, Ordering::Relaxed);
                                         m.store(0, Ordering::Relaxed);
+                                        r.notify_one();
                                     }
                                 }
                             }
@@ -157,7 +157,9 @@ async fn native_udp_drops_lost_packets_and_survives_packet_reordering() -> Resul
         }
         values.sort();
         ensure!(values == [b"a".to_vec(), b"b".to_vec()]);
-        ensure!(reordered.load(Ordering::Relaxed) > 0);
+        // The target can receive both datagrams before the relay resumes
+        // after its second send. Require its confirmation before closing.
+        reordered.notified().await;
         ensure!(timeout(Duration::from_millis(150), target.recv_from(&mut buffer)).await.is_err());
         association.close().await?;
         let _ = stop.send(());

@@ -75,7 +75,7 @@ struct ProfileDetail: View {
     @ViewBuilder private func profileActions(_ item: Profile) -> some View {
         Button("Import Update…") { client.beginImport(updating: item) }.disabled(!client.canManage)
         Button("Change Ports…") { client.beginImport(updating: item, ports: true) }
-            .disabled(!client.canManage)
+            .disabled(!client.canChangePorts)
         Button("Recheck Profile") { client.reviewCurrent() }.disabled(!client.canManage)
     }
 }

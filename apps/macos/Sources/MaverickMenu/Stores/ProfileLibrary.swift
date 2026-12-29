@@ -86,6 +86,12 @@ struct ProfileLibrary: Sendable {
     }
 
     func load() throws -> Catalog {
+        try loadIfPresent() ?? Catalog()
+    }
+
+    // A missing folder looks empty, but unlike a readable index it
+    // carries no decision to clear the previous selection.
+    func loadIfPresent() throws -> Catalog? {
         do {
             return try readIndex(index)
         } catch CocoaError.fileReadNoSuchFile {
@@ -93,7 +99,7 @@ struct ProfileLibrary: Sendable {
             if files.fileExists(atPath: backup.path) || !found.isEmpty {
                 throw LocalIssue.missingIndex
             }
-            return Catalog()
+            return nil
         }
     }
 
@@ -224,6 +230,7 @@ struct ProfileLibrary: Sendable {
 
     func prepare(
         _ input: ImportSource, updating: Profile? = nil, applyingPreferences: Bool = false, showPins: Bool = true,
+        matchesPortBase: (@MainActor @Sendable (Candidate) async throws -> Bool)? = nil,
         progress: (@MainActor @Sendable (String) -> Void)? = nil
     ) async throws -> Candidate
     {
@@ -253,8 +260,21 @@ struct ProfileLibrary: Sendable {
                 await progress?("Checking the selected revision…")
                 try Task.checkCancellation()
                 do {
-                    previous = try await preview(updating, showPins: true)
-                } catch is CancellationError { throw CancellationError() } catch { throw LocalIssue.comparison }
+                    // The helper compares ports against today's file. Check
+                    // that file against the user's earlier review first.
+                    if case .ports = input, let matchesPortBase {
+                        let base = try await prepareRun(updating, showPins: true)
+                        defer { discard(base) }
+                        guard try await matchesPortBase(base) else { throw LocalIssue.reviewChanged }
+                        previous = base.preview
+                    } else {
+                        previous = try await preview(updating, showPins: true)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch LocalIssue.reviewChanged {
+                    throw LocalIssue.reviewChanged
+                } catch { throw LocalIssue.comparison }
             }
             if case .ports(_, let ports) = input, let previous, Ports(previous.identity.listeners) == ports {
                 throw LocalIssue.unchangedPorts

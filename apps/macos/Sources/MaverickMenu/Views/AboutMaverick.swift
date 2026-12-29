@@ -1,12 +1,21 @@
 import SwiftUI
 
 struct BuildLabel: View {
-    let core: String
+    let summary: String
+
+    init(core: String, info: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
+        func value(_ key: String) -> String {
+            guard let text = info[key] as? String, !text.isEmpty else { return "unavailable" }
+            return text
+        }
+        let menu = value("CFBundleShortVersionString")
+        let build = value("CFBundleVersion")
+        summary = "Menu \(menu) · Build \(build) · Core \(core.isEmpty ? "unavailable" : core) · Experimental"
+    }
+
     var body: some View {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let app = version.map { "Menu \($0)" } ?? "Menu version unavailable"
-        Text("\(app) · Core \(core.isEmpty ? "unavailable" : core) · Experimental")
-            .font(.caption).foregroundStyle(.secondary)
+        Text(verbatim: summary)
+            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(minWidth: 120, alignment: .leading)
             .help("About Maverick shows both source revisions and the signing method.")

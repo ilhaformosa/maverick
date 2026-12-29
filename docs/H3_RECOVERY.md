@@ -1,6 +1,7 @@
 # H3 target startup and recovery
 
-See the [short request and four-client checks](#short-requests-and-four-clients-after-1140) for recent results.
+See the [Mac stress checks with 1.16.0](#mac-stress-checks-with-1160)
+and the [short request and four-client checks](#short-requests-and-four-clients-after-1140).
 The earlier [Mac scheduling study](#which-streams-wait-on-a-busy-mac-connection)
 and [startup reserve](#intake-before-the-first-read) describe the
 previous changes. The studies below retain their original baselines.
@@ -10,6 +11,38 @@ hosted x86_64 Linux with the 1.11.0 release as a control. They do
 not establish field delivery or behavior on other systems. The [reproduction guide](LOCAL_VALIDATION.md#isolating-target-startup-on-a-warm-h3-connection)
 describes the retained controls. The [earlier evidence](ACCEPTANCE_1_11.md#h3-delivery-and-transfer-costs)
 includes the historical outliers.
+
+## Mac stress checks with 1.16.0
+
+Two hosted Mac loopback runs used the published 1.16.0 CLI at both
+ends. The test requested automatic transport selection, one shared
+connection and 32 simultaneous two-way TCP transfers. It also sent
+numbered UDP messages to 16 targets through one application socket.
+The [first run](https://github.com/ilhaformosa/maverick/actions/runs/52425369625/job/162171523881)
+completed 88 earlier windows. A [follow-up with more failure reporting](https://github.com/ilhaformosa/maverick/actions/runs/52430093564/job/162187284762)
+started with the failing workload.
+
+In each affected window, the local sends for all 16,000 numbered
+messages returned successfully. The targets recorded none of those
+messages during the 1.4 seconds of load or the following second.
+The application recorded no replies to those messages by that cutoff.
+Neither run produced the final reports needed to identify the last
+successful handoff. The tests could not confirm the live connection
+layout or whether data arrived later.
+
+A [separate Mac run](https://github.com/ilhaformosa/maverick/actions/runs/52441679843/job/162226099761)
+completed 144 windows before the first fixed H3 batch with 32 two-way
+transfers. That batch had no concurrent UDP load. The supervisor reached
+its 48-second limit without a window result. The number of admitted
+streams and the last completed operation are unknown.
+
+All three checks failed. The supervisors could not confirm that every
+child process had exited, even though the jobs removed the staged
+programs. These observations leave several questions open, including
+whether the measurement process stalled, whether the two failures
+share a cause and whether behavior changed between CLI versions.
+Investigate admission, first reply, progress in each direction and
+shutdown separately before drawing conclusions about transfer speed.
 
 ## Short requests and four clients after 1.14.0
 

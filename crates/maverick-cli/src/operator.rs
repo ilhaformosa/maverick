@@ -41,15 +41,17 @@ impl Check {
         let at = crate::check_time(self.at.as_deref())?.unwrap_or_else(OffsetDateTime::now_utc);
         let (_, server) = read_server(&self.config)?;
         preflight(&server, at)?;
+        let mut out = std::io::stdout();
         match self.client.as_slice() {
             [] => {
                 ensure!(
                     cfg!(feature = "browser-tls"),
                     "standalone date checks require the full CLI or supply a matching client"
                 );
-                println!(
+                writeln!(
+                    out,
                     "Client identity, trust and credential pairing unverified without --client."
-                );
+                )?;
             }
             [path] => pair(&server, &read_client(path)?.1, at)?,
             paths => {
@@ -57,16 +59,20 @@ impl Check {
                 let mut failed = 0;
                 for (index, path) in paths.iter().enumerate() {
                     let number = index + 1;
-                    println!("Checking handoff {number} of {}.", paths.len());
+                    writeln!(out, "Checking handoff {number} of {}.", paths.len())?;
                     let result = read_client(path).and_then(|(_, client)| {
-                        renewal_impact(&client, leaf.as_deref());
+                        renewal_impact(&client, leaf.as_deref())?;
                         pair(&server, &client, at)
                     });
                     match result {
-                        Ok(()) => println!("Handoff {number} passed offline."),
+                        Ok(()) => writeln!(out, "Handoff {number} passed offline.")?,
+                        // Client and certificate read errors are already
+                        // mapped to fixed descriptions. A report write
+                        // failure must stop the entire batch.
+                        Err(reason) if reason.is::<std::io::Error>() => return Err(reason),
                         Err(reason) => {
                             failed += 1;
-                            println!("Handoff {number} failed: {reason}");
+                            writeln!(out, "Handoff {number} failed: {reason}")?;
                         }
                     }
                 }
@@ -77,14 +83,15 @@ impl Check {
                 );
             }
         }
-        println!("Server preflight passed offline. Port availability, reachability and live negotiation remain unverified.");
+        writeln!(out, "Server preflight passed offline. Port availability, reachability and live negotiation remain unverified.")?;
         Ok(())
     }
 }
 
 // A credential or issuer error can stop pair verification before the pin
 // is checked. Report the file comparison independently of that verdict.
-fn renewal_impact(client: &ClientConfig, leaf: Option<&str>) {
+fn renewal_impact(client: &ClientConfig, leaf: Option<&str>) -> std::io::Result<()> {
+    let mut out = std::io::stdout();
     let (peer, pin, custom) = if let Some(inner) = &client.advanced.end_to_end {
         (
             "Protected origin",
@@ -94,8 +101,11 @@ fn renewal_impact(client: &ClientConfig, leaf: Option<&str>) {
     } else if client.advanced.tls_terminating_fronting_enabled()
         || client.advanced.cloudflare_ws_enabled()
     {
-        println!("Review the intermediary certificate separately. Its leaf is unverified.");
-        return;
+        writeln!(
+            out,
+            "Review the intermediary certificate separately. Its leaf is unverified."
+        )?;
+        return Ok(());
     } else {
         (
             "Direct server",
@@ -109,7 +119,10 @@ fn renewal_impact(client: &ClientConfig, leaf: Option<&str>) {
         (Some(old), Some(new)) if old == new => "matches",
         _ => "differs. Verify the new identity and reissue this handoff",
     };
-    println!("{peer} leaf pin: {impact}. Custom CA configured: {custom}.");
+    writeln!(
+        out,
+        "{peer} leaf pin: {impact}. Custom CA configured: {custom}."
+    )
 }
 
 fn read_server(path: &Path) -> Result<(String, ServerConfig)> {
@@ -205,11 +218,12 @@ impl Retirement {
                 .any(|id| ids.contains(id)),
             "a removed or scheduled identifier remains in another account"
         );
-        println!("User entry {position} absent from the candidate. Other parsed service settings and accounts unchanged.");
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "User entry {position} absent from the candidate. Other parsed service settings and accounts unchanged.")?;
         if !server.users.iter().any(|user| user.enabled) {
-            println!("No enabled users remain. Keep the service stopped until fresh access has been prepared and checked.");
+            writeln!(out, "No enabled users remain. Keep the service stopped until fresh access has been prepared and checked.")?;
         }
-        println!("Only the supplied server records were checked. Client-only secrets and running access remain unverified.");
+        writeln!(out, "Only the supplied server records were checked. Client-only secrets and running access remain unverified.")?;
         Ok(())
     }
 }
@@ -243,7 +257,10 @@ fn check_retired(server: &ServerConfig, client_path: &Path) -> Result<()> {
     ] {
         let Some(secret) = secret else { continue };
         for slot in retained_slots(server, secret) {
-            eprintln!("Retained {label} client secret in {slot} server slot");
+            writeln!(
+                std::io::stderr(),
+                "Retained {label} client secret in {slot} server slot"
+            )?;
             present = true;
         }
     }
@@ -251,7 +268,7 @@ fn check_retired(server: &ServerConfig, client_path: &Path) -> Result<()> {
         !present,
         "old client credential material remains in a configured server credential slot"
     );
-    println!("Old client secrets absent from the configured server credential slots. Running access unverified.");
+    writeln!(std::io::stdout(), "Old client secrets absent from the configured server credential slots. Running access unverified.")?;
     Ok(())
 }
 

@@ -2,18 +2,19 @@
 use crate::{parse_rotation_timestamp, warn_if_config_permissions_loose};
 use anyhow::{Context, Result};
 use maverick_core::{util::redact_id, ClientConfig, ServerConfig};
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 use time::OffsetDateTime;
 
 pub(crate) fn key_inventory(path: &Path, kind: &str) -> Result<()> {
     warn_if_config_permissions_loose(path)?;
     let input = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let report = key_inventory_report(kind, &input)?;
-    println!("key-inventory");
-    println!("kind: {kind}");
-    println!("config: {}", path.display());
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "key-inventory")?;
+    writeln!(out, "kind: {kind}")?;
+    writeln!(out, "config: {}", path.display())?;
     for item in report {
-        println!("{item}");
+        writeln!(out, "{item}")?;
     }
     Ok(())
 }
@@ -130,13 +131,14 @@ pub(crate) fn inspect_rotation(path: &Path, user: Option<&str>) -> Result<()> {
     let input = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let cfg = ServerConfig::from_yaml_str(&input)?;
     let report = rotation_lint_report(&cfg, user, OffsetDateTime::now_utc())?;
-    println!("rotate-credential dry-run");
-    println!("server: {}", path.display());
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "rotate-credential dry-run")?;
+    writeln!(out, "server: {}", path.display())?;
     if let Some(user_id) = user {
-        println!("user: {}", redact_id(user_id));
+        writeln!(out, "user: {}", redact_id(user_id))?;
     }
     for item in report {
-        println!("{item}");
+        writeln!(out, "{item}")?;
     }
     Ok(())
 }

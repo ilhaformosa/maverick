@@ -261,9 +261,7 @@ expect_rejection() {
   run_bounded "$output_file" "$@"
   [[ "$run_status" -eq 1 ]] || fail
   [[ "$(file_size "$output_file")" -le "$MAX_TEXT_BYTES" ]] || fail
-  [[ "$(wc -l <"$output_file" 2>/dev/null | tr -d '[:space:]')" == "1" ]] || fail
-  [[ "$(sed -n '1p' "$output_file" 2>/dev/null)" == \
-    "Error: configuration error: $expected_text" ]] || fail
+  printf 'Error: configuration error: %s\n' "$expected_text" | cmp -s - "$output_file" || fail
 }
 
 assert_health() {
@@ -365,8 +363,7 @@ check_config_pair_success() {
     output="$private_tmp/${label}-${kind}-accepted"
     expect_success "$output" "$profile_dir" "$private_home" "$private_runtime" \
       "$binary" check-config --kind "$kind" -c "$kind.generated.yaml"
-    [[ "$(wc -l <"$output" 2>/dev/null | tr -d '[:space:]')" == "1" ]] || fail
-    [[ "$(sed -n '1p' "$output" 2>/dev/null)" == "$kind config OK" ]] || fail
+    printf '%s config OK\n' "$kind" | cmp -s - "$output" || fail
   done
 }
 
@@ -402,10 +399,7 @@ attempt_candidate_switch() {
     [[ "$(file_size "$output")" -le "$MAX_TEXT_BYTES" ]] || fail
     case "$run_status" in
       0)
-        [[ "$(wc -l <"$output" 2>/dev/null | tr -d '[:space:]')" == "1" ]] ||
-          fail
-        [[ "$(sed -n '1p' "$output" 2>/dev/null)" == "$kind config OK" ]] ||
-          fail
+        printf '%s config OK\n' "$kind" | cmp -s - "$output" || fail
         ;;
       1)
         preflight_failed=1

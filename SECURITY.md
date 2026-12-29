@@ -40,8 +40,10 @@ If an integration must consume the YAML from a private pipe, check
 1.15.0 lack that flag. The explicit stream and file flags are mutually
 exclusive. Both the legacy and explicit streams carry the same fields.
 Never send either through a terminal recorder, build log or command trace.
-Check the exit status and discard incomplete output on failure. Ordinary
-diagnostics must never include the record.
+Read one complete record through the end of the stream. Check the
+generator's exit status and confirm that the recipient accepted the
+record. A successful write alone cannot prove receipt. Discard partial
+output on failure. Keep the record out of diagnostics.
 
 Keep client/server configs owner-readable only. Do not paste generated secrets,
 private keys, bearer tokens, HMAC material, or real endpoint details into logs,

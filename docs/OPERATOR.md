@@ -31,6 +31,13 @@ Check the available space and the recipient, then repeat in a fresh
 directory. A successful write alone cannot confirm receipt by someone
 else. Never restore retired access to retry an operation.
 
+When automating a review, read the report to the end and check the
+command's exit status. A route description can precede a later error.
+Even the last line of `check-pair` can appear before the command rejects
+the pair. In a batch, a pass for one file says nothing about the rest.
+If a read-only report breaks off, repeat the check on the same files
+with a working output destination.
+
 ## 1. Choose a starting point
 
 * Have a working configuration? Go to [preflight](#2-check-the-pair).

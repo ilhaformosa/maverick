@@ -141,9 +141,8 @@ pub enum V1ClientPolicyProjectionBlocker {
     StableMode,
     /// Private Mode is outside the first policy-only projection.
     PrivateMode,
-    /// Compatibility-only legacy classification retained for downstream API
-    /// shape. Canonical v1 validation now retires H3 first, so current callers
-    /// receive [`Self::InvalidSourceConfig`] instead.
+    /// A valid fixed or automatic H3 configuration cannot project to H2.
+    /// The retired `experimental_h3` flag fails source validation first.
     H3Configured,
     /// Origin-pinned inner TLS cannot be represented by this policy projection.
     EndToEndConfigured,
@@ -160,18 +159,15 @@ pub enum V1ClientPolicyProjectionBlocker {
 /// Projects the first supported config-v1 Auto/H2 client subset into v2 policy.
 ///
 /// The function always validates `config` first. After successful validation,
-/// blockers are checked in this fixed order: source Mode, configured
-/// WebSocket, any TLS-terminating front, then enabled traffic shaping. Invalid
-/// public-constructed configs, including retired v1 H3 intent, fail closed
-/// before any narrower classification. The unreachable H3 branch is retained
-/// only for public enum/source compatibility until the later removal slice.
+/// the first blocker wins. The order is source mode, inner TLS, explicit
+/// UDP policy, fixed or automatic H3, WebSocket, a TLS-terminating front,
+/// then enabled traffic shaping.
 ///
-/// Success requires local `Mode::Auto`, direct H2-only transport, plain SNI,
-/// and disabled shaping. The returned transport strategy is explicit H2 rather
-/// than Auto so later Auto expansion cannot change the preserved behavior.
-/// Browser-mimic ECH GREASE is still plain SNI. Valid direct-H2 channel-binding
-/// choices and valid fields outside the five policy axes do not block this
-/// policy-only projection, but none of those fields are migrated.
+/// Success requires local `Mode::Auto`, direct H2 with no inner TLS or
+/// explicit UDP policy, plain SNI and disabled shaping. The result selects
+/// H2 explicitly to preserve the existing behavior. Browser-mimic ECH
+/// GREASE counts as plain SNI. Valid direct-H2 channel binding choices
+/// neither block projection nor transfer into the resulting policy.
 pub fn project_v1_client_policy(
     config: &ClientConfig,
 ) -> std::result::Result<V1ClientPolicyProjection, V1ClientPolicyProjectionBlocker> {
@@ -539,7 +535,8 @@ mod tests {
 
     use super::*;
     use crate::config::{
-        AuthChannelBindingConfig, CdnFrontingCarrier, SecretString, TlsFingerprintMode,
+        AuthChannelBindingConfig, CdnFrontingCarrier, EndToEndClientConfig, SecretString,
+        TlsFingerprintMode, UdpPolicy,
     };
     use crate::{ClientConfig, Error, Mode, ServerConfig};
 
@@ -1092,12 +1089,43 @@ traffic_shaping:
     ))]
     #[test]
     fn explicit_quiche_h3_is_not_projected_as_h2() {
+        for automatic in [false, true] {
+            let mut config = v1_client(Some("auto"));
+            config.advanced.quiche_h3 = !automatic;
+            config.advanced.auto_h3 = automatic;
+            config.validate().unwrap();
+            assert_eq!(
+                project_v1_client_policy(&config),
+                Err(V1ClientPolicyProjectionBlocker::H3Configured)
+            );
+            config.advanced.udp_policy = Some(UdpPolicy::NativeRequired);
+            config.validate().unwrap();
+            assert_eq!(
+                project_v1_client_policy(&config),
+                Err(V1ClientPolicyProjectionBlocker::UdpPolicyConfigured)
+            );
+        }
+    }
+
+    #[test]
+    fn h2_projection_reports_inner_tls_before_udp_policy() {
         let mut config = v1_client(Some("auto"));
-        config.advanced.quiche_h3 = true;
+        config.advanced.udp_policy = Some(UdpPolicy::AllowReliable);
         config.validate().unwrap();
         assert_eq!(
             project_v1_client_policy(&config),
-            Err(V1ClientPolicyProjectionBlocker::H3Configured)
+            Err(V1ClientPolicyProjectionBlocker::UdpPolicyConfigured)
+        );
+        config.auth.channel_binding.enabled = true;
+        config.advanced.end_to_end = Some(EndToEndClientConfig {
+            server_name: "origin.invalid".into(),
+            ca_cert: None,
+            cert_pin: format!("sha256/{}", URL_SAFE_NO_PAD.encode([0; 32])),
+        });
+        config.validate().unwrap();
+        assert_eq!(
+            project_v1_client_policy(&config),
+            Err(V1ClientPolicyProjectionBlocker::EndToEndConfigured)
         );
     }
 

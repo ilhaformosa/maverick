@@ -5,6 +5,7 @@ use maverick_core::{ClientConfig, ServerConfig};
 use rustls::pki_types::ServerName;
 use std::{
     fs,
+    io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
@@ -54,6 +55,7 @@ pub(super) fn report(options: Options) -> Result<()> {
         origin_cert,
         at,
     } = options;
+    let mut out = std::io::stdout().lock();
     if !(explain || privacy || check_local || check_tls || origin_cert.is_some()) {
         match kind.as_str() {
             "client" => {
@@ -66,7 +68,7 @@ pub(super) fn report(options: Options) -> Result<()> {
             }
             _ => unreachable!(),
         }
-        println!("{kind} config OK");
+        writeln!(out, "{kind} config OK")?;
         return Ok(());
     }
     let kind = kind.as_str();
@@ -120,7 +122,7 @@ pub(super) fn report(options: Options) -> Result<()> {
                 )?;
             }
             if privacy {
-                super::client_report::print_privacy(&config);
+                super::client_report::print_privacy(&mut out, &config)?;
             }
             (policy, config.advanced.tls_key_exchange)
         }
@@ -138,27 +140,33 @@ pub(super) fn report(options: Options) -> Result<()> {
         _ => unreachable!("clap validates the configuration kind"),
     };
     if explain {
-        println!("configured route: {route}");
-        println!("TLS key exchange policy: {}", key_exchange.as_str());
-        println!("UDP: {udp}");
-        println!("compiled direct transports: {BUILD_TRANSPORTS}");
-        println!("remote connection: unverified (offline)");
+        writeln!(out, "configured route: {route}")?;
+        writeln!(out, "TLS key exchange policy: {}", key_exchange.as_str())?;
+        writeln!(out, "UDP: {udp}")?;
+        writeln!(out, "compiled direct transports: {BUILD_TRANSPORTS}")?;
+        writeln!(out, "remote connection: unverified (offline)")?;
     }
     if check_local {
         #[cfg(unix)]
-        println!("configuration file permissions: OK (default startup)");
-        println!("configured TCP listener overlap: none detected");
-        println!("port availability: unverified (offline)");
+        writeln!(out, "configuration file permissions: OK (default startup)")?;
+        writeln!(out, "configured TCP listener overlap: none detected")?;
+        writeln!(out, "port availability: unverified (offline)")?;
     }
     if origin_cert.is_some() {
         if at.is_some() {
-            println!("staged origin certificate chain, name, validity and leaf pin: OK at supplied time (offline)");
+            writeln!(out, "staged origin certificate chain, name, validity and leaf pin: OK at supplied time (offline)")?;
         } else {
-            println!("staged origin certificate chain, name, validity and leaf pin: OK (offline)");
+            writeln!(
+                out,
+                "staged origin certificate chain, name, validity and leaf pin: OK (offline)"
+            )?;
         }
     }
     if check_tls {
-        println!("server TLS certificate chain and private key: OK (offline)");
+        writeln!(
+            out,
+            "server TLS certificate chain and private key: OK (offline)"
+        )?;
     }
     Ok(())
 }
@@ -255,7 +263,10 @@ pub(super) fn read_private_yaml(path: &Path, require_private: bool) -> Result<St
             !require_private,
             "configuration is accessible by group/other users; restrict permissions with chmod 600"
         );
-        eprintln!("warning: configuration is accessible by group/other users; consider chmod 600");
+        writeln!(
+            std::io::stderr(),
+            "warning: configuration is accessible by group/other users; consider chmod 600"
+        )?;
     }
     fs::read_to_string(path).map_err(|_| anyhow!("cannot read configuration file"))
 }
@@ -433,7 +444,6 @@ pub(super) fn compare(
     };
 
     if describe {
-        use std::io::Write;
         let mut out = std::io::stdout().lock();
         let verdict = |ok| if ok { "match" } else { "mismatch" };
         writeln!(out, "shared TCP carriers: {tcp}")?;

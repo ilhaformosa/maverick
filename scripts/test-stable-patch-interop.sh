@@ -537,3 +537,26 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Stage both releases and the candidate only after every archive has
+# passed verification and every installation has completed.
+if [[ "${MAVERICK_STAGE_TRANSITION:-}" == true ]]; then
+  phase=transfer-study-preparation
+  phase_version=candidate
+  [[ "$selection" == --all-published && "$target" == aarch64-apple-darwin &&
+     "$latest" == 1.16.0 && "$revision" == "${MAVERICK_EXPECTED_REVISION:?}" ]] || exit 1
+  "$h3_driver" bulk::installed::transition:: bulk::installed::separates_repeated_releases_and_cross_version_transfers \
+    --test-threads=1 | tee "$scratch/transfer-tests"
+  grep -Fq 'test result: ok. 5 passed; 0 failed;' "$scratch/transfer-tests"
+  study="${RUNNER_TEMP:?}/transfer-transition"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$scratch/1.15.0/maverick-pilot/maverick" "$study/previous"
+  cp "$scratch/1.16.0/maverick-pilot/maverick" "$study/current"
+  cp "$MAVERICK_CANDIDATE_CLI" "$study/candidate"
+  [[ "$candidate_cli_sha" == 2d8b42caccee42df9d0fa6e3347fec5c84869fb5177b1ce34e510037eed20232 &&
+     "$(hash_file "$study/driver")" == "$(hash_file "$h3_driver")" &&
+     "$(hash_file "$study/candidate")" == "$candidate_cli_sha" ]] || exit 1
+  (cd "$study" && shasum -a 256 driver previous current candidate >SHA256SUMS)
+  printf '%s\n' "$revision" >"$study/revision"
+fi

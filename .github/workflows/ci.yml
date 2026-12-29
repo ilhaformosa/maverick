@@ -435,6 +435,9 @@ jobs:
 
   macos-sbom-gate:
     needs: scope
+    permissions:
+      contents: read
+      actions: read
     if: ${{ needs.scope.outputs.docs_only != 'true' }}
     runs-on: macos-15
     # Compiler upgrades need a cold build through the Stable packaging rehearsal.
@@ -447,6 +450,10 @@ jobs:
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: aarch64-apple-darwin
       MAVERICK_SBOM_TARGET: aarch64-apple-darwin
+      MAVERICK_STAGE_TRANSITION: >-
+        ${{ github.event_name == 'pull_request' && github.repository == 'ilhaformosa/maverick' &&
+            github.base_ref == 'main' && github.head_ref == 'phase15/transfer' &&
+            github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -657,6 +664,55 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+      - name: Retrieve the intermediate main build for the Mac transfer comparison
+        if: success() && env.MAVERICK_STAGE_TRANSITION == 'true'
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: "18186191044"
+          path: ${{ runner.temp }}/transfer-prior
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: "52615432978"
+      - name: Compare H3 uploads and the transition to two-way transfers
+        if: success() && env.MAVERICK_STAGE_TRANSITION == 'true'
+        timeout-minutes: 21
+        run: |
+          set -euo pipefail
+          umask 077
+          study="${RUNNER_TEMP:?}/transfer-transition"
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" &&
+             -f "$study/revision" && "$(cat "$study/revision")" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          archive="$RUNNER_TEMP/transfer-prior/maverick-1.16.0-pilot-aarch64-apple-darwin.tar.gz"
+          [[ -f "$archive" && ! -L "$archive" && ! -L "$study" &&
+             ! -e "$study/interim" && ! -L "$study/interim" ]] || exit 1
+          [[ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" == 034b2b85d2a476bbb73fd2d7a0fa648901a6467858b2ac8139c63f4d9aa01bb8 ]] || exit 1
+          ./scripts/verify-pilot-artifact.sh --archive "$archive" --expected-version 1.16.0 \
+            --expected-revision 3752eafdc95bb3bb8fbecdf41e618f27bf8fe172 \
+            --expected-target aarch64-apple-darwin --verification-level native
+          tar -xzOf "$archive" maverick-pilot/maverick >"$study/interim"
+          [[ "$(shasum -a 256 "$study/interim" | cut -d' ' -f1)" == 731f04eca83c93454d573036afc382ce4f233e9365c6908818328cb82b8d1206 ]] || exit 1
+          chmod 700 "$study/interim"
+          (cd "$study" && shasum -a 256 -c SHA256SUMS && shasum -a 256 interim >>SHA256SUMS)
+          epoch=$(git show -s --format=%ct "$MAVERICK_EXPECTED_REVISION")
+          export MAVERICK_VALIDATION_DEADLINE=$((epoch + 2940))
+          bash scripts/observe-transfer-transition.sh "$study"
+      - name: Remove staged transition programs
+        if: always() && env.MAVERICK_STAGE_TRANSITION == 'true'
+        run: |
+          set -euo pipefail
+          study="${RUNNER_TEMP:?}/transfer-transition"
+          prior="$RUNNER_TEMP/transfer-prior"
+          [[ ! -L "$study" && ! -L "$prior" ]] || exit 1
+          if [[ -d "$prior" ]]; then
+            rm -f "$prior"/maverick-1.16.0-pilot-aarch64-apple-darwin.{tar.gz,tar.gz.sha256,cdx.json}
+            rmdir "$prior"
+          fi
+          if [[ -d "$study" ]]; then
+            rm -f "$study"/{driver,previous,current,candidate,interim,SHA256SUMS,revision}
+            rmdir "$study"
+          fi
 
   # Keep H3 checks off the Mac running the serial installed restarts.
   # Restore the same dependency cache without saving this job's outputs.

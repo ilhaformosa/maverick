@@ -36,6 +36,14 @@ mod client_report;
 mod consumer;
 #[path = "support/delayed_path.rs"]
 mod delayed_path;
+#[path = "support/everyday.rs"]
+mod everyday;
+#[path = "support/everyday_bulk.rs"]
+mod everyday_bulk;
+#[path = "support/everyday_short.rs"]
+mod everyday_short;
+#[path = "support/everyday_udp.rs"]
+mod everyday_udp;
 #[path = "support/h3_generated_config.rs"]
 mod generated_config;
 #[path = "support/host_context.rs"]

@@ -695,6 +695,40 @@ jobs:
         run: ./scripts/check.sh quiche-candidate
       - *mac-compare
 
+  # Research job only. Keep normal package validation on its own host.
+  everyday-macos:
+    needs: macos-sbom-gate
+    if: >-
+      success() && github.event_name == 'pull_request' &&
+      github.repository == 'ilhaformosa/maverick' && github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'phase15/everyday'
+    runs-on: macos-15
+    timeout-minutes: 57
+    env:
+      CARGO_INCREMENTAL: "0"
+      MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - *mac-toolchain
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rc-candidate-aarch64-apple-darwin
+          path: ${{ runner.temp }}/application-candidate
+      - name: Compare application receipts across local listeners and transports
+        run: ./scripts/observe-everyday.sh
+      - name: Preserve application counts and timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-measurements
+          path: ${{ runner.temp }}/application-measurements
+          if-no-files-found: error
+          retention-days: 1
+
   public-pr-gate:
     if: always()
     needs: [scope, linux-gate, linux-variants, macos-sbom-gate, macos-quiche-candidate]

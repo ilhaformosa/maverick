@@ -169,6 +169,7 @@ pub(in crate::bulk) async fn run() -> Result<()> {
                 start,
                 Opening::Cold,
                 plan,
+                None,
             ));
         }
         let mut rows = vec![Vec::new(); TARGETS];
@@ -181,7 +182,7 @@ pub(in crate::bulk) async fn run() -> Result<()> {
         rows
     } else {
         let deadline = start + LOAD + Duration::from_secs(1);
-        tokio::spawn(receive(app, packets, 0..TARGETS, deadline, false))
+        tokio::spawn(receive(app, packets, 0..TARGETS, deadline, false, None))
             .await??
             .1
     };

@@ -15,7 +15,7 @@ pub(in crate::bulk) async fn transfer(
     direction: u8,
     one_block: bool,
 ) -> Result<(usize, usize)> {
-    let (sent, received, _) = transfer_until(stream, end, end, direction, one_block).await?;
+    let (sent, received, _) = transfer_until(stream, end, end, direction, one_block, None).await?;
     Ok((sent, received))
 }
 
@@ -25,6 +25,7 @@ pub(super) async fn transfer_until(
     read_cutoff: Instant,
     direction: u8,
     one_block: bool,
+    probe: Option<&startup::pressure::Progress>,
 ) -> Result<(usize, usize, usize)> {
     let side = if direction & 1 == 0 {
         "application"
@@ -45,6 +46,9 @@ pub(super) async fn transfer_until(
                 )
             })?;
             bytes += BLOCK;
+            if let Some(p) = probe {
+                p.block(direction, false, Instant::now());
+            }
             if one_block {
                 break;
             }
@@ -52,6 +56,9 @@ pub(super) async fn transfer_until(
         w.shutdown()
             .await
             .with_context(|| format!("{side} shutdown after {bytes} bytes"))?;
+        if let Some(p) = probe {
+            p.end(direction, false);
+        }
         Ok::<_, anyhow::Error>(bytes)
     };
     let rx = async {
@@ -63,6 +70,9 @@ pub(super) async fn transfer_until(
             let reading = Instant::now();
             // The next read (including the one returning EOF) follows
             // verification of the previous whole block. Reuse its clock.
+            if let Some(p) = probe.filter(|_| bytes != 0) {
+                p.block(direction, true, reading);
+            }
             if reading < read_cutoff {
                 in_load = bytes;
             }
@@ -73,6 +83,9 @@ pub(super) async fn transfer_until(
                 )
             })?;
             if n == 0 {
+                if let Some(p) = probe {
+                    p.end(direction, true);
+                }
                 break;
             }
             r.read_exact(&mut data[n..]).await.with_context(|| {
@@ -103,7 +116,7 @@ async fn read_cutoff_is_independent_of_the_local_half_close() -> Result<()> {
             let end = now + Duration::from_secs(5);
             let cutoff = if expected == 0 { now } else { end };
             let (client, peer) = tokio::try_join!(
-                transfer_until(app, now, cutoff, 0, false),
+                transfer_until(app, now, cutoff, 0, false, None),
                 transfer(target, end, 1, true)
             )?;
             assert_eq!(client, (0, BLOCK, expected));

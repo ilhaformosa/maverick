@@ -134,7 +134,7 @@ pub(crate) async fn handle_local_connect(
     _flow_permit: OwnedSemaphorePermit,
 ) -> Result<()> {
     crate::reject_retired_v1_h3(tunnel_pool.config())?;
-    let (opened, pending, trace) =
+    let (opened, pending, mut trace) =
         open_tcp_from(&tunnel_pool, target, port, Some((reply, &local))).await;
     let tunnel = match opened {
         Ok(tunnel) => tunnel,
@@ -153,6 +153,8 @@ pub(crate) async fn handle_local_connect(
             return Err(err);
         }
     };
+    #[cfg(feature = "experimental-h3")]
+    trace.study("socks_write");
     let response = pending.acknowledge(&mut local, &reply).await;
     trace.stage(if response.is_ok() {
         "local_success"
@@ -215,8 +217,22 @@ async fn open_tcp_from<'a>(
         started,
         tunnel_pool.config().advanced.auto_h3,
     );
+    #[cfg(feature = "experimental-h3")]
+    if maverick_core::h3_channel::study_enabled()
+        && matches!(listener, Some((ConnectReply::Socks5, _)))
+        && target == maverick_core::frame::TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST)
+    {
+        trace.study_key = maverick_core::h3_channel::study_key(port);
+        trace.study("open");
+    }
     let opening = async {
         let tunnel = tunnel_pool.open_until(deadline, &mut trace).await?;
+        #[cfg(feature = "experimental-h3")]
+        let mut tunnel = tunnel;
+        #[cfg(feature = "experimental-h3")]
+        if let ClientTunnel::H3(inner) = &mut tunnel {
+            inner.study_key = trace.study_key;
+        }
         trace.stage("target_admission");
         open_tcp_on_tunnel(tunnel, target, port, deadline).await
     };

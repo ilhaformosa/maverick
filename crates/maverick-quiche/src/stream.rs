@@ -31,6 +31,18 @@ pub(super) struct Request {
     fin_sent: bool,
     datagrams_open: bool,
     large_tcp: bool,
+    pub offered: u64,
+    key: u64,
+    pub study_conn: usize,
+    born: u64,
+    side: bool,
+    prepared: Vec<[u64; 18]>,
+    read_times: [u64; 2],
+    returns: Vec<Arc<AtomicU64>>,
+    pub counts: Option<Arc<[AtomicU64; 5]>>,
+    wait: [u64; 10],
+    incoming: Vec<[u64; 3]>,
+    tracking: bool,
 }
 
 pub(super) enum Action {
@@ -69,6 +81,22 @@ impl Request {
             fin_sent: false,
             datagrams_open: true,
             large_tcp: false,
+            offered: 0,
+            key: 0,
+            study_conn: 0,
+            born: if h3_channel::study_enabled() {
+                h3_channel::sample_us()
+            } else {
+                0
+            },
+            side: server,
+            prepared: Vec::new(),
+            read_times: [0; 2],
+            returns: Vec::new(),
+            counts: None,
+            wait: [0; 10],
+            incoming: Vec::new(),
+            tracking: false,
         }
     }
 
@@ -106,6 +134,38 @@ impl Request {
         self.app.datagrams.outbound.try_recv().ok()
     }
 
+    // The driver is the only consumer. Observe an occupied channel
+    // only while its output slot is empty. Never reserve or take a frame.
+    fn observe_ready(&mut self) -> bool {
+        if self.born == 0
+            || self.prepared.len() >= 8
+            || !self.can_send
+            || self.end_out
+            || !self.wire_out.is_empty()
+            || self.reset
+            || self.queued_terminal.is_some()
+            || self.app.outbound.is_empty()
+        {
+            return false;
+        }
+        if self.wait[0] == 0 {
+            self.wait[0] = h3_channel::sample_us();
+            if let Some(counts) = &self.counts {
+                for (dst, value) in self.wait[5..].iter_mut().zip(counts.iter()) {
+                    *dst = value.load(Ordering::Relaxed);
+                }
+            }
+        }
+        true
+    }
+
+    pub fn observe_skip(&mut self, first: bool) {
+        if self.observe_ready() {
+            self.wait[2] += 1;
+            self.wait[3] += u64::from(first);
+        }
+    }
+
     // Keep the closed and backpressure futures registered across select!
     // iterations. Recreating a pending reservation would lose its wakeup.
     pub fn poll_app(
@@ -129,7 +189,16 @@ impl Request {
             if let Some(frame) = self.queued_terminal.take() {
                 return Poll::Ready(Action::Frame(Some((frame, true))));
             }
+            let before = if self.observe_ready() {
+                self.wait[4] += 1;
+                h3_channel::sample_us()
+            } else {
+                0
+            };
             if let Poll::Ready(frame) = self.app.outbound.poll_recv(cx) {
+                if self.born != 0 && self.prepared.len() < 8 {
+                    self.read_times = [before, h3_channel::sample_us()];
+                }
                 return Poll::Ready(Action::Frame(frame));
             }
         } else if self.receiver_done
@@ -182,7 +251,50 @@ impl Request {
     }
 
     fn prepare(&mut self, frame: h3_channel::WireFrame, end: bool, max: usize) -> Result<()> {
+        let made = frame.1;
+        let taken = if made == 0 {
+            0
+        } else {
+            h3_channel::sample_us()
+        };
+        let returned = frame.2.clone();
         self.wire_out = frame.into_bytes(max)?;
+        if self.born != 0 {
+            if self.wire_out[0] == maverick_core::FrameType::OpenTcp as u8 {
+                self.key = h3_channel::study_target(&self.wire_out[FRAME_HEADER_LEN..]);
+            }
+            self.tracking = made != 0 && self.prepared.len() < 8;
+            if self.tracking {
+                let mut row = [0; 18];
+                row[..4].copy_from_slice(&[
+                    self.wire_out[0] as u64,
+                    (self.wire_out.len() - FRAME_HEADER_LEN) as u64,
+                    made,
+                    taken,
+                ]);
+                // Keep the original commit at [4]. Read the sender's
+                // completion stamp at teardown, after this frame was taken.
+                self.returns.push(returned.expect("observed handoff"));
+                row[6..11].copy_from_slice(&self.wait[..5]);
+                if self.wait[0] != 0 {
+                    if let Some(counts) = &self.counts {
+                        for ((dst, old), counter) in row[11..16]
+                            .iter_mut()
+                            .zip(&self.wait[5..])
+                            .zip(counts.iter())
+                        {
+                            *dst = counter.load(Ordering::Relaxed) - old;
+                        }
+                    }
+                }
+                // Bound the successful receive, not the subsequent prepare.
+                // Unknown sides and a previously buffered terminal stay zero.
+                row[16..].copy_from_slice(&self.read_times);
+                self.prepared.push(row);
+            }
+            self.wait = [0; 10];
+            self.read_times = [0; 2];
+        }
         self.opening_left = self.opening_left.saturating_sub(1);
         self.end_out = end;
         Ok(())
@@ -193,7 +305,15 @@ impl Request {
     // same allowance. Never wait, skip a partial frame or read past FIN.
     fn take_opening(&mut self, max: usize) -> Result<()> {
         if self.opening_left > 0 && self.can_send && !self.end_out && self.wire_out.is_empty() {
+            let before = if self.born != 0 {
+                h3_channel::sample_us()
+            } else {
+                0
+            };
             if let Ok((frame, end)) = self.app.outbound.try_recv() {
+                if self.born != 0 {
+                    self.read_times = [before, h3_channel::sample_us()];
+                }
                 self.prepare(frame, end, max)?;
             }
         }
@@ -201,6 +321,18 @@ impl Request {
     }
 
     fn deliver(&mut self, frame: Option<Frame>) {
+        if let Some(f) = frame.as_ref().filter(|_| self.born != 0) {
+            if f.frame_type == maverick_core::FrameType::OpenTcp {
+                self.key = h3_channel::study_target(&f.payload);
+            }
+            if self.incoming.len() < 8 && f.payload.len() <= 8192 - FRAME_HEADER_LEN {
+                self.incoming.push([
+                    f.frame_type as u64,
+                    f.payload.len() as u64,
+                    h3_channel::sample_us(),
+                ]);
+            }
+        }
         self.eof_delivered = frame.is_none();
         self.large_tcp = frame.as_ref().is_some_and(|f| {
             f.frame_type == maverick_core::FrameType::TcpData && f.payload.len() >= 16 * 1024
@@ -226,6 +358,9 @@ impl Request {
         max: usize,
         burst: &mut super::driver::BulkBurst,
     ) -> Result<bool> {
+        if self.observe_ready() {
+            self.wait[1] += 1;
+        }
         if burst.competing {
             self.take_opening(max)?;
         }
@@ -258,6 +393,10 @@ impl Request {
                     // quiche 0.30 leaves the input intact on a full write
                     // and replaces it with the remainder on a partial write.
                     if len == written {
+                        if self.tracking {
+                            self.prepared.last_mut().unwrap()[4] = h3_channel::sample_us();
+                            self.tracking = false;
+                        }
                         self.wire_out = Bytes::new();
                     } else {
                         debug_assert_eq!(self.wire_out.len(), len - written);
@@ -355,9 +494,79 @@ impl Request {
     }
 }
 
+impl Drop for Request {
+    fn drop(&mut self) {
+        if self.key == 0 {
+            return;
+        }
+        let now = h3_channel::sample_us();
+        for (row, mark) in self.prepared.iter_mut().zip(&self.returns) {
+            row[5] = mark.load(Ordering::Acquire);
+        }
+        h3_channel::study_flow((
+            self.key,
+            self.side,
+            self.id,
+            self.study_conn,
+            self.offered,
+            self.born,
+            now,
+            std::mem::take(&mut self.prepared),
+            std::mem::take(&mut self.incoming),
+            self.reset,
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observing_an_occupied_slot_does_not_consume_or_reorder_its_frame() -> Result<()> {
+        let (app, transport) = h3_channel::channel();
+        let mut stream = Request::new(4, transport, false);
+        let counters: Arc<[AtomicU64; 5]> = Arc::default();
+        stream.counts = Some(counters.clone());
+        stream.born = h3_channel::sample_us();
+        let packet = Frame::new(maverick_core::FrameType::WindowUpdate, 0, 1, Bytes::new());
+        let mut wire = h3_channel::WireFrame::encode(packet, 1024)?;
+        wire.1 = h3_channel::sample_us();
+        let mark = Arc::new(AtomicU64::new(0));
+        wire.2 = Some(mark.clone());
+        let original = wire.1;
+        stream.observe_skip(true);
+        // Reserving a slot is not a published message.
+        let permit = app.outbound.try_reserve().unwrap();
+        assert!(!stream.observe_ready());
+        permit.send((wire, false));
+        stream.wire_out = Bytes::from_static(b"unfinished");
+        stream.observe_skip(false);
+        assert_eq!(stream.wait, [0; 10]);
+        stream.wire_out = Bytes::new();
+        counters[3].store(8, Ordering::Relaxed);
+        stream.observe_skip(true);
+        counters[3].store(11, Ordering::Relaxed);
+        stream.observe_skip(false);
+        assert_eq!(stream.app.outbound.len(), 1);
+        let mut cx = TaskContext::from_waker(std::task::Waker::noop());
+        let Poll::Ready(action @ Action::Frame(Some(_))) = stream.poll_app(&mut cx, false, true)
+        else {
+            panic!("queued frame was not returned");
+        };
+        stream.action(action, false, 1024)?;
+        let record = &stream.prepared[0];
+        assert_eq!(record[2], original);
+        assert!(record[2] <= record[6] && record[6] <= record[3]);
+        assert!(record[6] <= record[16] && record[16] <= record[17] && record[17] <= record[3]);
+        assert_eq!(&record[7..16], &[0, 2, 1, 1, 0, 0, 0, 3, 0]);
+        assert_eq!(stream.wait, [0; 10]);
+        assert_eq!(stream.app.outbound.len(), 0);
+        // The sender can finish its observation after the driver has taken the frame.
+        mark.store(999, Ordering::Release);
+        assert_eq!(stream.returns[0].load(Ordering::Acquire), 999);
+        Ok(())
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

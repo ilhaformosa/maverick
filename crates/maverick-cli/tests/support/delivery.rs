@@ -290,8 +290,9 @@ pub(super) fn short_progress(
                 && began <= t.setup[0]
                 && t.setup.is_sorted()
                 && t.setup[4] <= connected
-                && [connected, send, full, eof, done].is_sorted()
+                && [connected, send, full, eof].is_sorted()
                 && [connected, write, first, received, closed, done].is_sorted()
+                && eof <= done
                 && (!echo || eof <= write),
             "missing or inconsistent short request {}",
             i + 1
@@ -299,7 +300,7 @@ pub(super) fn short_progress(
     }
     let mut completed: Vec<_> = times.iter().map(|t| t.events[4]).collect();
     completed.sort_unstable();
-    let mut summary = progress(&completed, start, end);
+    let mut summary = progress(&completed, start, end, times[0].events[0]);
     summary["kind"] = json!(if echo { "echo" } else { "duplex" });
     summary["driver_debug_assertions"] = json!(cfg!(debug_assertions));
     summary["failed"] = json!(0);
@@ -344,9 +345,81 @@ pub(super) fn short_progress(
     Ok(summary)
 }
 
-fn progress(times: &[Instant], start: Instant, end: Instant) -> Value {
+pub(super) fn study_progress(
+    times: &[ShortRequest],
+    extra: &[Option<efficiency::EchoStudy>],
+    start: Instant,
+    end: Instant,
+    opened: &[[Instant; 2]],
+) -> Result<Value> {
+    let mut summary = short_progress(times, start, end, true)?;
+    ensure!(extra.len() == times.len(), "missing echo study rows");
+    let mut rows = Vec::with_capacity(times.len());
+    let mut keys = std::collections::BTreeSet::new();
+    for (t, observation) in times.iter().zip(extra) {
+        let s = observation
+            .as_ref()
+            .context("missing echo clock evidence")?;
+        let [due, began, connected, first, done] = t.events;
+        let [write, full, eof] = t.target;
+        let [send, received, closed] = t.app;
+        let [app_before, app_after] = s.app_shutdown;
+        let [target_before, target_after] = s.target_shutdown;
+        ensure!(
+            [send, app_before, app_after, first, received, closed, done, s.verified].is_sorted()
+                && [send, s.target_first, full, eof, s.verified].is_sorted()
+                && [eof, write, target_before, target_after, s.verified].is_sorted(),
+            "inconsistent echo study request {}",
+            t.id
+        );
+        let ticks = [
+            ("due", due),
+            ("start", began),
+            ("target_bound", t.setup[0]),
+            ("app_connected", t.setup[1]),
+            ("greeting", t.setup[2]),
+            ("connect_sent", t.setup[3]),
+            ("admitted", t.setup[4]),
+            ("connected", connected),
+            ("app_write", send),
+            ("app_shutdown_before", app_before),
+            ("app_shutdown_after", app_after),
+            ("target_first", s.target_first),
+            ("target_full", full),
+            ("target_eof", eof),
+            ("target_write", write),
+            ("target_shutdown_before", target_before),
+            ("target_shutdown_after", target_after),
+            ("app_first", first),
+            ("app_full", received),
+            ("app_eof", closed),
+            ("done", done),
+            ("verified", s.verified),
+        ];
+        let relative = Value::Object(
+            ticks
+                .iter()
+                .map(|&(name, tick)| (name.to_owned(), json!(window::us(tick, start))))
+                .collect(),
+        );
+        keys.insert(s.key);
+        // Compare the original monotonic ticks before rounding to microseconds.
+        // A ready pair can still be waiting for the other bulk admissions.
+        let bulk_ready: Vec<_> = opened
+            .iter()
+            .enumerate()
+            .filter_map(|(id, pair)| (pair[1] <= began).then_some(id))
+            .collect();
+        rows.push(json!({"id":t.id,"key":s.key,"rel_us":relative,
+            "bulk_ready":bulk_ready}));
+    }
+    summary["study_unique_keys"] = json!(keys.len());
+    summary["study"] = Value::Array(rows);
+    Ok(summary)
+}
+
+fn progress(times: &[Instant], start: Instant, end: Instant, due: Instant) -> Value {
     let mut completions = [0usize; 14];
-    let due = start + Duration::from_millis(150);
     let mut previous = due;
     let mut longest = Duration::ZERO;
     let mut interval = None;
@@ -411,6 +484,11 @@ fn short_timing_separates_late_eof_from_late_start_and_data() -> Result<()> {
         json!([1210000, 1400000])
     );
 
+    // An echo requires a complete request and target EOF before replying.
+    let old_eof = times[0].target[2];
+    times[0].target[2] = at(300);
+    assert!(short_progress(&times, start, end, true).is_err());
+    times[0].target[2] = old_eof;
     times[0].target[0] = at(154);
     assert!(short_progress(&times, start, end, true).is_err());
     assert!(short_progress(&times, start, end, false).is_ok());

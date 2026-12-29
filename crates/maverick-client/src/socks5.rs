@@ -1,4 +1,6 @@
 mod diagnostics;
+#[cfg(feature = "experimental-h3")]
+mod study;
 
 use diagnostics::UdpObservation;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -566,10 +568,28 @@ async fn serve_session_udp_associate(
     let socket = Arc::new(socket);
     let options = socket2::SockRef::from(socket.as_ref());
     options.set_send_buffer_size(131_072)?;
+    #[cfg(feature = "experimental-h3")]
+    let mut capture = study::Capture::open(route);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let mut highest_attempt = initial_udp_input(route, |size| options.set_recv_buffer_size(size))?;
+    let mut highest_attempt = initial_udp_input(route, |size| {
+        #[cfg(feature = "experimental-h3")]
+        if let Some(trace) = &mut capture {
+            trace.request(size);
+        }
+        options.set_recv_buffer_size(size)
+    })?;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    options.set_recv_buffer_size(131_072)?;
+    {
+        #[cfg(feature = "experimental-h3")]
+        if let Some(trace) = &mut capture {
+            trace.request(131_072);
+        }
+        options.set_recv_buffer_size(131_072)?;
+    }
+    #[cfg(feature = "experimental-h3")]
+    if let Some(trace) = &mut capture {
+        trace.capacity(0, &options);
+    }
     write_udp_associate_success(&mut control, socket.local_addr()?).await?;
     let mut children: HashMap<(TargetAddr, u16), TargetQueue> = HashMap::new();
     let mut tasks = tokio::task::JoinSet::<(UdpTarget, bool)>::new();
@@ -602,6 +622,10 @@ async fn serve_session_udp_associate(
             }
             received = socket.recv_from(&mut buffer) => {
                 let (size, peer) = received.inspect_err(|_| pool.stats.local_failure(LocalFailure::UdpReceive))?;
+                #[cfg(feature = "experimental-h3")]
+                if let Some(trace) = &mut capture {
+                    trace.read(peer, &buffer[..size]);
+                }
                 // Count only this association's sender. An invalid first
                 // packet must not bind the association to its source port.
                 let mut accepted = associated_peer;
@@ -647,8 +671,16 @@ async fn serve_session_udp_associate(
                 children.insert(key.clone(), queue);
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 reserve_shared_udp_input(route, children.len(), &mut highest_attempt, |size| {
+                    #[cfg(feature = "experimental-h3")]
+                    if let Some(trace) = &mut capture {
+                        trace.request(size);
+                    }
                     options.set_recv_buffer_size(size)
                 });
+                #[cfg(feature = "experimental-h3")]
+                if let Some(trace) = &mut capture {
+                    trace.capacity(children.len(), &options);
+                }
                 (UdpTarget { key, peer, extra, incoming }, first_size, None)
             }
         };

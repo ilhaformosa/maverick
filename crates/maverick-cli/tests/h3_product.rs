@@ -28,6 +28,8 @@ const METRICS_READY: &str = "Maverick local metrics listening";
 // The current validation budget covers all stages of one run together.
 const VALIDATION_LIMIT: Duration = Duration::from_secs(3_600);
 
+#[path = "support/accounts.rs"]
+mod accounts;
 #[path = "support/bulk.rs"]
 mod bulk;
 #[path = "support/client_report.rs"]
@@ -188,6 +190,10 @@ impl Cli {
                     } else if line.contains("panicked at ") {
                         problem = Some("CLI panicked before readiness");
                     }
+                }
+                if let (Some(events), Some(record)) = (&events, line.strip_prefix("pace_detail ")) {
+                    let _ = events.send(record.to_owned());
+                    continue;
                 }
                 if let Some((_, summary)) = line.split_once("Maverick H2 pool shutdown summary: ") {
                     reused = summary

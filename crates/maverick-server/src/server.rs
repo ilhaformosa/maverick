@@ -2354,19 +2354,26 @@ struct ServerPolicies {
 
 impl ServerPolicies {
     fn from_config(config: &ServerConfig) -> Self {
+        let pacing = cfg!(feature = "experimental-h3")
+            && (config.advanced.quiche_h3 || config.advanced.dual_h2_h3)
+            && config.listen.ip().is_loopback()
+            && std::env::var("MAVERICK_ACCOUNT_PACING").is_ok_and(|value| value == "1");
         let users = config
             .users
             .iter()
-            .filter(|user| user.enabled)
-            .map(|user| {
+            .enumerate()
+            .filter(|(_, user)| user.enabled)
+            .map(|(slot, user)| {
                 let max_flows = user
                     .max_concurrent_flows
                     .unwrap_or(config.maverick.max_concurrent_flows_per_user)
                     .max(1) as usize;
-                let rate_limiter = user
-                    .rate_limit
-                    .as_ref()
-                    .map(|rate| Arc::new(relay::RateLimiter::new(rate.bytes_per_second)));
+                let rate_limiter = user.rate_limit.as_ref().map(|rate| {
+                    Arc::new(relay::RateLimiter::for_slot(
+                        rate.bytes_per_second,
+                        pacing.then_some(slot),
+                    ))
+                });
                 (
                     user.id.clone(),
                     UserPolicy {

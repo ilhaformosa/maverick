@@ -292,7 +292,7 @@ where
             match frame.frame_type {
                 FrameType::TcpData => {
                     if let Some(rate) = &policy.rate_limiter {
-                        rate.throttle(frame.payload.len()).await;
+                        rate.throttle_h3_tcp(frame.payload.len(), false).await;
                     }
                     let mut bytes = frame.payload.as_ref();
                     while !bytes.is_empty() {
@@ -352,7 +352,7 @@ where
             let fin = frame.frame_type == FrameType::TcpFin;
             if !fin {
                 if let Some(rate) = &policy.rate_limiter {
-                    rate.throttle(frame.payload.len()).await;
+                    rate.throttle_h3_tcp(frame.payload.len(), true).await;
                 }
             }
             send(&outbound, frame, fin, max, &policy).await?;
@@ -616,6 +616,11 @@ async fn serve_listener(
     }
     if let Some(join) = metrics_join {
         join.await??;
+    }
+    for policy in server.state.policies.users.values() {
+        if let Some(rate) = &policy.rate_limiter {
+            rate.report_pacing()?;
+        }
     }
     result.and(driver_result)
 }

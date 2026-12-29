@@ -538,6 +538,108 @@ fn check_admissions(
     Ok(())
 }
 
+// A failed study can end before either CLI reports its final counters.
+// Keep each snapshot independent. Never export the report or infer a zero
+// from a missing field. Counts from the proxies still include probes.
+fn joint_snapshot(order: usize, stage: &str, values: Value) {
+    println!(
+        "joint_snapshot {}",
+        json!({"order":order,"stage":stage,"values":values})
+    );
+}
+
+fn copy_counts(out: &mut Value, source: &Value, prefix: &str, fields: &str) {
+    for field in fields.split_ascii_whitespace() {
+        out[format!("{prefix}{field}")] = json!(source[field].as_u64());
+    }
+}
+
+fn server_counts(metrics: &Value) -> Value {
+    let mut counts = json!({"metrics_ok":metrics.is_object()});
+    copy_counts(&mut counts, metrics, "", "authenticated_sessions unauthenticated_rejections
+        tcp_flows active_flows active_connections active_pre_auth flow_limit_rejections
+        connection_limit_rejections source_connection_limit_rejections pre_auth_admission_rejections
+        auth_rate_limit_rejections h3_packet_queue_drops h3_packet_queue_peak h3_to_target h3_from_target
+        h3_finished_datagrams_received h3_finished_datagrams_sent h3_finished_datagrams_lost
+        h3_finished_datagrams_evicted h3_finished_datagrams_unread h3_inbound_datagram_drops
+        h3_outbound_datagram_drops h3_outbound_datagram_waits");
+    counts
+}
+
+fn client_counts(report: &Value, stopped: bool) -> Value {
+    let mut counts = json!({"report_ok":report.is_object(), "stop_ok":stopped,
+        "finished_traffic":report["h3_datagrams"]["finished_traffic"].as_bool()});
+    let mut copy =
+        |source: &Value, prefix, fields| copy_counts(&mut counts, source, prefix, fields);
+    copy(
+        &report["local"],
+        "",
+        "capacity udp_invalid udp_receive_errors udp_send_errors",
+    );
+    copy(
+        &report["tcp"],
+        "tcp_",
+        "requests active_relays h2_admitted h3_admitted flows_with_reply open_failures",
+    );
+    copy(
+        &report["tcp"]["relay_ends"],
+        "tcp_end_",
+        "graceful reset interrupted idle_timeouts cancelled failures_after_reply",
+    );
+    copy(&report["udp"], "udp_", "h3_native_admitted h2_reliable_admitted h2_legacy_admitted open_failures
+        received queued oversize queue_full ingress_queue_full ingress_slots_full ingress_bytes_full
+        session_queue_full session_limit session_closed target_replies delivered_to_socket reply_oversize");
+    copy(
+        &report["h3_datagrams"],
+        "",
+        "datagrams_sent datagrams_received datagrams_lost datagrams_evicted
+        datagrams_unread inbound_datagram_drops outbound_datagram_drops",
+    );
+    copy(
+        &report["h3_pool"],
+        "",
+        "connections_created streams_reused idle_replacements single_stream_peers",
+    );
+    copy(
+        &report["automatic_selection"],
+        "",
+        "h3_unavailable h3_cooldown_skips h3_udp_unsupported",
+    );
+    counts
+}
+
+fn add_target_counts(counts: &mut Value, coverage: &[Value]) {
+    counts["targets"] = json!(coverage.len());
+    if coverage.is_empty() {
+        return; // TCP-only pressure has no numbered datagrams.
+    }
+    for key in [
+        "sent_in_window",
+        "at_target",
+        "target_sent",
+        "in_load",
+        "in_tail",
+    ] {
+        counts[key] = json!(coverage
+            .iter()
+            .map(|row| row[key].as_u64())
+            .sum::<Option<u64>>());
+    }
+    for outcome in [
+        "verified",
+        "missing_target",
+        "missing_reply",
+        "expired",
+        "missing_send",
+        "early",
+    ] {
+        let matching = coverage
+            .iter()
+            .map(|row| row["retained"].as_str().map(|s| u64::from(s == outcome)));
+        counts[format!("retained_{outcome}")] = json!(matching.sum::<Option<u64>>());
+    }
+}
+
 async fn open_bulk(
     socks: SocketAddr,
     count: usize,
@@ -693,6 +795,15 @@ async fn measure(
         let (valid, coverage) = endpoints.audit(&records, start)?;
         if !valid {
             plan.emit("startup_failure", order, &json!({"targets":coverage}));
+            if study.is_some() {
+                let metrics = timeout(Duration::from_millis(250), soak::metrics(p.metrics))
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                let mut counts = server_counts(metrics.as_ref().unwrap_or(&Value::Null));
+                add_target_counts(&mut counts, &coverage);
+                joint_snapshot(order, "live", counts);
+            }
         }
         Ok::<_, anyhow::Error>((valid, coverage, records, workers))
     };
@@ -756,6 +867,13 @@ async fn measure(
         && new_paths.is_ok()
         && pauses.is_ok()
         && lag.is_ok();
+    let failed_study = study.is_some() && !complete;
+    if failed_study {
+        let mut counts = json!({"markers":valid,"bulk":files.is_ok(),"short":requests.is_ok(),
+            "retained_tcp":old_tcp.is_ok(),"fresh":new_paths.is_ok(),"pauses":pauses.is_ok(),"lag":lag.is_ok()});
+        add_target_counts(&mut counts, &coverage);
+        joint_snapshot(order, "joined", counts);
+    }
     let sockets = live_udp_drops(p.client.child.id())?.zip(live_udp_drops(p.server.child.id())?);
     let delta = host.delta(delivery::Host::sample());
     let resumption = pauses
@@ -821,12 +939,37 @@ async fn measure(
     if study.is_some() {
         println!("joint_stage {}", json!([order, 3]));
     }
-    p.client.stop("-INT").await?;
-    soak::wait_for_drained(p.metrics, true).await?;
-    let ended = soak::metrics(p.metrics).await?;
+    let read_report = || -> Result<Value> {
+        Ok(serde_json::from_slice(&std::fs::read(
+            fixture.directory.path().join("stats.json"),
+        )?)?)
+    };
+    let stopped = p.client.stop("-INT").await;
+    let report = failed_study.then(|| {
+        let report = read_report();
+        joint_snapshot(
+            order,
+            "client",
+            client_counts(report.as_ref().unwrap_or(&Value::Null), stopped.is_ok()),
+        );
+        report
+    });
+    stopped?;
+    let ended = async {
+        soak::wait_for_drained(p.metrics, true).await?;
+        soak::metrics(p.metrics).await
+    }
+    .await;
+    if failed_study {
+        joint_snapshot(
+            order,
+            "server",
+            server_counts(ended.as_ref().unwrap_or(&Value::Null)),
+        );
+    }
+    let ended = ended?;
     p.server.stop("-INT").await?;
-    let stats: Value =
-        serde_json::from_slice(&std::fs::read(fixture.directory.path().join("stats.json"))?)?;
+    let stats = report.unwrap_or_else(read_report)?;
     let local = &stats["local"];
     sample["local_errors"] = json!({"udp_invalid":local["udp_invalid"],
         "udp_receive_errors":local["udp_receive_errors"],"udp_send_errors":local["udp_send_errors"]});
@@ -1287,6 +1430,37 @@ fn all_target_controls_have_both_orders_and_bounded_selection() -> Result<()> {
             && repeated[10].candidate != repeated[0].candidate
     );
     Ok(())
+}
+
+#[test]
+fn failed_study_keeps_only_known_counts_and_marks_missing_evidence() {
+    let report = json!({"udp":{"received":16017,"queued":"invalid","extra":42},
+        "tcp":{"open_failures":1,"relay_ends":{"cancelled":2}},
+        "h3_datagrams":{"finished_traffic":false,"datagrams_sent":-1}});
+    let client = client_counts(&report, true);
+    assert_eq!(client["udp_received"], 16017);
+    assert_eq!(client["tcp_open_failures"], 1);
+    assert_eq!(client["tcp_end_cancelled"], 2);
+    assert_eq!(client["finished_traffic"], false);
+    assert!(client.get("udp_extra").is_none());
+    for key in ["udp_queued", "udp_open_failures", "datagrams_sent"] {
+        assert_eq!(client.get(key), Some(&Value::Null));
+    }
+    let mut live = server_counts(&Value::Null);
+    add_target_counts(
+        &mut live,
+        &[
+            json!({"sent_in_window":1000,"at_target":0,"retained":"missing_target"}),
+            json!({"sent_in_window":1000,"at_target":1,"retained":"verified"}),
+        ],
+    );
+    assert_eq!(live["metrics_ok"], false);
+    assert_eq!(live.get("h3_to_target"), Some(&Value::Null));
+    assert_eq!(live["sent_in_window"], 2000);
+    assert_eq!(live["at_target"], 1);
+    assert_eq!(live["retained_verified"], 1);
+    assert_eq!(live["retained_missing_target"], 1);
+    assert_eq!(live.get("in_tail"), Some(&Value::Null));
 }
 
 #[test]

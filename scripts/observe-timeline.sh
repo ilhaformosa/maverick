@@ -86,11 +86,11 @@ def collect(child, batch, exe, mode, group):
     passed = False
     comparable = 0
     before = after = 0
-    begin = end = False
+    begin = end = failed = False
     for line in child.stdout:
         if b"test result: ok. 1 passed; 0 failed;" in line:
             passed = True
-        event = re.search(rb"\b(joint_stage|startup_(?:begin|before|window|after|complete|failure|failure_end|aborted)) (.+)$", line)
+        event = re.search(rb"\b(joint_stage|joint_snapshot|startup_(?:begin|before|window|after|complete|failure|failure_end|aborted)) (.+)$", line)
         if not event:
             continue
         tag, body = event.groups()
@@ -102,10 +102,27 @@ def collect(child, batch, exe, mode, group):
             emit("stage", batch=batch, order=order, step=step)
             tick += 1
             continue
+        if name == "joint_snapshot":
+            # These are raw, unadjusted counters. Control packets might
+            # be included. Never export the report or diagnostic text.
+            data = json.loads(body)
+            stage = data["stage"]
+            require(begin and not end and data["order"] == windows)
+            require(stage in ("live", "joined", "client", "server"))
+            values = data["values"]
+            require(type(values) is dict and len(values) <= 128)
+            require(all(re.fullmatch("[a-z0-9_]{1,80}", k) and
+                        (v is None or type(v) is bool or (type(v) is int and 0 <= v < 2**64))
+                        for k, v in values.items()))
+            emit("snapshot", batch=batch, order=windows, stage=stage, values=values)
+            failed = True
+            continue
         if name in ("failure", "failure_end", "aborted"):
             # Preserve the first failed marker and individual outcomes without
             # copying a partially formed sample or any process diagnostics.
-            sample = json.loads(body).get("sample") or {}
+            fail = json.loads(body)
+            require(begin and not end and fail["order"] == windows)
+            sample = fail.get("sample") or {}
             complete = sample.get("complete", {})
             outcomes = {k: complete[k] for k in ("markers", "bulk", "short", "transfer",
                         "retained_tcp", "fresh", "pauses", "admission")
@@ -116,7 +133,12 @@ def collect(child, batch, exe, mode, group):
                       for v in sample.get("targets", [])[:16] if v.get("valid") is False]
             emit("error", batch=batch, phase=name, order=windows, stage=tick,
                  failed_targets=counts, outcomes=outcomes)
-            raise RuntimeError("incomplete startup window")
+            # Latch this failure. Only the same window may produce more
+            # status. Do not interrupt the independent receiver or turn
+            # the failure into a pass if the child subsequently exits zero.
+            failed = True
+            continue
+        require(not failed)
         # Only typed, numeric traces and known diagnostic identifiers. Never
         # copy arbitrary CLI messages, paths, socket addresses or payloads.
         require(not re.search(rb'[^a-zA-Z0-9_,.:{}\[\]" +\-]', body))
@@ -178,7 +200,7 @@ def collect(child, batch, exe, mode, group):
                     row == {"windows": 8, "comparable": comparable})
             end = True
         emit(name, batch=batch, data=row)
-    require(passed and end)
+    return passed and end and not failed
 
 
 def run(batch, group, choice, pins):
@@ -205,8 +227,9 @@ def run(batch, group, choice, pins):
                                  stderr=subprocess.STDOUT, env=env, start_new_session=True)
         try:
             signal.setitimer(signal.ITIMER_REAL, remaining)
-            collect(child, batch, pins[key], mode, group)
-            require(child.wait() == 0)
+            completed_window_set = collect(child, batch, pins[key], mode, group)
+            result = child.wait()
+            require(completed_window_set and result == 0)
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             child.stdout.close()
@@ -239,16 +262,15 @@ completed = 0
 try:
     pins = programs()
     emit("programs", **pins)
-    # Match the shipped CLI on both sides of the mixed observation pairs.
-    # Reverse group order and which half of each pair collects records.
-    # Also repeat the unobserved single-socket and 32-stream controls.
-    plan = [(i, mode) for i in range(len(groups)) for mode in ("stable", "forward")]
-    plan += [(i, mode) for i in reversed(range(len(groups))) for mode in ("reverse", "stable")]
-    plan = [(0, "off")] + plan + [(6, "off")]
+    # Separate follow-up to the first failed 32-stream position. Start
+    # and end with the exact shipped pair and keep 16-stream controls.
+    # Never fill in or replace missing positions from the original run.
+    plan = [(5, "stable"), (5, "forward"), (0, "stable"), (6, "stable"),
+            (6, "reverse"), (0, "forward"), (5, "reverse"), (5, "stable")]
     for batch, (group, choice) in enumerate(plan):
         run(batch, group, choice, pins)
         completed += 1
-    require(completed == 30 and programs() == pins)
+    require(completed == len(plan) and programs() == pins)
     code = 0 if time.monotonic() < stop else 124
 except TimeoutError:
     code = 124

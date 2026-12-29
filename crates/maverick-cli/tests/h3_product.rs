@@ -746,15 +746,53 @@ mod selection;
 #[path = "support/server_stop.rs"]
 mod server_stop;
 
-#[cfg(unix)]
-async fn packaged_command(dir: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    tokio::process::Command::new(tested_cli())
-        .current_dir(dir)
-        .args(args)
-        .env("LC_ALL", "C")
+// Keep the last step outside the timed future so cancellation cannot erase it.
+// The three fields are fixed labels, never command arguments or child output.
+type PreflightStep = (&'static str, &'static str, &'static str);
+
+async fn run_preflight(
+    limit: Duration,
+    run: impl AsyncFnOnce(&mut PreflightStep) -> Result<()>,
+) -> Result<()> {
+    let mut active = ("preflight", "setup", "fixture");
+    let result = timeout(limit, run(&mut active)).await;
+    let (role, phase, step) = active;
+    result
+        .with_context(|| format!("{role} {phase} {step} timed out"))?
+        .with_context(|| format!("{role} {phase} {step} failed"))
+}
+
+async fn preflight_output(command: &mut tokio::process::Command) -> Result<std::process::Output> {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .output()
+        .spawn()
+        .map_err(|err| anyhow::anyhow!("CLI spawn failed: {:?}", err.kind()))?;
+    child
+        .wait_with_output()
         .await
+        .map_err(|err| anyhow::anyhow!("CLI output failed: {:?}", err.kind()))
+}
+
+#[cfg(unix)]
+async fn packaged_command(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
+    preflight_output(
+        tokio::process::Command::new(tested_cli())
+            .current_dir(dir)
+            .args(args)
+            .env("LC_ALL", "C"),
+    )
+    .await
+}
+
+fn expect_preflight_success(output: &std::process::Output) -> Result<()> {
+    ensure!(
+        output.status.success(),
+        "unexpected CLI exit: {}",
+        output.status
+    );
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -768,11 +806,12 @@ fn expect_local_rejection(
     use std::os::unix::process::ExitStatusExt;
 
     // A busy first listener can prevent startup from reaching the second.
-    // Keep the original assertions and never include child output or arguments.
+    // Only the CLI's ordinary error exit counts, even if a killed process
+    // printed the expected text before it died.
     let stderr = String::from_utf8_lossy(&output.stderr);
     let matched = stderr.contains(message);
     ensure!(
-        !output.status.success() && matched,
+        output.status.code() == Some(1) && matched,
         "{role} {case} {step} rejection mismatch: code={:?} signal={:?} \
          expected_message={matched} socks_bind={} address_in_use={}",
         output.status.code(),
@@ -785,6 +824,7 @@ fn expect_local_rejection(
 
 #[cfg(unix)]
 async fn correct_local_settings(
+    active: &mut PreflightStep,
     dir: &Path,
     role: &'static str,
     file: &str,
@@ -793,6 +833,7 @@ async fn correct_local_settings(
 ) -> Result<()> {
     use std::{fs, os::unix::fs::PermissionsExt};
 
+    *active = (role, "setup", "read config");
     let path = dir.join(file);
     let original = fs::read_to_string(&path)?;
     let fixed = format!("listen: '{address}'");
@@ -809,19 +850,22 @@ async fn correct_local_settings(
             "refusing to start",
         ),
     ] {
+        *active = (role, case, "prepare");
         fs::write(&path, yaml)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
         for (step, args, message) in [
             ("check", check.as_slice(), check_error),
             ("start", start.as_slice(), start_error),
         ] {
+            *active = (role, case, step);
             let out = packaged_command(dir, args).await?;
             expect_local_rejection(&out, role, case, step, message)?;
         }
     }
+    *active = (role, "corrected", "permissions");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    ensure!(packaged_command(dir, &check).await?.status.success());
-    Ok(())
+    *active = (role, "corrected", "check");
+    expect_preflight_success(&packaged_command(dir, &check).await?)
 }
 
 #[cfg(unix)]
@@ -889,7 +933,17 @@ fn preflight_does_not_echo_unexpected_output() {
     );
     out.status = std::process::ExitStatus::from_raw(1 << 8);
     assert!(check(&out).is_ok());
+    assert!(expect_preflight_success(&out).is_err());
+    for code in [2, 101] {
+        out.status = std::process::ExitStatus::from_raw(code << 8);
+        assert!(check(&out).is_err());
+    }
     out.status = std::process::ExitStatus::from_raw(9);
+    assert_eq!(
+        check(&out).unwrap_err().to_string(),
+        "server permissions check rejection mismatch: code=None signal=Some(9) \
+         expected_message=true socks_bind=false address_in_use=false"
+    );
     out.stderr = b"unexpected failure\xff".to_vec();
     assert_eq!(
         check(&out).unwrap_err().to_string(),
@@ -898,15 +952,42 @@ fn preflight_does_not_echo_unexpected_output() {
     );
 }
 
+#[tokio::test]
+async fn preflight_keeps_the_interrupted_step() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let error = run_preflight(Duration::from_secs(10), async |active| {
+        *active = ("client", "overlap", "check");
+        let mut missing = tokio::process::Command::new(fixture.path().join("missing"));
+        preflight_output(&mut missing).await?;
+        Ok(())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "client overlap check failed: CLI spawn failed: NotFound"
+    );
+    let error = run_preflight(Duration::ZERO, async |active| {
+        *active = ("server", "initial", "stop");
+        std::future::pending().await
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "server initial stop timed out");
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn local_client_preflight_and_restart() -> Result<()> {
-    timeout(Duration::from_secs(30), async {
+    run_preflight(Duration::from_secs(30), async |active| {
+        *active = ("client", "setup", "fixture");
         let fixture = Fixture::for_transport(false, 2)?;
         let dir = fixture.directory.path();
         let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
         fixture.client_config("client.yaml", address, false, Fault::None)?;
         correct_local_settings(
+            active,
             dir,
             "client",
             "client.yaml",
@@ -914,14 +995,21 @@ async fn local_client_preflight_and_restart() -> Result<()> {
             "bind local.http_connect.listen",
         )
         .await?;
+        *active = ("client", "initial", "start");
         let mut client = Cli::start(dir, "client", "client.yaml")?;
+        *active = ("client", "initial", "SOCKS ready");
         let address = client.ready(SOCKS_READY).await?;
+        *active = ("client", "initial", "pin listener");
         pin_live_listener_for_restart(&dir.join("client.yaml"), address)?;
         for restart in [false, true] {
+            let phase = if restart { "restart" } else { "initial" };
             if restart {
+                *active = ("client", phase, "start");
                 client = Cli::start(dir, "client", "client.yaml")?;
+                *active = ("client", phase, "SOCKS ready");
                 ensure!(client.ready(SOCKS_READY).await? == address);
             }
+            *active = ("client", phase, "HTTP ready");
             client.ready(HTTP_READY).await?;
             // A working listener may already own the port when preparing a restart.
             let check = [
@@ -932,30 +1020,34 @@ async fn local_client_preflight_and_restart() -> Result<()> {
                 "-c",
                 "client.yaml",
             ];
-            ensure!(packaged_command(dir, &check).await?.status.success());
+            *active = ("client", phase, "check while running");
+            expect_preflight_success(&packaged_command(dir, &check).await?)?;
+            *active = ("client", phase, "SOCKS handshake");
             let mut stream = TcpStream::connect(address).await?;
             stream.write_all(&[5, 1, 0]).await?;
             let mut method = [0; 2];
             stream.read_exact(&mut method).await?;
             ensure!(method == [5, 0]);
             drop(stream);
+            *active = ("client", phase, "stop");
             client.stop("-INT").await?;
         }
-        Ok::<_, anyhow::Error>(())
+        Ok(())
     })
     .await
-    .context("client preflight and restart timed out")?
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn local_server_preflight_and_restart() -> Result<()> {
-    timeout(Duration::from_secs(30), async {
+    run_preflight(Duration::from_secs(30), async |active| {
+        *active = ("server", "setup", "fixture");
         let fixture = Fixture::for_transport(false, 2)?;
         let dir = fixture.directory.path();
         fixture.server_config_with_metrics(false)?;
         let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
         correct_local_settings(
+            active,
             dir,
             "server",
             "server.yaml",
@@ -963,15 +1055,23 @@ async fn local_server_preflight_and_restart() -> Result<()> {
             "Address already in use",
         )
         .await?;
+        *active = ("server", "initial", "start");
         let mut server = Cli::start(dir, "server", "server.yaml")?;
+        *active = ("server", "initial", "H2 ready");
         let address = server.ready(H2_SERVER_READY).await?;
+        *active = ("server", "initial", "pin listener");
         pin_live_listener_for_restart(&dir.join("server.yaml"), address)?;
         for restart in [false, true] {
+            let phase = if restart { "restart" } else { "initial" };
             if restart {
+                *active = ("server", phase, "start");
                 server = Cli::start(dir, "server", "server.yaml")?;
+                *active = ("server", phase, "H2 ready");
                 ensure!(server.ready(H2_SERVER_READY).await? == address);
             }
+            *active = ("server", phase, "metrics ready");
             let metrics = server.ready(METRICS_READY).await?;
+            *active = ("server", phase, "metrics read");
             let report = soak::metrics(metrics).await?;
             ensure!(report["active_connections"].as_u64() == Some(0));
             let check = [
@@ -983,13 +1083,14 @@ async fn local_server_preflight_and_restart() -> Result<()> {
                 "-c",
                 "server.yaml",
             ];
-            ensure!(packaged_command(dir, &check).await?.status.success());
+            *active = ("server", phase, "check while running");
+            expect_preflight_success(&packaged_command(dir, &check).await?)?;
+            *active = ("server", phase, "stop");
             server.stop("-TERM").await?;
         }
-        Ok::<_, anyhow::Error>(())
+        Ok(())
     })
     .await
-    .context("server preflight and restart timed out")?
 }
 
 #[path = "support/udp_diagnostics.rs"]
@@ -1426,50 +1527,105 @@ async fn compare_h2_h3_loopback() -> Result<()> {
 #[path = "support/pq_tls.rs"]
 mod pq_tls;
 
+fn check_staged_profile(output: &std::process::Output) -> Result<()> {
+    expect_preflight_success(output)?;
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| anyhow::anyhow!("invalid staging report: {:?}", err.classify()))?;
+    ensure!(report["ok"] == true, "missing staging success");
+    ensure!(
+        report["remote"] == "unverified",
+        "missing unverified remote"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_requires_a_complete_staging_report_and_normal_exit() -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+
+    let mut out = std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: br#"{"ok":true,"remote":"unverified"}"#.to_vec(),
+        stderr: b"private diagnostic".to_vec(),
+    };
+    check_staged_profile(&out)?;
+    out.status = std::process::ExitStatus::from_raw(9);
+    assert!(check_staged_profile(&out).is_err());
+    out.status = std::process::ExitStatus::from_raw(0);
+    for (data, reason) in [
+        (
+            r#"{"ok":true,"remote":"private"#,
+            "invalid staging report: Eof",
+        ),
+        (r#"{"ok":true}"#, "missing unverified remote"),
+        (r#"{"remote":"unverified"}"#, "missing staging success"),
+    ] {
+        out.stdout = data.as_bytes().to_vec();
+        assert_eq!(check_staged_profile(&out).unwrap_err().to_string(), reason);
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn staged_client_preflight_and_restart() -> Result<()> {
-    timeout(Duration::from_secs(40), async {
+    run_preflight(Duration::from_secs(40), async |active| {
         for h3 in [false, true] {
+            let route = if h3 { "H3" } else { "H2" };
+            *active = (route, "server", "fixture");
             let f = Fixture::for_transport(h3, 10)?;
             f.server_config(true)?;
             let dir = f.directory.path();
+            *active = (route, "server", "start");
             let mut server = Cli::start(dir, "server", "server.yaml")?;
+            *active = (route, "server", "ready");
             let addr = server
                 .ready(if h3 { SERVER_READY } else { H2_SERVER_READY })
                 .await?;
             // Both credentials are well formed. Only the first is authorized.
             for (name, fault) in [("first", Fault::None), ("replacement", Fault::Secret)] {
+                *active = (route, name, "prepare");
                 let file = format!("{name}.yaml");
                 f.client_config(&file, addr, true, fault)?;
-                let staged = tokio::process::Command::new(tested_cli())
-                    .current_dir(dir)
-                    .kill_on_drop(true)
-                    .args(["doctor", "--json", "-c", &file, "--stage", name])
-                    .output()
-                    .await?;
-                ensure!(staged.status.success(), "staging failed");
-                let result: serde_json::Value = serde_json::from_slice(&staged.stdout)?;
-                ensure!(result["ok"] == true && result["remote"] == "unverified");
+                *active = (route, name, "stage");
+                let staged = preflight_output(
+                    tokio::process::Command::new(tested_cli())
+                        .current_dir(dir)
+                        .args(["doctor", "--json", "-c", &file, "--stage", name]),
+                )
+                .await?;
+                check_staged_profile(&staged)?;
             }
+            *active = (route, "target", "bind");
             let target = TcpListener::bind("127.0.0.1:0").await?;
-            for (name, accepted) in [("first", true), ("replacement", false), ("first", true)] {
+            for (name, phase, accepted) in [
+                ("first", "initial", true),
+                ("replacement", "replacement", false),
+                ("first", "restored", true),
+            ] {
+                *active = (route, phase, "client start");
                 let mut client = Cli::start(&dir.join(name), "client", "client.yaml")?;
+                *active = (route, phase, "SOCKS ready");
                 let socks = client.ready(SOCKS_READY).await?;
+                *active = (route, phase, "admission");
                 let (stream, status) = socks_connect(socks, target.local_addr()?).await?;
                 ensure!(
                     (status == 0) == accepted,
                     "unexpected outcome after profile selection"
                 );
                 if accepted {
+                    *active = (route, phase, "target accept");
                     let peer = target.accept().await?.0;
+                    *active = (route, phase, "exchange");
                     tokio::try_join!(echo(peer), exchange_payload(stream, b"restored"))?;
                 }
+                *active = (route, phase, "client stop");
                 client.stop("-TERM").await?;
             }
+            *active = (route, "server", "stop");
             server.stop("-TERM").await?;
         }
-        Ok::<_, anyhow::Error>(())
+        Ok(())
     })
     .await
-    .context("profile selection and restore timed out")?
 }

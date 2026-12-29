@@ -9,7 +9,6 @@ type Wake = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(super) struct Request {
     pub id: u64,
-    pub app: TransportChannel,
     pub headers: bool,
     pub readable: bool,
     pub peer_fin: bool,
@@ -22,8 +21,12 @@ pub(super) struct Request {
     pending_delivery: Option<Wake>,
     eof_delivered: bool,
     receiver_closed: Wake,
+    // Drop both cloned inbound senders before the transport publishes
+    // the end of this request to a blocked target writer.
+    pub app: TransportChannel,
     receiver_done: bool,
     wire_out: Bytes,
+    queued_terminal: Option<h3_channel::WireFrame>,
     end_out: bool,
     fin_sent: bool,
     datagrams_open: bool,
@@ -61,6 +64,7 @@ impl Request {
             receiver_closed: Box::pin(async move { inbound.closed().await }),
             receiver_done: false,
             wire_out: Bytes::new(),
+            queued_terminal: None,
             end_out: false,
             fin_sent: false,
             datagrams_open: true,
@@ -122,8 +126,26 @@ impl Request {
             }
         }
         if self.wire_out.is_empty() && !self.end_out {
+            if let Some(frame) = self.queued_terminal.take() {
+                return Poll::Ready(Action::Frame(Some((frame, true))));
+            }
             if let Poll::Ready(frame) = self.app.outbound.poll_recv(cx) {
                 return Poll::Ready(Action::Frame(frame));
+            }
+        } else if self.receiver_done
+            && !server
+            && self.peer_fin
+            && !self.end_out
+            && self.queued_terminal.is_none()
+            && self.app.outbound.is_closed()
+        {
+            // After an early response FIN, a blocked request body can hide
+            // cancellation. With the sender gone the single slot holds the
+            // last frame, if any. Preserve an end behind the partial write.
+            match self.app.outbound.poll_recv(cx) {
+                Poll::Ready(Some((frame, true))) => self.queued_terminal = Some(frame),
+                Poll::Ready(_) => return Poll::Ready(Action::Frame(None)),
+                Poll::Pending => {}
             }
         }
         if datagram_space && self.accepts_datagrams() {
@@ -391,6 +413,61 @@ mod tests {
         app.outbound.try_send((frame(), true)).unwrap();
         stream.take_opening(1024)?;
         assert_eq!(stream.app.outbound.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_upload_does_not_wait_for_a_blocked_body_after_peer_fin() -> Result<()> {
+        use maverick_core::FrameType;
+        for pending in [None, Some(false), Some(true)] {
+            let (app, transport) = h3_channel::channel();
+            let mut stream = Request::new(0, transport, false);
+            stream.peer_fin = true;
+            stream.wire_out = Bytes::from_static(b"partially written");
+            let mut cx = TaskContext::from_waker(std::task::Waker::noop());
+            drop(app.inbound);
+            let Poll::Ready(closed) = stream.poll_app(&mut cx, false, false) else {
+                panic!("missing response receiver closure");
+            };
+            stream.action(closed, false, 1024)?;
+            // The application can still upload after a response FIN.
+            assert!(!stream.reset);
+            assert!(stream.poll_app(&mut cx, false, false).is_pending());
+            if let Some(end) = pending {
+                let kind = if end {
+                    FrameType::TcpFin
+                } else {
+                    FrameType::TcpData
+                };
+                let frame = Frame::new(kind, 0, 1, Bytes::new());
+                app.outbound
+                    .try_send((h3_channel::WireFrame::encode(frame, 1024)?, end))
+                    .unwrap();
+                assert!(stream.poll_app(&mut cx, false, false).is_pending());
+                assert_eq!(stream.app.outbound.len(), 1);
+            }
+            drop(app.outbound);
+            if pending == Some(true) {
+                for _ in 0..2 {
+                    assert!(stream.poll_app(&mut cx, false, false).is_pending());
+                    assert_eq!(stream.wire_out.as_ref(), b"partially written");
+                    assert!(!stream.end_out && !stream.reset);
+                }
+                stream.wire_out = Bytes::new();
+                let Poll::Ready(Action::Frame(Some((frame, true)))) =
+                    stream.poll_app(&mut cx, false, false)
+                else {
+                    panic!("missing queued upload FIN");
+                };
+                assert_eq!(frame.decode(1024)?.frame_type, FrameType::TcpFin);
+            } else {
+                let Poll::Ready(cancelled) = stream.poll_app(&mut cx, false, false) else {
+                    panic!("unfinished upload retained a blocked request");
+                };
+                stream.action(cancelled, false, 1024)?;
+                assert!(stream.reset);
+            }
+        }
         Ok(())
     }
 

@@ -49,7 +49,12 @@ impl Pool {
         let drivers = self.entries().take().unwrap_or_default();
         tokio::time::timeout(Duration::from_secs(2), async {
             for driver in drivers {
-                driver.stop().await;
+                // A relay can finish after an early response FIN while its
+                // upload is still queued. Retire busy drivers normally and
+                // let the shared shutdown deadline cover their final ACKs.
+                if driver.active() == 0 {
+                    driver.stop().await;
+                }
             }
         })
         .await

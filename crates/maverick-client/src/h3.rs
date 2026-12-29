@@ -173,9 +173,12 @@ impl H3ClientTunnel {
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let (mut read, mut write) = tokio::io::split(local);
+        // Drop the upload sender before releasing the response receiver.
+        // The driver can then distinguish cancellation from a queued FIN
+        // when the receiver wakes it after an early reply.
         let Self {
-            mut sender,
             mut receiver,
+            mut sender,
             datagrams,
             ..
         } = self;

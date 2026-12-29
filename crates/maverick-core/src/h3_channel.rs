@@ -24,7 +24,7 @@ pub async fn read_tcp_frame<R: tokio::io::AsyncRead + Unpin>(
     flow_id: u64,
     limit: usize,
 ) -> std::io::Result<Frame> {
-    let n = read_block(reader, buf, limit).await?;
+    let (n, _) = read_block(reader, buf, limit).await?;
     Ok(Frame::new(tcp_kind(n), 0, flow_id, buf.split().freeze()))
 }
 
@@ -32,7 +32,7 @@ async fn read_block<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
     buf: &mut BytesMut,
     limit: usize,
-) -> std::io::Result<usize> {
+) -> std::io::Result<(usize, bool)> {
     use std::future::{poll_fn, Future};
     use std::pin::pin;
     use tokio::io::AsyncReadExt;
@@ -40,12 +40,17 @@ async fn read_block<R: tokio::io::AsyncRead + Unpin>(
     let full = limit.min(64 * 1024);
     buf.reserve(full);
     let mut chunk = full.min(65_000);
-    poll_fn(|cx| {
+    let mut pending = false;
+    let n = poll_fn(|cx| {
         let mut dst = bytes::BufMut::limit(&mut *buf, chunk);
         chunk = full;
-        pin!(reader.read_buf(&mut dst)).poll(cx)
+        let result = pin!(reader.read_buf(&mut dst)).poll(cx);
+        // Ready ends this read, so any Pending includes the first poll.
+        pending |= result.is_pending();
+        result
     })
-    .await
+    .await?;
+    Ok((n, pending))
 }
 
 fn tcp_kind(count: usize) -> FrameType {
@@ -58,11 +63,17 @@ fn tcp_kind(count: usize) -> FrameType {
 
 /// One complete frame. Raw bytes cannot bypass the frame encoder. The
 /// transport still checks its own limit before submitting the body.
-pub struct WireFrame(Bytes);
+pub struct WireFrame(Bytes, Option<bool>);
 
 impl WireFrame {
     pub fn encode(frame: Frame, max: usize) -> Result<Self> {
-        frame.encode(max).map(Self)
+        frame.encode(max).map(|wire| Self(wire, None))
+    }
+
+    /// Whether the first poll of this frame's source read returned Pending.
+    /// Only `forward_tcp` observes the read. This marker stays off the wire.
+    pub fn source_pending(&self) -> Option<bool> {
+        self.1
     }
 
     pub fn into_bytes(self, max: usize) -> Result<Bytes> {
@@ -94,7 +105,7 @@ pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
         buf.clear();
         buf.reserve(FRAME_HEADER_LEN + max.min(64 * 1024));
         buf.resize(FRAME_HEADER_LEN, 0);
-        let n = tokio::select! {
+        let (n, pending) = tokio::select! {
             _ = sender.closed() => return Err(Error::Io(std::io::ErrorKind::BrokenPipe.into())),
             n = read_block(reader, &mut buf, max) => n?,
         };
@@ -111,7 +122,8 @@ pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
         } else {
             std::mem::take(&mut buf).freeze()
         };
-        tokio::time::timeout(idle, sender.send((WireFrame(wire), n == 0)))
+        let frame = WireFrame(wire, Some(pending));
+        tokio::time::timeout(idle, sender.send((frame, n == 0)))
             .await
             .map_err(|_| Error::Io(std::io::ErrorKind::TimedOut.into()))?
             .map_err(|_| Error::Io(std::io::ErrorKind::BrokenPipe.into()))?;
@@ -311,11 +323,13 @@ mod tests {
                 for chunk in source.chunks(max.min(65_000)) {
                     let (wire, end) = transport.outbound.recv().await.unwrap();
                     assert!(!end);
+                    assert_eq!(wire.source_pending(), Some(false));
                     let frame = Frame::new(FrameType::TcpData, 0, 7, Bytes::copy_from_slice(chunk));
                     assert_eq!(wire.into_bytes(max)?, frame.encode(max)?);
                 }
                 let (fin, end) = transport.outbound.recv().await.unwrap();
                 assert!(end);
+                assert_eq!(fin.source_pending(), Some(false));
                 assert_eq!(
                     fin.decode(max)?,
                     Frame::new(FrameType::TcpFin, 0, 7, Bytes::new())
@@ -345,10 +359,41 @@ mod tests {
             WireFrame::encode(frame.clone(), 3),
             Err(Error::FrameTooLarge { length: 4, max: 3 })
         ));
+        let wire = WireFrame::encode(frame, 4).unwrap();
+        assert_eq!(wire.source_pending(), None);
         assert!(matches!(
-            WireFrame::encode(frame, 4).unwrap().into_bytes(3),
+            wire.into_bytes(3),
             Err(Error::FrameTooLarge { length: 4, max: 3 })
         ));
+    }
+
+    #[tokio::test]
+    async fn pending_source_marks_both_a_short_read_and_a_full_block() -> Result<()> {
+        let max = 65_536;
+        for size in [536, max] {
+            let (mut write, mut read) = tokio::io::duplex(max);
+            let (app, mut transport) = channel();
+            let check = async {
+                let data = vec![9; size];
+                write.write_all(&data).await?;
+                write.shutdown().await?;
+                let (wire, end) = transport.outbound.recv().await.unwrap();
+                assert!(!end);
+                assert_eq!(wire.source_pending(), Some(true));
+                let frame = Frame::new(FrameType::TcpData, 0, 7, data);
+                assert_eq!(wire.into_bytes(max)?, frame.encode(max)?);
+                let (fin, end) = transport.outbound.recv().await.unwrap();
+                assert!(end);
+                assert_eq!(fin.source_pending(), Some(false));
+                Ok::<_, Error>(())
+            };
+            // Poll the empty reader before the writer supplies the entire block.
+            tokio::try_join!(biased;
+                forward_tcp(&mut read, &app.outbound, 7, max, std::time::Duration::from_secs(1), || {}),
+                check
+            )?;
+        }
+        Ok(())
     }
 
     #[tokio::test]

@@ -30,6 +30,7 @@ impl std::fmt::Display for H3TcpReset {
 impl std::error::Error for H3TcpReset {}
 
 pub struct H3ClientTunnel {
+    pub(crate) study_key: u64,
     udp_sessions: bool,
     sender: H3Sender,
     receiver: FrameReceiver,
@@ -82,6 +83,7 @@ pub async fn open(
     .context("H3 authentication timed out")?
     .context(OpenFailure::Handshake)?;
     Ok(ClientTunnel::H3(Box::new(H3ClientTunnel {
+        study_key: 0,
         udp_sessions: features & maverick_core::auth::FEATURE_UDP_SESSION != 0,
         receiver: channel.inbound,
         datagrams: channel.datagrams,
@@ -174,6 +176,7 @@ impl H3ClientTunnel {
     {
         let (mut read, mut write) = tokio::io::split(local);
         let Self {
+            study_key: key,
             mut sender,
             mut receiver,
             datagrams,
@@ -197,6 +200,7 @@ impl H3ClientTunnel {
                     max,
                     sender.stall_timeout,
                     || activity.mark(),
+                    (key, false),
                 )
                 .await?;
                 sender.request_ended = true;
@@ -255,7 +259,10 @@ impl H3ClientTunnel {
                         }
                     }
                     FrameType::TcpFin => {
-                        finish_tcp_download(&mut write, &mut receiver, max, idle).await?;
+                        if key != 0 {
+                            h3_channel::study_event(key, "c_fin");
+                        }
+                        finish_tcp_download(&mut write, &mut receiver, max, idle, key).await?;
                         return Ok::<_, anyhow::Error>(false);
                     }
                     FrameType::CloseFlow => return Ok(true),
@@ -285,7 +292,7 @@ impl H3ClientTunnel {
         if full_close {
             // Drop the upload before exposing local EOF or waiting for
             // the transport's final event. No late data may follow CloseFlow.
-            finish_tcp_download(&mut write, &mut receiver, max, idle).await?;
+            finish_tcp_download(&mut write, &mut receiver, max, idle, key).await?;
         }
         Ok(crate::session::RelayClose::Graceful)
     }
@@ -296,8 +303,15 @@ async fn finish_tcp_download(
     receiver: &mut FrameReceiver,
     max: usize,
     idle: Duration,
+    key: u64,
 ) -> Result<()> {
+    if key != 0 {
+        h3_channel::study_event(key, "c_shutdown");
+    }
     crate::session::finish_local_write(write, idle).await?;
+    if key != 0 {
+        h3_channel::study_event(key, "c_shutdown_done");
+    }
     if timeout(idle, h3_channel::read_frame(receiver, max))
         .await
         .context("H3 response completion timed out")??
@@ -441,6 +455,7 @@ impl NativeUdpAssociation {
             crate::udp_session::UdpCapabilityUnsupported
         );
         let H3ClientTunnel {
+            study_key: _,
             udp_sessions: _,
             mut sender,
             mut receiver,
@@ -547,6 +562,7 @@ mod tests {
     fn tunnel(channel: FrameChannel) -> H3ClientTunnel {
         let shaping = ShapingConfig::default();
         H3ClientTunnel {
+            study_key: 0,
             udp_sessions: false,
             receiver: channel.inbound,
             datagrams: channel.datagrams,

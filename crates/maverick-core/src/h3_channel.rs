@@ -7,7 +7,7 @@ use crate::{Error, Frame, FrameType, Result};
 use bytes::{Bytes, BytesMut};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex, OnceLock,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -58,11 +58,31 @@ fn tcp_kind(count: usize) -> FrameType {
 
 /// One complete frame. Raw bytes cannot bypass the frame encoder. The
 /// transport still checks its own limit before submitting the body.
-pub struct WireFrame(Bytes);
+pub struct WireFrame(Bytes, pub u64);
+
+// Each process has its own monotonic origin. Never subtract samples
+// across roles without the request and reply bounds from the driver.
+pub fn sample_us() -> u64 {
+    static ORIGIN: OnceLock<std::time::Instant> = OnceLock::new();
+    ORIGIN
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_micros() as u64
+        + 1
+}
+
+fn observe(x: Bytes) -> WireFrame {
+    let t = if x.len() <= 8192 && study_enabled() {
+        sample_us()
+    } else {
+        0
+    };
+    WireFrame(x, t)
+}
 
 impl WireFrame {
     pub fn encode(frame: Frame, max: usize) -> Result<Self> {
-        frame.encode(max).map(Self)
+        frame.encode(max).map(observe)
     }
 
     pub fn into_bytes(self, max: usize) -> Result<Bytes> {
@@ -88,6 +108,7 @@ pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
     max: usize,
     idle: std::time::Duration,
     mark_activity: impl Fn(),
+    observation: (u64, bool),
 ) -> Result<()> {
     let mut buf = BytesMut::new();
     loop {
@@ -97,6 +118,11 @@ pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
         let n = tokio::select! {
             _ = sender.closed() => return Err(Error::Io(std::io::ErrorKind::BrokenPipe.into())),
             n = read_block(reader, &mut buf, max) => n?,
+        };
+        let sample = if n == 0 && observation.0 != 0 && study_enabled() {
+            sample_us()
+        } else {
+            0
         };
         mark_activity();
         Frame::put_header(
@@ -111,11 +137,20 @@ pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
         } else {
             std::mem::take(&mut buf).freeze()
         };
-        tokio::time::timeout(idle, sender.send((WireFrame(wire), n == 0)))
+        let made = observe(wire);
+        let stamp = made.1;
+        tokio::time::timeout(idle, sender.send((made, n == 0)))
             .await
             .map_err(|_| Error::Io(std::io::ErrorKind::TimedOut.into()))?
             .map_err(|_| Error::Io(std::io::ErrorKind::BrokenPipe.into()))?;
         if n == 0 {
+            if sample != 0 {
+                let (key, server) = observation;
+                let queued = sample_us();
+                study_record(key, if server { "s_eof" } else { "c_eof" }, sample);
+                study_record(key, if server { "s_produced" } else { "c_produced" }, stamp);
+                study_record(key, if server { "s_queued" } else { "c_queued" }, queued);
+            }
             return Ok(());
         }
     }
@@ -265,6 +300,198 @@ pub async fn read_frame(
     }
 }
 
+// Only the explicit client/server experiment initializes this process-local
+// collector. The driver still needs the same synthetic key in control runs.
+pub fn study_key(port: u16) -> u64 {
+    use std::hash::Hasher;
+    let mut tag = std::collections::hash_map::DefaultHasher::new();
+    tag.write_u16(port);
+    (tag.finish() & 0xffff_ffff_ffff) + 1
+}
+
+pub fn study_target(bytes: &[u8]) -> u64 {
+    if !study_enabled() {
+        return 0;
+    }
+    let Ok(x) = crate::OpenTcpPayload::decode(bytes) else {
+        return 0;
+    };
+    if x.target == crate::TargetAddr::Ipv4(std::net::Ipv4Addr::LOCALHOST) {
+        study_key(x.port)
+    } else {
+        0
+    }
+}
+
+type Mark = (
+    u64,
+    bool,
+    u64,
+    usize,
+    u64,
+    u64,
+    u64,
+    Vec<[u64; 5]>,
+    Vec<[u64; 3]>,
+    bool,
+);
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum StudyRow {
+    Event(&'static str, u8, u64, &'static str, u64),
+    Flow(
+        &'static str,
+        u8,
+        u64,
+        bool,
+        u64,
+        usize,
+        u64,
+        u64,
+        u64,
+        Vec<[u64; 5]>,
+        Vec<[u64; 3]>,
+        bool,
+    ),
+    Turn(&'static str, u8, usize, [u64; 6]),
+    Polls(&'static str, u8, usize, Vec<[u64; 3]>, u64),
+    Datagram(&'static str, u8, u8, Vec<[u64; 2]>, Vec<[u64; 4]>, u64),
+}
+
+struct Study {
+    role: u8,
+    rows: Vec<StudyRow>,
+    failure: Option<&'static str>,
+}
+
+static STUDY: OnceLock<Mutex<Study>> = OnceLock::new();
+
+pub fn start_study(server: bool) -> bool {
+    if std::env::var_os("MAVERICK_EARLY_CAPTURE").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return false;
+    }
+    STUDY.get_or_init(|| {
+        Mutex::new(Study {
+            role: if server { 2 } else { 1 },
+            rows: Vec::new(),
+            failure: None,
+        })
+    });
+    true
+}
+
+pub fn study_enabled() -> bool {
+    STUDY.get().is_some()
+}
+
+fn record(make: impl FnOnce(u8) -> StudyRow) {
+    let Some(store) = STUDY.get() else { return };
+    let mut study = store.lock().expect("early trace lock");
+    if study.failure.is_some() {
+        return;
+    }
+    if study.rows.len() >= 8192 {
+        study.failure = Some("early trace record limit exceeded");
+        return;
+    }
+    let row = make(study.role);
+    if matches!(&row, StudyRow::Flow(.., outgoing, incoming, _) if outgoing.len() > 8 || incoming.len() > 8)
+    {
+        study.failure = Some("early trace frame limit exceeded");
+        return;
+    }
+    study.rows.push(row);
+}
+
+pub fn study_record(key: u64, name: &'static str, t: u64) {
+    if key != 0 {
+        record(|role| StudyRow::Event("e", role, key, name, t));
+    }
+}
+
+pub fn study_event(key: u64, name: &'static str) {
+    if key != 0 && study_enabled() {
+        study_record(key, name, sample_us());
+    }
+}
+
+pub fn study_flow((key, side, stream, conn, offer, born, now, outgoing, incoming, reset): Mark) {
+    if key != 0 {
+        record(|role| {
+            StudyRow::Flow(
+                "q", role, key, side, stream, conn, offer, born, now, outgoing, incoming, reset,
+            )
+        });
+    }
+}
+
+pub fn study_polls(conn: usize, spans: Vec<[u64; 3]>, dropped: u64) {
+    record(|role| StudyRow::Polls("p", role, conn, spans, dropped));
+}
+
+pub fn study_udp(reads: Vec<[u64; 2]>, sizes: Vec<[u64; 4]>, skipped: u64) {
+    record(|role| StudyRow::Datagram("u", role, 1, reads, sizes, skipped));
+}
+
+pub fn study_turn(conn: usize, times: [u64; 6]) {
+    record(|role| StudyRow::Turn("t", role, conn, times));
+}
+
+// Reject the entire observation on overflow or an unrecognized label. Check
+// names at shutdown to avoid adding a string search to each timed event.
+pub fn finish_study() -> Result<impl serde::Serialize> {
+    const EVENTS: &[&str] = &[
+        "c_open",
+        "c_pool",
+        "c_gate",
+        "c_reuse",
+        "c_reused",
+        "c_connect",
+        "c_auth",
+        "c_authenticated",
+        "c_replacement",
+        "c_target",
+        "c_admitted",
+        "c_socks_write",
+        "c_socks_ok",
+        "c_fin",
+        "c_shutdown",
+        "c_shutdown_done",
+        "c_eof",
+        "c_produced",
+        "c_queued",
+        "s_auth_start",
+        "s_auth_end",
+        "s_hello_queued",
+        "s_open_received",
+        "s_target_start",
+        "s_target_open",
+        "s_target_error",
+        "s_approved",
+        "s_up_fin",
+        "s_shutdown_start",
+        "s_shutdown_end",
+        "s_shutdown_error",
+        "s_eof",
+        "s_produced",
+        "s_queued",
+    ];
+    let store = STUDY
+        .get()
+        .ok_or_else(|| Error::Config("early trace is disabled".into()))?;
+    let mut study = store.lock().expect("early trace lock");
+    if let Some(reason) = study.failure {
+        return Err(Error::Config(reason.into()));
+    }
+    for row in &study.rows {
+        if matches!(row, StudyRow::Event(_, _, _, name, _) if !EVENTS.contains(name)) {
+            return Err(Error::Config("unknown early trace event".into()));
+        }
+    }
+    Ok(std::mem::take(&mut study.rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,7 +556,8 @@ mod tests {
                     7,
                     max,
                     std::time::Duration::from_secs(1),
-                    || {}
+                    || {},
+                    (0, false)
                 ),
                 check
             )?;

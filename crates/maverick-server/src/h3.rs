@@ -2,7 +2,9 @@
 //! Used by the explicit quiche listener and the isolated transport tests.
 
 use super::*;
-use maverick_core::h3_channel::{self, FrameChannel, FrameSender};
+use maverick_core::h3_channel::{
+    self, sample_us, study_event, study_key, study_record, FrameChannel, FrameSender,
+};
 use maverick_core::relay_activity::RelayActivity;
 
 #[derive(Clone)]
@@ -76,12 +78,16 @@ impl Server {
             tunnel.read(max),
         )
         .await;
+        let observe = h3_channel::study_enabled();
+        let stamp = || if observe { sample_us() } else { 0 };
+        let auth_start = stamp();
         let authenticated = match first {
             Ok(Ok(Some(frame))) => {
                 authenticate_tunnel_frame(&frame, state, current_unix(), Some(binding)).await
             }
             _ => None,
         };
+        let auth_end = stamp();
         let Some(authenticated) = authenticated else {
             state
                 .metrics
@@ -124,6 +130,7 @@ impl Server {
         )
         .await
         .context("H3 ServerHello timed out")??;
+        let hello_queued = stamp();
         let open = timeout(
             Duration::from_millis(state.config.advanced.handshake_timeout_ms),
             tunnel.read(max),
@@ -163,6 +170,21 @@ impl Server {
                 .await
             }
         };
+        let open_received = stamp();
+        let key = match &request.target {
+            maverick_core::frame::TargetAddr::Ipv4(ip)
+                if observe && *ip == std::net::Ipv4Addr::LOCALHOST =>
+            {
+                study_key(request.port)
+            }
+            _ => 0,
+        };
+        if key != 0 {
+            study_record(key, "s_auth_start", auth_start);
+            study_record(key, "s_auth_end", auth_end);
+            study_record(key, "s_hello_queued", hello_queued);
+            study_record(key, "s_open_received", open_received);
+        }
         let Some(_flow) = try_user_flow_permit(state, &user) else {
             return send(
                 &tunnel.outbound,
@@ -175,6 +197,7 @@ impl Server {
         };
         let target_metrics = state.metrics.target_open_sinks();
         // Transport loss cancels setup; a request FIN leaves this sender open.
+        let target_start = stamp();
         let target = tokio::select! {
             _ = tunnel.outbound.closed() => return Ok(()),
             result = relay::open_target_with_metrics(
@@ -184,6 +207,16 @@ impl Server {
                 &target_metrics,
             ) => result,
         };
+        let target_end = stamp();
+        if key != 0 {
+            study_record(key, "s_target_start", target_start);
+            let outcome = if target.is_ok() {
+                "s_target_open"
+            } else {
+                "s_target_error"
+            };
+            study_record(key, outcome, target_end);
+        }
         let target = match target {
             Ok(target) => target,
             Err(_) => {
@@ -206,6 +239,9 @@ impl Server {
             &policy,
         )
         .await?;
+        if key != 0 {
+            study_event(key, "s_approved");
+        }
         relay_tcp(
             target.into_split(),
             tunnel,
@@ -215,6 +251,7 @@ impl Server {
             },
             max,
             policy,
+            key,
         )
         .await
     }
@@ -262,6 +299,7 @@ async fn relay_tcp<R, W>(
     mut flow: relay::TcpFlow,
     max: usize,
     policy: relay::TunnelRelayPolicy,
+    key: u64,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -285,6 +323,7 @@ where
                 .next_upload(h3_channel::read_frame(&mut inbound, max))
                 .await?
                 .context("H3 request ended without TCP FIN")?;
+            let fin_received = (key != 0 && frame.frame_type == FrameType::TcpFin).then(sample_us);
             activity.mark();
             if frame.flow_id != flow_id {
                 continue;
@@ -308,7 +347,22 @@ where
                     }
                 }
                 FrameType::TcpFin | FrameType::CloseFlow => {
-                    write.shutdown().await?;
+                    let shutdown_start = if key != 0 { sample_us() } else { 0 };
+                    let result = write.shutdown().await;
+                    let shutdown_end = if key != 0 { sample_us() } else { 0 };
+                    if key != 0 {
+                        if let Some(t) = fin_received {
+                            study_record(key, "s_up_fin", t);
+                        }
+                        study_record(key, "s_shutdown_start", shutdown_start);
+                        let outcome = if result.is_ok() {
+                            "s_shutdown_end"
+                        } else {
+                            "s_shutdown_error"
+                        };
+                        study_record(key, outcome, shutdown_end);
+                    }
+                    result?;
                     return Ok::<_, anyhow::Error>(frame.frame_type == FrameType::CloseFlow);
                 }
                 FrameType::TcpReset | FrameType::Error => anyhow::bail!("client reset TCP flow"),
@@ -328,6 +382,7 @@ where
                 max,
                 policy.idle_timeout,
                 || activity.mark(),
+                (key, true),
             )
             .await?;
             return Ok(());
@@ -890,6 +945,7 @@ mod tests {
                 },
                 65_536,
                 relay_policy(),
+                0,
             ));
             let frame = if upload_finished {
                 Frame::new(FrameType::TcpFin, 0, 1, Bytes::new())
@@ -968,6 +1024,7 @@ mod tests {
                     },
                     65_536,
                     relay_policy(),
+                    0,
                 ),
             )
             .await
@@ -1001,6 +1058,7 @@ mod tests {
             },
             65_536,
             relay_policy(),
+            0,
         ));
         let limit = Duration::from_millis(10);
         // One queued message, one blocked sender, and one byte still at
@@ -1048,6 +1106,7 @@ mod tests {
             },
             65_536,
             relay_policy(),
+            0,
         ));
         peer.shutdown().await?;
         assert!(poll!(relay.as_mut()).is_pending());
@@ -1217,6 +1276,7 @@ mod tests {
             },
             65_536,
             relay_policy(),
+            0,
         ));
         let payload = b"progress";
         transport
@@ -1272,6 +1332,7 @@ mod tests {
             },
             65_536,
             relay_policy(),
+            0,
         ));
         transport
             .inbound

@@ -26,6 +26,19 @@ pub(super) async fn transfer_until(
     direction: u8,
     one_block: bool,
 ) -> Result<(usize, usize, usize)> {
+    transfer_recorded(stream, write_until, read_cutoff, direction, one_block, None).await
+}
+
+// This study records the same monotonic read boundary already used for
+// the cutoff. There is no flush, reporting lock or logging during the read.
+pub(super) async fn transfer_recorded(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoff: Instant,
+    direction: u8,
+    one_block: bool,
+    mut progress: Option<&mut Vec<Instant>>,
+) -> Result<(usize, usize, usize)> {
     let side = if direction & 1 == 0 {
         "application"
     } else {
@@ -63,6 +76,11 @@ pub(super) async fn transfer_until(
             let reading = Instant::now();
             // The next read (including the one returning EOF) follows
             // verification of the previous whole block. Reuse its clock.
+            if let Some(trace) = progress.as_deref_mut() {
+                if bytes != 0 && trace.len() < 8192 {
+                    trace.push(reading);
+                }
+            }
             if reading < read_cutoff {
                 in_load = bytes;
             }

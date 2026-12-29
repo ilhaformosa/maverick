@@ -34,12 +34,77 @@ pub(super) struct Endpoints {
 
 #[derive(Default)]
 pub(super) struct Record {
+    send_begin: Option<Vec<Instant>>,
     sent: Vec<Instant>,
     primer: Option<Instant>,
     retained: Option<Instant>,
     echoes: Echoes,
     expired_target: ExpiredRead,
     replies: Replies,
+}
+
+// Only the in-process study records the instant before each pressure send.
+// Control packets keep their own slots in the wire ID but are not sample rows.
+pub(super) fn study_udp(records: &[Record], start: Instant, case: Case) -> Result<Value> {
+    ensure!(matches!(case.driver, Driver::Standard | Driver::Local));
+    ensure!(records.len() == TARGETS);
+    let plan = Plan {
+        stagger: case.spread,
+        ..Plan::STANDARD
+    };
+    let mut rows = Vec::with_capacity(TARGETS);
+    let mut inversions = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        let begins = record
+            .send_begin
+            .as_deref()
+            .context("missing UDP send starts")?;
+        ensure!(
+            begins.len() == MESSAGES
+                && record.sent.len() == MESSAGES
+                && record.echoes.len() == STRIDE
+                && record.replies.len() == STRIDE,
+            "incomplete UDP study for target {index}"
+        );
+        let pace = Pace::new(plan, index, TARGETS, false);
+        let mut target = Vec::with_capacity(MESSAGES);
+        for (i, &begin) in begins.iter().enumerate() {
+            let sent = record.sent[i];
+            let reply = record.replies[i];
+            let (arrived, back) = match record.echoes[i] {
+                Some((at, echoed)) => (Some(at), Some(echoed)),
+                None => (
+                    record
+                        .expired_target
+                        .filter(|&(n, _)| n == i)
+                        .map(|(_, at)| at),
+                    None,
+                ),
+            };
+            ensure!(begin >= start && begin <= sent && (reply.is_none() || back.is_some()));
+            // A receive can be observed before its send future returns. A
+            // whole-microsecond tie would hide that order in the six columns.
+            let mask = usize::from(arrived.is_some_and(|t| t < sent))
+                | (usize::from(reply.zip(back).is_some_and(|(read, echo)| read < echo)) << 1)
+                | (usize::from(reply.is_some_and(|t| t < sent)) << 2);
+            if mask != 0 {
+                inversions.push([index * STRIDE + i, mask]);
+            }
+            let stamps = [
+                Some(pace.due(start, i)),
+                Some(begin),
+                Some(sent),
+                arrived,
+                back,
+                reply,
+            ];
+            target.push(json!(stamps.map(|t| t.map(|at| us(at, start)))));
+        }
+        rows.push(Value::Array(target));
+    }
+    let mut result = json!({"stride":STRIDE,"inversions":inversions});
+    result["rows"] = Value::Array(rows);
+    Ok(result)
 }
 
 // Count SOCKS bytes on one socket, before kernel overhead. Match the
@@ -253,6 +318,7 @@ async fn send_all(
         Ok(Instant::now())
     };
     let mut record = Record {
+        send_begin: std::env::var_os("MAVERICK_EARLY_MODE").map(|_| Vec::with_capacity(MESSAGES)),
         sent: Vec::with_capacity(MESSAGES),
         ..Record::default()
     };
@@ -264,6 +330,9 @@ async fn send_all(
     for i in 0..MESSAGES {
         if i.is_multiple_of(plan.burst) {
             sleep_until(pace.due(start, i).into()).await;
+        }
+        if let Some(starts) = &mut record.send_begin {
+            starts.push(Instant::now());
         }
         record.sent.push(send(i).await?);
     }
@@ -722,6 +791,54 @@ impl Record {
         row["retained_us"] = json!(retained);
         Ok((row, stamps))
     }
+}
+
+#[test]
+fn study_preserves_sparse_wire_ids_missing_stages_and_submicrosecond_order() -> Result<()> {
+    let start = Instant::now();
+    let pace = Pace::new(Plan::STANDARD, 0, TARGETS, false);
+    let due: Vec<_> = (0..MESSAGES).map(|i| pace.due(start, i)).collect();
+    let mut records: Vec<_> = (0..TARGETS)
+        .map(|_| Record {
+            send_begin: Some(due.clone()),
+            sent: due.clone(),
+            replies: vec![None; STRIDE],
+            echoes: vec![None; STRIDE],
+            ..Record::default()
+        })
+        .collect();
+    let last = MESSAGES - 1;
+    let end = TARGETS - 1;
+    let at = |ns| due[last] + Duration::from_nanos(ns);
+    records[end].sent[last] = at(400);
+    records[end].echoes[last] = Some((at(100), at(300)));
+    records[end].replies[last] = Some(at(200));
+    records[0].echoes[1] = Some((due[1], due[1]));
+    records[0].expired_target = Some((last, start + LOAD + Duration::from_secs(1)));
+    let study = study_udp(&records, start, COLD)?;
+    let rows = study["rows"].as_array().context("missing study rows")?;
+    ensure!(
+        rows.len() == TARGETS
+            && rows
+                .iter()
+                .all(|r| r.as_array().is_some_and(|v| v.len() == MESSAGES))
+    );
+    assert_eq!(
+        rows[0][0],
+        json!([100000, 100000, 100000, null, null, null])
+    );
+    assert_eq!(
+        rows[0][1],
+        json!([100000, 100000, 100000, 100000, 100000, null])
+    );
+    assert_eq!(rows[0][last][3], 2_400_000);
+    assert!(rows[0][last][4].is_null());
+    assert_eq!(rows[end][last][5], rows[end][last][2]);
+    assert_eq!(study["inversions"], json!([[end * STRIDE + last, 7]]));
+    ensure!(study_udp(&records, start, ONE.app(Driver::Split, false)).is_err());
+    records[0].send_begin = None;
+    ensure!(study_udp(&records, start, ONE).is_err());
+    Ok(())
 }
 
 #[test]

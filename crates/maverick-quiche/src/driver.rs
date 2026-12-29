@@ -12,7 +12,7 @@ const NO_ERROR: u64 = 0x100;
 const REJECTED: u64 = 0x10b;
 const CANCELLED: u64 = 0x10c;
 
-type Open = oneshot::Sender<Result<Reused>>;
+type Open = (oneshot::Sender<Result<Reused>>, u64);
 
 /// A reference to one verified connection. Only its owning client pool
 /// retains it. Neither the TLS identity nor the HTTP path can be overridden.
@@ -92,7 +92,12 @@ impl Requester {
     /// None means the driver stopped before supplying an application channel.
     pub async fn open(&self) -> Result<Option<Reused>> {
         let (send, recv) = oneshot::channel();
-        if self.offers.send(send).await.is_err() {
+        let at = if h3_channel::study_enabled() {
+            h3_channel::sample_us()
+        } else {
+            0
+        };
+        if self.offers.send((send, at)).await.is_err() {
             return Ok(None);
         }
         recv.await.ok().transpose()
@@ -251,14 +256,16 @@ fn open_request(
     else {
         return;
     };
-    let Some(reply) = pending.take() else { return };
+    let Some((reply, offered)) = pending.take() else {
+        return;
+    };
     if reply.is_closed() {
         return;
     }
     let id = match request(h3, conn, authority, path) {
         Ok(id) => id,
         Err(h3::Error::StreamBlocked | h3::Error::Done) => {
-            *pending = Some(reply);
+            *pending = Some((reply, offered));
             return;
         }
         Err(error) => {
@@ -268,6 +275,7 @@ fn open_request(
     };
     let (channel, app) = h3_channel::channel();
     let mut stream = Request::new(id, app, false);
+    stream.offered = offered;
     role.active(streams.len() + 1);
     // Publish exhaustion before handing the stream to the next caller.
     state.set_available(streams.len() + 1 < MAX_REQUESTS && conn.peer_streams_left_bidi() > 0);
@@ -635,6 +643,139 @@ impl BulkBurst {
     }
 }
 
+// A study ID is local to this process. No addresses or transport IDs.
+static NEXT_STUDY: AtomicUsize = AtomicUsize::new(1);
+
+#[derive(Clone, Copy)]
+enum Section {
+    Receive,
+    Walk,
+    Flush,
+}
+
+// Only one poll can run at a time. Relaxed slots let the driver and its
+// outer poll share the longest section without a lock or a non-Send borrow.
+#[derive(Default)]
+struct DriverStudy {
+    id: usize,
+    section: [AtomicU64; 4],
+}
+
+// Keep the intervals local to one drive future. A gap can include waiting
+// for input. Time inside a poll can include time off the CPU.
+struct PollSpans {
+    previous_end: Option<u64>,
+    spans: Vec<[u64; 3]>,
+    dropped: u64,
+}
+
+impl PollSpans {
+    const LIMIT: usize = 512;
+
+    fn new() -> Self {
+        Self {
+            previous_end: None,
+            spans: Vec::with_capacity(Self::LIMIT),
+            dropped: 0,
+        }
+    }
+
+    fn observe(&mut self, first: u64, last: u64) {
+        if let Some(end) = self.previous_end.replace(last) {
+            self.record(0, end, first);
+        }
+        self.record(1, first, last);
+    }
+
+    fn record(&mut self, kind: u64, start: u64, end: u64) {
+        if end.saturating_sub(start) < 5_000 {
+            return;
+        }
+        if self.spans.len() < Self::LIMIT {
+            self.spans.push([kind, start, end]);
+        } else {
+            self.dropped += 1;
+        }
+    }
+}
+
+impl DriverStudy {
+    fn start(&self) -> u64 {
+        if self.id == 0 {
+            0
+        } else {
+            h3_channel::sample_us()
+        }
+    }
+
+    fn record(&self, kind: Section, start: u64) {
+        if start == 0 {
+            return;
+        }
+        let end = h3_channel::sample_us();
+        let old = self.section[3]
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.section[0].load(Ordering::Relaxed));
+        if end.saturating_sub(start) > old {
+            let index = kind as usize;
+            for (i, slot) in self.section.iter().enumerate() {
+                slot.store(if i <= index { start } else { end }, Ordering::Relaxed);
+            }
+        }
+    }
+
+    // Forward the original context and Poll unchanged. A pending socket or
+    // sender lock never contributes the gap before the next poll.
+    async fn io<F: Future>(&self, kind: Section, f: F) -> F::Output {
+        if self.id == 0 {
+            return f.await;
+        }
+        let mut f = std::pin::pin!(f);
+        poll_fn(|cx| {
+            let start = h3_channel::sample_us();
+            let result = f.as_mut().poll(cx);
+            if result.is_ready() || matches!(kind, Section::Flush) {
+                self.record(kind, start);
+            }
+            result
+        })
+        .await
+    }
+
+    async fn measure<F: Future>(&self, f: F) -> F::Output {
+        if self.id == 0 {
+            return f.await;
+        }
+        let mut f = std::pin::pin!(f);
+        let mut top = [[0u64; 6]; 4];
+        let mut polls = PollSpans::new();
+        let result = poll_fn(|cx| {
+            self.section[3].store(0, Ordering::Relaxed);
+            let first = h3_channel::sample_us();
+            let poll = f.as_mut().poll(cx);
+            let last = h3_channel::sample_us();
+            polls.observe(first, last);
+            // Elapsed time, including possible descheduling. One poll can
+            // span several passes. Only its longest measured section is
+            // shown: start, receive end, walk end, flush end.
+            if last.saturating_sub(first) > top[0][5] - top[0][0] {
+                let [a, b, c, d] = self.section.each_ref().map(|s| s.load(Ordering::Relaxed));
+                if first <= a && a < d && d <= last {
+                    top[0] = [first, a, b, c, d, last];
+                    top.sort_unstable_by_key(|row| row[5] - row[0]);
+                }
+            }
+            poll
+        })
+        .await;
+        for row in top.into_iter().filter(|r| r[0] != 0) {
+            h3_channel::study_turn(self.id, row);
+        }
+        h3_channel::study_polls(self.id, polls.spans, polls.dropped);
+        result
+    }
+}
+
 impl Driver {
     pub(super) async fn run(
         mut self,
@@ -642,7 +783,17 @@ impl Driver {
         stop: impl Future<Output = ()>,
     ) -> Result<()> {
         let mut extracted = 0;
-        let result = self.drive(app, stop, &mut extracted).await;
+        let study = DriverStudy {
+            id: if h3_channel::study_enabled() {
+                NEXT_STUDY.fetch_add(1, Ordering::Relaxed)
+            } else {
+                0
+            },
+            ..DriverStudy::default()
+        };
+        let result = study
+            .measure(self.drive(app, stop, &mut extracted, &study))
+            .await;
         #[cfg(target_os = "macos")]
         let result = if self.io.sending.is_some() {
             let sender = Arc::clone(&self.io.sender);
@@ -662,6 +813,7 @@ impl Driver {
         app: TransportChannel,
         stop: impl Future<Output = ()>,
         extracted: &mut usize,
+        study: &DriverStudy,
     ) -> Result<()> {
         tokio::pin!(stop);
         let server = matches!(
@@ -669,6 +821,7 @@ impl Driver {
             Role::Server { .. } | Role::Single { server: true }
         );
         let mut streams = vec![Request::new(0, app, server)];
+        streams[0].study_conn = study.id;
         let mut order = PollOrder::default();
         let mut pending = None;
         let mut idle_since = None;
@@ -707,6 +860,10 @@ impl Driver {
                     tokio::task::yield_now().await;
                 }
             }
+            // Include the HTTP events and admission work in the stream
+            // walk. A dense datagram batch splits it at the explicit yield.
+            let mut walk = study.start();
+            let old_len = streams.len();
             poll_events(
                 &mut self.role,
                 server,
@@ -728,6 +885,11 @@ impl Driver {
                     &mut pending,
                     &mut streams,
                 );
+            }
+            if study.id != 0 {
+                for stream in &mut streams[old_len..] {
+                    stream.study_conn = study.id;
+                }
             }
             if self.io.recovering_mtu && self.conn.pmtu().is_some() {
                 // The search may have converged on a size that only
@@ -753,13 +915,18 @@ impl Driver {
                 extracted,
                 self.io.counters.as_deref(),
             ) {
-                self.io.flush(&mut self.conn).await?;
+                study.record(Section::Walk, walk);
+                study
+                    .io(Section::Flush, self.io.flush(&mut self.conn))
+                    .await?;
                 return Err(error);
             }
             if *extracted - before >= super::DATAGRAM_TURN {
                 // Offer the application a turn after a dense batch. Waiting
                 // on any particular reader would stall unrelated requests.
+                study.record(Section::Walk, walk);
                 tokio::task::yield_now().await;
+                walk = study.start();
             }
             burst.observe_requests(&streams, shared_socket);
             #[cfg(target_os = "macos")]
@@ -859,6 +1026,7 @@ impl Driver {
                 reset(&mut self.conn, stream.id, CANCELLED);
                 false
             });
+            study.record(Section::Walk, walk);
             // The first blocked writer gets the next chance. Keep the
             // next request for each poll across the rotation.
             if next != 0 && next < streams.len() {
@@ -874,9 +1042,13 @@ impl Driver {
                 // Returning the sender lock does not poll this connection's
                 // own socket. Between Linux GSO bursts, offer input and ACKs
                 // a turn. Keep driving output even if no input is ready.
-                progress |= !self.io.flush_turn(&mut self.conn).await?;
+                progress |= !study
+                    .io(Section::Flush, self.io.flush_turn(&mut self.conn))
+                    .await?;
             } else {
-                self.io.flush(&mut self.conn).await?;
+                study
+                    .io(Section::Flush, self.io.flush(&mut self.conn))
+                    .await?;
             }
             let mut wait = self.conn.timeout().unwrap_or(Duration::from_secs(1));
             if streams.is_empty() && pending.is_none() {
@@ -917,7 +1089,9 @@ impl Driver {
             // batch under pressure, then always offer a normal turn to
             // timers, cancellation and application data.
             if !closing && !prioritized && self.io.backlogged() {
-                self.io.recv(&mut self.conn).await?;
+                study
+                    .io(Section::Receive, self.io.recv(&mut self.conn))
+                    .await?;
                 prioritized = true;
                 continue;
             }
@@ -935,7 +1109,7 @@ impl Driver {
                         self.role = Role::Single { server: false };
                     }
                 }
-                received = self.io.recv(&mut self.conn), if !closing => {
+                received = study.io(Section::Receive, self.io.recv(&mut self.conn)), if !closing => {
                     received?;
                     if let Role::Client { state, .. } = &self.role {
                         state.received.fetch_add(1, Ordering::Release);
@@ -954,13 +1128,48 @@ impl Driver {
             }
         }
         let _ = self.conn.close(true, NO_ERROR, b"");
-        self.io.flush(&mut self.conn).await
+        study
+            .io(Section::Flush, self.io.flush(&mut self.conn))
+            .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poll_spans_separate_gaps_from_execution_at_five_ms() {
+        let mut polls = PollSpans::new();
+        polls.observe(20_000, 24_999);
+        polls.observe(29_998, 34_998);
+        polls.observe(39_998, 45_998);
+        assert_eq!(
+            polls.spans,
+            [
+                [1, 29_998, 34_998],
+                [0, 34_998, 39_998],
+                [1, 39_998, 45_998]
+            ]
+        );
+        assert_eq!(polls.dropped, 0);
+    }
+
+    #[test]
+    fn poll_spans_count_each_omitted_interval_after_the_limit() {
+        let mut polls = PollSpans::new();
+        let mut start = 1;
+        for _ in 0..PollSpans::LIMIT {
+            polls.observe(start, start + 5_000);
+            start += 5_000;
+        }
+        polls.observe(start + 5_000, start + 10_000);
+        polls.observe(start + 10_001, start + 10_002);
+        assert_eq!(polls.spans.len(), PollSpans::LIMIT);
+        assert_eq!(polls.spans[0], [1, 1, 5_001]);
+        assert_eq!(polls.spans[PollSpans::LIMIT - 1], [1, start - 5_000, start]);
+        assert_eq!(polls.dropped, 2);
+    }
 
     #[test]
     fn stalled_datagram_burst_waits_only_for_progress_or_its_original_deadline() {
@@ -1386,7 +1595,7 @@ mod tests {
         requester.state.set_available(true);
         let budget = Duration::from_secs(1);
         let offer = tokio::time::timeout(budget, opens.recv()).await?.unwrap();
-        assert!(!offer.is_closed());
+        assert!(!offer.0.is_closed());
         // Only the live waiter submitted an open. Release its reply channel.
         drop(offer);
         tokio::time::timeout(budget, next).await??;

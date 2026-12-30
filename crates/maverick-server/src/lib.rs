@@ -9,6 +9,8 @@ pub mod relay;
 pub mod server;
 pub mod users;
 
+#[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+mod response_timer;
 mod runtime_metrics;
 
 #[cfg(feature = "experimental-h3")]

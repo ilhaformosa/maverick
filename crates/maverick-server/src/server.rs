@@ -2354,6 +2354,10 @@ struct ServerPolicies {
 
 impl ServerPolicies {
     fn from_config(config: &ServerConfig) -> Self {
+        #[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+        let timer = (cfg!(target_os = "linux")
+            && std::env::var("MAVERICK_WAIT_STUDY").as_deref() == Ok("1"))
+        .then(|| Arc::new(crate::response_timer::ResponseTimer::default()));
         let users = config
             .users
             .iter()
@@ -2363,10 +2367,12 @@ impl ServerPolicies {
                     .max_concurrent_flows
                     .unwrap_or(config.maverick.max_concurrent_flows_per_user)
                     .max(1) as usize;
-                let rate_limiter = user
-                    .rate_limit
-                    .as_ref()
-                    .map(|rate| Arc::new(relay::RateLimiter::new(rate.bytes_per_second)));
+                let rate_limiter = user.rate_limit.as_ref().map(|rate| {
+                    let limiter = relay::RateLimiter::new(rate.bytes_per_second);
+                    #[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+                    let limiter = limiter.with_response_timer(timer.as_ref());
+                    Arc::new(limiter)
+                });
                 (
                     user.id.clone(),
                     UserPolicy {

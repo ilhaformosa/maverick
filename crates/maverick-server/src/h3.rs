@@ -281,6 +281,9 @@ where
     let mut request = datagrams.available.clone();
     drop(datagrams);
     let activity = RelayActivity::default();
+    // Both halves are polled by the same relay. Only a completed
+    // write-side shutdown after a normal FIN qualifies a response.
+    let upload_finished = std::sync::atomic::AtomicBool::new(false);
     let upstream = async {
         let mut terminal = None;
         loop {
@@ -341,6 +344,9 @@ where
                 }
                 FrameType::TcpFin | FrameType::CloseFlow => {
                     write.shutdown().await?;
+                    if frame.frame_type == FrameType::TcpFin {
+                        upload_finished.store(true, Ordering::Relaxed);
+                    }
                     return Ok::<_, anyhow::Error>(frame.frame_type == FrameType::CloseFlow);
                 }
                 FrameType::TcpReset | FrameType::Error => anyhow::bail!("client reset TCP flow"),
@@ -372,6 +378,8 @@ where
             16 * 1024
         };
         let chunk = chunk.min(max);
+        let plain = !policy.padding.is_enabled() && !policy.cover_traffic.is_enabled();
+        let mut sent_body = false;
         let mut buf = bytes::BytesMut::new();
         loop {
             // Once our response FIN is sent, this direction is done and the
@@ -386,9 +394,10 @@ where
                 if let Some(rate) = &policy.rate_limiter {
                     // Losing the response during the wait ends this flow.
                     // The shared limiter keeps any bytes already reserved.
+                    let response = plain && sent_body && upload_finished.load(Ordering::Relaxed);
                     tokio::select! {
                         _ = outbound.closed() => anyhow::bail!("H3 response transport closed"),
-                        _ = rate.throttle(frame.payload.len()) => {}
+                        _ = rate.wait_for(frame.payload.len(), response) => {}
                     }
                 }
             }
@@ -396,6 +405,7 @@ where
             if fin {
                 return Ok::<_, anyhow::Error>(());
             }
+            sent_body = true;
         }
     };
     let relay = async {
@@ -1035,6 +1045,68 @@ mod tests {
             // The next byte still follows the original eight-byte reservation.
             rate.throttle(1).await;
             assert_eq!(start.elapsed(), Duration::from_millis(900));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_full_followup_responses_after_upload_fin_select_the_shared_timer() -> Result<()> {
+        const BLOCK: usize = 16 * 1024;
+        for (finish, size, selected) in [(false, BLOCK, 0), (true, BLOCK - 1, 0), (true, BLOCK, 1)]
+        {
+            let timer = Arc::new(crate::response_timer::ResponseTimer::default());
+            let rate =
+                Arc::new(relay::RateLimiter::new(20 << 20).with_response_timer(Some(&timer)));
+            let (channel, mut transport) = h3_channel::channel();
+            let (target, mut peer) = tokio::io::duplex(BLOCK);
+            let mut policy = relay_policy();
+            policy.rate_limiter = Some(rate.clone());
+            let mut task = Box::pin(relay_tcp(
+                tokio::io::split(target),
+                channel,
+                relay::TcpFlow {
+                    id: 1,
+                    initial_data: Bytes::new(),
+                },
+                65_536,
+                policy,
+            ));
+            if finish {
+                transport
+                    .inbound
+                    .try_send(Ok(Some(Frame::new(FrameType::TcpFin, 0, 1, Bytes::new()))))
+                    .map_err(|_| anyhow::anyhow!("cannot queue upload FIN"))?;
+                assert!(poll!(task.as_mut()).is_pending());
+                assert_eq!(peer.read(&mut [0]).await?, 0);
+            }
+            peer.write_all(&[1; BLOCK]).await?;
+            assert!(poll!(task.as_mut()).is_pending());
+            assert_eq!(
+                rate.notice_state(),
+                (1, 0, Instant::now() + rate.delay_for(BLOCK))
+            );
+            advance(Duration::from_millis(2)).await;
+            assert!(poll!(task.as_mut()).is_pending());
+            let (first, end) = transport.outbound.try_recv()?;
+            assert!(!end);
+            assert_eq!(first.decode(65_536)?.payload.as_ref(), &[1; BLOCK]);
+
+            let at = Instant::now() + rate.delay_for(size);
+            peer.write_all(&vec![2; size]).await?;
+            assert!(poll!(task.as_mut()).is_pending());
+            assert_eq!(rate.notice_state(), (1, selected, at));
+            assert!(transport.outbound.is_empty());
+            transport.outbound.close();
+            assert!(matches!(poll!(task.as_mut()), Poll::Ready(Err(_))));
+            assert_eq!(rate.notice_state(), (0, selected, at));
+            let mut ordinary = Box::pin(rate.throttle(BLOCK));
+            assert!(poll!(ordinary.as_mut()).is_pending());
+            assert_eq!(
+                rate.notice_state(),
+                (1, selected, at + rate.delay_for(BLOCK))
+            );
+            ordinary.await;
+            assert!(Instant::now() >= at + rate.delay_for(BLOCK));
         }
         Ok(())
     }

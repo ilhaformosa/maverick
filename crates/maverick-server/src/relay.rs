@@ -29,6 +29,39 @@ const TARGET_OPEN_LATENCY_BUCKET_COUNT: usize = TARGET_OPEN_LATENCY_BUCKETS_MS.l
 pub struct RateLimiter {
     bytes_per_second: u64,
     next_available: Mutex<Instant>,
+    #[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+    notices: Option<ResponseNotices>,
+}
+
+#[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+#[derive(Debug)]
+struct ResponseNotices {
+    timer: Arc<crate::response_timer::ResponseTimer>,
+    pending: AtomicU64,
+    #[cfg(test)]
+    selected: AtomicU64,
+}
+
+#[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+struct Reservation<'a>(&'a ResponseNotices);
+
+#[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        // Cancelling a wait releases only the notification slot. The
+        // account's reserved byte time is unchanged.
+        self.0.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+impl ResponseNotices {
+    // Called while the account's deadline lock is still held. Count every
+    // wait, including uploads, datagrams, and other transports.
+    fn reserve(&self, eligible: bool) -> (Reservation<'_>, bool) {
+        let pending = self.pending.fetch_add(1, Ordering::Relaxed);
+        (Reservation(self), eligible && pending == 0)
+    }
 }
 
 #[derive(Clone)]
@@ -240,7 +273,36 @@ impl RateLimiter {
         Self {
             bytes_per_second,
             next_available: Mutex::new(Instant::now()),
+            #[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+            notices: None,
         }
+    }
+
+    #[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+    pub(crate) fn with_response_timer(
+        mut self,
+        timer: Option<&Arc<crate::response_timer::ResponseTimer>>,
+    ) -> Self {
+        let delay = self.delay_for(16 * 1024);
+        if !delay.is_zero() && delay < Duration::from_millis(1) {
+            self.notices = timer.map(|timer| ResponseNotices {
+                timer: Arc::clone(timer),
+                pending: AtomicU64::new(0),
+                #[cfg(test)]
+                selected: AtomicU64::new(0),
+            });
+        }
+        self
+    }
+
+    #[cfg(all(feature = "experimental-h3", test))]
+    pub(crate) fn notice_state(&self) -> (u64, u64, Instant) {
+        let notices = self.notices.as_ref().unwrap();
+        (
+            notices.pending.load(Ordering::Relaxed),
+            notices.selected.load(Ordering::Relaxed),
+            *self.next_available.try_lock().unwrap(),
+        )
     }
 
     pub fn delay_for(&self, bytes: usize) -> Duration {
@@ -251,6 +313,10 @@ impl RateLimiter {
     }
 
     pub async fn throttle(&self, bytes: usize) {
+        self.wait_for(bytes, false).await;
+    }
+
+    pub(crate) async fn wait_for(&self, bytes: usize, _response: bool) {
         let delay = self.delay_for(bytes);
         if delay.is_zero() {
             return;
@@ -260,6 +326,20 @@ impl RateLimiter {
         let start_at = (*next_available).max(now);
         let wake_at = start_at + delay;
         *next_available = wake_at;
+        #[cfg(all(feature = "experimental-h3", any(target_os = "linux", test)))]
+        if let Some(notices) = &self.notices {
+            let (_reservation, notify) =
+                notices.reserve(_response && bytes == 16 * 1024 && start_at == now);
+            drop(next_available);
+            if notify {
+                #[cfg(test)]
+                notices.selected.fetch_add(1, Ordering::Relaxed);
+                notices.timer.wait(wake_at).await;
+            } else {
+                sleep_until(wake_at).await;
+            }
+            return;
+        }
         drop(next_available);
         sleep_until(wake_at).await;
     }
@@ -1205,6 +1285,92 @@ mod tests {
         let limiter = RateLimiter::new(1_000);
         assert_eq!(limiter.delay_for(500), Duration::from_millis(500));
         assert_eq!(limiter.delay_for(0), Duration::ZERO);
+    }
+
+    #[cfg(feature = "experimental-h3")]
+    #[test]
+    fn response_notifications_share_one_timer_but_never_share_pending_accounts() {
+        let timer = Arc::new(crate::response_timer::ResponseTimer::default());
+        for rate in [8 << 20, 12 << 20, 16_384_000] {
+            let limiter = RateLimiter::new(rate).with_response_timer(Some(&timer));
+            assert!(limiter.notices.is_none());
+        }
+        assert!(RateLimiter::new(32 << 20)
+            .with_response_timer(None)
+            .notices
+            .is_none());
+        let high = RateLimiter::new(20 << 20).with_response_timer(Some(&timer));
+        let other = RateLimiter::new(32 << 20).with_response_timer(Some(&timer));
+        let a = high.notices.as_ref().unwrap();
+        let b = other.notices.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&a.timer, &b.timer));
+        let (upload, notice) = a.reserve(false);
+        assert!(!notice);
+        let (download, notice) = a.reserve(true);
+        assert!(!notice);
+        assert!(b.reserve(true).1);
+        drop(upload);
+        assert!(!a.reserve(true).1);
+        drop(download);
+        assert!(a.reserve(true).1);
+        assert_eq!(a.pending.load(Ordering::Relaxed), 0);
+        assert_eq!(b.pending.load(Ordering::Relaxed), 0);
+    }
+
+    #[cfg(feature = "experimental-h3")]
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_the_only_eligible_response_keeps_its_original_deadline() {
+        let timer = Arc::new(crate::response_timer::ResponseTimer::default());
+        let limiter = RateLimiter::new(20 << 20).with_response_timer(Some(&timer));
+        let pending = &limiter.notices.as_ref().unwrap().pending;
+        let start = tokio::time::Instant::now();
+        let block = 16 * 1024;
+        let delay = limiter.delay_for(block);
+        let mut first = Box::pin(limiter.wait_for(block, true));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert_eq!(pending.load(Ordering::Relaxed), 1);
+        assert_eq!(*limiter.next_available.lock().await, start + delay);
+        drop(first);
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        let mut other = Box::pin(limiter.throttle(block));
+        assert!(poll!(other.as_mut()).is_pending());
+        assert_eq!(*limiter.next_available.lock().await, start + 2 * delay);
+        advance(delay).await;
+        assert!(poll!(other.as_mut()).is_pending());
+        advance(Duration::from_millis(2)).await;
+        other.await;
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+    }
+
+    #[cfg(feature = "experimental-h3")]
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_and_response_waits_keep_their_full_charges_after_cancellation() {
+        let timer = Arc::new(crate::response_timer::ResponseTimer::default());
+        let limiter = RateLimiter::new(32 << 20).with_response_timer(Some(&timer));
+        let pending = &limiter.notices.as_ref().unwrap().pending;
+        let start = tokio::time::Instant::now();
+        let block = 16 * 1024;
+        let delay = limiter.delay_for(block);
+        // All three waits reserve under the same account lock. Neither
+        // kind can use a cancelled predecessor's time again.
+        let mut ordinary = Box::pin(limiter.throttle(block));
+        let mut response = Box::pin(limiter.wait_for(block, true));
+        assert!(poll!(ordinary.as_mut()).is_pending());
+        assert!(poll!(response.as_mut()).is_pending());
+        assert_eq!(pending.load(Ordering::Relaxed), 2);
+        drop(response);
+        drop(ordinary);
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        assert_eq!(*limiter.next_available.lock().await, start + 2 * delay);
+        let mut next = Box::pin(limiter.wait_for(block, true));
+        assert!(poll!(next.as_mut()).is_pending());
+        assert_eq!(*limiter.next_available.lock().await, start + 3 * delay);
+        advance(2 * delay).await;
+        assert!(poll!(next.as_mut()).is_pending());
+        advance(Duration::from_millis(2)).await;
+        next.await;
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        assert_eq!(*limiter.next_available.lock().await, start + 3 * delay);
     }
 
     fn target_metric_sinks() -> TargetOpenMetricSinks {

@@ -28,6 +28,8 @@ const METRICS_READY: &str = "Maverick local metrics listening";
 // The current validation budget covers all stages of one run together.
 const VALIDATION_LIMIT: Duration = Duration::from_secs(3_600);
 
+#[path = "support/accounts.rs"]
+mod accounts;
 #[path = "support/bulk.rs"]
 mod bulk;
 #[path = "support/client_report.rs"]

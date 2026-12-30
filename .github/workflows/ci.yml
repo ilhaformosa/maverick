@@ -141,6 +141,10 @@ jobs:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: x86_64-unknown-linux-gnu
+      MAVERICK_STAGE_ACCOUNTS: >-
+        ${{ github.event_name == 'pull_request' && github.repository == 'ilhaformosa/maverick' &&
+            github.base_ref == 'main' && github.head_ref == 'phase15/account-waits' &&
+            github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - &linux-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,6 +353,27 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+      - name: Compare account delivery and peer latency with both verified builds
+        if: success() && env.MAVERICK_STAGE_ACCOUNTS == 'true'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          study="${RUNNER_TEMP:?}/account-service"
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" &&
+             -f "$study/revision" && "$(cat "$study/revision")" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          epoch=$(git show -s --format=%ct "$MAVERICK_EXPECTED_REVISION")
+          export MAVERICK_VALIDATION_DEADLINE=$((epoch + 2160))
+          bash scripts/observe-accounts.sh "$study"
+      - name: Remove staged account study programs
+        if: always() && env.MAVERICK_STAGE_ACCOUNTS == 'true'
+        run: |
+          set -euo pipefail
+          study="${RUNNER_TEMP:?}/account-service"
+          [[ ! -L "$study" ]] || exit 1
+          if [[ -d "$study" ]]; then
+            rm -f "$study"/{driver,stable,candidate,SHA256SUMS,revision}
+            rmdir "$study"
+          fi
 
   # Run both alternate builds on a separate standard Linux host. The
   # same verified dependency cache is read once here and never saved.

@@ -8,10 +8,29 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
 use tokio::time::{sleep_until, Instant as Deadline};
 
-async fn delay_quic(
+fn delay_quic(
+    socket: UdpSocket,
+    server: SocketAddr,
+    delay_for_packet: impl FnMut(usize, usize) -> Option<Duration>,
+) -> impl std::future::Future<Output = Result<()>> {
+    relay_quic(socket, server, delay_for_packet, None)
+}
+
+// Outer datagrams only. A completed send does not show what the peer received.
+#[derive(Debug, Default)]
+struct RelayCounts {
+    received: usize,
+    forwarded: usize,
+    withheld: usize,
+    largest_forwarded: usize,
+    smallest_withheld: Option<usize>,
+}
+
+async fn relay_quic(
     socket: UdpSocket,
     server: SocketAddr,
     mut delay_for_packet: impl FnMut(usize, usize) -> Option<Duration>,
+    mut counts: Option<&mut [RelayCounts; 2]>,
 ) -> Result<()> {
     let mut client = None;
     let mut pending: VecDeque<(Deadline, SocketAddr, Vec<u8>)> = VecDeque::new();
@@ -26,7 +45,13 @@ async fn delay_quic(
             _ = sleep_until(next.unwrap_or_else(Deadline::now)), if next.is_some() => {
                 while pending.front().is_some_and(|item| item.0 <= Deadline::now()) {
                     let (_, to, bytes) = pending.pop_front().unwrap();
-                    socket.send_to(&bytes, to).await?;
+                    let sent = socket.send_to(&bytes, to).await?;
+                    if let Some(paths) = counts.as_deref_mut() {
+                        ensure!(sent == bytes.len());
+                        let path = &mut paths[usize::from(to != server)];
+                        path.forwarded += 1;
+                        path.largest_forwarded = path.largest_forwarded.max(sent);
+                    }
                 }
             }
             result = socket.recv_from(&mut packet) => {
@@ -39,7 +64,16 @@ async fn delay_quic(
                     server
                 };
                 sequence += 1;
-                let Some(delay) = delay_for_packet(sequence,size) else { continue };
+                let delay = delay_for_packet(sequence, size);
+                if let Some(paths) = counts.as_deref_mut() {
+                    let path = &mut paths[usize::from(to != server)];
+                    path.received += 1;
+                    if delay.is_none() {
+                        path.withheld += 1;
+                        path.smallest_withheld = Some(path.smallest_withheld.unwrap_or(size).min(size));
+                    }
+                }
+                let Some(delay) = delay else { continue };
                 ensure!(pending.len() < 8192, "delay fixture queue exhausted");
                 pending.push_back((Deadline::now() + delay, to, packet[..size].to_vec()));
             }
@@ -571,35 +605,90 @@ async fn native_datagram_capacity_on_smaller_paths() -> Result<()> {
     Ok(())
 }
 
+fn first_native_delay(_: usize, len: usize) -> Option<Duration> {
+    (len <= 1350).then_some(Duration::from_millis(1))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_native_datagram_survives_large_probe_loss() -> Result<()> {
-    let fixture = Fixture::new()?;
-    fixture.server_config_with_metrics(true)?;
-    let (_server, addr, _metrics) = resilience::start_server(&fixture).await?;
-    let relay = UdpSocket::bind("127.0.0.1:0").await?;
-    let (_client, socks, _) = resilience::start_client(&fixture, relay.local_addr()?).await?;
-    let packets = delay_quic(relay, addr, |_, len| {
-        (len <= 1350).then_some(Duration::from_millis(1))
-    });
+    let setup = |step: &str| anyhow::anyhow!("first native datagram setup failed step={step}");
+    let fixture = Fixture::new().map_err(|_| setup("fixture"))?;
+    fixture
+        .server_config_with_metrics(true)
+        .map_err(|_| setup("config"))?;
+    let (_server, addr, metrics) = resilience::start_server(&fixture)
+        .await
+        .map_err(|_| setup("server"))?;
+    let relay = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| setup("relay_bind"))?;
+    let local = relay.local_addr().map_err(|_| setup("relay_local"))?;
+    let (_client, socks, _) = resilience::start_client(&fixture, local)
+        .await
+        .map_err(|_| setup("client"))?;
+
+    let mut paths = Default::default();
+    let packets = relay_quic(relay, addr, first_native_delay, Some(&mut paths));
+    let mut step = "socks";
+    let (mut input_sent, mut target_read, mut reply_sent, mut app_read) = (None, None, None, None);
+    let start = Instant::now();
+    let mark = |bytes: usize| Some((bytes, start.elapsed().as_millis()));
     let exchange = async {
         let (_control, socket) = native_udp::socks_udp(socks).await?;
+        step = "target_bind";
         let target = UdpSocket::bind("127.0.0.1:0").await?;
         let payload = vec![9; 1200];
         let input = native_udp::packet(target.local_addr()?, &payload);
         let mut buf = [0; 1250];
-        socket.send(&input).await?;
+        step = "input_send";
+        let sent = socket.send(&input).await?;
+        input_sent = mark(sent);
+        ensure!(sent == input.len());
+        step = "target_recv";
         let (n, from) = target.recv_from(&mut buf).await?;
+        target_read = mark(n);
+        step = "target_check";
         ensure!(buf[..n] == payload);
-        target.send_to(&payload, from).await?;
+        step = "reply_send";
+        let sent = target.send_to(&payload, from).await?;
+        reply_sent = mark(sent);
+        ensure!(sent == payload.len());
+        step = "app_recv";
         let count = socket.recv(&mut buf).await?;
+        app_read = mark(count);
+        step = "app_check";
         ensure!(buf[..count] == input);
+        step = "target_quiet";
         ensure!(timeout(Duration::from_millis(60), target.recv(&mut buf))
             .await
             .is_err());
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {
-        result = timeout(Duration::from_secs(5), exchange) => result.context("first native datagram lost during path discovery")?,
-        result = packets => result,
-    }
+    let reason = tokio::select! {
+        result = timeout(Duration::from_secs(5), exchange) => match result {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(_)) => "first native datagram exchange failed",
+            Err(_) => "first native datagram exchange timed out during path discovery",
+        },
+        _ = packets => "first native datagram relay stopped",
+    };
+    let elapsed_ms = start.elapsed().as_millis();
+    let [to_server, to_client] = paths;
+    // Sample once after the exchange has stopped. Never extend the delivery deadline.
+    let server_after = soak::metrics(metrics).await.ok().map(|state| {
+        [
+            "authenticated_sessions",
+            "h3_to_target",
+            "h3_from_target",
+            "h3_inbound_datagram_drops",
+            "h3_outbound_datagram_drops",
+            "h3_packet_queue_drops",
+        ]
+        .map(|key| (key, state[key].as_u64()))
+    });
+    bail!(
+        "{reason} step={step} elapsed_ms={elapsed_ms} (bytes,ms) input_sent={input_sent:?} \
+         target_read={target_read:?} reply_sent={reply_sent:?} app_read={app_read:?} \
+         to_server={to_server:?} to_client={to_client:?} server_after={server_after:?}"
+    )
 }

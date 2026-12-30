@@ -8,6 +8,10 @@ use std::task::Poll;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+#[path = "turns.rs"]
+mod turns;
+use turns::{Branch, Counts, Trace};
+
 const NO_ERROR: u64 = 0x100;
 const REJECTED: u64 = 0x10b;
 const CANCELLED: u64 = 0x10c;
@@ -395,14 +399,17 @@ fn next_action(
     server: bool,
     datagram_space: bool,
     cx: &mut std::task::Context<'_>,
+    trace: &mut Trace,
 ) -> Poll<(usize, Action)> {
     for offset in 0..streams.len() {
         let index = (*cursor + offset) % streams.len();
         if let Poll::Ready(action) = streams[index].poll_app(cx, server, datagram_space) {
             *cursor = index + 1;
+            trace.observe(|t| t.polled(offset + 1));
             return Poll::Ready((index, action));
         }
     }
+    trace.observe(|t| t.polled(streams.len()));
     Poll::Pending
 }
 
@@ -477,6 +484,7 @@ impl DatagramFeedback {
 // include other traffic, so this is deliberately not a count of bytes in flight.
 #[derive(Default)]
 pub(super) struct BulkBurst {
+    turns: Trace,
     bytes: u64,
     acked: u64,
     until: Option<Instant>,
@@ -577,6 +585,7 @@ impl BulkBurst {
     }
 
     pub(super) fn record(&mut self, written: usize, packet_size: usize) {
+        self.turns.observe(|t| t.accepted(written));
         if written < Self::LARGE {
             return;
         }
@@ -673,6 +682,7 @@ impl Driver {
         let mut pending = None;
         let mut idle_since = None;
         let mut burst = BulkBurst {
+            turns: Trace::from_env(server),
             macos_upload: cfg!(target_os = "macos") && !server,
             ..BulkBurst::default()
         };
@@ -699,12 +709,18 @@ impl Driver {
             // decision. Give other busy connections a turn as well as
             // competing requests inside this one.
             let shared_socket = server && Arc::strong_count(&self.io.socket) > 2;
-            let shared = streams.len() > 1 || shared_socket;
-            if shared && !self.io.backlogged() {
+            let multi = streams.len() > 1;
+            let shared = multi || shared_socket;
+            let backlogged = shared && self.io.backlogged();
+            burst
+                .turns
+                .observe(|t| t.enter(multi, shared_socket, backlogged));
+            if shared && !backlogged {
                 shared_turns += 1;
                 if shared_turns >= 2 {
                     shared_turns = 0;
                     tokio::task::yield_now().await;
+                    burst.turns.observe(Counts::shared_resume);
                 }
             }
             poll_events(
@@ -760,6 +776,7 @@ impl Driver {
                 // Offer the application a turn after a dense batch. Waiting
                 // on any particular reader would stall unrelated requests.
                 tokio::task::yield_now().await;
+                burst.turns.observe(Counts::datagram_resume);
             }
             burst.observe_requests(&streams, shared_socket);
             #[cfg(target_os = "macos")]
@@ -800,6 +817,7 @@ impl Driver {
                 && !self.conn.is_dgram_send_queue_full()
             {
                 if let Some((index, packet)) = order.take_queued(&mut streams, server) {
+                    burst.turns.observe(Counts::queued_datagram);
                     datagram::send_ready(
                         &mut self.conn,
                         &mut streams[index],
@@ -868,15 +886,19 @@ impl Driver {
                 self.role.active(streams.len());
             }
             if closing && streams.is_empty() {
+                burst.turns.observe(Counts::finished);
                 return Ok(());
             }
             if cfg!(target_os = "linux") && !closing && !streams.is_empty() {
                 // Returning the sender lock does not poll this connection's
                 // own socket. Between Linux GSO bursts, offer input and ACKs
                 // a turn. Keep driving output even if no input is ready.
-                progress |= !self.io.flush_turn(&mut self.conn).await?;
+                let drained = self.io.flush_turn(&mut self.conn).await?;
+                burst.turns.observe(|t| t.flushed(Some(drained), progress));
+                progress |= !drained;
             } else {
                 self.io.flush(&mut self.conn).await?;
+                burst.turns.observe(|t| t.flushed(None, progress));
             }
             let mut wait = self.conn.timeout().unwrap_or(Duration::from_secs(1));
             if streams.is_empty() && pending.is_none() {
@@ -917,6 +939,7 @@ impl Driver {
             // batch under pressure, then always offer a normal turn to
             // timers, cancellation and application data.
             if !closing && !prioritized && self.io.backlogged() {
+                burst.turns.observe(|t| t.select(Branch::Priority));
                 self.io.recv(&mut self.conn).await?;
                 prioritized = true;
                 continue;
@@ -927,8 +950,12 @@ impl Driver {
             // ACKs, cancellation and other requests.
             let datagram_space = allow_datagrams && !self.conn.is_dgram_send_queue_full();
             tokio::select! {
-                _ = &mut stop => break,
+                _ = &mut stop => {
+                    burst.turns.observe(|t| t.select(Branch::Stop));
+                    break;
+                }
                 offer = self.role.next(), if can_open => {
+                    burst.turns.observe(|t| t.select(Branch::Offer));
                     if let Some(offer) = offer {
                         pending = Some(offer);
                     } else {
@@ -936,13 +963,24 @@ impl Driver {
                     }
                 }
                 received = self.io.recv(&mut self.conn), if !closing => {
+                    burst.turns.observe(|t| t.select(Branch::Receive));
                     received?;
                     if let Role::Client { state, .. } = &self.role {
                         state.received.fetch_add(1, Ordering::Release);
                     }
                 }
-                _ = tokio::time::sleep(wait) => if protocol_timer {on_timeout(&mut self.conn, &mut self.io, validated)},
-                (index, action) = poll_fn(|cx| next_action(&mut streams, &mut order.app, server, datagram_space, cx)) => {
+                _ = tokio::time::sleep(wait) => {
+                    if protocol_timer {
+                        burst.turns.observe(|t| t.select(Branch::Protocol));
+                        on_timeout(&mut self.conn, &mut self.io, validated);
+                    } else {
+                        burst.turns.observe(|t| t.select(Branch::Resume));
+                    }
+                }
+                (index, action) = poll_fn(|cx| {
+                    next_action(&mut streams, &mut order.app, server, datagram_space, cx, &mut burst.turns)
+                }) => {
+                    burst.turns.observe(|t| t.app(&action));
                     let stream = &mut streams[index];
                     match stream.action(action, server, self.max_frame_size) {
                         Ok(Some(packet)) => datagram::send_ready(&mut self.conn, stream, &packet, self.io.counters.as_deref())?,
@@ -950,11 +988,17 @@ impl Driver {
                         _ => {}
                     }
                 }
-                _ = std::future::ready(()), if progress => {}
+                _ = std::future::ready(()), if progress => {
+                    burst.turns.observe(|t| t.select(Branch::Ready));
+                }
             }
         }
         let _ = self.conn.close(true, NO_ERROR, b"");
-        self.io.flush(&mut self.conn).await
+        let result = self.io.flush(&mut self.conn).await;
+        if result.is_ok() {
+            burst.turns.observe(Counts::finished);
+        }
+        result
     }
 }
 
@@ -1281,9 +1325,14 @@ mod tests {
         let (i, _) = order.take_queued(&mut streams, true).unwrap();
         assert_eq!(streams[i].id, 12);
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        let Poll::Ready((i, Action::Frame(Some(_)))) =
-            next_action(&mut streams, &mut order.app, true, true, &mut cx)
-        else {
+        let Poll::Ready((i, Action::Frame(Some(_)))) = next_action(
+            &mut streams,
+            &mut order.app,
+            true,
+            true,
+            &mut cx,
+            &mut Trace::default(),
+        ) else {
             panic!("expected a waiting response");
         };
         assert_eq!(streams[i].id, if cfg!(target_os = "macos") { 4 } else { 0 });

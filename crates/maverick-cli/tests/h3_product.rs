@@ -95,6 +95,149 @@ fn tcp_step(fields: &str) -> Option<String> {
     }
 }
 
+const TURN_WIDTH: usize = 64;
+const TURN_LIMIT: usize = 16;
+
+#[derive(Default)]
+struct TurnLog {
+    server: bool,
+    rows: Vec<[u64; TURN_WIDTH]>,
+    invalid: bool,
+}
+
+impl TurnLog {
+    fn capture(&mut self, line: &str) -> bool {
+        if !line.contains("turn_totals") {
+            return false;
+        }
+        match line
+            .strip_prefix("turn_totals ")
+            .filter(|s| s.len() <= TURN_WIDTH * 22)
+            .and_then(|s| serde_json::from_str::<Vec<u64>>(s).ok())
+            .and_then(|v| <[u64; TURN_WIDTH]>::try_from(v).ok())
+        {
+            Some(row) if row[0] == u64::from(self.server) && self.rows.len() < TURN_LIMIT => {
+                self.rows.push(row);
+            }
+            // Drain the pipe but reject the entire observation.
+            _ => self.invalid = true,
+        }
+        true
+    }
+}
+
+// All cost workloads launch their CLI processes in the task running the
+// window. Register each pipe in launch order, including unobserved controls.
+#[derive(Default)]
+struct TurnStudy {
+    enabled: bool,
+    readers: std::cell::RefCell<Vec<tokio::sync::oneshot::Receiver<TurnLog>>>,
+}
+
+tokio::task_local! {
+    static TURN_STUDY: TurnStudy;
+}
+
+impl TurnStudy {
+    fn register(
+        &self,
+        program: &mut Command,
+        command: &str,
+    ) -> Result<(tokio::sync::oneshot::Sender<TurnLog>, TurnLog)> {
+        let mut readers = self.readers.borrow_mut();
+        ensure!(readers.len() < 5, "too many cost processes");
+        ensure!(
+            matches!(command, "client" | "server"),
+            "unexpected cost process"
+        );
+        if self.enabled {
+            program.env("MAVERICK_COUNT_TURNS", "1");
+        } else {
+            program.env_remove("MAVERICK_COUNT_TURNS");
+        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        readers.push(receiver);
+        Ok((
+            sender,
+            TurnLog {
+                server: command == "server",
+                ..TurnLog::default()
+            },
+        ))
+    }
+
+    fn finished(&self) -> Vec<Option<TurnLog>> {
+        // The workload has stopped all children and joined the pipe readers.
+        // A missing final message is an error even on a silent control arm.
+        self.readers
+            .borrow_mut()
+            .iter_mut()
+            .map(|reader| reader.try_recv().ok())
+            .collect()
+    }
+}
+
+#[test]
+fn cost_turn_reader_requires_bounded_numeric_rows() {
+    let mut row = [u64::MAX; TURN_WIDTH];
+    row[0] = 1;
+    let valid = format!("turn_totals {row:?}");
+    let mut log = TurnLog {
+        server: true,
+        ..TurnLog::default()
+    };
+    assert!(!log.capture("ordinary event"));
+    for _ in 0..TURN_LIMIT {
+        assert!(log.capture(&valid));
+    }
+    assert!(!log.invalid && log.rows == [row; TURN_LIMIT]);
+    assert!(log.capture(&valid));
+    assert!(log.invalid && log.rows.len() == TURN_LIMIT);
+
+    for bad in [
+        valid,
+        format!("other turn_totals {:?}", [0; TURN_WIDTH]),
+        format!("turn_totals {:?} other", [0; TURN_WIDTH]),
+        format!("turn_totals {:?}", [0; TURN_WIDTH - 1]),
+        format!("turn_totals {:?}", [0; TURN_WIDTH + 1]),
+        format!("turn_totals {:?}", [-1; TURN_WIDTH]),
+        format!("turn_totals {:?}", [u128::MAX; TURN_WIDTH]),
+    ] {
+        let mut client = TurnLog::default();
+        assert!(client.capture(&bad));
+        assert!(client.invalid && client.rows.is_empty());
+    }
+}
+
+#[test]
+fn cost_turn_reader_distinguishes_a_silent_child_from_a_missing_reader() -> Result<()> {
+    for enabled in [false, true] {
+        let study = TurnStudy {
+            enabled,
+            ..TurnStudy::default()
+        };
+        let mut program = Command::new("unused");
+        let (sender, log) = study.register(&mut program, "client")?;
+        let value = program
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("MAVERICK_COUNT_TURNS"));
+        assert_eq!(
+            value.map(|(_, v)| v),
+            Some(enabled.then_some(std::ffi::OsStr::new("1")))
+        );
+        assert!(study.finished()[0].is_none());
+        assert!(sender.send(log).is_ok());
+        let logs = study.finished();
+        assert_eq!(logs.len(), 1);
+        assert!(logs[0].as_ref().is_some_and(|log| log.rows.is_empty()));
+    }
+    let study = TurnStudy::default();
+    let (sender, _) = study.register(&mut Command::new("unused"), "server")?;
+    drop(sender);
+    assert!(study.finished()[0].is_none());
+    Ok(())
+}
+
 type Readiness = Result<(&'static str, SocketAddr), &'static str>;
 
 struct Cli {
@@ -144,6 +287,10 @@ impl Cli {
         flags: &[&str],
         events: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<Self> {
+        let mut turns = TURN_STUDY
+            .try_with(|study| study.register(&mut program, command))
+            .ok()
+            .transpose()?;
         // A rotation server can fail between releasing its reservation
         // and binding. Read its error on the same pipe, keeping only a
         // fixed category if the process exits before the first marker.
@@ -179,7 +326,16 @@ impl Cli {
             let mut reused = None;
             let mut announced = false;
             let mut problem = None;
-            for line in BufReader::new(stdout).lines().map_while(|line| line.ok()) {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else {
+                    turns = None;
+                    break;
+                };
+                if let Some((_, output)) = &mut turns {
+                    if output.capture(&line) {
+                        continue;
+                    }
+                }
                 if observe_start && !announced {
                     if line.starts_with("Error: Address already in use (os error ") {
                         problem = Some("CLI reported address in use before readiness");
@@ -215,7 +371,7 @@ impl Cli {
                         let _ = events.send("h2".to_owned());
                     }
                 }
-                if line.contains("SOCKS connection ended") {
+                if turns.is_none() && line.contains("SOCKS connection ended") {
                     for reason in [
                         "H3 connection timed out",
                         "H3 authentication timed out",
@@ -264,6 +420,9 @@ impl Cli {
             }
             if let Some(reason) = problem.filter(|_| !announced) {
                 let _ = send.blocking_send(Err(reason));
+            }
+            if let Some((sender, output)) = turns {
+                let _ = sender.send(output);
             }
             reused
         }));

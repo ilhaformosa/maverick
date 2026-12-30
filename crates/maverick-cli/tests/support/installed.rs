@@ -13,12 +13,42 @@ type Workers = [Option<usize>; 2];
 #[path = "controls.rs"]
 pub(super) mod controls;
 use controls::Plan;
+#[path = "cost_dual.rs"]
+mod cost_dual;
+#[path = "cost_parallel.rs"]
+mod cost_parallel;
 #[path = "delivery.rs"]
 mod delivery;
 #[path = "startup.rs"]
 pub(super) mod startup;
 #[path = "window.rs"]
 pub(super) mod window;
+#[path = "work_counters.rs"]
+mod work_counters;
+
+struct Snapshot(Vec<work_counters::Sample>);
+
+impl Snapshot {
+    fn take(ids: &[u32]) -> Self {
+        Self(
+            ids.iter()
+                .copied()
+                .map(work_counters::Sample::take)
+                .collect(),
+        )
+    }
+
+    fn since(&self, before: &Self) -> serde_json::Value {
+        assert_eq!(self.0.len(), before.0.len());
+        serde_json::Value::Array(
+            self.0
+                .iter()
+                .zip(&before.0)
+                .map(|(a, b)| a.since(b))
+                .collect(),
+        )
+    }
+}
 
 fn program(exe: &OsStr, workers: Option<usize>) -> Command {
     let mut program = Command::new(exe);
@@ -39,6 +69,83 @@ async fn pair(
     let client = program(client, workers[0]);
     let server = program(server, workers[1]);
     soak::start_programs(fixture, route, report, report, None, client, server).await
+}
+
+// The study fixes the client and varies only the listener and server's
+// worker count. Other programs still inherit their ordinary settings.
+async fn cost_pair(
+    fixture: &Fixture,
+    exe: &OsStr,
+    routes: [LoadRoute; 2],
+    workers: usize,
+) -> Result<ObservedPair> {
+    ensure!(
+        routes.into_iter().all(LoadRoute::uses_h3),
+        "expected H3 or automatic roles"
+    );
+    ensure!(
+        std::env::var_os("TOKIO_WORKER_THREADS").is_none(),
+        "unexpected global worker override"
+    );
+    ensure!(matches!(workers, 2 | 4));
+    soak::start_routes(
+        fixture,
+        routes,
+        true,
+        true,
+        None,
+        program(exe, None),
+        program(exe, Some(workers)),
+    )
+    .await
+}
+
+// Each workload checks its exact admissions, relay endings and reuse.
+// Also verify the requested preference and exclude fallback on every peer.
+fn record_cost_roles(
+    sample: &mut serde_json::Value,
+    [route, listener]: [LoadRoute; 2],
+    reports: &[serde_json::Value],
+) -> Result<()> {
+    let mut counts = Vec::with_capacity(reports.len());
+    for (i, report) in reports.iter().enumerate() {
+        let pref = &report["configured"]["tcp_preference"];
+        let tcp = &report["tcp"];
+        let udp = &report["udp"];
+        let pool = &report["h3_pool"];
+        let selection = &report["automatic_selection"];
+        ensure!(
+            report["compiled_h3"] == true
+                && pref == route.label()
+                && tcp["last_admitted_carrier"] == "h3"
+                && tcp["h2_admitted"] == 0
+                && tcp["websocket_admitted"] == 0
+                && udp["h2_legacy_admitted"] == 0
+                && udp["h2_reliable_admitted"] == 0
+                && udp["open_failures"] == 0
+                && selection["h3_unavailable"] == 0
+                && selection["h3_cooldown_skips"] == 0
+                && selection["h3_udp_unsupported"] == 0
+                && pool["idle_replacements"] == 0
+                && pool["single_stream_peers"] == 0,
+            "missing H3 role evidence or unexpected path on client {i}"
+        );
+        counts.push(json!({
+            "preference":pref, "carrier":tcp["last_admitted_carrier"],
+            "h3_admitted":tcp["h3_admitted"], "h2_admitted":tcp["h2_admitted"],
+            "h3_native_admitted":udp["h3_native_admitted"],
+            "connections_created":pool["connections_created"], "streams_reused":pool["streams_reused"],
+            "idle_replacements":pool["idle_replacements"], "graceful":tcp["relay_ends"]["graceful"]
+        }));
+    }
+    sample["route"] = json!(route.label());
+    sample["listener"] = json!(if listener == LoadRoute::Auto {
+        "dual"
+    } else {
+        "h3"
+    });
+    sample["role_counts"] = serde_json::Value::Array(counts);
+    Ok(())
 }
 
 async fn mixed_versions(old: &OsStr, new: &OsStr, new_client: bool) -> Result<()> {
@@ -630,6 +737,18 @@ async fn pressure(
     count: usize,
     mode: Pressure,
 ) -> Result<()> {
+    measure_pressure(exe, candidate, workers, count, mode, None).await?;
+    Ok(())
+}
+
+async fn measure_pressure(
+    exe: &OsStr,
+    candidate: bool,
+    workers: Workers,
+    count: usize,
+    mode: Pressure,
+    routes: Option<[LoadRoute; 2]>,
+) -> Result<serde_json::Value> {
     println!(
         "package trial: H3 candidate={candidate} clients={count} mode={mode:?} workers={workers:?}"
     );
@@ -647,7 +766,21 @@ async fn pressure(
     let shared = plan.shared;
     let clients = if shared { 1 } else { count };
     let fixture = Fixture::for_transport(true, 64)?;
-    let mut p = pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?;
+    let mut p = if let Some(routes) = routes {
+        ensure!(
+            mode == Pressure::Role && workers[0].is_none() && count == 4,
+            "expected four clients with no client worker override"
+        );
+        cost_pair(
+            &fixture,
+            exe,
+            routes,
+            workers[1].context("missing server worker count")?,
+        )
+        .await?
+    } else {
+        pair(&fixture, LoadRoute::H3, exe, exe, true, workers).await?
+    };
     let mut extra = Vec::new();
     let mut proxies = vec![(p.socks, None)];
     for i in 1..count {
@@ -692,6 +825,7 @@ async fn pressure(
             .map(|&id| Ok(soak::process_clocks([id])?[0]))
             .collect::<Result<Vec<_>>>()
     };
+    let initial = routes.map(|_| Snapshot::take(&ids));
     let before = sustained.then(clocks).transpose()?;
     let measured = Instant::now();
     let result = if sustained {
@@ -703,7 +837,8 @@ async fn pressure(
                 mode == Pressure::CatchUp,
                 plan,
                 pause,
-                started_tx
+                started_tx,
+                routes.is_some()
             ),
             async {
                 let start = started_rx.await.context("pressure window did not start")?;
@@ -761,6 +896,9 @@ async fn pressure(
             .collect();
         sample["work_cpu_ms"] = json!({"driver":times[0],"server":times[1],
             "clients":times[2..],"elapsed_us":elapsed_us});
+    }
+    if let Some(initial) = initial {
+        sample["work"] = Snapshot::take(&ids).since(&initial);
     }
     let state = soak::metrics(p.metrics).await?;
     if let Some(before) = host {
@@ -820,6 +958,9 @@ async fn pressure(
     if sustained {
         ensure!(ended["tcp_flows"] == tcp + clients);
         delivery::annotate(&mut sample, &reports, &ended, plan, count)?;
+        if let Some(routes) = routes {
+            record_cost_roles(&mut sample, routes, &reports)?;
+        }
     } else {
         ensure!(reports[0]["udp"]["h3_native_admitted"] == 1);
         // One warm-up and one transfer per client. Only the first client
@@ -855,9 +996,11 @@ async fn pressure(
         Pressure::Shared(_) => "native_shared",
         Pressure::Control(_) => "native_control",
     };
-    println!("{label} {sample}");
+    if routes.is_none() {
+        println!("{label} {sample}");
+    }
     p.server.stop("-INT").await?;
-    Ok(())
+    Ok(sample)
 }
 
 fn time_cleanup(role: &str, index: usize, mut child: Cli) {

@@ -31,6 +31,7 @@ pub(super) struct Request {
     fin_sent: bool,
     datagrams_open: bool,
     large_tcp: bool,
+    pub service: Option<Box<service::Summary>>,
 }
 
 pub(super) enum Action {
@@ -69,6 +70,7 @@ impl Request {
             fin_sent: false,
             datagrams_open: true,
             large_tcp: false,
+            service: service::Summary::start(id, server),
         }
     }
 
@@ -182,7 +184,14 @@ impl Request {
     }
 
     fn prepare(&mut self, frame: h3_channel::WireFrame, end: bool, max: usize) -> Result<()> {
+        let pending = frame.source_pending();
         self.wire_out = frame.into_bytes(max)?;
+        if let Some(s) = self.service.as_mut() {
+            if self.wire_out[0] == maverick_core::FrameType::TcpData as u8 {
+                s.source(self.wire_out.len() - FRAME_HEADER_LEN, pending);
+            }
+            s.prepare(&self.wire_out);
+        }
         self.opening_left = self.opening_left.saturating_sub(1);
         self.end_out = end;
         Ok(())
@@ -201,6 +210,9 @@ impl Request {
     }
 
     fn deliver(&mut self, frame: Option<Frame>) {
+        if let (Some(s), Some(f)) = (&mut self.service, &frame) {
+            s.received(f);
+        }
         self.eof_delivered = frame.is_none();
         self.large_tcp = frame.as_ref().is_some_and(|f| {
             f.frame_type == maverick_core::FrameType::TcpData && f.payload.len() >= 16 * 1024
@@ -209,11 +221,57 @@ impl Request {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Closed(_)) => self.eof_delivered = true,
             Err(mpsc::error::TrySendError::Full(frame)) => {
+                if let Some(s) = self.service.as_mut() {
+                    s.full();
+                }
                 let sender = self.app.inbound.clone();
                 self.pending_delivery = Some(Box::pin(async move {
                     let _ = sender.send(frame).await;
                 }));
             }
+        }
+    }
+
+    pub(super) fn pending_body_len(&self) -> usize {
+        self.wire_out.len()
+    }
+
+    // A queued application frame can occupy this slot. This says nothing
+    // about whether HTTP/3 would accept a write on the stream.
+    fn free_frame_slot(&self) -> bool {
+        self.headers
+            && self.can_send
+            && !self.reset
+            && !self.end_out
+            && self.wire_out.is_empty()
+            && self.queued_terminal.is_none()
+            && self.pending_delivery.is_none()
+    }
+
+    pub fn observe_priority(&mut self, shared: bool, crossed: bool) {
+        let free = self.free_frame_slot();
+        if let Some(s) = &mut self.service {
+            s.priority(shared, crossed, free);
+        }
+    }
+
+    pub fn observe(&mut self, turn: &mut service::Turn, burst: &super::driver::BulkBurst) {
+        let free = self.service.is_some() && self.free_frame_slot();
+        if let Some(s) = &mut self.service {
+            let held =
+                self.can_send && !self.wire_out.is_empty() && !burst.permits(self.wire_out.len());
+            let queued = !self.app.outbound.is_empty();
+            s.visit(
+                turn,
+                held,
+                queued,
+                [
+                    self.pending_delivery.is_some(),
+                    self.app.inbound.capacity() == 0,
+                    self.readable,
+                ],
+            );
+            s.queued(turn, queued && free);
         }
     }
 
@@ -254,6 +312,9 @@ impl Request {
             let len = self.wire_out.len();
             match h3.send_body_zc(conn, self.id, &mut self.wire_out, self.end_out) {
                 Ok(written) => {
+                    if let Some(s) = &mut self.service {
+                        s.wrote(service::Outcome::Accepted(written), len, burst.paused);
+                    }
                     burst.record(written, conn.max_send_udp_payload_size());
                     // quiche 0.30 leaves the input intact on a full write
                     // and replaces it with the remainder on a partial write.
@@ -268,7 +329,16 @@ impl Request {
                     }
                     progress = written != 0 && !self.wire_out.is_empty();
                 }
-                Err(h3::Error::Done | h3::Error::StreamBlocked) => {}
+                Err(e @ (h3::Error::Done | h3::Error::StreamBlocked)) => {
+                    if let Some(s) = &mut self.service {
+                        let outcome = if matches!(e, h3::Error::Done) {
+                            service::Outcome::Done
+                        } else {
+                            service::Outcome::Blocked
+                        };
+                        s.wrote(outcome, len, burst.paused);
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
         }
@@ -358,6 +428,27 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_frame_needs_an_empty_slot_without_a_prior_delivery() {
+        let (_app, transport) = h3_channel::channel();
+        let mut stream = Request::new(0, transport, false);
+        assert!(!stream.free_frame_slot());
+        stream.headers = true;
+        assert!(stream.free_frame_slot());
+        stream.pending_delivery = Some(Box::pin(std::future::pending()));
+        assert!(!stream.free_frame_slot());
+        stream.pending_delivery = None;
+        stream.wire_out = Bytes::from_static(b"tail");
+        assert!(!stream.free_frame_slot());
+        stream.wire_out = Bytes::new();
+        let fin = Frame::new(maverick_core::FrameType::TcpFin, 0, 1, Bytes::new());
+        stream.queued_terminal = Some(h3_channel::WireFrame::encode(fin, 1024).unwrap());
+        assert!(!stream.free_frame_slot());
+        stream.queued_terminal = None;
+        stream.end_out = true;
+        assert!(!stream.free_frame_slot());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

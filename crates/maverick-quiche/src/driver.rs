@@ -366,7 +366,8 @@ impl PollOrder {
         // A backlog pass skips all TCP writers. On the Mac server, sharing
         // its cursor with normal polling repeatedly jumped past the same
         // ready writers, favoring the first streams after the UDP group.
-        let cursor = if cfg!(target_os = "macos") && server {
+        let separate = cfg!(target_os = "macos") && server;
+        let cursor = if separate {
             &mut self.backlog
         } else {
             &mut self.app
@@ -374,6 +375,11 @@ impl PollOrder {
         for offset in 0..streams.len() {
             let index = (*cursor + offset) % streams.len();
             if let Some(packet) = streams[index].take_queued_datagram(server) {
+                if streams[index].service.is_some() {
+                    // Only a successful pass advances the cursor. Use its
+                    // actual order before the driver removes or rotates rows.
+                    service::priority_pass(streams, *cursor, offset, !separate);
+                }
                 *cursor = index + 1;
                 return Some((index, packet));
             }
@@ -480,7 +486,7 @@ pub(super) struct BulkBurst {
     bytes: u64,
     acked: u64,
     until: Option<Instant>,
-    paused: bool,
+    pub(super) paused: bool,
     short_burst: bool,
     pub(super) competing: bool,
     macos_upload: bool,
@@ -507,7 +513,7 @@ fn reserve_mixed_input(socket: &UdpSocket, pending: &mut bool, streams: usize, n
 }
 
 impl BulkBurst {
-    const LARGE: usize = 16 * 1024;
+    pub(super) const LARGE: usize = 16 * 1024;
     // Allow longer bursts on macOS for large packets without competition.
     // Multiple server connections can share the same UDP socket.
     const LIMIT: u64 = if cfg!(target_os = "macos") { 384 } else { 192 } * 1024;
@@ -635,6 +641,20 @@ impl BulkBurst {
     }
 }
 
+pub(super) fn retain_partial_enabled(server: bool) -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("MAVERICK_RETAIN_PARTIAL").is_ok_and(|value| value == "1")
+    });
+    cfg!(target_os = "linux") && server && *ENABLED
+}
+
+// Called only when this request survived an existing pause boundary.
+// The ordinary position is just past this writer, wrapping at the end.
+fn pause_position(kept: usize, written: usize, left: usize, retain: bool) -> (usize, bool) {
+    let eligible = written >= BulkBurst::LARGE && left >= BulkBurst::LARGE;
+    (kept - usize::from(retain && eligible), eligible)
+}
+
 impl Driver {
     pub(super) async fn run(
         mut self,
@@ -669,6 +689,9 @@ impl Driver {
             Role::Server { .. } | Role::Single { server: true }
         );
         let mut streams = vec![Request::new(0, app, server)];
+        let observe = service::enabled();
+        let retain_partial = retain_partial_enabled(server);
+        let mut submitted = 0;
         let mut order = PollOrder::default();
         let mut pending = None;
         let mut idle_since = None;
@@ -825,8 +848,12 @@ impl Driver {
                 || (burst.keep_outstanding() && resume.is_none() && burst.bytes >= burst.limit());
             let mut kept = 0;
             let mut next = 0;
+            let mut observed_slot = None;
+            let mut turn =
+                observe.then(|| service::Turn::begin(&self.conn, burst.paused, submitted));
             streams.retain_mut(|stream| {
                 if !stream.reset {
+                    let before = stream.pending_body_len();
                     if let Ok(advanced) = stream.pump(
                         &mut self.conn,
                         &mut self.h3,
@@ -834,6 +861,9 @@ impl Driver {
                         &mut burst,
                     ) {
                         progress |= advanced;
+                        if let Some(t) = &mut turn {
+                            stream.observe(t, &burst);
+                        }
                         let keep = (closing && advanced) || !stream.drained(&mut self.conn, server);
                         kept += usize::from(keep);
                         let short_turn = recovering
@@ -849,6 +879,25 @@ impl Driver {
                             }
                             if burst.paused {
                                 next = kept;
+                                if cfg!(target_os = "linux") && server && !closing && keep {
+                                    let left = stream.pending_body_len();
+                                    let written = before.saturating_sub(left);
+                                    let (position, eligible) =
+                                        pause_position(kept, written, left, retain_partial);
+                                    next = position;
+                                    if let Some(s) = &mut stream.service {
+                                        s.pause_point(
+                                            eligible,
+                                            next != kept,
+                                            kept == 1,
+                                            written,
+                                            left,
+                                        );
+                                        if eligible {
+                                            observed_slot = Some(kept - 1);
+                                        }
+                                    }
+                                }
                             }
                         }
                         return keep;
@@ -859,8 +908,23 @@ impl Driver {
                 reset(&mut self.conn, stream.id, CANCELLED);
                 false
             });
-            // The first blocked writer gets the next chance. Keep the
-            // next request for each poll across the rotation.
+            if let Some(i) = observed_slot.filter(|&i| i + 1 == streams.len()) {
+                if let Some(s) = &mut streams[i].service {
+                    s.last_slot(i == 0);
+                }
+            }
+            if let Some(t) = turn {
+                submitted = t.submitted;
+                if t.inspect {
+                    for stream in &mut streams {
+                        if let Some(s) = &mut stream.service {
+                            s.finish(&t);
+                        }
+                    }
+                }
+            }
+            // Keep each poll cursor on the same request across either
+            // rotation. The ordinary gate still controls the next write.
             if next != 0 && next < streams.len() {
                 order.rotate(&mut streams, next);
             }
@@ -961,6 +1025,42 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retaining_a_large_partial_preserves_both_poll_cursors_even_at_wrap() {
+        let large = BulkBurst::LARGE;
+        for kept in 1..=3 {
+            for retain in [false, true] {
+                let mut streams = (0..3)
+                    .map(|i| Request::new(i * 4, h3_channel::channel().1, true))
+                    .collect::<Vec<_>>();
+                let mut order = PollOrder { app: 1, backlog: 2 };
+                let (next, eligible) = pause_position(kept, large, large, retain);
+                assert!(eligible);
+                if next != 0 && next < streams.len() {
+                    order.rotate(&mut streams, next);
+                }
+                let first = if retain { kept - 1 } else { kept % 3 };
+                assert_eq!(streams[0].id, 4 * first as u64);
+                assert_eq!(streams[order.app].id, 4);
+                assert_eq!(streams[order.backlog].id, 8);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_short_and_complete_writes_keep_the_ordinary_position() {
+        let large = BulkBurst::LARGE;
+        for (written, left) in [
+            (0, large),
+            (large - 1, large),
+            (large, large - 1),
+            (large, 0),
+        ] {
+            assert_eq!(pause_position(2, written, left, true), (2, false));
+        }
+        assert!(!retain_partial_enabled(false));
+    }
 
     #[test]
     fn stalled_datagram_burst_waits_only_for_progress_or_its_original_deadline() {

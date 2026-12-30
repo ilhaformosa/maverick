@@ -26,16 +26,168 @@ pub(super) async fn transfer_until(
     direction: u8,
     one_block: bool,
 ) -> Result<(usize, usize, usize)> {
+    let (sent, received, [verified]) = transfer_at(
+        stream,
+        write_until,
+        [read_cutoff],
+        direction,
+        one_block,
+        None,
+    )
+    .await?;
+    Ok((sent, received, verified))
+}
+
+pub(super) fn segment_cutoffs(start: Instant, end: Instant) -> (Instant, [Instant; 3]) {
+    let span = end.duration_since(start);
+    (start, [start + span / 3, start + 2 * span / 3, end])
+}
+
+// Each endpoint supplies both its write and read clocks. Per direction,
+// the sender records completed bytes and write_all time in fields 0..6.
+// The receiver records time from a full read to the next read in 6..9.
+// Both clocks include descheduling and cover only the local endpoint.
+// Fields 9..12 mark the first operation, first positive read or full
+// write, and first verified block (same full write for the sender).
+// Nanoseconds since the common start plus one. Zero means no data.
+pub(super) async fn transfer_study(
+    stream: TcpStream,
+    write_until: Instant,
+    (start, cutoffs): (Instant, [Instant; 3]),
+    direction: u8,
+) -> Result<(usize, usize, [usize; 3], [[u64; 12]; 2])> {
+    let mut supply = EndpointStudy::new(start, cutoffs);
+    let mut verification = EndpointStudy::new(start, cutoffs);
+    let (sent, received, verified) = transfer_at(
+        stream,
+        write_until,
+        cutoffs,
+        direction,
+        false,
+        Some((&mut supply, &mut verification)),
+    )
+    .await?;
+    Ok((
+        sent,
+        received,
+        verified,
+        [supply.finish(true), verification.finish(false)],
+    ))
+}
+
+struct EndpointStudy<const N: usize> {
+    start: Instant,
+    first: [Option<Instant>; 3],
+    cutoffs: [Instant; N],
+    next: usize,
+    written: [u64; N],
+    elapsed: [Duration; N],
+}
+
+impl<const N: usize> EndpointStudy<N> {
+    fn new(start: Instant, cutoffs: [Instant; N]) -> Self {
+        Self {
+            start,
+            first: [None; 3],
+            cutoffs,
+            next: 0,
+            written: [0; N],
+            elapsed: [Duration::ZERO; N],
+        }
+    }
+
+    fn observe(&mut self, from: Instant, to: Instant, written: usize) {
+        // Split elapsed time across boundaries, but credit a completed
+        // block only to the interval containing its completion.
+        while let Some(&end) = self.cutoffs.get(self.next) {
+            let begin = self.cutoffs[..self.next]
+                .last()
+                .copied()
+                .unwrap_or(self.start);
+            self.elapsed[self.next] += to.min(end).saturating_duration_since(from.max(begin));
+            if to < end {
+                self.written[self.next] += written as u64;
+                break;
+            }
+            self.next += 1;
+        }
+    }
+
+    fn finish(self, writer: bool) -> [u64; 12] {
+        let mut row = [0; 12];
+        for (i, at) in self.first.into_iter().enumerate() {
+            if let Some(at) = at {
+                row[9 + i] = at.duration_since(self.start).as_nanos() as u64 + 1;
+            }
+        }
+        let mut cumulative = 0;
+        for (i, elapsed) in self.elapsed.into_iter().enumerate() {
+            let micros = elapsed.as_micros() as u64;
+            if !writer {
+                row[6 + i] = micros;
+            } else {
+                cumulative += self.written[i];
+                row[i] = cumulative;
+                row[3 + i] = micros;
+            }
+        }
+        row
+    }
+}
+
+// Each cutoff records the last whole-block count observed strictly before it.
+// Advance the cursor at most N times over the entire transfer.
+struct VerifiedBytes<const N: usize> {
+    cutoffs: [Instant; N],
+    counts: [usize; N],
+    next: usize,
+    previous: usize,
+}
+
+impl<const N: usize> VerifiedBytes<N> {
+    fn new(cutoffs: [Instant; N]) -> Self {
+        Self {
+            cutoffs,
+            counts: [0; N],
+            next: 0,
+            previous: 0,
+        }
+    }
+
+    fn observe(&mut self, reading: Instant, bytes: usize) {
+        while self.next < N && reading >= self.cutoffs[self.next] {
+            self.counts[self.next] = self.previous;
+            self.next += 1;
+        }
+        self.previous = bytes;
+    }
+
+    fn finish(mut self) -> [usize; N] {
+        self.counts[self.next..].fill(self.previous);
+        self.counts
+    }
+}
+
+async fn transfer_at<const N: usize>(
+    stream: TcpStream,
+    write_until: Instant,
+    read_cutoffs: [Instant; N],
+    direction: u8,
+    one_block: bool,
+    study: Option<(&mut EndpointStudy<N>, &mut EndpointStudy<N>)>,
+) -> Result<(usize, usize, [usize; N])> {
     let side = if direction & 1 == 0 {
         "application"
     } else {
         "target"
     };
+    let (mut supply, mut verification) = study.unzip();
     let (mut r, mut w) = stream.into_split();
     let tx = async {
         let mut block = vec![direction; BLOCK];
         let mut bytes = 0usize;
-        while Instant::now() < write_until {
+        let mut ready = Instant::now();
+        while ready < write_until {
             block[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             let writing = Instant::now();
             w.write_all(&block).await.with_context(|| {
@@ -48,6 +200,14 @@ pub(super) async fn transfer_until(
             if one_block {
                 break;
             }
+            // Reuse the next loop's deadline check as the completion clock.
+            ready = Instant::now();
+            if let Some(study) = &mut supply {
+                if bytes == BLOCK {
+                    study.first = [Some(writing), Some(ready), Some(ready)];
+                }
+                study.observe(writing, ready, BLOCK);
+            }
         }
         w.shutdown()
             .await
@@ -58,13 +218,18 @@ pub(super) async fn transfer_until(
         let mut data = vec![0; BLOCK];
         let mut expected = vec![direction ^ 1; BLOCK];
         let mut bytes = 0usize;
-        let mut in_load = 0;
+        let mut verified = VerifiedBytes::new(read_cutoffs);
+        let mut checking = None;
         loop {
             let reading = Instant::now();
             // The next read (including the one returning EOF) follows
             // verification of the previous whole block. Reuse its clock.
-            if reading < read_cutoff {
-                in_load = bytes;
+            verified.observe(reading, bytes);
+            if let (Some(study), Some(from)) = (&mut verification, checking) {
+                if bytes == BLOCK {
+                    study.first[2] = Some(reading);
+                }
+                study.observe(from, reading, 0);
             }
             let n = r.read(&mut data).await.with_context(|| {
                 format!(
@@ -75,12 +240,21 @@ pub(super) async fn transfer_until(
             if n == 0 {
                 break;
             }
+            if let Some(study) = &mut verification {
+                if bytes == 0 {
+                    study.first[0] = Some(reading);
+                    study.first[1] = Some(Instant::now());
+                }
+            }
             r.read_exact(&mut data[n..]).await.with_context(|| {
                 format!(
                     "partial TCP block at {side} after {bytes} verified bytes, waiting {} ms",
                     reading.elapsed().as_millis()
                 )
             })?;
+            if verification.is_some() {
+                checking = Some(Instant::now());
+            }
             expected[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             ensure!(
                 data == expected,
@@ -88,10 +262,88 @@ pub(super) async fn transfer_until(
             );
             bytes += BLOCK;
         }
-        Ok::<_, anyhow::Error>((bytes, in_load))
+        Ok::<_, anyhow::Error>((bytes, verified.finish()))
     };
     let (sent, (received, in_load)) = tokio::try_join!(tx, rx)?;
     Ok((sent, received, in_load))
+}
+
+#[test]
+fn single_interval_credits_only_blocks_completed_before_the_cutoff() {
+    let end = Instant::now() + LOAD;
+    let tick = Duration::from_micros(1);
+    let mut supply = EndpointStudy::new(end - LOAD, [end]);
+    supply.observe(end - 2 * tick, end - tick, BLOCK);
+    supply.observe(end - tick, end, BLOCK);
+    supply.observe(end, end + tick, BLOCK);
+    assert_eq!(
+        supply.finish(true)[..9],
+        [BLOCK as u64, 0, 0, 2, 0, 0, 0, 0, 0]
+    );
+
+    let mut check = EndpointStudy::new(end - LOAD, [end]);
+    check.observe(end - tick, end + tick, 0);
+    assert_eq!(check.finish(false)[..9], [0, 0, 0, 0, 0, 0, 1, 0, 0]);
+    let mut verified = VerifiedBytes::new([end]);
+    verified.observe(end - tick, BLOCK);
+    verified.observe(end, 2 * BLOCK);
+    verified.observe(end + tick, 3 * BLOCK);
+    assert_eq!(verified.finish(), [BLOCK]);
+}
+
+#[test]
+fn download_study_splits_time_and_excludes_late_blocks() {
+    let start = Instant::now();
+    let (_, cutoffs) = segment_cutoffs(start, start + 3 * LOAD);
+    let [first, second, last] = cutoffs;
+    let tick = Duration::from_micros(1);
+    let mut supply = EndpointStudy::new(start, cutoffs);
+    supply.observe(first - tick, first, BLOCK);
+    supply.observe(second - tick, second + tick, BLOCK);
+    supply.observe(last - tick, last + tick, BLOCK);
+    let b = BLOCK as u64;
+    assert_eq!(supply.finish(true)[..9], [0, b, 2 * b, 1, 1, 2, 0, 0, 0]);
+
+    let mut check = EndpointStudy::new(start, cutoffs);
+    check.observe(first - tick, second + tick, 0);
+    assert_eq!(
+        check.finish(false)[..9],
+        [0, 0, 0, 0, 0, 0, 1, LOAD.as_micros() as u64, 1]
+    );
+}
+
+#[test]
+fn short_load_uses_three_adjacent_intervals_and_distinct_first_reads() {
+    let start = Instant::now();
+    let (_, ends) = segment_cutoffs(start, start + LOAD);
+    let tick = Duration::from_micros(1);
+    assert_eq!(
+        ends.map(|end| end.duration_since(start).as_nanos()),
+        [466_666_666, 933_333_333, 1_400_000_000]
+    );
+    let mut sample = EndpointStudy::new(start, ends);
+    sample.first = [Some(start), Some(start + tick), Some(start + tick * 2)];
+    sample.observe(ends[0] - tick, ends[1] + tick, 0);
+    assert_eq!(&sample.finish(false)[6..], &[1, 466_666, 1, 1, 1001, 2001]);
+    assert_eq!(EndpointStudy::new(start, ends).finish(true), [0; 12]);
+}
+
+#[test]
+fn verified_bytes_exclude_each_segment_boundary() {
+    let start = Instant::now();
+    let cutoffs = [start + LOAD, start + 2 * LOAD, start + 3 * LOAD];
+    let mut counts = VerifiedBytes::new(cutoffs);
+    counts.observe(start, BLOCK);
+    counts.observe(cutoffs[0], 2 * BLOCK);
+    counts.observe(cutoffs[1], 3 * BLOCK);
+    counts.observe(cutoffs[2], 4 * BLOCK);
+    assert_eq!(counts.finish(), [BLOCK, 2 * BLOCK, 3 * BLOCK]);
+
+    // One read spans two cutoffs. EOF precedes the last cutoff.
+    let mut counts = VerifiedBytes::new(cutoffs);
+    counts.observe(start, BLOCK);
+    counts.observe(cutoffs[1], 2 * BLOCK);
+    assert_eq!(counts.finish(), [BLOCK, BLOCK, 2 * BLOCK]);
 }
 
 #[tokio::test]

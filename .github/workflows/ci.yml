@@ -134,6 +134,12 @@ jobs:
 
   linux-gate:
     needs: scope
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      candidate_archive: ${{ steps.fair.outputs.candidate_archive }}
+      candidate_cli: ${{ steps.fair.outputs.candidate_cli }}
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -141,6 +147,10 @@ jobs:
       CARGO_INCREMENTAL: "0"
       MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       MAVERICK_PILOT_TARGET: x86_64-unknown-linux-gnu
+      MAVERICK_STAGE_FAIR: >-
+        ${{ github.event_name == 'pull_request' && github.repository == 'ilhaformosa/maverick' &&
+            github.base_ref == 'main' && github.head_ref == 'phase15/mixed-turns' &&
+            github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - &linux-source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,6 +359,110 @@ jobs:
           [[ -z "$CACHE_MATCHED" ]] || restored=yes
           printf 'Rust dependency cache restored: `%s`; exact hit: `%s`\n' \
             "$restored" "$CACHE_HIT" >>"$GITHUB_STEP_SUMMARY"
+      - &fair-baseline
+        name: Retrieve the verified main build for stream comparison
+        if: success() && env.MAVERICK_STAGE_FAIR == 'true'
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: "18197956144"
+          path: ${{ runner.temp }}/fair-baseline
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: "52643308568"
+      - &fair-stage
+        name: Stage verified programs for stream comparison
+        id: fair
+        if: success() && env.MAVERICK_STAGE_FAIR == 'true'
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          epoch=$(git show -s --format=%ct "$MAVERICK_EXPECTED_REVISION")
+          case "$GITHUB_JOB" in
+            linux-gate) mode=fixed; deadline=$((epoch + 2640)) ;;
+            linux-mixed-confirmation)
+              mode=matching
+              deadline=$((epoch + 5040))
+              limit=$(( $(date +%s) + 2100 ))
+              if (( limit < deadline )); then deadline=$limit; fi
+              ;;
+            *) exit 1 ;;
+          esac
+          export MAVERICK_VALIDATION_DEADLINE="$deadline"
+          bash scripts/stage-fairness.sh "$mode"
+          printf 'mode=%s\ndeadline=%s\n' "$mode" "$deadline" >>"$GITHUB_OUTPUT"
+      - &fair-run
+        name: Compare stream progress on Linux
+        if: success() && env.MAVERICK_STAGE_FAIR == 'true'
+        timeout-minutes: 18
+        env:
+          MAVERICK_VALIDATION_DEADLINE: ${{ steps.fair.outputs.deadline }}
+          CLIENT_MODE: ${{ steps.fair.outputs.mode }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$MAVERICK_EXPECTED_REVISION" ]] || exit 1
+          bash scripts/observe-fairness.sh "${RUNNER_TEMP:?}/fair-progress" "$CLIENT_MODE"
+      - &fair-cleanup
+        name: Remove stream comparison programs
+        if: always() && env.MAVERICK_STAGE_FAIR == 'true'
+        run: |
+          set -euo pipefail
+          study="${RUNNER_TEMP:?}/fair-progress"
+          [[ ! -L "$study" ]] || exit 1
+          if [[ -d "$study" ]]; then
+            rm -f "$study"/{driver,baseline,candidate,SHA256SUMS,revision}
+            rmdir "$study"
+          fi
+          for folder in fair-baseline fair-candidate; do
+            dir="$RUNNER_TEMP/$folder"
+            [[ ! -L "$dir" ]] || exit 1
+            if [[ -d "$dir" ]]; then
+              rm -f "$dir"/maverick-1.16.0-pilot-x86_64-unknown-linux-gnu.{tar.gz,tar.gz.sha256,cdx.json}
+              rmdir "$dir"
+            fi
+          done
+
+  # Use the same candidate archive on an independent host. The first
+  # comparison fixes the client, the second pairs each client and server.
+  linux-mixed-confirmation:
+    needs: linux-gate
+    if: >-
+      success() && github.event_name == 'pull_request' && github.repository == 'ilhaformosa/maverick' &&
+      github.base_ref == 'main' && github.head_ref == 'phase15/mixed-turns' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CARGO_INCREMENTAL: "0"
+      MAVERICK_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+      MAVERICK_PILOT_TARGET: x86_64-unknown-linux-gnu
+      MAVERICK_STAGE_FAIR: "true"
+      EXPECTED_CANDIDATE_ARCHIVE: ${{ needs.linux-gate.outputs.candidate_archive }}
+      EXPECTED_CANDIDATE_CLI: ${{ needs.linux-gate.outputs.candidate_cli }}
+    steps:
+      - *linux-source
+      - *linux-toolchain
+      - *linux-compiler
+      - *linux-restore
+      - *linux-inventory
+      - *linux-tools
+      - run: cargo fetch --locked --target "$MAVERICK_PILOT_TARGET"
+      - name: Retrieve the verified candidate from the Linux package job
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rc-candidate-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/fair-candidate
+      - *fair-baseline
+      - *fair-stage
+      - *fair-run
+      - *fair-cleanup
+      - *linux-compare
 
   # Run both alternate builds on a separate standard Linux host. The
   # same verified dependency cache is read once here and never saved.

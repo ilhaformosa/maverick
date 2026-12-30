@@ -635,6 +635,17 @@ impl BulkBurst {
     }
 }
 
+// A large response split by a mixed burst can miss another whole turn
+// when earlier streams use the next allowance. Start at that writer
+// once, without granting any extra writes or changing the pause.
+fn pause_position(kept: usize, before: usize, left: usize, mixed_writer: bool) -> usize {
+    if mixed_writer && left >= BulkBurst::LARGE && before.saturating_sub(left) >= BulkBurst::LARGE {
+        kept - 1
+    } else {
+        kept
+    }
+}
+
 impl Driver {
     pub(super) async fn run(
         mut self,
@@ -823,10 +834,12 @@ impl Driver {
             let count = streams.len();
             let overdue = recovering
                 || (burst.keep_outstanding() && resume.is_none() && burst.bytes >= burst.limit());
+            let mixed_server = cfg!(target_os = "linux") && server && burst.competing && !closing;
             let mut kept = 0;
             let mut next = 0;
             streams.retain_mut(|stream| {
                 if !stream.reset {
+                    let before = stream.pending_body_len();
                     if let Ok(advanced) = stream.pump(
                         &mut self.conn,
                         &mut self.h3,
@@ -848,7 +861,12 @@ impl Driver {
                                 resume = burst.begin_turn(&self.conn);
                             }
                             if burst.paused {
-                                next = kept;
+                                next = pause_position(
+                                    kept,
+                                    before,
+                                    stream.pending_body_len(),
+                                    mixed_server && keep,
+                                );
                             }
                         }
                         return keep;
@@ -859,8 +877,7 @@ impl Driver {
                 reset(&mut self.conn, stream.id, CANCELLED);
                 false
             });
-            // The first blocked writer gets the next chance. Keep the
-            // next request for each poll across the rotation.
+            // Preserve the next request for each poll across the rotation.
             if next != 0 && next < streams.len() {
                 order.rotate(&mut streams, next);
             }
@@ -961,6 +978,44 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mixed_partial_write_preserves_both_poll_cursors_even_at_wrap() {
+        let large = BulkBurst::LARGE;
+        for kept in 1..=3 {
+            for mixed in [false, true] {
+                let mut streams = (0..3)
+                    .map(|i| Request::new(i * 4, h3_channel::channel().1, true))
+                    .collect::<Vec<_>>();
+                let mut order = PollOrder { app: 1, backlog: 2 };
+                let next = pause_position(kept, 2 * large, large, mixed);
+                if next != 0 && next < streams.len() {
+                    order.rotate(&mut streams, next);
+                }
+                let first = if mixed { kept - 1 } else { kept % 3 };
+                assert_eq!(streams[0].id, 4 * first as u64);
+                assert_eq!(streams[order.app].id, 4);
+                assert_eq!(streams[order.backlog].id, 8);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_retained_mixed_writer_with_two_large_parts_moves_back() {
+        let large = BulkBurst::LARGE;
+        for (before, left) in [
+            (0, large),
+            (large, large),
+            (2 * large - 1, large),
+            (2 * large, large - 1),
+            (2 * large, 0),
+        ] {
+            assert_eq!(pause_position(2, before, left, true), 2);
+        }
+        assert_eq!(pause_position(0, 2 * large, large, false), 0);
+        assert_eq!(pause_position(2, 2 * large, large, false), 2);
+        assert_eq!(pause_position(2, 2 * large, large, true), 1);
+    }
 
     #[test]
     fn stalled_datagram_burst_waits_only_for_progress_or_its_original_deadline() {

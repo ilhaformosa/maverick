@@ -258,6 +258,84 @@ impl Trial {
     }
 }
 
+// The optional comparison changes only the client selection and offered
+// short requests. Both positions still select their own server executable.
+#[derive(Clone, Copy)]
+enum FairClient<'a> {
+    Fixed(&'a OsStr),
+    Matching,
+}
+
+impl<'a> FairClient<'a> {
+    fn selected(
+        trials: &mut [Trial],
+        control: Option<fairness::Control>,
+        client: Option<&'a OsStr>,
+        short: Option<&OsStr>,
+    ) -> Result<Option<Self>> {
+        if client.is_none() && short.is_none() {
+            return Ok(None);
+        }
+        let client = client.context("missing fairness client")?;
+        let selection = if client == OsStr::new("matching") {
+            Self::Matching
+        } else {
+            ensure!(
+                Path::new(client).is_absolute(),
+                "expected an absolute client path or matching"
+            );
+            Self::Fixed(client)
+        };
+        let requests = match short.and_then(OsStr::to_str) {
+            Some("serial") => Short::Serial,
+            Some("none") => Short::None,
+            _ => bail!("expected serial or none for fairness short requests"),
+        };
+        let c = control.context("missing fairness control")?;
+        let download = c.send == [false, true] && !c.udp;
+        let mixed = c.udp && requests == Short::Serial;
+        let supported = match (c.send, c.udp) {
+            ([false, true], false) => c.duration == LOAD || c.duration == 3 * LOAD,
+            ([true, false], false) | ([true, true], _) => c.duration == LOAD,
+            _ => false,
+        };
+        ensure!(
+            supported
+                && c.streams == TARGETS
+                && !trials.is_empty()
+                && trials.iter().all(|t| t.block == 0
+                    && t.case.automatic
+                    && t.case.dual
+                    && t.case.one_association
+                    && (matches!(
+                        t.name,
+                        "fair-forward" | "fair-open" | "fair-spawn" | "fair-both"
+                    ) || (download && t.name == "fair-shuffle-spawn")
+                        || (mixed
+                            && matches!(t.name, "fair-shuffle-open" | "fair-shuffle-spawn")))),
+            "expected one 16-stream automatic fairness block"
+        );
+        for trial in trials {
+            trial.case.short = requests;
+        }
+        Ok(Some(selection))
+    }
+
+    fn identity(self) -> Result<String> {
+        match self {
+            Self::Fixed(exe) => controls::executable_hash(exe),
+            Self::Matching => Ok("matching".into()),
+        }
+    }
+
+    fn executable(self, server: &'a OsStr) -> &'a OsStr {
+        match self {
+            Self::Fixed(client) => client,
+            Self::Matching => server,
+        }
+    }
+}
+
 pub(in crate::bulk) async fn compare() -> Result<()> {
     let old = std::env::var_os("MAVERICK_BASELINE_CLI").context("missing baseline")?;
     let new = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing candidate")?;
@@ -269,20 +347,34 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     let blocks = std::env::var("MAVERICK_STARTUP_BLOCKS")
         .unwrap_or_else(|_| "1".into())
         .parse()?;
-    let trials = schedule(&names, blocks)?;
+    let mut trials = schedule(&names, blocks)?;
     let control = fairness::Control::selected(&trials)?;
+    let client = std::env::var_os("MAVERICK_FAIR_CLIENT");
+    let study = FairClient::selected(
+        &mut trials,
+        control,
+        client.as_deref(),
+        std::env::var_os("MAVERICK_FAIR_SHORT").as_deref(),
+    )?;
+    ensure!(
+        study.is_none() || cfg!(target_os = "linux"),
+        "fair client study requires Linux"
+    );
     let count = trials.len();
     ensure!(
         Path::new(&old).is_absolute() && Path::new(&new).is_absolute(),
         "use absolute CLI paths"
     );
-    let hashes = || -> Result<[String; 2]> {
-        Ok([
-            controls::executable_hash(&old)?,
-            controls::executable_hash(&new)?,
-        ])
+    let hashes = || -> Result<([String; 2], Option<String>)> {
+        Ok((
+            [
+                controls::executable_hash(&old)?,
+                controls::executable_hash(&new)?,
+            ],
+            study.map(FairClient::identity).transpose()?,
+        ))
     };
-    let initial = hashes()?;
+    let (initial, client_hash) = hashes()?;
     let comparison = if initial[0] == initial[1] {
         "same"
     } else {
@@ -300,12 +392,18 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
             "unexpected executable comparison"
         );
     }
-    println!(
-        "startup_begin {}",
-        json!({"baseline":initial[0],"candidate":initial[1],
+    let mut begin = json!({"baseline":initial[0],"candidate":initial[1],
         "comparison":comparison,"debug_assertions":cfg!(debug_assertions),
-        "windows":count,"blocks":blocks,"cases":names,"workers":4})
-    );
+        "windows":count,"blocks":blocks,"cases":names,"workers":4});
+    if let Some(hash) = &client_hash {
+        begin["client"] = json!(hash);
+        begin["fair_short"] = json!(if trials[0].case.short == Short::None {
+            "none"
+        } else {
+            "serial"
+        });
+    }
+    println!("startup_begin {begin}");
     let result = timeout(TIME_LIMIT, async {
         let mut comparable = 0;
         for (order, plan) in trials.into_iter().enumerate() {
@@ -313,14 +411,15 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
                 println!("startup_before {}", host_context::sample()?);
             }
             let exe = if plan.candidate { &new } else { &old };
-            let sample = timeout(Duration::from_secs(20), measure(exe, plan, order, control))
-                .await
-                .context("startup window exceeded 20 seconds")
-                .and_then(|result| result)
-                .inspect_err(|_| plan.emit("startup_aborted", order, &Value::Null))
-                .with_context(|| {
-                    format!("startup window {order}, {} slot {}", plan.name, plan.slot)
-                })?;
+            let sample = timeout(
+                Duration::from_secs(20),
+                measure(exe, plan, order, control, study),
+            )
+            .await
+            .context("startup window exceeded 20 seconds")
+            .and_then(|result| result)
+            .inspect_err(|_| plan.emit("startup_aborted", order, &Value::Null))
+            .with_context(|| format!("startup window {order}, {} slot {}", plan.name, plan.slot))?;
             comparable += usize::from(sample["comparable"] == true);
             let label = if plan.app_buffer().is_some() {
                 "buffer_window"
@@ -336,7 +435,7 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     })
     .await;
     ensure!(
-        hashes()? == initial,
+        hashes()? == (initial, client_hash),
         "program changed during startup controls"
     );
     let comparable = result.context("H3 startup controls exceeded four minutes")??;
@@ -395,9 +494,12 @@ pub(in crate::bulk) async fn compare_roles() -> Result<()> {
                     slot,
                     candidate: true,
                 };
-                let mut sample = timeout(Duration::from_secs(20), measure(&exe, trial, slot, None))
-                    .await
-                    .context("worker startup window exceeded 20 seconds")??;
+                let mut sample = timeout(
+                    Duration::from_secs(20),
+                    measure(&exe, trial, slot, None, None),
+                )
+                .await
+                .context("worker startup window exceeded 20 seconds")??;
                 sample["workers"] = json!(workers);
                 println!("role_{name} {sample}");
             }
@@ -440,11 +542,70 @@ fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Resu
     Ok(())
 }
 
-async fn measure(
-    exe: &OsStr,
+fn study_counts(source: &Value, fields: &[&str]) -> Result<Value> {
+    let mut result = json!({});
+    for &key in fields {
+        result[key] = Value::from(
+            source[key]
+                .as_u64()
+                .with_context(|| format!("missing study count {key}"))?,
+        );
+    }
+    Ok(result)
+}
+
+// Report the terminal gauges already read for admission, without another
+// request. Never export arbitrary diagnostics or the entire CLI report.
+fn study_outcomes(sample: &mut Value, report: &Value, ended: &Value) -> Result<()> {
+    let tcp = &report["tcp"];
+    sample["tcp"] = study_counts(
+        tcp,
+        &[
+            "requests",
+            "active_relays",
+            "flows_with_reply",
+            "h3_admitted",
+            "h2_admitted",
+            "websocket_admitted",
+            "open_failures",
+            "idle_timeouts",
+        ],
+    )?;
+    sample["tcp"]["relay_ends"] = study_counts(
+        &tcp["relay_ends"],
+        &[
+            "graceful",
+            "reset",
+            "interrupted",
+            "idle_timeouts",
+            "cancelled",
+            "failures_after_reply",
+        ],
+    )?;
+    sample["ended"] = study_counts(
+        ended,
+        &[
+            "tcp_flows",
+            "active_flows",
+            "active_connections",
+            "active_pre_auth",
+        ],
+    )?;
+    ensure!(
+        ended["active_flows"] == 0
+            && ended["active_connections"] == 0
+            && ended["active_pre_auth"] == 0,
+        "fairness study did not drain"
+    );
+    Ok(())
+}
+
+async fn measure<'a>(
+    exe: &'a OsStr,
     plan: Trial,
     order: usize,
     control: Option<fairness::Control>,
+    study: Option<FairClient<'a>>,
 ) -> Result<Value> {
     let case = plan.case;
     let layout = control.map(|setting| setting.layout(plan));
@@ -467,7 +628,7 @@ async fn measure(
         true,
         true,
         None,
-        program(exe, client),
+        program(study.map_or(exe, |mode| mode.executable(exe)), client),
         program(exe, server),
     )
     .await?;
@@ -542,7 +703,14 @@ async fn measure(
     };
     let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
         udp,
-        transfers(bulk_start, pairs, case.bulk, layout.as_ref(), &send_buffers),
+        transfers(
+            bulk_start,
+            pairs,
+            case.bulk,
+            layout.as_ref(),
+            &send_buffers,
+            study.is_some()
+        ),
         short_series(socks, start, case.short),
         check_stream(retained, start),
         fresh,
@@ -650,7 +818,38 @@ async fn measure(
         &ended,
         expected,
         if with_udp { TARGETS + 1 } else { 1 },
-    );
+    )
+    .and_then(|()| {
+        if study.is_some() {
+            ensure!(
+                stats["configured"]["tcp_preference"] == route.label()
+                    && stats["tcp"]["websocket_admitted"] == 0
+                    && stats["udp"]["h2_legacy_admitted"] == 0
+                    && stats["h3_pool"]["single_stream_peers"] == 0
+                    && stats["automatic_selection"]["h3_unavailable"] == 0
+                    && stats["automatic_selection"]["h3_cooldown_skips"] == 0
+                    && stats["automatic_selection"]["h3_udp_unsupported"] == 0,
+                "unexpected study route or fallback"
+            );
+            study_outcomes(&mut sample, &stats, &ended)?;
+            if !with_udp {
+                ensure!(
+                    stats["udp"]["received"] == 1
+                        && stats["udp"]["queued"] == 1
+                        && stats["udp"]["target_replies"] == 1
+                        && stats["udp"]["delivered_to_socket"] == 1
+                        && stats["h3_datagrams"]["datagrams_sent"] == 1
+                        && stats["h3_datagrams"]["datagrams_received"] == 1
+                        && ended["h3_finished_datagrams_received"] == 1
+                        && ended["h3_to_target"] == 1
+                        && ended["h3_from_target"] == 1
+                        && ended["h3_finished_datagrams_sent"] == 1,
+                    "missing or additional UDP recovery traffic"
+                );
+            }
+        }
+        Ok(())
+    });
     if transfer_ok != Some(true) || admission.is_err() {
         if let Ok(short) = &requests {
             sample["short"] = short.clone();
@@ -683,6 +882,17 @@ async fn measure(
         let rows = sample["samples"]
             .as_array()
             .context("missing target evidence")?;
+        if study.is_some() {
+            ensure!(
+                sample["associations"] == 1
+                    && rows.len() == TARGETS
+                    && probes == (TARGETS + 1) as u64
+                    && rows.iter().enumerate().all(|(id, row)| row["target"] == id
+                        && row["app"] == 0
+                        && row["udp"]["sent_in_window"] == window::MESSAGES),
+                "missing numbered pressure or recovery probes"
+            );
+        }
         sample["delivery"] = delivery::account_with_probes(
             rows,
             std::slice::from_ref(&stats),
@@ -698,7 +908,7 @@ async fn measure(
         // Keep valid but slow samples. Timing success is separate from
         // integrity, admission and post-load recovery.
         sample["tcp_in_window"] = json!(
-            sample["short"]["in_window"] == SHORT
+            (case.short == Short::None || sample["short"]["in_window"] == SHORT)
                 && sample["retained_progress"]["completed_in_load"] == true
         );
     }
@@ -843,6 +1053,7 @@ async fn transfers(
     load: Bulk,
     layout: Option<&fairness::Layout>,
     send_buffers: &[[Option<usize>; 2]],
+    study: bool,
 ) -> Result<Value> {
     if load == Bulk::None {
         return Ok(Value::Null);
@@ -852,13 +1063,27 @@ async fn transfers(
     let active = layout.map_or([true; 2], |l| l.control.send);
     let deadline = start + layout.map_or(LOAD, |l| l.control.duration);
     let mut jobs = JoinSet::new();
-    for (i, (a, b)) in pairs {
+    for (rank, (i, (a, b))) in pairs.into_iter().enumerate() {
+        if let Some(l) = layout.filter(|_| study) {
+            ensure!(l.spawn[rank] == i, "unexpected task submission order");
+        }
         for (stream, direction) in [(a, 2 * i), (b, 2 * i + 1)] {
             let send = active[direction % 2];
             jobs.spawn(async move {
                 sleep_until(start.into()).await;
                 let began = Instant::now();
-                let counts = if load == Bulk::Paced {
+                let counts = if study {
+                    let until = if send { deadline } else { began };
+                    let (sent, received, verified) = window::transfer_at(
+                        stream,
+                        until,
+                        window::segment_cutoffs(start, deadline),
+                        direction as u8,
+                        false,
+                    )
+                    .await?;
+                    (sent, received, Some(verified[2]), Some(verified))
+                } else if load == Bulk::Paced {
                     let sender = if direction.is_multiple_of(2) {
                         i as u8
                     } else {
@@ -873,7 +1098,7 @@ async fn transfers(
                     endpoint(stream, n, n, 5 * MIB as u64, BLOCK, start, sender)
                         .await
                         .with_context(|| format!("paced stream {i}, {side}"))?;
-                    (n, n, None)
+                    (n, n, None, None)
                 } else {
                     // An expired write deadline half-closes this endpoint
                     // immediately. Its reader still verifies every peer block.
@@ -881,7 +1106,7 @@ async fn transfers(
                     let (sent, received, in_load) =
                         window::transfer_until(stream, until, deadline, direction as u8, false)
                             .await?;
-                    (sent, received, Some(in_load))
+                    (sent, received, Some(in_load), None)
                 };
                 Ok::<_, anyhow::Error>((direction, counts, began, Instant::now()))
             });
@@ -897,8 +1122,8 @@ async fn transfers(
     let mut bytes = 0;
     let mut end = start;
     for (id, pair) in results.as_chunks::<2>().0.iter().enumerate() {
-        let (app, (up, down, down_in_load), a, sent) = pair[0];
-        let (target, (sent_back, received, up_in_load), b, back) = pair[1];
+        let (app, (up, down, down_in_load, down_cuts), a, sent) = pair[0];
+        let (target, (sent_back, received, up_in_load, up_cuts), b, back) = pair[1];
         ensure!(
             app == id * 2
                 && target == app + 1
@@ -928,6 +1153,19 @@ async fn transfers(
                 .context("missing stream")?);
             row["spawned"] = json!(l.spawn_rank(id));
             row["finished_us"] = json!([us(sent, start), us(back, start)]);
+            if study {
+                let up_cuts = up_cuts.context("missing upload cutoffs")?;
+                let down_cuts = down_cuts.context("missing download cutoffs")?;
+                ensure!(
+                    up_cuts.is_sorted()
+                        && up_cuts[2] <= up
+                        && down_cuts.is_sorted()
+                        && down_cuts[2] <= down,
+                    "inconsistent verified bytes at cutoff"
+                );
+                row["up_verified_cutoffs"] = json!(up_cuts);
+                row["down_verified_cutoffs"] = json!(down_cuts);
+            }
         }
         rows.push(row);
     }
@@ -942,6 +1180,144 @@ async fn transfers(
         result["udp_pressure"] = json!(l.control.udp);
     }
     Ok(result)
+}
+
+#[test]
+fn fair_study_pins_the_client_or_matches_each_server() -> Result<()> {
+    let old = OsStr::new("old");
+    let new = OsStr::new("new");
+    let fixed = OsStr::new(if cfg!(windows) { r"C:\fixed" } else { "/fixed" });
+    let original = schedule("fair-forward,fair-open,fair-spawn,fair-both", 1)?;
+    for (send, udp, duration) in [
+        ([false, true], false, 3 * LOAD),
+        ([false, true], false, LOAD),
+        ([true, false], false, LOAD),
+        ([true; 2], false, LOAD),
+        ([true; 2], true, LOAD),
+    ] {
+        let control = fairness::Control {
+            streams: TARGETS,
+            send,
+            udp,
+            duration,
+        };
+        for (client, short, requests) in [
+            (fixed, "serial", Short::Serial),
+            (fixed, "none", Short::None),
+            (OsStr::new("matching"), "serial", Short::Serial),
+            (OsStr::new("matching"), "none", Short::None),
+        ] {
+            let mut trials = original.clone();
+            let study = FairClient::selected(
+                &mut trials,
+                Some(control),
+                Some(client),
+                Some(OsStr::new(short)),
+            )?
+            .context("missing fairness study")?;
+            for (a, b) in original.iter().zip(&trials) {
+                assert_eq!((a.name, a.slot, a.candidate), (b.name, b.slot, b.candidate));
+                assert_eq!(b.case, a.case.requests(requests));
+                let server = if b.candidate { new } else { old };
+                assert_eq!(
+                    study.executable(server),
+                    if client == fixed { fixed } else { server }
+                );
+            }
+        }
+    }
+    assert_eq!(FairClient::Matching.identity()?, "matching");
+    Ok(())
+}
+
+#[test]
+fn fair_study_rejects_incomplete_or_unrelated_controls() -> Result<()> {
+    let client = Some(OsStr::new("matching"));
+    let serial = Some(OsStr::new("serial"));
+    let mixed = fairness::Control {
+        streams: TARGETS,
+        send: [true; 2],
+        udp: true,
+        duration: LOAD,
+    };
+    let mut plain = schedule("one,auto,auto-one", 1)?;
+    ensure!(FairClient::selected(&mut plain, None, None, None)?.is_none());
+    ensure!(FairClient::selected(&mut plain, None, client, serial).is_err());
+    let mut trials = schedule("fair-forward", 1)?;
+    ensure!(FairClient::selected(&mut trials, Some(mixed), None, None)?.is_none());
+    for (path, short) in [
+        (None, serial),
+        (client, None),
+        (Some(OsStr::new("relative")), serial),
+        (client, Some(OsStr::new("scheduled"))),
+    ] {
+        ensure!(FairClient::selected(&mut trials, Some(mixed), path, short).is_err());
+    }
+    for (name, blocks, control) in [
+        ("fair-forward", 2, mixed),
+        (
+            "fair-forward",
+            1,
+            fairness::Control {
+                streams: 32,
+                ..mixed
+            },
+        ),
+        (
+            "fair-forward",
+            1,
+            fairness::Control {
+                duration: 3 * LOAD,
+                ..mixed
+            },
+        ),
+        ("fair-scheduled", 1, mixed),
+    ] {
+        let mut trials = schedule(name, blocks)?;
+        ensure!(FairClient::selected(&mut trials, Some(control), client, serial).is_err());
+    }
+    let mut mixed_shuffle = schedule("fair-shuffle-open,fair-shuffle-spawn", 1)?;
+    ensure!(FairClient::selected(&mut mixed_shuffle, Some(mixed), client, serial)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn fair_study_requires_reported_clean_ends_and_drained_peers() -> Result<()> {
+    let mut ended =
+        json!({"tcp_flows":68,"active_flows":0,"active_connections":0,"active_pre_auth":0});
+    // The sixteen upload-only relays have no application reply.
+    let mut report = json!({
+        "version":"1.16.0",
+        "tcp":{"requests":68,"flows_with_reply":52,"h3_admitted":68,"h2_admitted":0,
+            "websocket_admitted":0,"open_failures":0,"idle_timeouts":0,"active_relays":0,
+            "last_failure":"excluded",
+            "relay_ends":{"graceful":68,"reset":0,"cancelled":0,"idle_timeouts":0,
+            "interrupted":0,"failures_after_reply":0}},
+        "udp":{"h3_native_admitted":1,"h2_reliable_admitted":0,"open_failures":0},
+        "h3_datagrams":{"finished_traffic":true},
+        "h3_pool":{"connections_created":1,"streams_reused":68,"idle_replacements":0}
+    });
+    let mut evidence = json!({});
+    check_admissions(&report, &ended, 68, 1)?;
+    study_outcomes(&mut evidence, &report, &ended)?;
+    ensure!(evidence["tcp"].get("last_failure").is_none() && evidence["ended"] == ended);
+    let mut broken = report.clone();
+    broken["tcp"].as_object_mut().unwrap().remove("relay_ends");
+    ensure!(study_outcomes(&mut evidence, &broken, &ended).is_err());
+    for end in ["reset", "cancelled", "interrupted"] {
+        let mut broken = report.clone();
+        broken["tcp"]["relay_ends"]["graceful"] = json!(67);
+        broken["tcp"]["relay_ends"][end] = json!(1);
+        ensure!(check_admissions(&broken, &ended, 68, 1).is_err());
+    }
+    for field in ["active_flows", "active_connections", "active_pre_auth"] {
+        ended[field] = json!(1);
+        ensure!(study_outcomes(&mut evidence, &report, &ended).is_err());
+        ended[field] = json!(0);
+    }
+    report["tcp"]["flows_with_reply"] = json!("52");
+    ensure!(study_outcomes(&mut evidence, &report, &ended).is_err());
+    Ok(())
 }
 
 #[test]

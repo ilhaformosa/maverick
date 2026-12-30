@@ -81,6 +81,10 @@ impl Request {
         }
     }
 
+    pub(super) fn pending_body_len(&self) -> usize {
+        self.wire_out.len()
+    }
+
     fn accepts_datagrams(&self) -> bool {
         self.datagrams_open && self.can_send && !self.fin_sent
     }

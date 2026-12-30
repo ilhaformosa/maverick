@@ -6,9 +6,10 @@ use crate::frame::FRAME_HEADER_LEN;
 use crate::{Error, Frame, FrameType, Result};
 use bytes::{Bytes, BytesMut};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, OnceLock,
 };
+use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 
 pub use crate::frame::MAX_NATIVE_UDP_PAYLOAD;
@@ -24,7 +25,7 @@ pub async fn read_tcp_frame<R: tokio::io::AsyncRead + Unpin>(
     flow_id: u64,
     limit: usize,
 ) -> std::io::Result<Frame> {
-    let n = read_block(reader, buf, limit).await?;
+    let (n, _) = read_block(reader, buf, limit).await?;
     Ok(Frame::new(tcp_kind(n), 0, flow_id, buf.split().freeze()))
 }
 
@@ -32,7 +33,7 @@ async fn read_block<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
     buf: &mut BytesMut,
     limit: usize,
-) -> std::io::Result<usize> {
+) -> std::io::Result<(usize, bool)> {
     use std::future::{poll_fn, Future};
     use std::pin::pin;
     use tokio::io::AsyncReadExt;
@@ -40,12 +41,17 @@ async fn read_block<R: tokio::io::AsyncRead + Unpin>(
     let full = limit.min(64 * 1024);
     buf.reserve(full);
     let mut chunk = full.min(65_000);
-    poll_fn(|cx| {
+    let mut pending = false;
+    let n = poll_fn(|cx| {
         let mut dst = bytes::BufMut::limit(&mut *buf, chunk);
         chunk = full;
-        pin!(reader.read_buf(&mut dst)).poll(cx)
+        let result = pin!(reader.read_buf(&mut dst)).poll(cx);
+        // Ready ends this read, so any Pending includes the first poll.
+        pending |= result.is_pending();
+        result
     })
-    .await
+    .await?;
+    Ok((n, pending))
 }
 
 fn tcp_kind(count: usize) -> FrameType {
@@ -56,13 +62,76 @@ fn tcp_kind(count: usize) -> FrameType {
     }
 }
 
+/// The fixture sets this before starting a fresh CLI process.
+pub fn count_service() -> bool {
+    static ACTIVE: OnceLock<bool> = OnceLock::new();
+    *ACTIVE.get_or_init(|| std::env::var("MAVERICK_COUNT_SERVICE").is_ok_and(|s| s == "1"))
+}
+
+/// A single monotonic origin for this process only. Zero denotes no stamp.
+pub fn source_ns() -> u64 {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as u64 + 1
+}
+
+/// Private observation of a nonempty direct source read and its one send.
+/// A receiver can make progress before the sender records a successful return.
+pub struct SourceTiming {
+    read: [u64; 2],
+    sending: AtomicU64,
+    sent: AtomicU64,
+}
+
+impl SourceTiming {
+    pub fn stamps(&self) -> [u64; 4] {
+        let sent = self.sent.load(Ordering::Acquire);
+        [
+            self.read[0],
+            self.read[1],
+            self.sending.load(Ordering::Relaxed),
+            sent,
+        ]
+    }
+
+    fn returned(&self) {
+        self.sent.store(source_ns(), Ordering::Release);
+    }
+}
+
 /// One complete frame. Raw bytes cannot bypass the frame encoder. The
 /// transport still checks its own limit before submitting the body.
-pub struct WireFrame(Bytes);
+pub struct WireFrame(Bytes, Option<bool>, Option<Arc<SourceTiming>>);
 
 impl WireFrame {
     pub fn encode(frame: Frame, max: usize) -> Result<Self> {
-        frame.encode(max).map(Self)
+        frame.encode(max).map(|wire| Self(wire, None, None))
+    }
+
+    fn direct(wire: Bytes, pending: bool, read: [u64; 2]) -> Self {
+        let timing = (read[1] != 0).then(|| {
+            Arc::new(SourceTiming {
+                read,
+                sending: AtomicU64::new(0),
+                sent: AtomicU64::new(0),
+            })
+        });
+        Self(wire, Some(pending), timing)
+    }
+
+    fn sending(&self) -> Option<Arc<SourceTiming>> {
+        let mark = self.2.clone()?;
+        mark.sending.store(source_ns(), Ordering::Relaxed);
+        Some(mark)
+    }
+
+    pub fn take_source_timing(&mut self) -> Option<Arc<SourceTiming>> {
+        self.2.take()
+    }
+
+    /// Whether the first poll of this frame's source read returned Pending.
+    /// Only `forward_tcp` observes the read. This marker stays off the wire.
+    pub fn source_pending(&self) -> Option<bool> {
+        self.1
     }
 
     pub fn into_bytes(self, max: usize) -> Result<Bytes> {
@@ -90,14 +159,17 @@ pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
     mark_activity: impl Fn(),
 ) -> Result<()> {
     let mut buf = BytesMut::new();
+    let observe = count_service();
     loop {
         buf.clear();
         buf.reserve(FRAME_HEADER_LEN + max.min(64 * 1024));
         buf.resize(FRAME_HEADER_LEN, 0);
-        let n = tokio::select! {
+        let requested = if observe { source_ns() } else { 0 };
+        let (n, pending) = tokio::select! {
             _ = sender.closed() => return Err(Error::Io(std::io::ErrorKind::BrokenPipe.into())),
             n = read_block(reader, &mut buf, max) => n?,
         };
+        let ready = if observe && n != 0 { source_ns() } else { 0 };
         mark_activity();
         Frame::put_header(
             &mut &mut buf[..FRAME_HEADER_LEN],
@@ -111,10 +183,15 @@ pub async fn forward_tcp<R: tokio::io::AsyncRead + Unpin>(
         } else {
             std::mem::take(&mut buf).freeze()
         };
-        tokio::time::timeout(idle, sender.send((WireFrame(wire), n == 0)))
+        let frame = WireFrame::direct(wire, pending, [requested, ready]);
+        let mark = frame.sending();
+        tokio::time::timeout(idle, sender.send((frame, n == 0)))
             .await
             .map_err(|_| Error::Io(std::io::ErrorKind::TimedOut.into()))?
             .map_err(|_| Error::Io(std::io::ErrorKind::BrokenPipe.into()))?;
+        if let Some(mark) = mark {
+            mark.returned();
+        }
         if n == 0 {
             return Ok(());
         }
@@ -302,6 +379,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn source_return_can_be_observed_after_an_unchanged_frame_is_taken() -> Result<()> {
+        let data = Frame::new(FrameType::TcpData, 0, 7, Bytes::from_static(b"payload"));
+        let bytes = data.encode(1024)?;
+        let mut plain = WireFrame::direct(bytes.clone(), true, [0, 0]);
+        assert!(plain.sending().is_none() && plain.take_source_timing().is_none());
+
+        let (app, mut transport) = channel();
+        let read = [source_ns(), source_ns()];
+        let wire = WireFrame::direct(bytes.clone(), true, read);
+        let sender = wire.sending().unwrap();
+        assert!(app.outbound.send((wire, false)).await.is_ok());
+        let (mut received, end) = transport.outbound.recv().await.unwrap();
+        assert!(!end);
+        assert_eq!(received.source_pending(), Some(true));
+        let timing = received.take_source_timing().unwrap();
+        assert_eq!(received.into_bytes(1024)?, bytes);
+        let [start, ready, sending, sent] = timing.stamps();
+        assert_eq!([start, ready], read);
+        assert!(start > 0 && start <= ready && ready <= sending);
+        assert_eq!(sent, 0);
+        sender.returned();
+        assert!(timing.stamps()[3] >= sending);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn direct_tcp_writes_match_the_frame_encoder_through_fin() -> Result<()> {
         let source: Vec<_> = (0..=u16::MAX).map(|n| n as u8).collect();
         for max in [768, 65_536] {
@@ -311,11 +414,14 @@ mod tests {
                 for chunk in source.chunks(max.min(65_000)) {
                     let (wire, end) = transport.outbound.recv().await.unwrap();
                     assert!(!end);
+                    assert_eq!(wire.source_pending(), Some(false));
                     let frame = Frame::new(FrameType::TcpData, 0, 7, Bytes::copy_from_slice(chunk));
                     assert_eq!(wire.into_bytes(max)?, frame.encode(max)?);
                 }
-                let (fin, end) = transport.outbound.recv().await.unwrap();
+                let (mut fin, end) = transport.outbound.recv().await.unwrap();
                 assert!(end);
+                assert_eq!(fin.source_pending(), Some(false));
+                assert!(fin.take_source_timing().is_none());
                 assert_eq!(
                     fin.decode(max)?,
                     Frame::new(FrameType::TcpFin, 0, 7, Bytes::new())
@@ -345,10 +451,41 @@ mod tests {
             WireFrame::encode(frame.clone(), 3),
             Err(Error::FrameTooLarge { length: 4, max: 3 })
         ));
+        let wire = WireFrame::encode(frame, 4).unwrap();
+        assert_eq!(wire.source_pending(), None);
         assert!(matches!(
-            WireFrame::encode(frame, 4).unwrap().into_bytes(3),
+            wire.into_bytes(3),
             Err(Error::FrameTooLarge { length: 4, max: 3 })
         ));
+    }
+
+    #[tokio::test]
+    async fn pending_source_marks_both_a_short_read_and_a_full_block() -> Result<()> {
+        let max = 65_536;
+        for size in [536, max] {
+            let (mut write, mut read) = tokio::io::duplex(max);
+            let (app, mut transport) = channel();
+            let check = async {
+                let data = vec![9; size];
+                write.write_all(&data).await?;
+                write.shutdown().await?;
+                let (wire, end) = transport.outbound.recv().await.unwrap();
+                assert!(!end);
+                assert_eq!(wire.source_pending(), Some(true));
+                let frame = Frame::new(FrameType::TcpData, 0, 7, data);
+                assert_eq!(wire.into_bytes(max)?, frame.encode(max)?);
+                let (fin, end) = transport.outbound.recv().await.unwrap();
+                assert!(end);
+                assert_eq!(fin.source_pending(), Some(false));
+                Ok::<_, Error>(())
+            };
+            // Poll the empty reader before the writer supplies the entire block.
+            tokio::try_join!(biased;
+                forward_tcp(&mut read, &app.outbound, 7, max, std::time::Duration::from_secs(1), || {}),
+                check
+            )?;
+        }
+        Ok(())
     }
 
     #[tokio::test]

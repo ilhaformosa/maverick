@@ -42,7 +42,7 @@ check_transport() {
   cargo clippy --locked -p maverick-tests --features experimental-h3 --test quic_initial_layout -- -D warnings
   cargo test --locked -p maverick-client -p maverick-server --features experimental-h3 --lib
   cargo test --locked -p maverick-core --no-default-features --lib quiche_h3
-  cargo test --locked -p maverick-core --features experimental-h3,browser-tls --lib automatic_h3
+  cargo test --locked -p maverick-core --features experimental-h3,browser-tls --lib -- automatic_h3 h3_channel::
   cargo test --locked -p maverick-quiche --lib
 }
 

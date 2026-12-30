@@ -4,7 +4,7 @@ use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
 use http::{HeaderMap, HeaderValue};
 use maverick_core::config::ServerEgressPolicyConfig;
 use maverick_core::frame::{ErrorCode, Frame, FrameType, OpenTcpPayload, UdpPacketPayload};
-use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame, TcpWriteBatch};
+use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame, StudyClock, TcpWriteBatch};
 use maverick_core::padding::{RuntimeCoverTraffic, RuntimePadding};
 use std::collections::VecDeque;
 use std::error::Error as StdError;
@@ -402,6 +402,44 @@ pub(super) struct H2Upload {
     pub demand: Option<Arc<tokio::sync::Notify>>,
 }
 
+// The first selected frame and the complete batch are application boundaries.
+// H2 receive credit is returned separately, on DATA chunks before decoding.
+struct UploadStudy {
+    clock: StudyClock,
+    rows: Vec<[u64; 5]>,
+    first_ns: u64,
+    batch_ns: u64,
+    write_ns: u64,
+}
+
+impl UploadStudy {
+    const LIMIT: usize = 4096;
+
+    fn start() -> Option<Box<Self>> {
+        let clock = StudyClock::from_env()?;
+        Some(Box::new(Self {
+            clock,
+            rows: Vec::with_capacity(Self::LIMIT),
+            first_ns: 0,
+            batch_ns: 0,
+            write_ns: 0,
+        }))
+    }
+
+    fn report(&self) {
+        use std::io::Write as _;
+        if self.rows.is_empty() {
+            return;
+        }
+        let [start, end, uncertainty, drift] = self.clock.finish();
+        let _ = writeln!(
+            io::stdout().lock(),
+            "h2_path_server [{start},{end},{uncertainty},{drift},{:?}]",
+            self.rows
+        );
+    }
+}
+
 pub(super) async fn relay_halves_and_tunnel<R, W>(
     (mut target_read, target_write): (R, W),
     mut send_stream: h2::SendStream<Bytes>,
@@ -430,6 +468,7 @@ where
     let mut response_delay = std::pin::pin!(None);
     let paced = policy.padding.is_enabled() || policy.rate_limiter.is_some();
     let unshaped = !paced && !policy.cover_traffic.is_enabled();
+    let mut study = if unshaped { UploadStudy::start() } else { None };
     let mut deferred = None;
     let chunk_size = if unshaped {
         max_frame_size.min(maverick_core::grpc::H2_RESPONSE_READ)
@@ -450,6 +489,9 @@ where
 
     loop {
         if client_eof && response_ended {
+            if let Some(path) = study {
+                path.report();
+            }
             break;
         }
         let desired_capacity = pending_send
@@ -487,7 +529,9 @@ where
             },
                 if pending_target_write.is_some() =>
             {
-                target_write = Some(written?);
+                let (writer, path) = written?;
+                target_write = Some(writer);
+                study = path;
                 pending_target_write.set(None);
             }
 
@@ -555,6 +599,9 @@ where
             },
                 if !client_eof && pending_target_write.is_none() =>
             {
+                if let Some(path) = &mut study {
+                    path.first_ns = path.clock.now();
+                }
                 if pending_send.is_some() {
                     send_stream.reserve_capacity(0);
                 }
@@ -570,6 +617,9 @@ where
                                     || read_next_frame(&mut recv_stream, &mut recv_buf, max_frame_size).now_or_never(),
                                     &mut deferred,
                                 );
+                                if let Some(path) = &mut study {
+                                    path.batch_ns = path.clock.now();
+                                }
                                 if demand.is_some() {
                                     until_bulk = until_bulk.saturating_sub(batch.payload_bytes());
                                     if until_bulk == 0 {
@@ -578,12 +628,29 @@ where
                                         }
                                     }
                                 }
+                                // The original write can span several select turns.
+                                // Keep both timestamps inside that same future.
+                                let mut path = study.take();
                                 pending_target_write.set(Some(async move {
                                     if let Some(limiter) = limiter {
                                         limiter.throttle(batch.payload_bytes()).await;
                                     }
+                                    if let Some(p) = &mut path {
+                                        p.write_ns = p.clock.now();
+                                    }
                                     batch.write_all(&mut writer, idle_timeout, "target relay write timed out", None).await?;
-                                    Ok::<_, io::Error>(writer)
+                                    if let Some(p) = &mut path {
+                                        let end = p.clock.now();
+                                        if p.rows.len() == UploadStudy::LIMIT {
+                                            // Omit this flow entirely. A truncated trace must fail the study.
+                                            path = None;
+                                        } else {
+                                            let prior = p.rows.last().map_or(0, |row| row[0]);
+                                            let total = prior + batch.payload_bytes() as u64;
+                                            p.rows.push([total, p.first_ns, p.batch_ns, p.write_ns, end]);
+                                        }
+                                    }
+                                    Ok::<_, io::Error>((writer, path))
                                 }));
                             }
                             FrameType::TcpFin => {

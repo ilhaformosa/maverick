@@ -11,7 +11,7 @@ use maverick_core::auth::{
 };
 use maverick_core::config::{parse_auth_epoch, select_client_credential_at_unix};
 use maverick_core::frame::{Frame, FrameType, DEFAULT_MAX_FRAME_SIZE, MAX_NEGOTIATED_FRAME_SIZE};
-use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame};
+use maverick_core::grpc::{decode_grpc_frame_from, encode_grpc_frame, ReadProbe, StudyClock};
 use maverick_core::padding::{RuntimeBatcher, RuntimeCoverTraffic, RuntimePadding};
 use maverick_core::relay_activity::RelayActivity;
 use maverick_core::{ClientConfig, SecretString};
@@ -71,6 +71,107 @@ pub(crate) struct H2Receiver<'a> {
     lease: Option<&'a crate::connection_manager::H2ConnectionLease>,
 }
 
+// One bounded trace per unshaped loopback upload. A missing trace rejects
+// the study window, including overflow, without interrupting the transfer.
+const UPLOAD_LIMIT: usize = 4096;
+type UploadRow = [u64; 24];
+
+pub(crate) struct UploadStudy {
+    clock: StudyClock,
+    probe: Option<ReadProbe>,
+    rows: Vec<UploadRow>,
+    invalid: bool,
+}
+
+pub(crate) struct UploadFrame<'a> {
+    clock: &'a StudyClock,
+    row: &'a mut UploadRow,
+}
+
+impl UploadStudy {
+    pub(crate) fn from_env() -> Option<Box<Self>> {
+        StudyClock::from_env().map(|clock| {
+            Box::new(Self {
+                clock,
+                probe: None,
+                rows: Vec::with_capacity(UPLOAD_LIMIT),
+                invalid: false,
+            })
+        })
+    }
+
+    pub(crate) fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    pub(crate) fn begin_read(&mut self) -> &mut ReadProbe {
+        self.probe.insert(ReadProbe::new(self.clock))
+    }
+
+    pub(crate) fn payload(&mut self, begin: u64, bytes: usize) -> Option<UploadFrame<'_>> {
+        if bytes == 0 {
+            return None;
+        }
+        let done = self.clock.now();
+        let Some(polls) = self.probe.take().and_then(ReadProbe::finish) else {
+            self.invalid = true;
+            return None;
+        };
+        let Some(row) = upload_read(&mut self.rows, begin, done, bytes, polls) else {
+            self.invalid = true;
+            return None;
+        };
+        Some(UploadFrame {
+            clock: &self.clock,
+            row,
+        })
+    }
+
+    pub(crate) fn report(&self) {
+        use std::io::Write;
+        if self.invalid || self.rows.is_empty() {
+            return;
+        }
+        let [start, end, uncertainty, drift] = self.clock.finish();
+        let _ = writeln!(
+            std::io::stdout().lock(),
+            "h2_path_client [{start},{end},{uncertainty},{drift},{:?}]",
+            self.rows
+        );
+    }
+}
+
+// Cumulative payload excludes both wire headers. Fields 3 through 7
+// hold total and longest capacity call, call count, enqueue end, and the
+// start of the first longest call. Append the raw ReadProbe fields.
+fn upload_read(
+    rows: &mut Vec<UploadRow>,
+    begin: u64,
+    done: u64,
+    bytes: usize,
+    polls: [u64; 16],
+) -> Option<&mut UploadRow> {
+    if rows.len() == UPLOAD_LIMIT {
+        return None;
+    }
+    let total = rows.last().map_or(0, |row| row[0]) + bytes as u64;
+    let mut row = [0; 24];
+    row[..3].copy_from_slice(&[total, begin, done]);
+    row[8..].copy_from_slice(&polls);
+    rows.push(row);
+    rows.last_mut()
+}
+
+fn upload_capacity(row: &mut UploadRow, begin: u64, end: u64) {
+    let elapsed = end - begin;
+    row[3] += elapsed;
+    if row[5] == 0 || elapsed > row[4] {
+        row[4] = elapsed;
+        row[7] = begin;
+    }
+    row[5] += 1;
+}
+
 impl H2ClientTunnel {
     pub(crate) fn tcp_read_size(&self) -> usize {
         maverick_core::grpc::tcp_read_size(self.max_frame_size, self.padding.is_enabled())
@@ -107,11 +208,22 @@ impl H2Sender<'_> {
         !self.padding.is_enabled() && !self.cover_traffic.is_enabled()
     }
 
-    pub(crate) async fn send_tcp_message(&mut self, bytes: Bytes, fin: bool) -> Result<()> {
+    pub(crate) async fn send_tcp_message(
+        &mut self,
+        bytes: Bytes,
+        fin: bool,
+        sample: Option<UploadFrame<'_>>,
+    ) -> Result<()> {
         debug_assert!(self.unshaped());
-        let result =
-            send_h2_bytes_with_capacity(self.stream, bytes, fin, self.stall_timeout, self.activity)
-                .await;
+        let result = send_h2_bytes_with_capacity(
+            self.stream,
+            bytes,
+            fin,
+            self.stall_timeout,
+            self.activity,
+            sample,
+        )
+        .await;
         record_h2_runtime_failure(self.lease, &result);
         result
     }
@@ -727,6 +839,7 @@ async fn send_h2_frame(
         end_stream,
         stall_timeout,
         activity,
+        None,
     )
     .await
 }
@@ -753,6 +866,7 @@ async fn send_h2_bytes_with_capacity(
     end_stream: bool,
     stall_timeout: Duration,
     activity: Option<&RelayActivity>,
+    mut sample: Option<UploadFrame<'_>>,
 ) -> Result<()> {
     if bytes.is_empty() {
         stream.send_data(bytes, end_stream)?;
@@ -760,6 +874,7 @@ async fn send_h2_bytes_with_capacity(
     }
 
     while !bytes.is_empty() {
+        let begin = sample.as_ref().map_or(0, |frame| frame.clock.now());
         let capacity = match timeout(stall_timeout, wait_h2_capacity(stream, bytes.len())).await {
             Ok(result) => result?,
             Err(_) => {
@@ -767,9 +882,15 @@ async fn send_h2_bytes_with_capacity(
                 return Err(H2SendStalled.into());
             }
         };
+        if let Some(frame) = &mut sample {
+            upload_capacity(frame.row, begin, frame.clock.now());
+        }
         let chunk_len = capacity.min(bytes.len());
         let chunk = bytes.split_to(chunk_len);
         stream.send_data(chunk, end_stream && bytes.is_empty())?;
+        if let Some(frame) = sample.as_mut().filter(|_| bytes.is_empty()) {
+            frame.row[6] = frame.clock.now();
+        }
         if let Some(activity) = activity {
             activity.mark();
         }
@@ -917,6 +1038,31 @@ mod tests {
         AuthV2Config, ClientAdvancedConfig, ClientAuthConfig, ClientCredentialRotationConfig,
         ClientServerConfig, LocalConfig, LogConfig, Mode, Socks5Config,
     };
+
+    #[test]
+    fn upload_study_keeps_each_payload_and_all_capacity_calls() {
+        let mut rows = Vec::new();
+        let polls = [2, 1, 1, 0, 11, 12, 14, 16, 16, 19, 4, 11, 12, 14, 16, 1];
+        let first = upload_read(&mut rows, 10, 20, 65_000, polls).unwrap();
+        upload_capacity(first, 22, 22);
+        assert_eq!(&first[..8], &[65_000, 10, 20, 0, 0, 1, 0, 22]);
+        upload_capacity(first, 24, 31);
+        upload_capacity(first, 38, 45);
+        upload_capacity(first, 47, 49);
+        assert_eq!(&first[..8], &[65_000, 10, 20, 16, 7, 4, 0, 24]);
+        assert_eq!(&first[8..], &polls);
+        let next = upload_read(&mut rows, 55, 60, 536, [0; 16]).unwrap();
+        assert_eq!(&next[..8], &[65_536, 55, 60, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn upload_study_does_not_overwrite_a_full_trace() {
+        let mut rows = vec![[0; 24]; UPLOAD_LIMIT - 1];
+        let last = *upload_read(&mut rows, 1, 2, 9, [0; 16]).unwrap();
+        assert!(upload_read(&mut rows, 3, 4, 11, [0; 16]).is_none());
+        assert_eq!(rows.len(), UPLOAD_LIMIT);
+        assert_eq!(rows.last(), Some(&last));
+    }
 
     fn client_config(secret: SecretString) -> ClientConfig {
         ClientConfig {

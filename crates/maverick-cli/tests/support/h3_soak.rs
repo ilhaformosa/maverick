@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use tokio::time::{interval, sleep, sleep_until, Instant as Deadline, MissedTickBehavior};
 
+#[path = "h2_paced.rs"]
+mod h2_paced;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LoadRoute {
     H2,
@@ -1134,7 +1137,14 @@ fn soak_parameters(units: u64) -> Result<(u64, usize, Duration)> {
 }
 
 async fn paced_reference(route: LoadRoute) -> Result<()> {
-    ensure!(!cfg!(debug_assertions), "use --release");
+    let study = std::env::var_os("MAVERICK_H2_PACED_STUDY");
+    // A local format check runs a single full-sized H2 window. It cannot
+    // enter the Linux measurement script or the ordinary reference path.
+    let smoke = cfg!(target_os = "macos")
+        && route == LoadRoute::H2
+        && study.as_deref() == Some(std::ffi::OsStr::new("smoke"))
+        && std::env::var_os("MAVERICK_H2_SMOKE").is_some_and(|v| v == "1");
+    ensure!(smoke || !cfg!(debug_assertions), "use --release");
     // H2 and H3 for both programs in each order. Keep the original
     // 30-second sample and 45 seconds for setup and cleanup by default.
     let requested = soak_seconds()?.unwrap_or(30);
@@ -1160,6 +1170,22 @@ async fn paced_reference(route: LoadRoute) -> Result<()> {
         "paced_reference {}",
         json!({"shape":shape, "kib":kib,"planned_mib":20*seconds})
     );
+    // Only this ignored manual test can enable per-request observations.
+    if let Some(flag) = study {
+        ensure!(
+            (smoke || (flag == "1" && cfg!(target_os = "linux")))
+                && route == LoadRoute::H2
+                && seconds == 30
+                && kib == 64
+                && matches!(schedule, Schedule::Split)
+                && std::env::var_os("MAVERICK_CANDIDATE_CLI")
+                    .is_some_and(|exe| Path::new(&exe).is_absolute()),
+            "expected the split H2 study with an explicit CLI"
+        );
+        return timeout(budget / 8, h2_paced::run())
+            .await
+            .context("paced H2 study timed out")?;
+    }
     timeout(
         budget / 8,
         exercise(route, seconds, 1, 16, kib * 1024, true, schedule),

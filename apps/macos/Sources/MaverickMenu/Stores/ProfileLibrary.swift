@@ -230,7 +230,7 @@ struct ProfileLibrary: Sendable {
 
     func prepare(
         _ input: ImportSource, updating: Profile? = nil, applyingPreferences: Bool = false, showPins: Bool = true,
-        matchesPortBase: (@MainActor @Sendable (Candidate) async throws -> Bool)? = nil,
+        matchesReview: (@MainActor @Sendable (Candidate) async throws -> Bool)? = nil,
         progress: (@MainActor @Sendable (String) -> Void)? = nil
     ) async throws -> Candidate
     {
@@ -260,12 +260,12 @@ struct ProfileLibrary: Sendable {
                 await progress?("Checking the selected revision…")
                 try Task.checkCancellation()
                 do {
-                    // The helper compares ports against today's file. Check
-                    // that file against the user's earlier review first.
-                    if case .ports = input, let matchesPortBase {
+                    // A comparison against a replaced file can hide a change to
+                    // the credentials or trust settings the user last reviewed.
+                    if let matchesReview {
                         let base = try await prepareRun(updating, showPins: true)
                         defer { discard(base) }
-                        guard try await matchesPortBase(base) else { throw LocalIssue.reviewChanged }
+                        guard try await matchesReview(base) else { throw LocalIssue.reviewChanged }
                         previous = base.preview
                     } else {
                         previous = try await preview(updating, showPins: true)

@@ -155,6 +155,7 @@ private struct RevisionChoice: View {
     let client: ClientModel
     let item: Profile
     @State private var confirming = false
+    @State private var offeredCaution: String?
 
     private var guidance: String? {
         // The dashboard keeps recovery steps visible even after dismissing a message.
@@ -187,7 +188,7 @@ private struct RevisionChoice: View {
 
     private var confirmationMessage: String {
         let message = "Confirm your app worked with this revision. Earlier copies stay in history."
-        guard let caution = client.preferenceCaution else { return message }
+        guard let caution = confirming ? offeredCaution : client.preferenceCaution else { return message }
         return "\(caution)\n\n\(message)"
     }
 
@@ -196,8 +197,11 @@ private struct RevisionChoice: View {
             systemImage: "clock.badge.questionmark").font(.headline)
         let actions = HStack {
             Button("All Revisions") { client.showVersions = true }
-            Button("Make Preferred…") { confirming = true }
-                .disabled(!client.canPrefer)
+            Button("Make Preferred…") {
+                offeredCaution = client.preferenceCaution
+                confirming = true
+            }
+            .disabled(!client.canPrefer)
         }
         VStack(alignment: .leading, spacing: 7) {
             ViewThatFits(in: .horizontal) {
@@ -222,7 +226,7 @@ private struct RevisionChoice: View {
         .confirmationDialog(
             "Use this revision as your preferred copy?", isPresented: $confirming, titleVisibility: .visible
         ) {
-            Button("I Checked My App · Make Preferred") { client.keepUpdate() }
+            Button("I Checked My App · Make Preferred") { client.keepUpdate(confirming: offeredCaution) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(confirmationMessage)

@@ -368,3 +368,70 @@ extension ContractTests {
         XCTAssertEqual(catalog.revisions(of: a).map(\.id), [trial.id, a.id])
     }
 }
+
+extension ClientTests {
+    func testImportingAnUpdateChecksTheLastReviewBeforeComparing() async throws {
+        let fixture = try LocalFixture()
+        let replacement = try LocalFixture()
+        let library = fixture.library
+        let model = ClientModel(library: library)
+        model.prepare(.yaml(fixture.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.save(name: "Reviewed"))
+        let saved = try XCTUnwrap(model.catalog.selected)
+        let file = library.client(for: saved)
+        let original = try Data(contentsOf: file)
+        let changed = try Data(contentsOf: replacement.yaml)
+        XCTAssertFalse(original == changed)
+        try changed.write(to: file)
+
+        // Comparing B with the B now on disk must not describe it as unchanged from A.
+        model.beginImport(updating: saved)
+        model.prepare(.yaml(replacement.yaml))
+        try await until { !model.busy }
+        XCTAssertNil(model.candidate?.id)
+        XCTAssertEqual(model.issue, .reviewChanged)
+        XCTAssertTrue(model.needsStartReview)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertFalse(model.canStart)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertEqual(try library.load(), model.catalog)
+        XCTAssertTrue(try Data(contentsOf: file) == changed)
+
+        model.reviewCurrent()
+        try await until { !model.busy }
+        XCTAssertTrue(model.canStart)
+        model.beginImport(updating: saved)
+        model.prepare(.yaml(replacement.yaml))
+        try await until { !model.busy }
+        XCTAssertTrue(model.candidate?.preview.identity.changes?.isEmpty == true)
+        await model.cancelImport()
+        model.endImport()
+        XCTAssertTrue(model.canStart)
+    }
+
+    func testIndexBackupExplainsWhenArchivedEntriesCanReappear() async throws {
+        let fixture = try LocalFixture()
+        let library = fixture.library
+        let draft = try await library.prepare(.yaml(fixture.yaml))
+        let catalog = try library.save(draft, name: "Earlier", in: Catalog())
+        let item = try XCTUnwrap(catalog.selected)
+        let model = ClientModel(library: library)
+        model.archive(item, archived: true)
+        XCTAssertTrue(model.catalog.sidebar.isEmpty)
+        let index = library.root.appending(path: "profiles.json")
+        try Data().write(to: index)
+        model.discover()
+        XCTAssertFalse(model.libraryReady)
+        model.repair(fromBackup: true)
+        XCTAssertTrue(model.libraryReady)
+        XCTAssertEqual(model.catalog.sidebar.map(\.id), [item.id])
+        XCTAssertNil(model.catalog.selectedID)
+        XCTAssertFalse(model.canPrefer)
+        XCTAssertFalse(model.canStart)
+        XCTAssertEqual(model.phase, .stopped)
+        XCTAssertTrue(model.notice?.contains("backup") == true)
+        XCTAssertTrue(model.notice?.contains("archived") == true)
+    }
+}

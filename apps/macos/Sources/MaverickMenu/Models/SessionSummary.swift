@@ -27,11 +27,17 @@ struct SessionSummary {
         return event.date(at: sample).formatted()
     }
 
+    var transferNotice: String? {
+        guard !stale, report.tcp.activeRelays > 0 else { return nil }
+        return "Stopping or quitting may interrupt uploads. Check with the recipient."
+    }
+
     // SwiftUI commands can keep their last rendered strings across opens.
     // Only publish content changes, including the expiry of earlier events.
     var menuLines: [String] {
         guard !stale else { return [] }
         var lines = ["TCP · \(tcp.text)", "UDP · \(udp.text)"]
+        if let transferNotice { lines.append(transferNotice) }
         if let label = failureLabel { lines.append(label) }
         return lines
     }

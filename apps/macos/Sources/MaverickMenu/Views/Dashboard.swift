@@ -220,6 +220,9 @@ struct Dashboard: View {
                             }
                         }
                         if !client.importing { MessageBar(client: client) }
+                        if client.availableListeners != nil, let notice = client.summary(at: .now)?.transferNotice {
+                            Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
                         switch section {
                         case .overview: Overview(client: client)
                         case .activity: ActivityLog(client: client)

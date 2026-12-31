@@ -1,6 +1,6 @@
 # Maverick for Mac
 
-Maverick Menu 1.7.0 is an experimental local client for
+Maverick Menu 1.7.1 is an experimental local client for
 Apple Silicon and macOS 14 or later. Start a proxy for applications
 you choose. The app leaves system proxy, VPN and DNS settings alone. It starts stopped
 and makes no background requests to your server.
@@ -275,7 +275,9 @@ child too. Reopening after quit restores the selection and starts stopped.
   Check the host, port and automatic assignment after starting, including
   when opening a library from an earlier release with unknown hosts.
 * **New handoff.** Stop and choose **Profile → Import Update**. Compare
-  the earlier and proposed settings. Verify any change to trust, pins,
+  the earlier and proposed settings. If the saved files changed since your
+  review, recheck the profile before importing an update, even if the
+  incoming files match the new contents on disk. Verify changes to trust, pins,
   credentials or intermediary protection independently before confirming.
   **Use Once** leaves the saved selection and history alone. To keep
   a trial revision, choose **Save on This Mac** and check the profile
@@ -288,7 +290,12 @@ child too. Reopening after quit restores the selection and starts stopped.
   request can end without a reply. Before confirming, check the latest
   result shown for each affected TCP listener. An earlier reply can still
   qualify this revision. Check important uploads with the recipient
-  before stopping and avoid repeating an unconfirmed action.
+  before stopping and avoid repeating an unconfirmed action. A current
+  reading with active TCP connections adds a reminder to the window
+  and menu. An idle connection can also trigger this reminder.
+  While the trial is running, the app requests a fresh status after
+  you confirm. If the warning changes or the trial stops, check the
+  latest result before trying again.
   A subsequent failed start, failed profile recheck, unresolved failure,
   stale reading or missing history prevents confirmation. After a local
   handshake warning, open a new TCP request on that same listener
@@ -359,6 +366,8 @@ child too. Reopening after quit restores the selection and starts stopped.
   If the temporary directory cannot be created, the proxy stays stopped.
   Choose **Review Library**. Restore an available index backup or start an
   empty list. Repair retains the damaged index and starts with no selection.
+  Restoring an earlier list may bring back archived copies, old preferences
+  and earlier replies. Check authorization with the operator before use.
   In current builds, starting empty also keeps the old index backup as
   `profiles.before-repair-<id>.json`. Later saves can rotate the usual backup.
   Review each unlisted installation, interrupted save or older preview
@@ -484,7 +493,7 @@ identity or guarantee credential access across upgrades.
 Keep the old application, zip and original private handoffs. Stop the proxy,
 quit the app and copy the entire private library to a protected backup.
 Compare the ZIP digest with the value retained by the trusted builder.
-From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.7.0.zip.sha256`.
+From the local delivery folder run `shasum -a 256 -c Maverick-Mac-1.7.1.zip.sha256`.
 The adjacent checksum alone cannot establish who supplied the files.
 Unpack into a new folder. Leave system protections enabled. Open the new app
 without running the old copy alongside it. Check the remembered selection,
@@ -517,7 +526,7 @@ reject a mismatched core, changed revisions and damaged signed resources.
 
 To package both app and core from source, run `./script/build_and_run.sh --package`
 from a clean, reviewed commit. This creates `Maverick.app`, its ZIP and a
-separate `.zip.sha256` file under `dist/Maverick-Mac-1.7.0/`. For another
+separate `.zip.sha256` file under `dist/Maverick-Mac-1.7.1/`. For another
 build use a fresh absolute `MAVERICK_MAC_OUTPUT` directory. The packager
 verifies signatures, compares the embedded program, then unpacks the ZIP
 and compares every file. No developer identity, enrollment or upload is required.

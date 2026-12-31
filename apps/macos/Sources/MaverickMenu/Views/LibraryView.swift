@@ -74,7 +74,7 @@ struct LibraryView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { useBackup in
                 Text(useBackup
-                    ? "Restore the list only. Missing profiles and certificates need a full backup. Nothing will be selected or started."
+                    ? "Restore an earlier list, including its preferences and reply history. Previously archived copies can reappear. Missing profiles and certificates need a full backup. Nothing will be selected or started."
                     : "Keep the profile folders, any damaged index and a separate copy of any previous index backup. Nothing will be selected or started.")
             }
             .confirmationDialog(

@@ -621,6 +621,19 @@ async fn compare_shared_uploads() -> Result<()> {
     .await?
 }
 
+pub(super) async fn ingress(exe: &OsStr, fixed: bool) -> Result<()> {
+    let mode = if fixed {
+        Pressure::FixedBytes
+    } else {
+        Pressure::Timed
+    };
+    timeout(
+        Duration::from_secs(30),
+        pressure(exe, false, [None; 2], 4, mode),
+    )
+    .await?
+}
+
 // The installed gates always run the original short requests on the
 // first pool. Only manual controls can omit them or change their position.
 async fn pressure(

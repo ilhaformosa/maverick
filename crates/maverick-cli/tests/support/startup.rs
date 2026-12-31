@@ -440,6 +440,19 @@ fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Resu
     Ok(())
 }
 
+pub(in crate::bulk) async fn ingress(exe: &OsStr) -> Result<()> {
+    let trial = Trial {
+        name: "auto",
+        case: AUTO,
+        block: 0,
+        slot: 0,
+        candidate: false,
+    };
+    let sample = timeout(Duration::from_secs(20), measure(exe, trial, 0, None)).await??;
+    trial.emit("startup_window", 0, &sample);
+    Ok(())
+}
+
 async fn measure(
     exe: &OsStr,
     plan: Trial,

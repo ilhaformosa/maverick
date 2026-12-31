@@ -75,6 +75,14 @@ async fn datagrams(proxy: SocketAddr, count: usize) -> Result<DatagramSample> {
     drop(control);
     let delivered = replies.iter().filter(|&&v| v).count();
     ensure!(delivered > 0, "all datagrams lost");
+    if std::env::var_os("MAVERICK_INGRESS_CASE").is_some() {
+        let missing = |seen: &[bool]| (0..count).filter(|&i| !seen[i]).collect::<Vec<_>>();
+        println!(
+            "ingress_ids {:?} {:?}",
+            missing(&uploads),
+            missing(&replies)
+        );
+    }
     Ok(DatagramSample {
         uploads: uploads.iter().filter(|&&v| v).count(),
         replies: delivered,

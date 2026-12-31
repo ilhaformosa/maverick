@@ -9,6 +9,25 @@ mod efficiency;
 #[path = "installed.rs"]
 mod installed;
 
+// Use the original workload functions, outside all installed release gates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual synthetic Mac datagram observation"]
+async fn ingress_window() -> Result<()> {
+    let exe = std::env::var_os("MAVERICK_CANDIDATE_CLI").context("missing executable")?;
+    ensure!(
+        cfg!(debug_assertions)
+            && cfg!(target_os = "macos")
+            && Path::new(&exe).is_absolute()
+            && std::env::var_os("TOKIO_WORKER_THREADS").is_none()
+    );
+    match std::env::var("MAVERICK_INGRESS_CASE")?.as_str() {
+        "timed" => installed::ingress(&exe, false).await,
+        "fixed" => installed::ingress(&exe, true).await,
+        "return" => installed::startup::ingress(&exe).await,
+        _ => bail!("unexpected ingress workload"),
+    }
+}
+
 // Keep the opt-in control matrix outside the installed release gate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual H3 delivery and scheduling controls"]

@@ -345,7 +345,12 @@ impl Runs {
         let Some([a, b]) = self.longest() else {
             return json!(null);
         };
-        json!({"count":self.0.len(),"ranges":&self.0[..self.0.len().min(8)],
+        let limit = if std::env::var_os("MAVERICK_INGRESS_CASE").is_some() {
+            self.0.len()
+        } else {
+            self.0.len().min(8)
+        };
+        json!({"count":self.0.len(),"ranges":&self.0[..limit],
             "longest":[a,b],"start_us":stamp(a),"end_us":stamp(b)})
     }
 }

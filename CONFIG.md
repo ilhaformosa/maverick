@@ -1678,6 +1678,13 @@ requiring native UDP and an H2-only server share H2 for TCP, but have no
 shared UDP carrier. This pair exits nonzero. A matching legacy WebSocket
 pair supports TCP only and reports `none` for UDP.
 
+In development builds, the comparison also checks the configured
+`advanced.pre_auth_max_concurrent` for H2. With one slot
+on a dual server, a client can use H3 but cannot fall back to H2.
+Fixed H2 and DNS relay configurations fail the check. With two slots,
+H2 can work when both are available. A live connection can already hold
+one, so a successful comparison cannot guarantee admission.
+
 The command compares the tunnel path, origin-protection settings, authentication
 version and epoch, and TLS channel binding policy. It uses the local clock and
 the normal credential rotation rules to check the selected ID and secret

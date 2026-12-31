@@ -64,7 +64,7 @@ pub(super) fn report(options: Options) -> Result<()> {
                 check_client_endpoint(&client)?;
             }
             "server" => {
-                super::read_server_config(&config)?;
+                warn_if_all_disabled(&super::read_server_config(&config)?);
             }
             _ => unreachable!(),
         }
@@ -135,6 +135,7 @@ pub(super) fn report(options: Options) -> Result<()> {
             if check_tls {
                 maverick_server::check_tls_material(&config)?;
             }
+            warn_if_all_disabled(&config);
             (policy, config.advanced.tls_key_exchange)
         }
         _ => unreachable!("clap validates the configuration kind"),
@@ -318,16 +319,44 @@ pub(super) fn client_policy(config: &ClientConfig) -> Result<(&'static str, &'st
     Ok((route, udp))
 }
 
+pub(super) fn warn_if_all_disabled(config: &ServerConfig) {
+    if !config.users.iter().any(|user| user.enabled) {
+        // Losing this advisory must not block startup or a valid check.
+        // Required reports still propagate their own write failures.
+        let _ = writeln!(
+            std::io::stderr(),
+            "No enabled users remain. The server can still listen, but no user can authenticate."
+        );
+    }
+}
+
+// An H2 connection keeps one permit while the request needs another.
+// Validation already requires three for protected H2, but allows one
+// when a different carrier can authenticate on its own.
+fn has_h2_capacity(config: &ServerConfig) -> bool {
+    config.advanced.pre_auth_max_concurrent >= 2
+}
+
 pub(super) fn server_policy(config: &ServerConfig) -> Result<(&'static str, &'static str)> {
     let advanced = &config.advanced;
     require_compiled_h3(advanced.dual_h2_h3 || advanced.quiche_h3)?;
-    Ok(if advanced.dual_h2_h3 {
+    Ok(if advanced.dual_h2_h3 && !has_h2_capacity(config) {
+        (
+            "direct dual H2/H3 (H2 needs advanced.pre_auth_max_concurrent >= 2)",
+            "native over H3 only",
+        )
+    } else if advanced.dual_h2_h3 {
         (
             "direct dual H2/H3",
             "reliable over H2 or native over H3; client selects",
         )
     } else if advanced.quiche_h3 {
         ("direct H3", "native over H3")
+    } else if advanced.cloudflare_ws_enabled() && !has_h2_capacity(config) {
+        (
+            "legacy WebSocket intermediary (provider can read tunnel contents)",
+            "unsupported over WebSocket. H2 needs advanced.pre_auth_max_concurrent >= 2",
+        )
     } else if advanced.cloudflare_ws_enabled() {
         (
             "H2 with legacy WebSocket intermediary support (provider can read tunnel contents)",
@@ -381,7 +410,9 @@ pub(super) fn compare(
     let kind = default_transport_kind(client);
     let server_h3 = server.advanced.quiche_h3 || server.advanced.dual_h2_h3;
     require_compiled_h3(kind == TransportKind::H3 || server_h3)?;
-    let h2 = (kind == TransportKind::H2 || client.advanced.auto_h3) && !server.advanced.quiche_h3;
+    let configured_h2 =
+        (kind == TransportKind::H2 || client.advanced.auto_h3) && !server.advanced.quiche_h3;
+    let h2 = configured_h2 && has_h2_capacity(server);
     let h3 = kind == TransportKind::H3 && server_h3;
     let ws = kind == TransportKind::CloudflareWs
         && server.advanced.cloudflare_ws_enabled()
@@ -448,6 +479,17 @@ pub(super) fn compare(
         let verdict = |ok| if ok { "match" } else { "mismatch" };
         writeln!(out, "shared TCP carriers: {tcp}")?;
         writeln!(out, "shared UDP carriers: {udp}")?;
+        if configured_h2 && !h2 {
+            let route = if client.advanced.auto_h3 {
+                "H2 fallback"
+            } else {
+                "H2"
+            };
+            writeln!(
+                out,
+                "{route} unavailable. H2 needs advanced.pre_auth_max_concurrent >= 2."
+            )?;
+        }
         if dns_requested {
             writeln!(out, "configured DNS relay: {}", verdict(dns_ok))?;
         }

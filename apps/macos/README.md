@@ -152,7 +152,7 @@ The server can see destinations and plaintext. Use HTTPS.
 | Server connection limit | Try a new request later. Ask the operator about your limit if this continues. |
 | Timeout waiting for a proxy connection | A connection may be busy or unreachable. Try a new request when traffic eases. Check server access with the operator if needed. |
 | Proxy handshake timeout | Setup can stall while waiting for a free stream. Try a new request and check server capacity. A timeout alone cannot identify a bad credential. |
-| Secure setup failed | Check the clock, certificate name, issuer, pins and expiry with the operator. Keep verification enabled. |
+| Secure setup failed | Check the clock, certificate name, issuer, pins and expiry with the operator. Keep verification enabled. Ask the operator to check connection limits too. |
 | Destination timeout or refusal | Check the destination and ask the operator about access policy. Other requests may still work. |
 | Accepted with no newer reply | The server accepted a TCP destination or a UDP session. Confirm replies in the app. |
 | Local connection response failed | The server accepted the destination, but the proxy could not tell the app. Check the local connection and try a new request on that listener. |

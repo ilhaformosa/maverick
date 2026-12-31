@@ -118,6 +118,12 @@ the other edit and leaves the old reply in history.
 See the [listener report](CONFIG.md#read-status-from-a-child-process)
 and the [Mac guide](apps/macos/README.md).
 
+Development builds exclude H2 from the shared carriers when the server
+allows only one pre-authentication slot. A dual server can still accept
+H3. Fixed H2, H2 fallback and DNS relay require at least two slots.
+Server configuration checks and startup warn when all users are disabled.
+An operator should still run `server-check` before deploying.
+
 In 1.16.0, losing the final report during pair generation,
 account preparation, credential replacement, profile import or staging
 fails the command even if it finished writing the files. Keep any output

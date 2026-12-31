@@ -107,7 +107,7 @@ enum OpenIssue: String, Codable, Sendable {
         case .proxyTimeout:
             "Timed out waiting for a proxy connection. It may be busy or unreachable. Try a new request, then check server access with the operator."
         case .tls:
-            "Secure setup failed. Check your Mac’s clock. Confirm the certificate name, issuer, pins and expiry with the operator."
+            "Secure setup failed. Check your Mac’s clock. Confirm the certificate name, issuer, pins and expiry with the operator. Ask about server connection limits too."
         case .handshake:
             "The proxy handshake failed. Ask the operator to check access and protocol compatibility."
         case .handshakeTimeout:

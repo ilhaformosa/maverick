@@ -284,6 +284,7 @@ fn main() -> Result<()> {
             report,
         } => {
             let cfg = read_server_config_for_start(&config, allow_loose_permissions)?;
+            check_config::warn_if_all_disabled(&cfg);
             init_tracing(&cfg.log.level, false, false, false);
             let service = if cfg.advanced.quiche_h3 {
                 NetworkService::DedicatedH3

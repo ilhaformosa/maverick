@@ -305,7 +305,7 @@ final class ClientModel {
 
     func beginImport(updating original: Profile? = nil, ports: Bool = false) {
         guard canOpenProfileSheet, !ports || canChangePorts,
-            original == nil || (libraryReady && original?.id == catalog.selectedID)
+            original == nil || (libraryReady && !needsStartReview && original?.id == catalog.selectedID)
         else { return }
         updating = original
         portRevision = ports
@@ -368,7 +368,7 @@ final class ClientModel {
             let candidate: Candidate
             do {
                 candidate = try await review.prepare(
-                    source, updating: self.updating, matchesPortBase: self.matchesStartReview
+                    source, updating: self.updating, matchesReview: self.matchesStartReview
                 ) {
                     self.reviewProgress = $0
                 }
@@ -558,7 +558,9 @@ final class ClientModel {
         }
     }
 
-    func keepUpdate() {
+    func keepUpdate() { keepUpdate(confirming: preferenceCaution) }
+
+    func keepUpdate(confirming caution: String?) {
         guard !busy, !usingOnce, phase == .running || phase == .stopped,
             let selected = catalog.selected, selected.preferred != true
         else { return }
@@ -567,15 +569,32 @@ final class ClientModel {
             if issue == nil { issue = .confirmation }
             return
         }
+        let confirmingPhase = phase
+        let confirmingRun = runID
         perform {
-            // Files can change between the last check and confirmation.
-            // The live client can also report a later failure while we check.
+            // A fresh-looking reply may predate a failure the helper already knows about.
+            // Only a running trial needs a poll issued after the user's confirmation.
+            if confirmingPhase == .running {
+                guard await self.readingForCheck() != nil else {
+                    if self.issue == nil {
+                        self.notice = "Could not confirm this run’s status. Check Activity before trying again."
+                    }
+                    return
+                }
+            }
+            try Task.checkCancellation()
             let checked = try await self.reviewTrial(selected, explicit: false)
             try Task.checkCancellation()
             if self.phase == .stopped && self.savedMaterialChanged { self.preview = checked }
             self.checkCredentialSchedule(at: .now)
-            guard self.eligibleReply else {
+            guard self.phase == confirmingPhase, self.runID == confirmingRun,
+                self.catalog.selectedID == selected.id, self.eligibleReply
+            else {
                 if self.notice == nil && self.issue == nil { self.issue = .confirmation }
+                return
+            }
+            if let current = self.summary(at: .now)?.preferenceCaution, current != caution {
+                self.notice = "The latest request changed. Check the updated result before confirming again."
                 return
             }
             var next = self.catalog
@@ -952,7 +971,9 @@ final class ClientModel {
             if issue == .save { issue = nil }
             cancelRecovery()
             scanCopies()
-            notice = "Index ready. No profile selected. Review the private files and certificates before use."
+            notice = fromBackup
+                ? "Index backup restored. Previously archived copies can reappear. No profile selected. Check authorization before use."
+                : "Index ready. No profile selected. Review the private files and certificates before use."
         } catch { issue = .save }
     }
 

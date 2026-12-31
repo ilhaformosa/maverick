@@ -102,16 +102,16 @@ final class ClientTests: XCTestCase {
     }
 
     func testBuildLabelDistinguishesPackagesWithTheSameVersions() {
-        let info = ["CFBundleShortVersionString": "1.7.0", "CFBundleVersion": "1700000000"]
+        let info = ["CFBundleShortVersionString": "1.7.1", "CFBundleVersion": "1700000000"]
         let first = BuildLabel(core: "1.16.0", info: info)
-        XCTAssertEqual(first.summary, "Menu 1.7.0 · Build 1700000000 · Core 1.16.0 · Experimental")
+        XCTAssertEqual(first.summary, "Menu 1.7.1 · Build 1700000000 · Core 1.16.0 · Experimental")
         var next = info
         next["CFBundleVersion"] = "1700000001"
         XCTAssertNotEqual(first.summary, BuildLabel(core: "1.16.0", info: next).summary)
         next["CFBundleVersion"] = ""
         XCTAssertEqual(
             BuildLabel(core: "1.16.0", info: next).summary,
-            "Menu 1.7.0 · Build unavailable · Core 1.16.0 · Experimental")
+            "Menu 1.7.1 · Build unavailable · Core 1.16.0 · Experimental")
         XCTAssertEqual(
             BuildLabel(core: "", info: [:]).summary,
             "Menu unavailable · Build unavailable · Core unavailable · Experimental")
@@ -120,7 +120,7 @@ final class ClientTests: XCTestCase {
     func testBuildLabelLeavesRoomForControlsInTheSmallestSidebar() {
         // The split view probes the sidebar at zero size. Wrapping one
         // character per line can push Start and Stop outside the window.
-        let info = ["CFBundleShortVersionString": "1.7.0", "CFBundleVersion": "1700000000"]
+        let info = ["CFBundleShortVersionString": "1.7.1", "CFBundleVersion": "1700000000"]
         for view in [
             BuildLabel(core: "1.16.0", info: info), BuildLabel(core: "", info: [:]),
             BuildLabel(core: "1.13.0"), BuildLabel(core: ""),
@@ -256,12 +256,10 @@ final class ClientTests: XCTestCase {
         await stop(model)
     }
 
-    private func checkIncompleteHandshake(_ model: ClientModel) async throws {
-        let before = try XCTUnwrap(model.report)
+    private func connectToSOCKS(_ model: ClientModel) throws -> Int32 {
         let port = Ports(try XCTUnwrap(model.availableListeners)).socks
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw LocalIssue.localIO }
-        defer { Darwin.close(fd) }
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -272,8 +270,18 @@ final class ClientTests: XCTestCase {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
+        guard connected == 0 else {
+            Darwin.close(fd)
+            throw LocalIssue.localIO
+        }
+        return fd
+    }
+
+    private func checkIncompleteHandshake(_ model: ClientModel) async throws {
+        let before = try XCTUnwrap(model.report)
+        let fd = try connectToSOCKS(model)
+        defer { Darwin.close(fd) }
         // A connection accepted before the check can close without sending a greeting.
-        guard connected == 0 else { throw LocalIssue.localIO }
         model.refresh()
         try await until { model.report?.local.socksAccepted == 1 }
         let accepted = try XCTUnwrap(model.report)
@@ -2912,6 +2920,241 @@ extension ClientTests {
 }
 
 extension ClientTests {
+    private func withAnsweredProfile(
+        recover: Bool = false, _ check: (ClientModel, ProfileLibrary) async throws -> Void
+    ) async throws {
+        let fixture = try LocalFixture()
+        let peer = try startPreferencePeer(in: fixture.folder)
+        defer {
+            peer.stopUnresponsiveHelper()
+            peer.waitUntilExit()
+            withExtendedLifetime(fixture) {}
+        }
+        let library = fixture.library
+        let folder = fixture.folder
+        try await until { FileManager.default.fileExists(atPath: folder.appending(path: "ready").path) }
+        let initial = try await library.prepare(.yaml(fixture.yaml))
+        let catalog = try library.save(initial, name: "Previous", in: Catalog())
+        let parent = try XCTUnwrap(catalog.selected)
+        let draft = try await library.prepare(.yaml(folder.appending(path: "original.yaml")), updating: parent)
+        let model: ClientModel
+        if recover {
+            // A save stopped after writing the private file, before moving it into the index.
+            let file = draft.checked.appending(path: "client.yaml")
+            try draft.document.save(to: file)
+            let bytes = try Data(contentsOf: file)
+            model = ClientModel(library: library)
+            XCTAssertEqual(model.recovery.count, 1)
+            let copy = try XCTUnwrap(model.recovery.first)
+            XCTAssertTrue(copy.unfinished)
+            model.inspect(copy)
+            try await until { !model.busy }
+            XCTAssertNotNil(model.recoveryPreview)
+            try Data(contentsOf: fixture.yaml).write(to: file)
+            model.register(name: "Recovered")
+            try await until { !model.busy }
+            XCTAssertEqual(model.issue, .recoveryChanged)
+            XCTAssertTrue(try library.load() == catalog)
+            XCTAssertNil(model.recoveryPreview)
+            try bytes.write(to: file)
+            model.inspect(copy)
+            try await until { !model.busy }
+            model.register(name: "Recovered")
+            try await until { !model.busy }
+            XCTAssertEqual(model.catalog.selectedID, parent.id)
+            XCTAssertTrue(model.recovery.isEmpty)
+            let recovered = try XCTUnwrap(model.catalog.profiles.first { $0.id == copy.id })
+            XCTAssertTrue(recovered.recovered == true)
+            XCTAssertNil(recovered.lastLocalReply)
+            model.select(recovered)
+            XCTAssertEqual(model.issue, .confirmation)
+            model.select(recovered, confirmed: true)
+            try await until { !model.busy }
+            XCTAssertTrue(try Data(contentsOf: library.client(for: recovered)) == bytes)
+            XCTAssertNil(model.report)
+            XCTAssertFalse(model.canPrefer)
+        } else {
+            _ = try library.save(draft, name: "Trial", in: catalog)
+            model = ClientModel(library: library)
+        }
+        XCTAssertEqual(model.catalog.selectedID, draft.id)
+        model.start()
+        do {
+            try await until { model.availableListeners != nil || model.issue != nil }
+            let port = Ports(try XCTUnwrap(model.availableListeners)).socks
+            try Data(String(port).utf8).write(to: folder.appending(path: "original.port"), options: .atomic)
+            try await until { FileManager.default.fileExists(atPath: folder.appending(path: "original.passed").path) }
+            try await until { model.canPrefer && model.report?.activity.udpFirstDelivery != nil }
+            XCTAssertEqual(model.catalog.selectedID, draft.id)
+            try await check(model, library)
+        } catch {
+            await model.shutdown()
+            throw error
+        }
+        await model.shutdown()
+    }
+
+    func testRecoveredCopyNeedsNewReviewAndGetsItsOwnReply() async throws {
+        try await withAnsweredProfile(recover: true) { model, library in
+            await stop(model)
+            let saved = try library.load()
+            XCTAssertTrue(saved.selected?.recovered == true)
+            XCTAssertNotEqual(saved.selected?.preferred, true)
+            XCTAssertNotNil(saved.selected?.lastTCPReply)
+            XCTAssertNotNil(saved.selected?.lastUDPDelivery)
+            XCTAssertEqual(saved.lastSuccessful?.id, saved.selectedID)
+        }
+    }
+
+    func testPreferenceReadsPastAFailureBeforeConfirmation() async throws {
+        try await checkPreferenceFailure(afterClick: false)
+    }
+
+    func testPreferenceReadsAFailureDuringConfirmation() async throws {
+        try await checkPreferenceFailure(afterClick: true)
+    }
+
+    private func checkPreferenceFailure(afterClick: Bool) async throws {
+        try await withAnsweredProfile { model, library in
+            // Close a second connection immediately before or after clicking. Wait for
+            // the core's EOF without letting the model receive the next status yet.
+            XCTAssertTrue(model.canPrefer)
+            if afterClick { model.keepUpdate() }
+            let fd = try connectToSOCKS(model)
+            defer { Darwin.close(fd) }
+            guard shutdown(fd, SHUT_WR) == 0 else { throw LocalIssue.localIO }
+            var response = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            var byte: UInt8 = 0
+            guard poll(&response, 1, 2000) == 1, Darwin.read(fd, &byte, 1) == 0 else {
+                throw LocalIssue.timeout
+            }
+            XCTAssertEqual(model.report?.local.socksInvalid, 0)
+            XCTAssertEqual(model.busy, afterClick)
+            if !afterClick {
+                XCTAssertTrue(model.canPrefer)
+                model.keepUpdate()
+            }
+            try await until { !model.busy && model.report?.local.socksInvalid == 1 }
+            XCTAssertFalse(model.canPrefer)
+            XCTAssertTrue(model.catalog.selected?.isTrial == true)
+            XCTAssertNotEqual(try library.load().selected?.preferred, true)
+            await stop(model)
+            XCTAssertFalse(model.canPrefer)
+        }
+    }
+
+    func testUnavailableStatusDuringConfirmationDoesNotPersistTheOldReply() async throws {
+        try await withAnsweredProfile { model, library in
+            model.keepUpdate()
+            XCTAssertTrue(model.busy)
+            model.updateMenu(at: try XCTUnwrap(model.latest?.time).addingTimeInterval(7))
+            XCTAssertTrue(model.statusOverdue)
+            try await until { !model.busy }
+            XCTAssertNotEqual(try library.load().selected?.preferred, true)
+            model.updateMenu(at: .now)
+            XCTAssertTrue(model.canPrefer)
+        }
+    }
+
+    func testStoppingDuringConfirmationKeepsTheCleanFinalTrialSeparate() async throws {
+        try await withAnsweredProfile { model, library in
+            model.keepUpdate()
+            XCTAssertTrue(model.busy)
+            model.stop()
+            try await until { model.phase == .stopped && !model.busy }
+            XCTAssertTrue(model.finalSample)
+            XCTAssertTrue(model.canPrefer)
+            XCTAssertNotEqual(try library.load().selected?.preferred, true)
+            model.keepUpdate()
+            try await until { !model.busy }
+            XCTAssertEqual(try library.load().selected?.preferred, true)
+        }
+    }
+
+    func testCredentialSwitchDuringConfirmationInvalidatesTheOldReply() async throws {
+        try await withAnsweredProfile { model, library in
+            model.keepUpdate()
+            XCTAssertTrue(model.busy)
+            // The fixture switches in 2100. Exercise the model boundary without changing the clock.
+            model.checkCredentialSchedule(at: .distantFuture)
+            try await until { !model.busy }
+            XCTAssertTrue(model.credentialChanged)
+            XCTAssertNotNil(model.profileReviewGuidance)
+            XCTAssertFalse(model.canPrefer)
+            XCTAssertNotEqual(try library.load().selected?.preferred, true)
+        }
+    }
+
+    func testConfirmationRechecksMaterialAfterRequestingStatus() async throws {
+        try await withAnsweredProfile { model, library in
+            let saved = try XCTUnwrap(model.catalog.selected)
+            let file = library.client(for: saved)
+            let other = try LocalFixture()
+            let updated = try Data(contentsOf: other.yaml)
+            model.keepUpdate()
+            XCTAssertTrue(model.busy)
+            try updated.write(to: file)
+            try await until { !model.busy }
+            XCTAssertTrue(model.needsStartReview)
+            XCTAssertFalse(model.canPrefer)
+            XCTAssertNotEqual(try library.load().selected?.preferred, true)
+            XCTAssertTrue(try Data(contentsOf: file) == updated)
+        }
+    }
+
+    func testActiveTransferReminderAndOneWayPreference() async throws {
+        try await withAnsweredProfile { model, library in
+            let offered = model.preferenceCaution
+            XCTAssertNil(offered)
+            XCTAssertFalse(model.menuLines.contains { $0.contains("recipient") })
+            let sink = socket(AF_INET, SOCK_STREAM, 0)
+            guard sink >= 0 else { throw LocalIssue.localIO }
+            defer { Darwin.close(sink) }
+            let port = try reserveLocalPort(sink)
+            guard listen(sink, 1) == 0 else { throw LocalIssue.localIO }
+            let app = try connectToSOCKS(model)
+            defer { Darwin.close(app) }
+            // A local SOCKS5 greeting, a loopback connection and one byte of a one-way upload.
+            let message: [UInt8] = [5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, UInt8(port >> 8), UInt8(port & 255), 42]
+            try FileHandle(fileDescriptor: app, closeOnDealloc: false).write(contentsOf: Data(message))
+            try await until { model.report?.tcp.activeRelays == 1 }
+            var ready = pollfd(fd: sink, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, 2000) == 1 else { throw LocalIssue.timeout }
+            let target = accept(sink, nil, nil)
+            guard target >= 0 else { throw LocalIssue.localIO }
+            defer { Darwin.close(target) }
+            ready.fd = target
+            var byte: UInt8 = 0
+            guard poll(&ready, 1, 2000) == 1, Darwin.read(target, &byte, 1) == 1, byte == 42 else {
+                throw LocalIssue.localIO
+            }
+            let live = try XCTUnwrap(model.summary(at: .now))
+            XCTAssertTrue(model.menuLines.contains(try XCTUnwrap(live.transferNotice)))
+            XCTAssertTrue(live.transferNotice?.contains("recipient") == true)
+            XCTAssertNil(model.summary(at: live.read.addingTimeInterval(7))?.transferNotice)
+            XCTAssertTrue(model.canStop)
+            XCTAssertTrue(model.canPrefer)
+            XCTAssertNotNil(model.preferenceCaution)
+            // A confirmation opened before the new request did not show its warning.
+            model.keepUpdate(confirming: offered)
+            try await until { !model.busy }
+            XCTAssertNotEqual(try library.load().selected?.preferred, true)
+            XCTAssertTrue(model.canPrefer)
+
+            guard shutdown(app, SHUT_WR) == 0, shutdown(target, SHUT_WR) == 0 else {
+                throw LocalIssue.localIO
+            }
+            try await until { model.report?.tcp.activeRelays == 0 }
+            XCTAssertFalse(model.menuLines.contains { $0.contains("recipient") })
+            XCTAssertTrue(model.preferenceCaution?.contains("Connection ended without a reply") == true)
+            let latest = try XCTUnwrap(model.latest?.time)
+            model.keepUpdate()
+            try await until { !model.busy }
+            XCTAssertGreaterThan(try XCTUnwrap(model.latest?.time), latest)
+            XCTAssertEqual(try library.load().selected?.preferred, true)
+        }
+    }
+
     func testPreferenceRequiresTheMaterialsThatAnswered() async throws {
         try await preferenceTrials(.credentials)
         try await preferenceTrials(.trust)

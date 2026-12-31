@@ -211,6 +211,13 @@ The app separates local and server limits, setup timeouts, UDP slot
 and byte pressure and interruptions after a reply. Where an older core
 cannot establish recovery, check a new run before preferring a revision.
 
+Menu 1.7.1 requests a fresh reading after you confirm a running trial.
+It checks the last review before comparing an update and explains
+when restoring an index can bring archived entries back. A current
+reading with active TCP connections adds a reminder to check important
+uploads before stopping or quitting. Only the recipient can confirm
+what arrived.
+
 Menu 1.7.0 keeps review requirements through profile recovery and
 port edits. It distinguishes the latest request from an earlier reply
 and keeps the one-time credential reminder visible across pages.

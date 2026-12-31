@@ -97,7 +97,25 @@ pub(super) fn account_with_probes(
     quic: Option<&Value>,
     probes_per_client: u64,
 ) -> Result<Value> {
-    ensure!(!rows.is_empty() && !reports.is_empty());
+    account_exchanges(
+        rows,
+        reports,
+        quic,
+        &vec![probes_per_client; reports.len()],
+        reports.len(),
+    )
+}
+
+// The recovery peer and the pressure client can have different numbers
+// of verified exchanges. Do not subtract the peer's reply from both.
+pub(super) fn account_exchanges(
+    rows: &[Value],
+    reports: &[Value],
+    quic: Option<&Value>,
+    probes: &[u64],
+    fresh: usize,
+) -> Result<Value> {
+    ensure!(!rows.is_empty() && !reports.is_empty() && reports.len() == probes.len());
     let required = |object: &Value, key: &str| {
         object[key]
             .as_u64()
@@ -109,31 +127,29 @@ pub(super) fn account_with_probes(
         v.checked_sub(recovery)
             .with_context(|| format!("missing verified handoff {key}"))
     };
-    let clients = |group: &str, key: &str, recovery: u64| -> Result<u64> {
+    let clients = |group: &str, key: &str, exclude: bool| -> Result<u64> {
         reports
             .iter()
-            .map(|report| pressure(required(&report[group], key)?, recovery, key))
+            .zip(probes)
+            .map(|(report, &n)| {
+                pressure(
+                    required(&report[group], key)?,
+                    if exclude { n } else { 0 },
+                    key,
+                )
+            })
             .sum()
     };
     let mut steps = vec![
         ("sent", sum("sent_in_window")?),
-        (
-            "local_received",
-            clients("udp", "received", probes_per_client)?,
-        ),
-        ("local_queued", clients("udp", "queued", probes_per_client)?),
+        ("local_received", clients("udp", "received", true)?),
+        ("local_queued", clients("udp", "queued", true)?),
         (
             "client_sent",
-            clients("h3_datagrams", "datagrams_sent", probes_per_client)?,
+            clients("h3_datagrams", "datagrams_sent", true)?,
         ),
     ];
-    let server = |data: &Value, key: &str| {
-        pressure(
-            required(data, key)?,
-            reports.len() as u64 * probes_per_client,
-            key,
-        )
-    };
+    let server = |data: &Value, key: &str| pressure(required(data, key)?, probes.iter().sum(), key);
     if let Some(q) = quic {
         steps.push((
             "server_received",
@@ -150,28 +166,25 @@ pub(super) fn account_with_probes(
     steps.extend([
         (
             "client_received",
-            clients("h3_datagrams", "datagrams_received", probes_per_client)?,
+            clients("h3_datagrams", "datagrams_received", true)?,
         ),
-        (
-            "client_replies",
-            clients("udp", "target_replies", probes_per_client)?,
-        ),
+        ("client_replies", clients("udp", "target_replies", true)?),
         (
             "local_delivered",
-            clients("udp", "delivered_to_socket", probes_per_client)?,
+            clients("udp", "delivered_to_socket", true)?,
         ),
         ("at_app", sum("replies")?),
     ]);
     let mut out = boundaries(&steps);
-    out["recovery_replies"] = json!(reports.len());
+    out["recovery_replies"] = json!(fresh);
     out["late"] = json!({
         "from_send":sum("over_100ms")?,"from_plan":sum("scheduled_over_100ms")?,
         "plan_only":sum("plan_only")?, "sender_over_100ms":sum("sender_over_100ms")?,
         "upload":sum("late_upload")?, "echo":sum("late_echo")?,
         "download":sum("late_download")?, "combined":sum("late_combined")?,
     });
-    out["transport"] = json!({"client_loss":clients("h3_datagrams","datagrams_lost",0)?,
-        "client_queue_full":clients("udp","queue_full",0)?});
+    out["transport"] = json!({"client_loss":clients("h3_datagrams","datagrams_lost",false)?,
+        "client_queue_full":clients("udp","queue_full",false)?});
     if let Some(q) = quic {
         out["transport"]["server_loss"] = json!(required(q, "h3_finished_datagrams_lost")?);
         out["transport"]["server_queue_full"] = json!(required(q, "h3_packet_queue_drops")?);

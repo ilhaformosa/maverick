@@ -7,6 +7,9 @@ use window::{us, LOAD, WARM};
 
 #[path = "startup_fairness.rs"]
 mod fairness;
+#[path = "startup_recovery.rs"]
+mod recovery;
+pub(in crate::bulk) use recovery::run as recovery_control;
 #[path = "startup_udp.rs"]
 mod udp;
 #[cfg(unix)]
@@ -418,10 +421,14 @@ pub(in crate::bulk) async fn compare_roles() -> Result<()> {
 }
 
 fn check_admissions(report: &Value, end: &Value, tcp: usize, udp: usize) -> Result<()> {
+    ensure!(end["tcp_flows"] == tcp, "unexpected server flow total");
+    check_client(report, tcp, udp)
+}
+
+fn check_client(report: &Value, tcp: usize, udp: usize) -> Result<()> {
     let pool = &report["h3_pool"];
     ensure!(
-        end["tcp_flows"] == tcp
-            && report["tcp"]["h3_admitted"] == tcp
+        report["tcp"]["h3_admitted"] == tcp
             && report["tcp"]["h2_admitted"] == 0
             && report["tcp"]["open_failures"] == 0
             && report["udp"]["h3_native_admitted"] == udp
@@ -445,6 +452,16 @@ async fn measure(
     plan: Trial,
     order: usize,
     control: Option<fairness::Control>,
+) -> Result<Value> {
+    measure_with_recovery(exe, plan, order, control, None).await
+}
+
+async fn measure_with_recovery(
+    exe: &OsStr,
+    plan: Trial,
+    order: usize,
+    control: Option<fairness::Control>,
+    study: Option<recovery::Mode>,
 ) -> Result<Value> {
     let case = plan.case;
     let layout = control.map(|setting| setting.layout(plan));
@@ -481,6 +498,9 @@ async fn measure(
     }
     let idle = short_requests("h3", socks, None).await?;
     let reference = trial("h3", Some(socks), &tls, PROBE_BYTES, PROBE_BYTES, 0).await?;
+    let peer = recovery::peer(study, exe, &fixture, &p, &tls).await?;
+    let fresh_socks = peer.as_ref().map_or(socks, |(_, address)| *address);
+    let deferred = study.is_some_and(recovery::Mode::idle);
     let mut retained = socks_pair(socks).await?;
     marker(&mut retained, 1).await?;
     let mut pairs = Vec::new();
@@ -504,7 +524,12 @@ async fn measure(
     }
     // Warm-up, idle series, reference transfer, retained stream, pressure and fresh recovery.
     let loaded = if case.short == Short::None { 0 } else { SHORT };
-    let tcp = TARGETS + SHORT + 2 + pairs.len() + loaded + 1;
+    let tcp = TARGETS
+        + SHORT
+        + 2
+        + pairs.len()
+        + loaded
+        + usize::from(peer.is_none() && study.is_none_or(recovery::Mode::tcp));
     let mut endpoints = if with_udp {
         Some(udp::Endpoints::prepare(socks, case, plan.app_buffer()).await?)
     } else {
@@ -520,7 +545,13 @@ async fn measure(
     // including when the long streams have already been active for a while.
     let start = end - LOAD;
     let fresh = async {
+        if deferred {
+            return Ok(Value::Null);
+        }
         sleep_until(end.into()).await;
+        if let Some(mode) = study {
+            return recovery::probe(mode, fresh_socks, &tls, start).await;
+        }
         let began = Instant::now();
         let result = delivery::verify_recovery(socks, &tls).await?;
         Ok::<_, anyhow::Error>(
@@ -540,9 +571,16 @@ async fn measure(
         }
         Ok::<_, anyhow::Error>((valid, coverage, records, workers))
     };
-    let (observed, files, requests, old_tcp, new_paths, pauses, lag) = tokio::join!(
+    let (observed, files, requests, old_tcp, mut new_paths, pauses, lag) = tokio::join!(
         udp,
-        transfers(bulk_start, pairs, case.bulk, layout.as_ref(), &send_buffers),
+        transfers(
+            bulk_start,
+            pairs,
+            case.bulk,
+            layout.as_ref(),
+            &send_buffers,
+            study.is_some()
+        ),
         short_series(socks, start, case.short),
         check_stream(retained, start),
         fresh,
@@ -560,7 +598,7 @@ async fn measure(
         }
     });
     let (valid, coverage, records, workers) = observed?;
-    let complete = valid
+    let mut complete = valid
         && files.is_ok()
         && requests.is_ok()
         && old_tcp.is_ok()
@@ -601,13 +639,30 @@ async fn measure(
         },
         if with_udp { TARGETS } else { 1 },
     );
-    sample["cpu_including_recovery_ms"] =
-        json!({"driver":cpu[0],"server":cpu[1],"client":cpu[2],"elapsed_us":elapsed_us});
+    let clocks = json!({"driver":cpu[0],"server":cpu[1],"client":cpu[2],"elapsed_us":elapsed_us});
+    if let Some(mode) = study {
+        sample["study"] = json!({"mode":mode.name(),"joined_us":elapsed_us.saturating_sub(20_000),
+            "cpu_to_join_ms":clocks,"includes_probe":!deferred,"peer_cpu_included":false});
+    } else {
+        sample["cpu_including_recovery_ms"] = clocks;
+    }
     let probes = endpoints
         .as_ref()
         .filter(|_| complete)
         .map(udp::Endpoints::verified_probe_count);
     drop(endpoints);
+    // Closing the retained stream alone is insufficient. The pressure
+    // associations above own leases until their endpoints are dropped.
+    if let Some(mode) = study.filter(|m| m.idle() && complete) {
+        sample["study"]["released_us"] = json!(us(Instant::now(), start));
+        new_paths = async {
+            soak::wait_for_flows(p.metrics).await?;
+            sample["study"]["idle_us"] = json!(us(Instant::now(), start));
+            recovery::probe(mode, socks, &tls, start).await
+        }
+        .await;
+        complete = new_paths.is_ok();
+    }
     // Keep the transfer out of the pressure and first-reply measurements.
     // The preceding tail may be longer than usual when a packet is missing.
     let recovery_start = us(Instant::now(), end);
@@ -621,6 +676,14 @@ async fn measure(
         soak::wait_for_flows(p.metrics).await?;
         sample["flows_observed_idle_us"] = json!(us(Instant::now(), start));
     }
+    let peer_stats = if let Some((mut other, _)) = peer {
+        other.stop("-INT").await?;
+        Some(serde_json::from_slice::<Value>(&std::fs::read(
+            fixture.directory.path().join("peer.json"),
+        )?)?)
+    } else {
+        None
+    };
     p.client.stop("-INT").await?;
     soak::wait_for_drained(p.metrics, true).await?;
     let ended = soak::metrics(p.metrics).await?;
@@ -643,14 +706,24 @@ async fn measure(
     // If an earlier check failed, a skipped transfer is not a failed admission.
     let transfer_ok = recovery.as_ref().map(Result::is_ok);
     let expected = tcp + usize::from(transfer_ok.is_some());
-    // Even the TCP-only pressure control verifies one fresh UDP exchange
-    // after the end of the timed load.
-    let admission = check_admissions(
-        &stats,
-        &ended,
-        expected,
-        if with_udp { TARGETS + 1 } else { 1 },
-    );
+    let udp_probe = usize::from(study.is_none_or(recovery::Mode::udp));
+    let udp_admitted = usize::from(with_udp) * TARGETS + udp_probe;
+    let admission = (|| {
+        if let Some(other) = &peer_stats {
+            let peer_tcp = 1 + usize::from(study == Some(recovery::Mode::PeerWarm));
+            ensure!(
+                ended["tcp_flows"] == expected + peer_tcp,
+                "unexpected server flow total"
+            );
+            check_client(&stats, expected, udp_admitted - 1)?;
+            check_client(other, peer_tcp, 1)?;
+            recovery::check_peer(other)?;
+            sample["study"]["peer"] = recovery::report(other);
+        } else {
+            check_admissions(&stats, &ended, expected, udp_admitted)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })();
     if transfer_ok != Some(true) || admission.is_err() {
         if let Ok(short) = &requests {
             sample["short"] = short.clone();
@@ -674,21 +747,31 @@ async fn measure(
     sample["retained_tcp"] = stamps;
     sample["retained_progress"] = progress;
     sample["fresh"] = new_paths?;
+    if study.is_some() {
+        sample["study"]["primary"] = recovery::report(&stats);
+        sample["study"]["server_tcp"] = ended["tcp_flows"].clone();
+        recovery::overlap(&mut sample)?;
+    }
     let recovered = recovery.context("incomplete startup measurement")??;
     admission?;
     sample["duplex_probe"] = json!({"bytes_each_way":PROBE_BYTES,"after_load_us":recovery_start,
         "setup_ms":[reference.0,recovered.0],"seconds":[reference.1,recovered.1]});
     if with_udp {
-        let probes = probes.context("unverified probes")?;
+        let probes = probes.context("unverified probes")? - 1 + udp_probe as u64;
         let rows = sample["samples"]
             .as_array()
             .context("missing target evidence")?;
-        sample["delivery"] = delivery::account_with_probes(
-            rows,
-            std::slice::from_ref(&stats),
-            Some(&ended),
-            probes,
-        )?;
+        sample["delivery"] = if let Some(other) = peer_stats {
+            delivery::account_exchanges(rows, &[stats, other], Some(&ended), &[probes - 1, 1], 1)?
+        } else {
+            delivery::account_exchanges(
+                rows,
+                std::slice::from_ref(&stats),
+                Some(&ended),
+                &[probes],
+                udp_probe,
+            )?
+        };
         sample["excluded_udp_exchanges"] = json!(probes);
     } else {
         sample["associations"] = json!(0);
@@ -843,6 +926,7 @@ async fn transfers(
     load: Bulk,
     layout: Option<&fairness::Layout>,
     send_buffers: &[[Option<usize>; 2]],
+    observe_recovery: bool,
 ) -> Result<Value> {
     if load == Bulk::None {
         return Ok(Value::Null);
@@ -915,6 +999,13 @@ async fn transfers(
             "app_send_buffer_bytes":send_buffers[id][0],"target_send_buffer_bytes":send_buffers[id][1],
             "started_us":[us(a,start),us(b,start)], "ended_us":us(stopped,start),
             "mbps":(up+down) as f64*8e-6/stopped.duration_since(start).as_secs_f64()});
+        if observe_recovery {
+            ensure!((start..deadline).contains(&a) && (start..deadline).contains(&b));
+            row["finished_ns"] = json!([
+                sent.duration_since(start).as_nanos(),
+                back.duration_since(start).as_nanos()
+            ]);
+        }
         if let Some(l) = layout {
             ensure!(
                 (start..deadline).contains(&a) && (start..deadline).contains(&b),

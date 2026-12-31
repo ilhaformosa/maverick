@@ -388,6 +388,22 @@ test_baseline() {
         }
       fi
     fi
+    # Preserve both checked programs for the separate recovery measurements.
+    if [[ "${MAVERICK_STAGE_RECOVERY:-}" == true ]]; then
+      [[ "$target" == aarch64-apple-darwin && "$selection" == --all-published &&
+         "$baseline_version" == 1.16.0 && "$revision" == "$MAVERICK_EXPECTED_REVISION" &&
+         "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_HEAD_REF:-}" == phase16/recovery &&
+         "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_BASE_REF:-}" == main &&
+         "${GITHUB_REPOSITORY:-}" == ilhaformosa/maverick ]] || return 1
+      stage recovery-stage "$baseline_version"
+      local study="${RUNNER_TEMP:?}/recovery-check"
+      mkdir -m 700 "$study"
+      cp "$h3_driver" "$study/driver"
+      cp "$MAVERICK_BASELINE_CLI" "$study/stable"
+      cp "$MAVERICK_CANDIDATE_CLI" "$study/current"
+      (cd "$study" && shasum -a 256 driver stable current >SHA256SUMS)
+      printf '%s\n' "$revision" >"$study/revision"
+    fi
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
     stage configuration-handoff "$baseline_version"

@@ -25,6 +25,12 @@ async fn startup_controls() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated Mac recovery observation after the ordinary controls"]
+async fn recovery_controls() -> Result<()> {
+    installed::startup::recovery_control().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "manual comparison of Linux client and server worker counts"]
 async fn role_comparison() -> Result<()> {
     installed::startup::compare_roles().await

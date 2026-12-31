@@ -272,7 +272,7 @@ assert_health() {
   local output_prefix="$5"
   local version_output="$private_tmp/${output_prefix}-version"
   local smoke_output="$private_tmp/${output_prefix}-smoke"
-  local failure_status=0
+  local route=h2
 
   expect_success "$version_output" "$private_runtime" "$private_home" \
     "$private_runtime" "$binary" version
@@ -281,16 +281,9 @@ assert_health() {
 
   expect_success "$smoke_output" "$private_runtime" "$private_home" \
     "$private_runtime" "$binary" user-smoke
-  [[ "$(grep -Fxc 'wrong_credential_rejected: PASS' "$smoke_output" 2>/dev/null)" == \
-    "1" ]] || fail
-  [[ "$(grep -Fxc 'correct_credential_roundtrip: PASS' "$smoke_output" \
-    2>/dev/null)" == "1" ]] || fail
-  grep -Eq ': FAIL$' "$smoke_output" 2>/dev/null || failure_status=$?
-  case "$failure_status" in
-    0) fail ;;
-    1) ;;
-    *) fail ;;
-  esac
+  if [[ "$binary" == "$previous_binary" ]]; then route=legacy; fi
+  awk -v route="$route" -v bytes="$(file_size "$smoke_output")" \
+    -f "$repo_root/scripts/check-smoke-report.awk" "$smoke_output" || fail
 }
 
 make_neutral_generated_profile() {
@@ -388,6 +381,7 @@ check_config_pair_rejection() {
 attempt_candidate_switch() {
   local profile_dir="$1"
   local label="$2"
+  local expected_rejection="${3:-}"
   local kind
   local output
   local preflight_failed=0
@@ -399,9 +393,13 @@ attempt_candidate_switch() {
     [[ "$(file_size "$output")" -le "$MAX_TEXT_BYTES" ]] || fail
     case "$run_status" in
       0)
+        [[ -z "$expected_rejection" ]] || fail
         printf '%s config OK\n' "$kind" | cmp -s - "$output" || fail
         ;;
       1)
+        [[ -n "$expected_rejection" ]] || fail
+        printf 'Error: configuration error: %s\n' "$expected_rejection" |
+          cmp -s - "$output" || fail
         preflight_failed=1
         ;;
       *)
@@ -426,18 +424,14 @@ write_selector() {
 assert_selected_health() {
   local expected="$1"
   local output_prefix="$2"
-  local selected=""
   local selected_binary
   local selected_version_file
   local selected_home
   local selected_runtime
 
   [[ -f "$selector_file" && ! -L "$selector_file" ]] || fail
-  IFS= read -r selected <"$selector_file" || fail
-  [[ "$selected" == "$expected" ]] || fail
-  [[ "$(wc -l <"$selector_file" 2>/dev/null | tr -d '[:space:]')" == "1" ]] ||
-    fail
-  case "$selected" in
+  printf '%s\n' "$expected" | cmp -s - "$selector_file" || fail
+  case "$expected" in
     previous)
       selected_binary="$previous_binary"
       selected_version_file="$previous_parent/maverick-pilot/VERSION.txt"
@@ -744,7 +738,8 @@ echo "unsupported_version_rejection: PASS"
 selector_file="$private_tmp/release-selector"
 write_selector "previous"
 
-if attempt_candidate_switch "$unknown_dir" "candidate-injected"; then
+if attempt_candidate_switch "$unknown_dir" "candidate-injected" \
+  "unknown configuration key under <root>"; then
   fail
 else
   [[ "$?" -eq 1 ]] || fail

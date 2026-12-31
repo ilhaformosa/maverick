@@ -373,9 +373,16 @@ done <"$inner_file"
 [[ "$inner_license" -eq 1 && "$inner_source" -eq 1 && "$inner_guide" -eq 1 ]] || fail
 [[ "$inner_version" -eq 1 && "$inner_binary" -eq 1 ]] || fail
 expected_inner_file="$private_tmp/expected-inner-checksums"
-for inner_name in LICENSE SOURCE.txt START_HERE.txt VERSION.txt maverick; do
-  printf '%s  %s\n' "$(sha256_file "$payload_root/$inner_name")" "$inner_name"
-done >"$expected_inner_file"
+# Rebuild the complete manifest in the same order as build-pilot.sh.
+# Check the tool's status even if it printed all five lines.
+(
+  cd "$payload_root" || exit 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum LICENSE SOURCE.txt START_HERE.txt VERSION.txt maverick
+  else
+    shasum -a 256 LICENSE SOURCE.txt START_HERE.txt VERSION.txt maverick
+  fi
+) >"$expected_inner_file" 2>/dev/null || fail
 cmp -s "$inner_file" "$expected_inner_file" || fail
 
 expected_source_file="$private_tmp/expected-source"
@@ -514,6 +521,15 @@ case "$privacy_status" in
   *) fail ;;
 esac
 
+# Two failed reads can both produce an empty string. Keep the exit
+# status of each read before comparing the digests.
+verify_same_digest() {
+  local source saved
+  source="$(sha256_file "$1")" || exit 1
+  saved="$(sha256_file "$2")" || exit 1
+  [[ "$source" == "$saved" ]] || fail
+}
+
 verify_input_unchanged() {
   [[ -f "$archive_path" && ! -L "$archive_path" ]] || fail
   [[ -f "$checksum_path" && ! -L "$checksum_path" ]] || fail
@@ -521,8 +537,8 @@ verify_input_unchanged() {
   [[ "$(file_size "$checksum_path")" == "$checksum_bytes" ]] || fail
   cmp -s "$archive_path" "$archive_copy" || fail
   cmp -s "$checksum_path" "$checksum_copy" || fail
-  [[ "$(sha256_file "$archive_path")" == "$(sha256_file "$archive_copy")" ]] || fail
-  [[ "$(sha256_file "$checksum_path")" == "$(sha256_file "$checksum_copy")" ]] || fail
+  verify_same_digest "$archive_path" "$archive_copy"
+  verify_same_digest "$checksum_path" "$checksum_copy"
 }
 
 if [[ "$verification_level" == "static" ]]; then
@@ -577,6 +593,14 @@ run_bounded() {
   ) >"$output_file" 2>&1 || fail
 }
 
+check_smoke() {
+  local output="$1" route="$2" bytes
+  bytes="$(file_size "$output")" || fail
+  [[ "$bytes" -le "$MAX_TEXT_BYTES" ]] || fail
+  awk -v route="$route" -v bytes="$bytes" \
+    -f "$repo_root/scripts/check-smoke-report.awk" "$output" || fail
+}
+
 native_version_output="$private_tmp/native-version"
 run_bounded "$native_version_output" "$binary_file" version
 [[ "$(file_size "$native_version_output")" -le "$MAX_SMALL_TEXT_BYTES" ]] || fail
@@ -584,32 +608,13 @@ cmp -s "$native_version_output" "$payload_root/VERSION.txt" || fail
 
 native_smoke_output="$private_tmp/native-smoke"
 run_bounded "$native_smoke_output" "$binary_file" user-smoke
-[[ "$(file_size "$native_smoke_output")" -le "$MAX_TEXT_BYTES" ]] || fail
-[[ "$(grep -Fxc 'wrong_credential_rejected: PASS' "$native_smoke_output" 2>/dev/null)" == "1" ]] ||
-  fail
-[[ "$(grep -Fxc 'correct_credential_roundtrip: PASS' "$native_smoke_output" 2>/dev/null)" == "1" ]] ||
-  fail
-smoke_failure_status=0
-grep -Eq ': FAIL$' "$native_smoke_output" 2>/dev/null || smoke_failure_status=$?
-case "$smoke_failure_status" in
-  0) fail ;;
-  1) ;;
-  *) fail ;;
-esac
-
 if [[ "$profile" == full ]]; then
-  for required in 'carrier: h2' 'udp_session_roundtrip: PASS'; do
-    [[ "$(grep -Fxc "$required" "$native_smoke_output" 2>/dev/null)" == "1" ]] || fail
-  done
+  check_smoke "$native_smoke_output" h2
   native_h3_output="$private_tmp/native-h3-smoke"
   run_bounded "$native_h3_output" "$binary_file" user-smoke --quiche-h3
-  [[ "$(file_size "$native_h3_output")" -le "$MAX_TEXT_BYTES" ]] || fail
-  for required in 'carrier: h3' 'wrong_credential_rejected: PASS' 'correct_credential_roundtrip: PASS' 'udp_session_roundtrip: PASS'; do
-    [[ "$(grep -Fxc "$required" "$native_h3_output" 2>/dev/null)" == "1" ]] || fail
-  done
-  h3_failure_status=0
-  grep -Eq ': FAIL$' "$native_h3_output" 2>/dev/null || h3_failure_status=$?
-  [[ "$h3_failure_status" -eq 1 ]] || fail
+  check_smoke "$native_h3_output" h3
+else
+  check_smoke "$native_smoke_output" legacy
 fi
 verify_input_unchanged
 echo "pilot artifact native verification OK"

@@ -491,6 +491,9 @@ h3_driver="$(test_driver maverick-cli h3_product --no-default-features --feature
   echo "Missing the compiled package test driver" >&2
   exit 1
 }
+if [[ ${MAVERICK_STAGE_RECEIVE:-} == true ]]; then
+  receive_driver_sha="$(hash_file "$h3_driver")"
+fi
 
 # Static inspection uses independent private directories. Reap the full
 # batch on failure and start no installed program until every check passes.
@@ -537,3 +540,24 @@ run_selected() {
 }
 run_selected "${selected[@]}"
 complete_stage
+
+# Preserve only the checked test driver and the published executable for
+# the separate Linux control after the release and cache checks.
+if [[ ${MAVERICK_STAGE_RECEIVE:-} == true ]]; then
+  phase=receive-study-preparation
+  [[ "$target" == x86_64-unknown-linux-gnu && "$selection" == --all-published &&
+     "${GITHUB_EVENT_NAME:-}" == pull_request && "${GITHUB_HEAD_REF:-}" == phase16/receive-mix &&
+     "${GITHUB_REPOSITORY:-}" == ilhaformosa/maverick && "${GITHUB_BASE_REF:-}" == main &&
+     "$revision" == "$MAVERICK_EXPECTED_REVISION" && "$latest" == 1.16.0 &&
+     "$MAVERICK_BASELINE_VERSION" == 1.16.0 &&
+     "$MAVERICK_BASELINE_CLI" == "$scratch/1.16.0/maverick-pilot/maverick" ]] || exit 1
+  study="${RUNNER_TEMP:?}/receive-mix"
+  mkdir -m 700 "$study"
+  cp "$h3_driver" "$study/driver"
+  cp "$MAVERICK_BASELINE_CLI" "$study/stable"
+  [[ "$(hash_file "$study/driver")" == "$receive_driver_sha" &&
+     "$(hash_file "$study/stable")" == 33add6f1f4a3ecc2f151f6fa51b6390a5aadb22eaf409a60ab0772a724ae8c0c ]] || exit 1
+  tar -xzOf "$scratch/maverick-1.16.0-pilot-$target.tar.gz" maverick-pilot/maverick | cmp -s - "$study/stable"
+  (cd "$study" && sha256sum driver stable >SHA256SUMS)
+  printf '%s\n' "$revision" >"$study/revision"
+fi

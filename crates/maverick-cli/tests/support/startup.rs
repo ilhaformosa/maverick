@@ -48,6 +48,7 @@ enum Driver {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Case {
+    receive_mix: Option<window::SizeOrder>,
     opening: Opening,
     one_association: bool,
     automatic: bool,
@@ -62,6 +63,7 @@ struct Case {
 }
 
 const COLD: Case = Case {
+    receive_mix: None,
     opening: Opening::Cold,
     one_association: false,
     automatic: false,
@@ -269,7 +271,7 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
     let blocks = std::env::var("MAVERICK_STARTUP_BLOCKS")
         .unwrap_or_else(|_| "1".into())
         .parse()?;
-    let trials = schedule(&names, blocks)?;
+    let mut trials = schedule(&names, blocks)?;
     let control = fairness::Control::selected(&trials)?;
     let count = trials.len();
     ensure!(
@@ -293,6 +295,31 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
             comparison == "same" && trials.iter().all(|p| p.app_buffer().is_some()),
             "run receive-buffer controls separately with identical programs"
         );
+    }
+    if let Some(setting) = std::env::var_os("MAVERICK_RECEIVE_MIX") {
+        ensure!(
+            cfg!(target_os = "linux")
+                && names == "buffer-one,buffer-many"
+                && blocks == 1
+                && control.is_none()
+                && initial[0] == "33add6f1f4a3ecc2f151f6fa51b6390a5aadb22eaf409a60ab0772a724ae8c0c",
+            "expected the verified Linux release and the original buffer workload"
+        );
+        let (sizes, outer) = setting
+            .to_str()
+            .and_then(|s| s.split_once('-'))
+            .context("receive mix")?;
+        let mix = match sizes {
+            "fixed" => window::SizeOrder::Fixed,
+            "forward" => window::SizeOrder::Forward,
+            "reverse" => window::SizeOrder::Reverse,
+            _ => bail!("unknown size order"),
+        };
+        ensure!(matches!(outer, "small" | "large"));
+        for trial in &mut trials {
+            trial.case.receive_mix = Some(mix);
+            trial.candidate ^= outer == "large";
+        }
     }
     if let Some(expected) = std::env::var_os("MAVERICK_STARTUP_PAIR") {
         ensure!(
@@ -328,6 +355,24 @@ pub(in crate::bulk) async fn compare() -> Result<()> {
                 "startup_window"
             };
             plan.emit(label, order, &sample);
+            if plan.case.receive_mix.is_some() {
+                let counts = &sample["delivery"]["counts"];
+                ensure!(
+                    sample["comparable"] == true
+                        && sample["short"]["in_window"] == SHORT
+                        && sample["retained_progress"]["completed_in_load"] == true
+                        && counts["local_delivered"] == TARGETS * window::MESSAGES,
+                    "incomplete receive control"
+                );
+                // Keep the original small, shared application socket as the
+                // loss control. Any other gap stops the series after capture.
+                if !plan.case.one_association || plan.candidate {
+                    ensure!(
+                        counts["at_app"] == TARGETS * window::MESSAGES,
+                        "unexpected application loss"
+                    );
+                }
+            }
             if !order.is_multiple_of(2) {
                 println!("startup_after {}", host_context::sample()?);
             }

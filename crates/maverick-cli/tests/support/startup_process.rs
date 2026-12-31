@@ -145,6 +145,7 @@ pub(in crate::bulk) async fn run() -> Result<()> {
                 packets_for(
                     i,
                     SocketAddr::from(([127, 0, 0, 1], u16::from_be_bytes(*port))),
+                    SizeOrder::Fixed,
                 )
             })
             .collect::<Packets>(),

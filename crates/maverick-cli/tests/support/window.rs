@@ -141,10 +141,51 @@ pub(super) async fn h2_requests(socks: SocketAddr, tls: &Tls) -> Result<serde_js
     )
 }
 
+// Keep the original ten payloads in each burst. Every pair of bursts
+// advances one position, so each slot sees all four lengths equally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SizeOrder {
+    Fixed,
+    Forward,
+    Reverse,
+}
+
+impl SizeOrder {
+    pub(super) fn index(self, n: usize) -> usize {
+        let offset = (n / 20) % 10;
+        let shift = match self {
+            Self::Fixed => 0,
+            Self::Forward => offset,
+            Self::Reverse => 9 - offset,
+        };
+        (n / 10 * 10 + (n + shift) % 10) % SIZES.len()
+    }
+}
+
+#[test]
+fn receive_mix_preserves_each_burst_and_balances_slots() {
+    for mode in [SizeOrder::Forward, SizeOrder::Reverse] {
+        let mut per_slot = [[0; 4]; 10];
+        for base in (0..MESSAGES).step_by(10) {
+            let mut balance = [0; 4];
+            for (slot, counts) in per_slot.iter_mut().enumerate() {
+                let n = base + slot;
+                assert_eq!(SizeOrder::Fixed.index(n), n % 4);
+                balance[n % 4] -= 1;
+                balance[mode.index(n)] += 1;
+                counts[mode.index(n)] += 1;
+            }
+            assert_eq!(balance, [0; 4]);
+        }
+        assert_eq!(per_slot, [[25; 4]; 10]);
+    }
+}
+
 // Stagger only the first deadline. A burst of N messages still recurs
 // every N milliseconds, including when the producer is late.
 #[derive(Clone, Copy)]
 pub(super) struct Pace {
+    pub(super) sizes: SizeOrder,
     burst: usize,
     offset: Duration,
     catch_up: bool,
@@ -158,6 +199,7 @@ impl Pace {
             0
         };
         Self {
+            sizes: SizeOrder::Fixed,
             burst: plan.burst,
             offset: Duration::from_micros(micros as u64),
             catch_up,
@@ -637,10 +679,10 @@ pub(super) fn summarize(
             }
         } else {
             unanswered.push(n);
-            missing[n % 4] += 1;
+            missing[pace.sizes.index(n)] += 1;
             if received[n].is_none() {
                 upstream.push(n);
-                missed_upload[n % 4] += 1;
+                missed_upload[pace.sizes.index(n)] += 1;
             } else {
                 after_echo.push(n);
             }

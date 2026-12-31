@@ -1,7 +1,7 @@
 //! One receiver per application socket, one echo task per target and a
 //! separate producer per target. No per-packet lock or progress logging.
 use super::*;
-use window::{Pace, Trace, LATE_US, MESSAGES, SIZES};
+use window::{Pace, SizeOrder, Trace, LATE_US, MESSAGES, SIZES};
 
 #[cfg(unix)]
 #[path = "startup_process.rs"]
@@ -21,6 +21,7 @@ struct Target {
 }
 
 pub(super) struct Endpoints {
+    receive_mix: Option<SizeOrder>,
     _leases: Vec<TcpStream>,
     apps: Vec<Arc<UdpSocket>>,
     targets: Arc<Vec<Target>>,
@@ -100,7 +101,7 @@ pub(super) fn app_evidence(
             boundary += usize::from(ambiguous(stamp, end) || ambiguous(stamp, cutoff));
         }
         for (i, &sent) in record.sent.iter().enumerate() {
-            let bytes = 10 + SIZES[i % SIZES.len()];
+            let bytes = 10 + SIZES[case.receive_mix.unwrap_or(SizeOrder::Fixed).index(i)];
             sends.push((sent, bytes));
             boundary += usize::from(ambiguous(sent, end));
             if let Some(reply) = record.replies[i] {
@@ -223,11 +224,11 @@ fn locate(data: &[u8], priming: bool) -> Result<(usize, usize)> {
     Ok((target, index))
 }
 
-fn packets_for(index: usize, address: SocketAddr) -> Vec<Vec<u8>> {
+fn packets_for(index: usize, address: SocketAddr, sizes: SizeOrder) -> Vec<Vec<u8>> {
     (0..STRIDE)
         .map(|n| {
             let size = if n < MESSAGES {
-                SIZES[n % SIZES.len()]
+                SIZES[sizes.index(n)]
             } else {
                 4
             };
@@ -370,6 +371,16 @@ impl Endpoints {
                     bytes
                 };
                 socket2::SockRef::from(&app).set_recv_buffer_size(request)?;
+                if case.receive_mix.is_some() {
+                    let actual = socket2::SockRef::from(&app).recv_buffer_size()?;
+                    if actual != bytes {
+                        println!(
+                            "receive_capacity {}",
+                            json!({"requested":bytes, "actual":actual})
+                        );
+                        bail!("application receive queue does not match the plan");
+                    }
+                }
             }
             leases.push(lease);
             apps.push(Arc::new(app));
@@ -379,7 +390,11 @@ impl Endpoints {
         for i in 0..TARGETS {
             let socket = UdpSocket::bind("127.0.0.1:0").await?;
             let address = socket.local_addr()?;
-            packets.push(packets_for(i, address));
+            packets.push(packets_for(
+                i,
+                address,
+                case.receive_mix.unwrap_or(SizeOrder::Fixed),
+            ));
             targets.push(Target { socket, warm: None });
         }
         if case.opening == Opening::Warm {
@@ -406,6 +421,7 @@ impl Endpoints {
         #[cfg(unix)]
         let workers = process::prepare(case, &apps[0], &targets).await?;
         Ok(Self {
+            receive_mix: case.receive_mix,
             _leases: leases,
             apps,
             targets: Arc::new(targets),
@@ -524,15 +540,38 @@ impl Endpoints {
         let mut rows = Vec::new();
         for (i, record) in records.into_iter().enumerate() {
             let app = i % self.apps.len();
+            let mut pace = Pace::new(self.plan, i, TARGETS, false);
+            let mut mix = None;
+            if let Some(order) = self.receive_mix {
+                pace.sizes = order;
+                let mut missing = Vec::new();
+                let mut upstream = Vec::new();
+                for (n, wire) in self.packets[i][..MESSAGES].iter().enumerate() {
+                    ensure!(wire.len() == 10 + SIZES[order.index(n)]);
+                    if record.echoes[n].is_none() {
+                        upstream.push(n);
+                    }
+                    if record.replies[n].is_none() {
+                        missing.push(n);
+                    }
+                }
+                // Retain every gap even for more than eight disjoint runs.
+                mix = Some(
+                    json!({"order":format!("{order:?}"), "missing":missing, "upstream":upstream}),
+                );
+            }
             let (row, stamps) = record.describe(
                 start,
                 i,
                 &self.targets[i],
                 &self.apps[app],
                 self.opening,
-                self.plan,
+                pace,
             )?;
             rows.push(json!({"target":i,"app":app,"udp":row}));
+            if let Some(ids) = mix {
+                rows[i]["receive_mix"] = ids;
+            }
             sends.extend(stamps);
         }
         sends.sort_unstable();
@@ -652,7 +691,7 @@ impl Record {
         target: &Target,
         app: &UdpSocket,
         opening: Opening,
-        plan: Plan,
+        pace: Pace,
     ) -> Result<(Value, Vec<Instant>)> {
         ensure!(
             self.sent.len() == MESSAGES
@@ -706,7 +745,6 @@ impl Record {
             received: self.echoes,
             replies: self.replies,
         };
-        let pace = Pace::new(plan, index, TARGETS, false);
         let (mut row, stamps) = window::summarize(
             start,
             (index * STRIDE) as u32,

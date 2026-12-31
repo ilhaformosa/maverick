@@ -241,6 +241,9 @@ int main(int argc, char **argv) {
     if (FULL_PROFILE) {
       puts(argc == 3 || FIXTURE_MODE == 9 ? "carrier: h3" : "carrier: h2");
       if (!(FIXTURE_MODE == 8 && argc == 3)) { puts("udp_session_roundtrip: PASS"); }
+      if (FIXTURE_MODE == 10 && argc == 3) { puts("carrier: h2"); }
+    } else {
+      puts("payload_bytes: 4096");
     }
     if (FIXTURE_MODE == 2) {
       return 3;
@@ -253,6 +256,7 @@ int main(int argc, char **argv) {
       puts("wrong_credential_rejected: PASS");
     }
     puts("correct_credential_roundtrip: PASS");
+    if (FIXTURE_MODE == 11) { fputs("incomplete", stdout); }
     if (FIXTURE_MODE == 4) {
       puts("synthetic_additional_check: FAIL");
     }
@@ -1256,6 +1260,36 @@ new_artifact_case positive
 expect_artifact_pass positive-static "$current_archive" "$current_target" static
 expect_artifact_pass positive-native "$current_archive" "$current_target" native
 
+# Keep the archive and checksum file intact. Fail on reading the
+# checksum file at the final input check, or after writing all five
+# hashes for the canonical inner manifest.
+digest_tools="$test_root/digest-tools"
+mkdir "$digest_tools"
+real_digest="$(command -v sha256sum || command -v shasum)" || fail_test
+cat >"$digest_tools/sha256sum" <<'DIGEST'
+#!/usr/bin/env bash
+set -eu
+if [[ "$FAULT" == read && "$1" == *.sha256 ]]; then
+  echo read >"$MARK"
+  exit 42
+fi
+case "$REAL_DIGEST" in
+  */shasum) "$REAL_DIGEST" -a 256 "$@" ;;
+  *) "$REAL_DIGEST" "$@" ;;
+esac
+if [[ "$FAULT" == batch && $# == 5 ]]; then
+  echo batch >"$MARK"
+  exit 42
+fi
+DIGEST
+chmod 0755 "$digest_tools/sha256sum"
+for fault in read batch; do
+  mark="$test_root/digest-$fault"
+  PATH="$digest_tools:$PATH" REAL_DIGEST="$real_digest" FAULT="$fault" MARK="$mark" \
+    expect_artifact_fail "digest-$fault" "$current_archive" "$current_target" static
+  grep -Fxq "$fault" "$mark" || fail_test
+done
+
 # These are isolated test programs, not network or timing measurements.
 # Keep all static and native checks for each version in the same child.
 fixture_pids=()
@@ -1300,7 +1334,8 @@ printf 'Supported artifact checks completed in %ss\n' "$((SECONDS - fixture_star
 # Negative smoke cases are independent by mode and version.
 check_negative_smoke_profiles() {
   local full_candidate_mode=$1 full_candidate_version full_candidate_label full_candidate_binary
-  for full_candidate_version in "${fixture_full[@]}"; do
+  shift
+  for full_candidate_version in "$@"; do
     full_candidate_label="full-candidate-$full_candidate_version-$full_candidate_mode"
     full_candidate_binary="$test_root/$full_candidate_label"
     compile_fixture_binary "$full_candidate_binary" "$full_candidate_mode" "" "$full_candidate_version"
@@ -1310,11 +1345,15 @@ check_negative_smoke_profiles() {
 }
 fixture_start=$SECONDS
 for mode in 7 8 9; do
-  check_negative_smoke_profiles "$mode" &
+  check_negative_smoke_profiles "$mode" "${fixture_full[@]}" &
   fixture_pids+=("$!")
   fixture_labels+=("negative-mode-$mode")
 done
 finish_fixture_batch
+# Both original PASS lines are present, but the carrier conflicts or the
+# report ends mid-line. Exercise the shared reader on a full package.
+check_negative_smoke_profiles 10 1.2.0
+check_negative_smoke_profiles 11 1.2.0
 printf 'Negative smoke checks completed in %ss\n' "$((SECONDS - fixture_start))"
 
 for unsupported in "${unsupported_releases[@]}"; do

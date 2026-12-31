@@ -112,7 +112,9 @@ trap 'rm -rf "$config_tmp"' EXIT
     "$cargo_bin" run --locked --quiet --manifest-path "$repo_root/Cargo.toml" \
       -p maverick-cli -- check-config --kind "$kind" --explain \
       -c "$kind.generated.yaml" |
-      awk '$0 == "configured route: direct H2" { matched = 1 } END { exit !matched }'
+      awk '/^configured route:/ { routes++ }
+           $0 == "configured route: direct H2" { matched = 1 }
+           END { exit !(routes == 1 && matched) }'
   done
 )
 
@@ -206,7 +208,7 @@ rg -q "$active_privacy_pattern" \
   scripts/verify-release-proof.sh scripts/test-release-proof.sh \
   scripts/build-pilot.sh scripts/verify-download.sh scripts/generate-cyclonedx-sbom.sh \
   scripts/prepare-test-server.sh scripts/test-cyclonedx-sbom.sh \
-  scripts/test-prepare-test-server.sh scripts/verify-pilot-artifact.sh \
+  scripts/test-prepare-test-server.sh scripts/verify-pilot-artifact.sh scripts/check-smoke-report.awk \
   scripts/verify-cyclonedx-sbom.sh scripts/verify-release-tag.sh \
   scripts/test-release-gates.sh scripts/check-code-scanning.sh scripts/test-code-scanning.sh scripts/check-swift-coverage.sh \
   scripts/measure-swift-extraction.sh scripts/swift-coverage.awk \

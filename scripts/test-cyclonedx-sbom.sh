@@ -123,6 +123,11 @@ expect_generator_failure() {
   local expected_log="$private_tmp/generator-$name-expected"
   local generator_status=0 comparison=0
   mkdir -m 0700 "$output_dir"
+  case "$name" in
+    component-identity | graph-ref-*)
+      set -- "MOCK_GRAPH_REF_ORIGINAL=$linux_first" "MOCK_GRAPH_REF_CASE=$name" "$@"
+      ;;
+  esac
   env "$@" "$generator" \
     --expected-version "$version" \
     --expected-revision "$revision" \
@@ -132,8 +137,9 @@ expect_generator_failure() {
     >"$expected_log"
   cmp -s "$expected_log" "$output_log" || comparison=$?
   case "$name" in
-    verification-closure | verification-graph-closure)
-      # An earlier inventory error can produce the exact same rejection.
+    verification-closure | verification-graph-closure | component-identity | graph-ref-*)
+      # A pre-existing difference or an earlier failure can produce the
+      # same rejection as the intended test.
       # Only fixed labels and exit codes may leave the private fixture.
       local mock=unreached
       if [[ -f "$private_tmp/$name.reached" ]]; then
@@ -926,6 +932,9 @@ printf '%s\n' \
   'if [[ "$normalization" == true ]]; then' \
   '  normalized="${MOCK_GRAPH_REF_TMP:?}/normalized.json"' \
   '  "${REAL_JQ:?}" "$@" >"$normalized" || exit 43' \
+  '  flag="$MOCK_GRAPH_REF_TMP/${MOCK_GRAPH_REF_CASE:?}"' \
+  '  : >"$flag.reached" || exit 43' \
+  '  cmp -s "${MOCK_GRAPH_REF_ORIGINAL:?}" "$normalized" || exit 43' \
   '  case "${MOCK_GRAPH_REF_MODE:?}" in' \
   '    missing | classifier-error)' \
   '      filter=".dependencies = .dependencies[:-1]"' \
@@ -944,11 +953,16 @@ printf '%s\n' \
   '      ;;' \
   '    *) exit 43 ;;' \
   '  esac' \
-  '  "${REAL_JQ:?}" "$filter" "$normalized"' \
-  '  exit $?' \
+  '  "${REAL_JQ:?}" "$filter" "$normalized" || exit 43' \
+  '  if [[ "$MOCK_GRAPH_REF_MODE" != inconsistent ]]; then' \
+  '    : >"$flag.injected" || exit 43' \
+  '  fi' \
+  '  exit 0' \
   'fi' \
   'if [[ "${MOCK_GRAPH_REF_MODE:?}" == inconsistent &&' \
   '      "$verifier_graph_ref" == true ]]; then' \
+  '  "${REAL_JQ:?}" "$@" >/dev/null || exit 43' \
+  '  : >"${MOCK_GRAPH_REF_TMP:?}/${MOCK_GRAPH_REF_CASE:?}.injected" || exit 43' \
   '  exit 1' \
   'fi' \
   'if [[ "${MOCK_GRAPH_REF_MODE:?}" == classifier-error &&' \

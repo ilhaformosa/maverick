@@ -161,6 +161,62 @@ def validate(s, case, mode):
     if mode.startswith("idle"):
         require(s["study"]["idle_us"] <= f["start_us"] and s["study"]["overlap"]["start"] == [0, 0])
     require(("peer" in s["study"]) == mode.startswith("peer"))
+    study = s["study"]
+    require(study["server_active"] == [0, 0, 0])
+    require(("held_tcp" in study) == (mode == "peer-warm-ut"))
+    if mode == "peer-warm-ut":
+        held = study["held_tcp"]
+        require(held["markers"] == [[4, 251], [5, 250]] and held["bytes_each_way_per_marker"] == 2048
+                and held["active_before"] == [2, 1] and held["eof_bytes"] == [0, 0])
+        lead, after = held["lead_ns"], held["after_ns"]
+        require(len(lead) == 2 and lead[0] >= lead[1] > 0 and len(after) == 6 and after == sorted(after))
+        require(all(type(t) is int and t >= 0 for t in lead + after))
+        require(after[0] >= max(f["end_ns"], (1400000 + s["duplex_probe"]["after_load_us"]) * 1000)
+                and after[-1] // 1000 <= s["flows_observed_idle_us"])
+        require(study["server_tcp"] == 101)
+        for name, tcp, udp in (("primary", 99, 16), ("peer", 2, 1)):
+            report = study[name]
+            require(report["tcp"]["h3_admitted"] == report["tcp"]["relay_ends"]["graceful"] == tcp
+                    and report["udp"]["h3_native_admitted"] == udp
+                    and report["pool"]["connections_created"] == 1
+                    and report["pool"]["idle_replacements"] == 0
+                    and report["pool"]["streams_reused"] == tcp + udp - 1)
+
+
+def admission_snapshot(sample):
+    # No log text, current failure reason, process details or arbitrary fields.
+    # An absent measurement must remain distinguishable from a zero counter.
+    def number(n):
+        return n if type(n) is int and 0 <= n < 2**64 else None
+
+    def fields(data, names):
+        return {k: number(data.get(k)) for k in names.split()}
+
+    study = sample.get("study", {})
+    active = study.get("server_active", [])
+    snapshot = {"server_tcp": number(study.get("server_tcp")),
+                "server_active": [number(n) for n in active] if len(active) == 3 else None,
+                "server": fields(sample.get("quic", {}), "h3_finished_datagrams_received "
+                          "h3_to_target h3_from_target h3_finished_datagrams_sent h3_packet_queue_drops")}
+    for role in ("primary", "peer"):
+        if role not in study:
+            continue
+        report = study[role]
+        tcp = report.get("tcp", {})
+        datagrams = report.get("datagrams", {})
+        finished = datagrams.get("finished_traffic")
+        snapshot[role] = dict(
+            tcp=fields(tcp, "requests active_relays h3_admitted h2_admitted flows_with_reply "
+                           "open_failures idle_timeouts"),
+            ends=fields(tcp.get("relay_ends", {}), "graceful interrupted reset cancelled "
+                        "idle_timeouts failures_after_reply"),
+            udp=fields(report.get("udp", {}), "h3_native_admitted h2_reliable_admitted open_failures "
+                       "received queued target_replies delivered_to_socket"),
+            pool=fields(report.get("pool", {}), "connections_created streams_reused "
+                        "idle_replacements single_stream_peers"),
+            datagrams=fields(datagrams, "datagrams_sent datagrams_received datagrams_lost"),
+            finished=finished if type(finished) is bool else None)
+    return snapshot
 
 
 def collect(raw, order, spec, digest):
@@ -174,16 +230,19 @@ def collect(raw, order, spec, digest):
         require(0 < len(body) < 2 * 1024 * 1024)
         row = json.loads(body)
         if tag == "short_failure" or tag.startswith("startup_"):
-            require(tag in ("short_failure", "startup_failure", "startup_failure_end", "startup_aborted"))
+            require(tag in ("short_failure", "startup_failure", "startup_failure_end",
+                            "startup_peer_state", "startup_aborted"))
             sample = row.get("sample") or {}
             checks = sample.get("complete", {})
-            keep = {k: checks[k] for k in ("markers", "bulk", "short", "retained_tcp",
+            keep = {k: checks[k] for k in ("markers", "bulk", "short", "retained_tcp", "held_tcp",
                 "fresh", "pauses", "admission", "transfer") if type(checks.get(k)) is bool}
             coverage = sample.get("targets", sample.get("coverage", []))
             counts = [[x.get(k) for k in ("target", "sent_in_window", "at_target", "target_sent",
                        "in_load", "in_tail")] for x in coverage]
             require(all(type(n) is int for nums in counts for n in nums))
-            emit("failure", order=order, kind=tag, checks=keep, coverage=counts)
+            require(len(counts) <= 16)
+            snapshot = admission_snapshot(sample) if tag in ("startup_failure_end", "startup_peer_state") else None
+            emit("failure", order=order, kind=tag, checks=keep, coverage=counts, admissions=snapshot)
             state = "failed"
             continue
         require(row["order"] == order and row["block"] == block and row["case"] == case

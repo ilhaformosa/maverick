@@ -498,8 +498,8 @@ async fn measure_with_recovery(
     }
     let idle = short_requests("h3", socks, None).await?;
     let reference = trial("h3", Some(socks), &tls, PROBE_BYTES, PROBE_BYTES, 0).await?;
-    let peer = recovery::peer(study, exe, &fixture, &p, &tls).await?;
-    let fresh_socks = peer.as_ref().map_or(socks, |(_, address)| *address);
+    let mut peer = recovery::peer(study, exe, &fixture, &p).await?;
+    let fresh_socks = peer.as_ref().map_or(socks, |other| other.socks);
     let deferred = study.is_some_and(recovery::Mode::idle);
     let mut retained = socks_pair(socks).await?;
     marker(&mut retained, 1).await?;
@@ -671,13 +671,24 @@ async fn measure_with_recovery(
     } else {
         None
     };
-    if recovery.as_ref().is_some_and(Result::is_ok) {
+    // Keep the independent peer stream through both recovery checks.
+    // Verify both EOFs before asking the server to report zero flows.
+    let held = if let Some(stream) = peer.as_mut().and_then(|other| other.held.take()) {
+        timeout(Duration::from_secs(8), stream.finish(start))
+            .await
+            .context("held peer did not finish")
+            .and_then(|outcome| outcome)
+            .map(Some)
+    } else {
+        Ok(None)
+    };
+    if recovery.as_ref().is_some_and(Result::is_ok) && held.is_ok() {
         // Both retained TCP halves and all UDP leases have closed.
         soak::wait_for_flows(p.metrics).await?;
         sample["flows_observed_idle_us"] = json!(us(Instant::now(), start));
     }
-    let peer_stats = if let Some((mut other, _)) = peer {
-        other.stop("-INT").await?;
+    let peer_stats = if let Some(mut other) = peer {
+        other.client.stop("-INT").await?;
         Some(serde_json::from_slice::<Value>(&std::fs::read(
             fixture.directory.path().join("peer.json"),
         )?)?)
@@ -708,6 +719,23 @@ async fn measure_with_recovery(
     let expected = tcp + usize::from(transfer_ok.is_some());
     let udp_probe = usize::from(study.is_none_or(recovery::Mode::udp));
     let udp_admitted = usize::from(with_udp) * TARGETS + udp_probe;
+    // Capture both reports before the first admission assertion. Failure
+    // output is reduced to bounded numeric fields by the supervisor.
+    if study.is_some() {
+        sample["study"]["primary"] = recovery::report(&stats);
+        sample["study"]["server_tcp"] = ended["tcp_flows"].clone();
+        sample["study"]["server_active"] = json!([
+            ended["active_connections"].as_u64(),
+            ended["active_flows"].as_u64(),
+            ended["active_pre_auth"].as_u64()
+        ]);
+        if let Some(other) = &peer_stats {
+            sample["study"]["peer"] = recovery::report(other);
+        }
+        if let Ok(Some(trace)) = &held {
+            sample["study"]["held_tcp"] = trace.clone();
+        }
+    }
     let admission = (|| {
         if let Some(other) = &peer_stats {
             let peer_tcp = 1 + usize::from(study == Some(recovery::Mode::PeerWarm));
@@ -718,18 +746,20 @@ async fn measure_with_recovery(
             check_client(&stats, expected, udp_admitted - 1)?;
             check_client(other, peer_tcp, 1)?;
             recovery::check_peer(other)?;
-            sample["study"]["peer"] = recovery::report(other);
         } else {
             check_admissions(&stats, &ended, expected, udp_admitted)?;
         }
         Ok::<_, anyhow::Error>(())
     })();
-    if transfer_ok != Some(true) || admission.is_err() {
+    if transfer_ok != Some(true) || admission.is_err() || held.is_err() {
         if let Ok(short) = &requests {
             sample["short"] = short.clone();
         }
         sample["complete"] = json!({"markers":valid,"bulk":files.is_ok(),"short":requests.is_ok(),"transfer":transfer_ok,
             "retained_tcp":old_tcp.is_ok(),"fresh":new_paths.is_ok(),"pauses":pauses.is_ok(),"admission":admission.is_ok()});
+        if study == Some(recovery::Mode::PeerWarm) {
+            sample["complete"]["held_tcp"] = json!(held.is_ok());
+        }
         plan.emit("startup_failure_end", order, &sample);
     }
     ensure!(valid, "invalid target startup or recovery evidence");
@@ -748,8 +778,10 @@ async fn measure_with_recovery(
     sample["retained_progress"] = progress;
     sample["fresh"] = new_paths?;
     if study.is_some() {
-        sample["study"]["primary"] = recovery::report(&stats);
-        sample["study"]["server_tcp"] = ended["tcp_flows"].clone();
+        ensure!(
+            held?.is_some() == (study == Some(recovery::Mode::PeerWarm)),
+            "missing or unexpected held stream"
+        );
         recovery::overlap(&mut sample)?;
     }
     let recovered = recovery.context("incomplete startup measurement")??;

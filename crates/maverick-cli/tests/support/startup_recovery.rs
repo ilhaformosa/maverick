@@ -118,15 +118,80 @@ pub(in crate::bulk) async fn run() -> Result<()> {
     Ok(())
 }
 
-// A second client uses a separate pool and a separate report. Cold and
-// warm describe that pool, never a second connection of the first client.
+pub(super) struct Peer {
+    pub client: Cli,
+    pub socks: SocketAddr,
+    pub held: Option<Held>,
+}
+
+pub(super) struct Held {
+    pair: Pair,
+    before: [Instant; 2],
+    first: [u8; 2],
+    active: [u64; 2],
+}
+
+// Split the previous 4096 bytes per direction across two distinct
+// exchanges on the same stream. Neither marker runs during pressure.
+const HALF: usize = 2048;
+
+async fn mark((app, target): &mut Pair, id: u8) -> Result<[u8; 2]> {
+    let mut request = [0; HALF];
+    let mut reply = [0; HALF];
+    app.write_all(&[id; HALF]).await?;
+    target.read_exact(&mut request).await?;
+    ensure!(request == [id; HALF], "incorrect held request");
+    target.write_all(&[!id; HALF]).await?;
+    app.read_exact(&mut reply).await?;
+    ensure!(reply == [!id; HALF], "incorrect held reply");
+    Ok([request[0], reply[0]])
+}
+
+impl Held {
+    pub(super) async fn finish(mut self, start: Instant) -> Result<Value> {
+        let began = Instant::now();
+        ensure!(self.before[1] < start && began >= start + LOAD);
+        let last = mark(&mut self.pair, 5).await?;
+        let verified = Instant::now();
+        let (app, target) = &mut self.pair;
+        app.shutdown().await?;
+        let app_closed = Instant::now();
+        target.shutdown().await?;
+        let target_closed = Instant::now();
+        let app_end = app.read(&mut [0]).await?;
+        let app_done = Instant::now();
+        let target_end = target.read(&mut [0]).await?;
+        let target_done = Instant::now();
+        ensure!(
+            app_end == 0 && target_end == 0,
+            "extra bytes on held stream"
+        );
+        let lead_ns = self.before.map(|at| start.duration_since(at).as_nanos());
+        let after_ns = [
+            began,
+            verified,
+            app_closed,
+            target_closed,
+            app_done,
+            target_done,
+        ]
+        .map(|at| at.duration_since(start).as_nanos());
+        Ok(
+            json!({"markers":[self.first,last],"bytes_each_way_per_marker":HALF,
+            "active_before":self.active,"eof_bytes":[app_end,target_end],
+            "lead_ns":lead_ns,"after_ns":after_ns}),
+        )
+    }
+}
+
+// A second client uses a separate pool and a separate report. A completed
+// warm-up could leave that pool idle for longer than its retirement timer.
 pub(super) async fn peer(
     mode: Option<Mode>,
     exe: &OsStr,
     fixture: &Fixture,
     pair: &ObservedPair,
-    tls: &Tls,
-) -> Result<Option<(Cli, SocketAddr)>> {
+) -> Result<Option<Peer>> {
     if !matches!(mode, Some(Mode::PeerCold | Mode::PeerWarm)) {
         return Ok(None);
     }
@@ -140,16 +205,45 @@ pub(super) async fn peer(
     )?;
     let socks = other.ready(SOCKS_READY).await?;
     other.ready(HTTP_READY).await?;
-    let warm = mode == Some(Mode::PeerWarm);
-    if warm {
-        trial("h3", Some(socks), tls, 4096, 4096, 0).await?;
-    }
     soak::wait_for_flows(pair.metrics).await?;
-    ensure!(
-        soak::metrics(pair.metrics).await?["active_connections"] == 1 + usize::from(warm),
-        "unexpected connection count before pressure"
-    );
-    Ok(Some((other, socks)))
+    let held = if mode == Some(Mode::PeerWarm) {
+        let mut stream = socks_pair(socks).await?;
+        let began = Instant::now();
+        let first = mark(&mut stream, 4).await?;
+        let before = [began, Instant::now()];
+        let state = soak::metrics(pair.metrics).await?;
+        let active = [
+            state["active_connections"]
+                .as_u64()
+                .context("missing connections")?,
+            state["active_flows"].as_u64().context("missing flows")?,
+        ];
+        if active != [2, 1] {
+            println!(
+                "startup_peer_state {}",
+                json!({"sample":{"study":{"server_active":
+                [active[0],active[1],state["active_pre_auth"].as_u64()]}}})
+            );
+            bail!("expected a single held stream on the second connection");
+        }
+        Some(Held {
+            pair: stream,
+            before,
+            first,
+            active,
+        })
+    } else {
+        ensure!(
+            soak::metrics(pair.metrics).await?["active_connections"] == 1,
+            "unexpected connection count before pressure"
+        );
+        None
+    };
+    Ok(Some(Peer {
+        client: other,
+        socks,
+        held,
+    }))
 }
 
 pub(super) fn report(stats: &Value) -> Value {

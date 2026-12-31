@@ -191,7 +191,7 @@ write the report.
 | Listener ready but no admissions | Check the application's proxy selection and current port. |
 | `local.socks_invalid` or `local.http_invalid` increases | The app may have closed a connection early. If this persists, check for HTTP on a SOCKS5 port or a request without CONNECT on the HTTP port. |
 | `local.capacity` increases | Close unused connections and retry. A local refusal can occur before the server sees a request. |
-| `tls` | Check the service name, trust chain, validity and pin. Keep verification enabled. |
+| `tls` | Check the service name, trust chain, validity and pin. Keep verification enabled. Ask the operator to check connection limits too. A server can refuse a connection before the handshake finishes. |
 | `handshake` | Check credentials, activation times and the matching configuration. |
 | `proxy_timeout` | Selection or transport setup used the time budget. |
 | `handshake_timeout` | Transport was ready. Check proxy handshake and capacity limits. |

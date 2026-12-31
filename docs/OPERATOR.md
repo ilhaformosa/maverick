@@ -186,6 +186,13 @@ different executable, machine or launch environment. A protected intermediary
 checks the inner origin only. An unprotected intermediary cannot establish
 an endpoint's public TLS identity from the server files.
 
+Before restoring service, compare the complete account list with the
+latest approved records. Check the selected account, disabled entries,
+limits, trust files and both sides of any scheduled credential change.
+Two valid client files can refer to different accounts. A successful
+pair check cannot tell which one you intended to restore. Keep revoked
+access out of every software rollback.
+
 Read the listener policy separately. An operator may check a pair that
 explicitly permits non-loopback listeners. Stop a normal
 handoff if `server-check` prints **operator-only listener policy**.
@@ -562,6 +569,10 @@ its grants, do not guess. Resolve the affected set before proceeding.
    `--previous-server` can confirm that exact difference. The 1.16.0 CLI
    warns when no enabled users remain. Even a successful comparison
    gives no permission to start. `server-check` rejects this configuration.
+   In development builds, `check-config --kind server` and `server` print a
+   warning on standard error when all accounts are disabled.
+   A successful configuration check, including the service template's
+   file and TLS checks, can still leave the server with no usable account.
 3. Prepare a separate, fresh grant and handoff in a new private directory.
    For a supported direct route, use [prepare-pair](#1-choose-a-starting-point)
    with the verified TLS identity. Carry the new user record into the
@@ -661,6 +672,14 @@ filesystem and does not enable this option.
 | Target resolution and connection failures or timeouts | Check destination policy, name resolution and reachability separately. |
 | Fallback requests or overload | Check the public page, intermediary and admission pressure. |
 | H2 resets or stalls, H3 drops or loss | Inspect aggregate delivery and endpoint load. These counters cannot locate a specific user's request. |
+
+After an unexpected client exit, a server can finish the last application
+request while an H3 connection still occupies a global or per-source slot.
+At a limit of one, this can affect another account. Compare active connections
+with active flows and admission rejections. A refused TCP connection can
+appear to the client as a TLS failure. Keep certificate checks enabled.
+Check the source and global limits before changing credentials. Confirm
+the original transfer with the recipient before sending anything again.
 
 Counters use the [local metrics definitions](../CONFIG.md#metrics). Some
 include finished connections only. A crash can prevent report creation.

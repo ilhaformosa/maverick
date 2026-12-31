@@ -317,7 +317,35 @@ async fn offline_server_tls_uses_staged_files_without_binding() -> Result<()> {
                 && !text.contains("test-private")
                 && !text.contains(secret.expose_secret())
         );
-        ensure!(fs::read_to_string(config)? == yaml);
+        ensure!(fs::read_to_string(&config)? == yaml);
+        if advanced.is_empty() {
+            let disabled = yaml.replace("    secret:", "    enabled: false\n    secret:");
+            fs::write(&config, &disabled)?;
+            let mut template = inspect.clone();
+            template.push("--check-local");
+            for args in [&plain[..], &template] {
+                let output = cli(work, args, None).await?;
+                ensure!(output.status.success());
+                ensure!(output.stderr == b"No enabled users remain. The server can still listen, but no user can authenticate.\n");
+                if args == plain {
+                    ensure!(output.stdout == b"server config OK\n");
+                } else {
+                    ensure!(output.stdout.ends_with(success));
+                }
+                #[cfg(unix)]
+                {
+                    let (reader, writer) = std::io::pipe()?;
+                    drop(reader);
+                    let closed =
+                        redirected(work, args, Stdio::null(), Stdio::piped(), writer.into())
+                            .await?;
+                    ensure!(closed.status.success() && closed.stdout == output.stdout);
+                    let lost = closed_consumer(work, args, Stdio::null()).await?;
+                    ensure!(lost.status.code() == Some(1));
+                }
+            }
+            ensure!(fs::read_to_string(&config)? == disabled);
+        }
     }
     let dir = TempDir::new()?;
     expect_check_error(
@@ -667,10 +695,21 @@ async fn generated_user_private_output_is_new_and_never_echoed() -> Result<()> {
 
 #[cfg(unix)]
 async fn closed_consumer(dir: &Path, args: &[&str], input: Stdio) -> Result<Output> {
-    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
     let (reader, writer) = std::io::pipe()?;
     drop(reader);
+    redirected(dir, args, input, writer.into(), Stdio::piped()).await
+}
+
+#[cfg(unix)]
+async fn redirected(
+    dir: &Path,
+    args: &[&str],
+    input: Stdio,
+    stdout: Stdio,
+    stderr: Stdio,
+) -> Result<Output> {
+    let binary = std::env::var_os("MAVERICK_CANDIDATE_CLI")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_maverick").into());
     Ok(timeout(
         Duration::from_secs(10),
         Command::new(&binary)
@@ -679,8 +718,8 @@ async fn closed_consumer(dir: &Path, args: &[&str], input: Stdio) -> Result<Outp
             .env_remove("RUST_LOG")
             .env("RUST_LIB_BACKTRACE", "0")
             .stdin(input)
-            .stdout(writer)
-            .stderr(Stdio::piped())
+            .stdout(stdout)
+            .stderr(stderr)
             .kill_on_drop(true)
             .spawn()?
             .wait_with_output(),
@@ -1599,12 +1638,98 @@ async fn compare_pair(client: &str, server: &str, succeeds: bool, lines: &[&str]
     Ok(())
 }
 
+fn pair_server_yaml(secret: &SecretString) -> String {
+    format!("version: 1\nlisten: '127.0.0.1:0'\ntls:\n  cert_path: private-chain.pem\n  key_path: private-key.pem\nmaverick:\n  tunnel_path: /private-tunnel\nfallback:\n  type: static\n  static_dir: public\nusers:\n  - id: private-test-user\n    secret: '{}'\n", secret.expose_secret())
+}
+
+#[tokio::test]
+async fn offline_pair_checks_pre_auth_capacity_per_carrier() -> Result<()> {
+    let secret = SecretString::generate();
+    let client = client_yaml(&secret);
+    let server = pair_server_yaml(&secret);
+    let shortage = "H2 unavailable. H2 needs advanced.pre_auth_max_concurrent >= 2.";
+    let none = [
+        "shared TCP carriers: none",
+        "shared UDP carriers: none",
+        shortage,
+    ];
+    let front = "  stealth:\n    tls_fingerprint: rustls_default\n    cdn_fronting:\n      enabled: true\n      carrier: web_socket\n      trusted_tls_terminating_provider: true\n";
+    let ws = format!("{client}advanced:\n{front}");
+    let one = format!("{server}advanced:\n  pre_auth_max_concurrent: 1\n{front}");
+    compare_pair(
+        &ws,
+        &one,
+        true,
+        &[
+            "shared TCP carriers: WebSocket",
+            "shared UDP carriers: none",
+        ],
+    )
+    .await?;
+    compare_pair(&ws.replace("web_socket", "h2"), &one, false, &none).await?;
+
+    if cfg!(feature = "experimental-h3") {
+        let dual = format!("{server}advanced:\n  dual_h2_h3: true\n  pre_auth_max_concurrent: 1\n");
+        let two = dual.replace("pre_auth_max_concurrent: 1", "pre_auth_max_concurrent: 2");
+        let h3 = format!("{client}advanced:\n  quiche_h3: true\n  stealth:\n    tls_fingerprint: browser_mimic\n");
+        let automatic = h3.replace("quiche_h3", "auto_h3");
+        let shared = ["shared TCP carriers: H3", "shared UDP carriers: H3"];
+        compare_pair(&client, &dual, false, &none).await?;
+        compare_pair(&h3, &dual, true, &shared).await?;
+        for policy in ["native_required", "allow_reliable"] {
+            let auto = format!("{automatic}  udp_policy: {policy}\n");
+            compare_pair(
+                &auto,
+                &dual,
+                true,
+                &[
+                    shared[0],
+                    shared[1],
+                    "H2 fallback unavailable. H2 needs advanced.pre_auth_max_concurrent >= 2.",
+                ],
+            )
+            .await?;
+            let udp = if policy == "native_required" {
+                shared[1]
+            } else {
+                "shared UDP carriers: H2, H3"
+            };
+            compare_pair(&auto, &two, true, &["shared TCP carriers: H2, H3", udp]).await?;
+        }
+        let dns = client.replacen(
+            "local:\n",
+            "local:\n  dns:\n    enabled: true\n    listen: '127.0.0.1:0'\n",
+            1,
+        );
+        let resolver = "dns:\n  upstream: '127.0.0.1:53'\n";
+        compare_pair(
+            &dns,
+            &format!("{dual}{resolver}"),
+            false,
+            &[shortage, "configured DNS relay: mismatch"],
+        )
+        .await?;
+        compare_pair(
+            &dns,
+            &format!("{two}{resolver}"),
+            true,
+            &[
+                "shared TCP carriers: H2",
+                "shared UDP carriers: H2",
+                "configured DNS relay: match",
+            ],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn offline_pair_checks_shared_policy_and_the_selected_credential() -> Result<()> {
     let secret = SecretString::generate();
     let other = SecretString::generate();
     let c = client_yaml(&secret);
-    let s = format!("version: 1\nlisten: '127.0.0.1:0'\ntls:\n  cert_path: private-chain.pem\n  key_path: private-key.pem\nmaverick:\n  tunnel_path: /private-tunnel\nfallback:\n  type: static\n  static_dir: public\nusers:\n  - id: private-test-user\n    secret: '{}'\n", secret.expose_secret());
+    let s = pair_server_yaml(&secret);
     compare_pair(
         &c,
         &s,

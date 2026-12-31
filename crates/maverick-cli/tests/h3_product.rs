@@ -101,9 +101,23 @@ struct Cli {
     child: Child,
     readiness: mpsc::Receiver<Readiness>,
     reader: Option<JoinHandle<Option<u64>>>,
+    pressure: Option<(u8, Instant)>,
 }
 
 impl Cli {
+    // The supervisor verifies the PID against its own process group and
+    // publishes only the role, operation, result and age of the child.
+    fn lifecycle(&self, step: u8, status: u8) {
+        if let Some((role, start)) = self.pressure {
+            let _ = writeln!(
+                std::io::stdout().lock(),
+                "pressure_child [{role},{},{step},{status},{}]",
+                self.child.id(),
+                start.elapsed().as_micros()
+            );
+        }
+    }
+
     fn start(directory: &Path, command: &str, config: &str) -> Result<Self> {
         Self::spawn(directory, command, config, &[], None)
     }
@@ -170,7 +184,10 @@ impl Cli {
             child,
             readiness,
             reader: None,
+            pressure: std::env::var_os("MAVERICK_PRESSURE_PROBE")
+                .map(|_| (if command == "server" { 1 } else { 2 }, Instant::now())),
         };
+        process.lifecycle(0, 0);
         let pid = process.child.id();
         let observe_selection = flags.contains(&"--diagnose-tcp");
         process.reader = Some(std::thread::spawn(move || {
@@ -300,8 +317,12 @@ impl Cli {
     }
 
     async fn stop(&mut self, signal: &str) -> Result<()> {
-        self.signal(signal)?;
-        timeout(Duration::from_secs(5), async {
+        self.lifecycle(1, 0);
+        let sent = self.signal(signal);
+        self.lifecycle(2, u8::from(sent.is_err()));
+        sent?;
+        self.lifecycle(3, 0);
+        let stopped = timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(status) = self.child.try_wait()? {
                     ensure!(
@@ -314,7 +335,10 @@ impl Cli {
             }
         })
         .await
-        .context("CLI did not stop")?
+        .context("CLI did not stop")
+        .and_then(|result| result);
+        self.lifecycle(4, u8::from(stopped.is_err()));
+        stopped
     }
 
     async fn ready(&mut self, marker: &str) -> Result<SocketAddr> {
@@ -332,13 +356,28 @@ impl Cli {
 impl Drop for Cli {
     fn drop(&mut self) {
         let start = Instant::now();
-        let _ = self.child.kill();
+        // Report each boundary before the next potentially blocking operation.
+        self.lifecycle(5, 0);
+        let killed = self.child.kill();
         let signalled = Instant::now();
-        let _ = self.child.wait();
+        self.lifecycle(6, u8::from(killed.is_err()));
+        self.lifecycle(7, 0);
+        let waited = self.child.wait();
         let reaped = Instant::now();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.lifecycle(
+            8,
+            match waited {
+                Ok(status) if status.success() => 0,
+                Ok(_) => 2,
+                Err(_) => 1,
+            },
+        );
+        self.lifecycle(9, 0);
+        let joined = self
+            .reader
+            .take()
+            .is_some_and(|reader| reader.join().is_ok());
+        self.lifecycle(10, u8::from(!joined));
         if start.elapsed() >= Duration::from_secs(1) {
             eprintln!(
                 "slow fixture cleanup signal_ms={} wait_ms={} reader_ms={}",
@@ -534,17 +573,19 @@ async fn reserve_test_pair() -> Result<(TcpListener, tokio::net::UdpSocket)> {
 }
 
 async fn socks_connect(proxy: SocketAddr, target: SocketAddr) -> Result<(TcpStream, u8)> {
-    socks_connect_observed(proxy, target, None).await
+    socks_connect_observed(proxy, target, None, |_, _| {}).await
 }
 
 async fn socks_connect_observed(
     proxy: SocketAddr,
     target: SocketAddr,
     mut stages: Option<&mut [Instant; 5]>,
+    record: impl Fn(usize, Instant),
 ) -> Result<(TcpStream, u8)> {
     let mut stream = TcpStream::connect(proxy).await?;
     if let Some(times) = &mut stages {
         times[1] = Instant::now();
+        record(1, times[1]);
     }
     stream.write_all(&[5, 1, 0]).await?;
     let mut greeting = [0; 2];
@@ -552,6 +593,7 @@ async fn socks_connect_observed(
     ensure!(greeting == [5, 0], "SOCKS greeting failed");
     if let Some(times) = &mut stages {
         times[2] = Instant::now();
+        record(2, times[2]);
     }
     let IpAddr::V4(ip) = target.ip() else {
         bail!("expected a loopback IPv4 target")
@@ -562,6 +604,7 @@ async fn socks_connect_observed(
     stream.write_all(&request).await?;
     if let Some(times) = stages {
         times[3] = Instant::now();
+        record(3, times[3]);
     }
     let mut reply = [0; 10];
     stream.read_exact(&mut reply).await?;

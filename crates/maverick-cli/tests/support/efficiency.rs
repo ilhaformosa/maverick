@@ -505,27 +505,47 @@ async fn connection_memory() -> Result<()> {
 // An echo after the request FIN measures application progress through the
 // whole proxy, including setup. Give each request its own target and ID.
 async fn timed_echo(socks: SocketAddr, id: u64, due: Instant) -> Result<[Instant; 5]> {
-    Ok(observed_echo(socks, id, due).await?.events)
+    Ok(observed_echo(socks, id, due, None).await?.events)
 }
 
 pub(super) async fn observed_echo(
     socks: SocketAddr,
     id: u64,
     due: Instant,
+    probe: Option<&installed::startup::pressure::Progress>,
 ) -> Result<ShortRequest> {
+    let record = |step, at| {
+        if let Some(p) = probe {
+            p.short(step, id, at);
+        }
+    };
     let start = Instant::now();
+    record(0, start);
     let mut setup = [due; 5];
-    let (mut app, mut peer) = socks_pair_observed(socks, Some(&mut setup)).await?;
+    let first = probe.filter(|p| id == 1 && p.detailed());
+    let (mut app, mut peer) = socks_pair_progress(socks, Some(&mut setup), first).await?;
     let connected = Instant::now();
+    record(1, connected);
     let mut data = vec![0x57; 4096];
     data[..8].copy_from_slice(&id.to_be_bytes());
     let echo = async {
         let mut buf = vec![0; data.len()];
-        peer.read_exact(&mut buf).await.context("target request")?;
+        // The joint study originally read the first request byte separately.
+        let offset = if probe.is_some_and(|p| p.joint()) {
+            buf[0] = peer.read_u8().await.context("first request byte")?;
+            1
+        } else {
+            0
+        };
+        peer.read_exact(&mut buf[offset..])
+            .await
+            .context("target request")?;
         let full = Instant::now();
+        record(2, full);
         ensure!(peer.read(&mut [0]).await? == 0, "extra request data");
         let eof = Instant::now();
         ensure!(buf == data, "incorrect request");
+        record(3, eof);
         let write = Instant::now();
         peer.write_all(&buf).await?;
         peer.shutdown().await?;
@@ -538,17 +558,23 @@ pub(super) async fn observed_echo(
         let mut reply = vec![0; data.len()];
         reply[0] = app.read_u8().await.context("first echo byte")?;
         let first = Instant::now();
+        record(4, first);
         app.read_exact(&mut reply[1..]).await.context("echo body")?;
         let full = Instant::now();
+        record(5, full);
         ensure!(app.read(&mut [0]).await? == 0, "extra echo data");
         let eof = Instant::now();
         ensure!(reply == data, "incorrect echo");
+        record(6, eof);
         Ok::<_, anyhow::Error>((
             [write, full, eof],
             [due, start, connected, first, Instant::now()],
         ))
     };
     let (target, (app, events)) = tokio::try_join!(echo, receive)?;
+    if probe.is_some() {
+        record(7, Instant::now());
+    }
     Ok(ShortRequest {
         id,
         events,

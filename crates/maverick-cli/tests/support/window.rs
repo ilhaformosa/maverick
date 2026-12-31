@@ -1,6 +1,9 @@
 // A fixed amount of data finishes sooner on faster machines. Hold all
 // connections busy on one common clock as a second, independent comparison.
 use super::*;
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{sleep_until, Instant as Deadline};
 
 pub(super) const MESSAGES: usize = 1_000;
@@ -9,13 +12,66 @@ pub(super) const WARM: Duration = Duration::from_millis(100);
 pub(super) const LOAD: Duration = Duration::from_millis(1400);
 const REPLY_TAIL: Duration = Duration::from_secs(1);
 
+// Keep write_all and read_exact, including their handling of cancellation
+// and EOF. Observe successful partial polls without reissuing any I/O.
+struct Tracked<'a, T> {
+    stream: &'a mut T,
+    probe: &'a startup::pressure::Progress,
+    direction: u8,
+    started: Instant,
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Tracked<'_, T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let result = Pin::new(&mut *this.stream).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = result {
+            if n != 0 && n < buf.len() {
+                this.probe
+                    .writing(this.direction, this.started, BLOCK - buf.len() + n);
+            }
+        }
+        result
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.get_mut().stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.get_mut().stream).poll_shutdown(cx)
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Tracked<'_, T> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.remaining();
+        let result = Pin::new(&mut *this.stream).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = result {
+            if buf.remaining() != 0 && buf.remaining() < before {
+                this.probe.partial(this.direction, BLOCK - buf.remaining());
+            }
+        }
+        result
+    }
+}
+
 pub(in crate::bulk) async fn transfer(
     stream: TcpStream,
     end: Instant,
     direction: u8,
     one_block: bool,
 ) -> Result<(usize, usize)> {
-    let (sent, received, _) = transfer_until(stream, end, end, direction, one_block).await?;
+    let (sent, received, _) = transfer_until(stream, end, end, direction, one_block, None).await?;
     Ok((sent, received))
 }
 
@@ -25,6 +81,7 @@ pub(super) async fn transfer_until(
     read_cutoff: Instant,
     direction: u8,
     one_block: bool,
+    probe: Option<&startup::pressure::Progress>,
 ) -> Result<(usize, usize, usize)> {
     let side = if direction & 1 == 0 {
         "application"
@@ -32,26 +89,58 @@ pub(super) async fn transfer_until(
         "target"
     };
     let (mut r, mut w) = stream.into_split();
+    let details = probe.filter(|p| p.detailed());
+    let blocks = probe.map_or(0, |p| p.blocks());
     let tx = async {
         let mut block = vec![direction; BLOCK];
         let mut bytes = 0usize;
         while Instant::now() < write_until {
             block[..8].copy_from_slice(&(bytes as u64).to_be_bytes());
             let writing = Instant::now();
-            w.write_all(&block).await.with_context(|| {
+            let result = if let Some(p) = details {
+                let mut tracked = Tracked {
+                    stream: &mut w,
+                    probe: p,
+                    direction,
+                    started: writing,
+                };
+                p.writing(direction, writing, 0);
+                let result = tracked.write_all(&block).await;
+                p.returned(direction);
+                result
+            } else {
+                w.write_all(&block).await
+            };
+            result.with_context(|| {
                 format!(
                     "{side} writing after {bytes} bytes, waiting {} ms",
                     writing.elapsed().as_millis()
                 )
             })?;
             bytes += BLOCK;
-            if one_block {
+            if let Some(p) = probe {
+                p.block(direction, false, Instant::now());
+            }
+            if one_block || (blocks != 0 && bytes == blocks * BLOCK) {
                 break;
             }
+        }
+        // In the held split the non-writing endpoint keeps its write half
+        // open. Fixed-quantity controls also wait here after their last block.
+        if let Some(p) = probe.filter(|p| p.hold()) {
+            if Instant::now() < read_cutoff {
+                sleep_until(read_cutoff.into()).await;
+            }
+            let at = Instant::now();
+            ensure!(at >= read_cutoff, "premature pressure half-close");
+            p.closing(direction, us(at, read_cutoff - LOAD));
         }
         w.shutdown()
             .await
             .with_context(|| format!("{side} shutdown after {bytes} bytes"))?;
+        if let Some(p) = probe {
+            p.end(direction, false);
+        }
         Ok::<_, anyhow::Error>(bytes)
     };
     let rx = async {
@@ -63,6 +152,9 @@ pub(super) async fn transfer_until(
             let reading = Instant::now();
             // The next read (including the one returning EOF) follows
             // verification of the previous whole block. Reuse its clock.
+            if let Some(p) = probe.filter(|_| bytes != 0) {
+                p.block(direction, true, reading);
+            }
             if reading < read_cutoff {
                 in_load = bytes;
             }
@@ -73,9 +165,28 @@ pub(super) async fn transfer_until(
                 )
             })?;
             if n == 0 {
+                if let Some(p) = probe {
+                    p.end(direction, true);
+                }
                 break;
             }
-            r.read_exact(&mut data[n..]).await.with_context(|| {
+            let result = if let Some(p) = details.filter(|_| n < BLOCK) {
+                p.partial(direction, n);
+                let mut tracked = Tracked {
+                    stream: &mut r,
+                    probe: p,
+                    direction,
+                    started: reading,
+                };
+                let result = tracked.read_exact(&mut data[n..]).await;
+                if result.is_ok() {
+                    p.partial(direction, 0);
+                }
+                result
+            } else {
+                r.read_exact(&mut data[n..]).await
+            };
+            result.with_context(|| {
                 format!(
                     "partial TCP block at {side} after {bytes} verified bytes, waiting {} ms",
                     reading.elapsed().as_millis()
@@ -103,7 +214,7 @@ async fn read_cutoff_is_independent_of_the_local_half_close() -> Result<()> {
             let end = now + Duration::from_secs(5);
             let cutoff = if expected == 0 { now } else { end };
             let (client, peer) = tokio::try_join!(
-                transfer_until(app, now, cutoff, 0, false),
+                transfer_until(app, now, cutoff, 0, false, None),
                 transfer(target, end, 1, true)
             )?;
             assert_eq!(client, (0, BLOCK, expected));

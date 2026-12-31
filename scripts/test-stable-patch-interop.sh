@@ -388,6 +388,19 @@ test_baseline() {
         }
       fi
     fi
+    # Preserve the exact pair already checked by the regular Mac job.
+    if [[ "${MAVERICK_STAGE_DUPLEX:-}" == true ]]; then
+      [[ "$target" == aarch64-apple-darwin && "$baseline_version" == 1.16.0 &&
+         "$selection" == --all-published ]] || return 1
+      stage duplex-stage-build "$baseline_version"
+      local study="${RUNNER_TEMP:?}/duplex-check"
+      mkdir -m 700 "$study"
+      cp "$h3_driver" "$study/driver"
+      cp "$MAVERICK_BASELINE_CLI" "$study/current"
+      cp "$MAVERICK_CANDIDATE_CLI" "$study/proposed"
+      (cd "$study" && shasum -a 256 driver current proposed > SHA256SUMS)
+      printf '%s\n' "$revision" >"$study/revision"
+    fi
     stage independent-sdk "$baseline_version"
     MAVERICK_CONSUMER_DRIVER="$h3_driver" ./scripts/test-sdk-consumer.sh
     stage configuration-handoff "$baseline_version"

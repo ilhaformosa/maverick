@@ -245,12 +245,20 @@ async fn send_all(
     start: Instant,
     opening: Opening,
     plan: Plan,
+    probe: Option<Arc<pressure::Progress>>,
 ) -> Result<(usize, Record)> {
+    if let Some(p) = &probe {
+        p.udp_ready(0, index);
+    }
     let target = &packets[index];
     let send = async |n: usize| -> Result<Instant> {
         let wire = &target[n];
         ensure!(app.send(wire).await? == wire.len(), "partial local request");
-        Ok(Instant::now())
+        let sent = Instant::now();
+        if let Some(p) = &probe {
+            p.packet(0, index, n, sent);
+        }
+        Ok(sent)
     };
     let mut record = Record {
         sent: Vec::with_capacity(MESSAGES),
@@ -278,7 +286,11 @@ async fn echo(
     packets: Arc<Packets>,
     deadline: Instant,
     priming: bool,
+    probe: Option<Arc<pressure::Progress>>,
 ) -> Result<(usize, Echoes, ExpiredRead)> {
+    if let Some(p) = &probe {
+        p.udp_ready(1, index);
+    }
     let target = &targets[index];
     let mut peer = target.warm.map(|(addr, _)| addr);
     let mut got = vec![None; STRIDE];
@@ -307,6 +319,9 @@ async fn echo(
             expired = Some((seq, arrived));
             break;
         }
+        if let Some(p) = &probe {
+            p.packet(1, index, seq, arrived);
+        }
         ensure!(
             target.socket.send_to(&buf[..n], from).await? == n,
             "partial UDP echo"
@@ -315,6 +330,9 @@ async fn echo(
         got[seq] = Some((arrived, back));
         if back >= deadline {
             break;
+        }
+        if let Some(p) = &probe {
+            p.packet(2, index, seq, back);
         }
     }
     Ok((index, got, expired))
@@ -326,7 +344,11 @@ async fn receive(
     owners: std::ops::Range<usize>,
     deadline: Instant,
     priming: bool,
+    probe: Option<Arc<pressure::Progress>>,
 ) -> Result<(usize, Vec<Replies>)> {
+    if let Some(p) = &probe {
+        p.udp_ready(2, owners.start);
+    }
     let mut rows = vec![vec![None; STRIDE]; owners.len()];
     let mut buf = [0u8; 1211];
     for _ in 0..owners.len() * (MESSAGES + 1 + usize::from(priming)) {
@@ -346,6 +368,9 @@ async fn receive(
         *at = Some(received);
         if received >= deadline {
             break;
+        }
+        if let Some(p) = &probe {
+            p.packet(3, owner, seq, received);
         }
     }
     Ok((owners.start, rows))
@@ -424,7 +449,11 @@ impl Endpoints {
         per_target * TARGETS as u64 + 1
     }
 
-    pub(super) async fn measure(&mut self, start: Instant) -> Result<(Vec<Record>, Vec<Value>)> {
+    pub(super) async fn measure(
+        &mut self,
+        start: Instant,
+        probe: pressure::Probe<'_>,
+    ) -> Result<(Vec<Record>, Vec<Value>)> {
         let deadline = start + LOAD + Duration::from_secs(1);
         let priming = primer_offset(self.opening, 0).is_some();
         #[cfg(unix)]
@@ -449,6 +478,7 @@ impl Endpoints {
                 owners,
                 deadline,
                 priming,
+                probe.cloned(),
             ));
         }
         for i in 0..TARGETS {
@@ -458,6 +488,7 @@ impl Endpoints {
                 Arc::clone(&self.packets),
                 deadline,
                 priming,
+                probe.cloned(),
             ));
             if self.driver != Driver::Split {
                 writers.spawn(send_all(
@@ -467,6 +498,7 @@ impl Endpoints {
                     start,
                     self.opening,
                     self.plan,
+                    probe.cloned(),
                 ));
             }
         }

@@ -95,19 +95,38 @@ async fn socks_pair(proxy: SocketAddr) -> Result<(TcpStream, TcpStream)> {
 
 async fn socks_pair_observed(
     proxy: SocketAddr,
+    stages: Option<&mut [Instant; 5]>,
+) -> Result<(TcpStream, TcpStream)> {
+    socks_pair_progress(proxy, stages, None).await
+}
+
+async fn socks_pair_progress(
+    proxy: SocketAddr,
     mut stages: Option<&mut [Instant; 5]>,
+    probe: Option<&installed::startup::pressure::Progress>,
 ) -> Result<(TcpStream, TcpStream)> {
     let target = TcpListener::bind("127.0.0.1:0").await?;
+    let record = |step, at| {
+        if let Some(p) = probe {
+            p.setup(step, at);
+        }
+    };
     if let Some(times) = &mut stages {
         times[0] = Instant::now();
+        record(0, times[0]);
     }
     let (a, status) =
-        socks_connect_observed(proxy, target.local_addr()?, stages.as_deref_mut()).await?;
-    ensure!(status == 0, "local benchmark admission rejected");
+        socks_connect_observed(proxy, target.local_addr()?, stages.as_deref_mut(), record).await?;
     if let Some(times) = stages {
         times[4] = Instant::now();
+        record(4, times[4]);
     }
-    Ok((a, target.accept().await?.0))
+    ensure!(status == 0, "local benchmark admission rejected");
+    let peer = target.accept().await?.0;
+    if let Some(p) = probe {
+        p.setup(5, Instant::now());
+    }
+    Ok((a, peer))
 }
 
 async fn pressure_pair(socks: SocketAddr, pairs: usize) -> Result<(TcpStream, TcpStream)> {

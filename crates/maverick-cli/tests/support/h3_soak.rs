@@ -358,6 +358,26 @@ pub(super) struct ProcessTime {
 }
 
 impl ProcessTime {
+    // Reuse this process sample for the manual pressure observer. Missing
+    // task counters do not mean that a process performed zero work.
+    pub(super) fn pressure_fields(self) -> [i64; 6] {
+        let micros = |s: f64| (s * 1e6) as i64;
+        let mut row = [-1; 6];
+        row[0] = micros(self.total);
+        if let Some(system) = self.system {
+            row[1] = micros((self.total - system).max(0.0));
+            row[2] = micros(system);
+        }
+        if let Some(counts) = self.counters {
+            for (slot, value) in row[3..].iter_mut().zip(counts) {
+                if value >= 0 {
+                    *slot = i64::from(value);
+                }
+            }
+        }
+        row
+    }
+
     pub fn elapsed_ms(self, before: Self) -> Value {
         let total = (self.total - before.total) * 1000.0;
         let system = self
@@ -385,6 +405,16 @@ fn task_counts_keep_unavailable_samples_distinct_from_zero() {
     };
     let before = sample([5, 3, 7]);
     let end = sample([5, 4, 6]);
+    assert_eq!(sample([0, -1, 7]).pressure_fields(), [0, -1, -1, 0, -1, 7]);
+    assert_eq!(
+        ProcessTime {
+            total: 1.0,
+            system: Some(0.25),
+            ..before
+        }
+        .pressure_fields(),
+        [1_000_000, 750_000, 250_000, 5, 3, 7]
+    );
     assert_eq!(
         end.elapsed_ms(before)["task_counts"],
         json!({"unix_calls":0,"mach_calls":1,"context_switches":null})
